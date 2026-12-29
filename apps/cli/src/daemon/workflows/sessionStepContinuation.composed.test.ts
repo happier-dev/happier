@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { applyDaemonUsageLimitRecoveryMutation } from '../connectedServices/usageLimitRecovery/applyDaemonUsageLimitRecoveryMutation';
 import { createSessionInputUsageLimitRecovery } from '../connectedServices/usageLimitRecovery/sessionInputUsageLimitRecovery';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -56,7 +56,7 @@ import {
   ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { projectSettledSessionInputMeta, readSessionInputRequest, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
@@ -81,10 +81,17 @@ import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessio
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { signOwnInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
-import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { hashProcessCommand, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { bindHeldWorkflowRun } from '@/persistence';
+import { bindHeldWorkflowRun, writeDaemonState } from '@/persistence';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { readProcessIdentityByPid } from '@/daemon/processIdentity';
+import { createStopSession } from '@/daemon/sessions/stopSession';
+import type { TrackedSession } from '@/daemon/types';
+import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { openRestrictedQuotaContinuationSession } from '../connectedServices/continuation/sendSessionContinuationMessage';
@@ -1000,7 +1007,10 @@ describe('a guest Workflow step on a restricted computer', () => {
 
   it.each([
     ['plain', 'running'], ['plain', 'restarted'], ['e2ee', 'running'], ['e2ee', 'restarted'],
-    ['plain', 'stop during second wait'], ['e2ee', 'stop during second wait'], ['plain', 'native reader'], ['plain', 'quota probe'],
+    ['plain', 'stop during second wait'], ['e2ee', 'stop during second wait'], ['plain', 'native reader'], ['plain', 'quota probe'], ['e2ee', 'quota probe'],
+    ['plain', 'native reader after second wait'],
+    ['e2ee', 'stop queued later input'], ['e2ee', 'stop accepted later input'],
+    ['e2ee', 'stop before input is stored'],
     ['plain', 'refused before acceptance'], ['e2ee', 'refused before acceptance'],
     ['plain', 'renewed sign-in'], ['e2ee', 'renewed sign-in'],
     ['plain', 'reply before report'], ['e2ee', 'reply before report'],
@@ -1060,7 +1070,12 @@ describe('a guest Workflow step on a restricted computer', () => {
       const token = await auth.createToken(owner.id, { restrictedMachine: { v: 1, homeId, machineId, installationId } },
         { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
       const workflow = { purpose: 'invocation' as const, runId: randomUUID(), invocationRecordId: randomUUID() };
-      const requestId = `workflow:${workflow.runId}:${workflow.invocationRecordId}`;
+      const stopLaterInput = phase === 'stop queued later input' || phase === 'stop accepted later input';
+      const restartsAfterSecondWait = phase === 'native reader after second wait';
+      const usesNativeReader = phase === 'native reader' || restartsAfterSecondWait;
+      // The later task uses the Session Start retained from the first task.
+      const creationRecordId = stopLaterInput || mode === 'e2ee' && phase === 'quota probe' ? randomUUID() : workflow.invocationRecordId;
+      const requestId = `workflow:${workflow.runId}:${creationRecordId}`;
       const runKey = randomBytes(32);
       const sessionId = deriveHeldWorkflowStepSessionId(runKey, requestId);
       const credentials = bindHeldWorkflowRun({ token, encryption: null }, {
@@ -1131,14 +1146,73 @@ describe('a guest Workflow step on a restricted computer', () => {
       } else {
         await db.accessKey.create({ data: { accountId: guest.id, machineId, sessionId, data: 'plain-fixture' } });
       }
+      const trackingKey = mintSessionTrackingKey();
+      const runner = phase === 'stop before input is stored'
+        ? spawnInlineNodeTestProcess("process.send('ready'); setInterval(() => {}, 1000)", { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+        : undefined;
+      const runnerExited = runner && once(runner, 'exit');
+      if (runner) {
+        onTestFinished(async () => {
+          if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGKILL');
+          await runnerExited;
+        });
+        await once(runner, 'message');
+      }
       await writeSessionMarker({
-        trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: sessionId,
+        trackingKey, pid: runner?.pid ?? process.pid, happySessionId: sessionId,
         respawn: { version: 1, directory: '/repo' },
         scopedSessionRequester: {
           attribution: { accountId: guest.id, serverId: homeId, machineId, installationId }, homeServerIdentityId: homeId, start,
           ...(mode === 'e2ee' ? { sessionKeyDigest: digestScopedSessionKey(sessionId, sessionKey) } : {}),
         },
       });
+      const originalId = deriveWorkflowSessionInputLocalIdV2(workflow);
+      if (runner && runnerExited) {
+        const pid = runner.pid!;
+        const identity = await readProcessIdentityByPid(pid);
+        if (!identity) throw new Error('Expected the startup runner identity');
+        const tracked: TrackedSession = { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', childProcess: runner,
+          processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(identity.command) };
+        const stop = createStopSession({
+          trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+          waitForTrackedRunnersExit: async () => { await runnerExited; return true; },
+        });
+        const controlToken = randomUUID();
+        const control = createDaemonControlApp({ machineId, controlToken, getChildren: () => [tracked],
+          stopSession: id => stop(id), spawnSession: async () => { throw new Error('Stop starts nothing'); },
+          requestShutdown: () => {}, onHappySessionWebhook: () => {},
+        });
+        onTestFinished(async () => await control.close());
+        await control.listen({ host: '127.0.0.1', port: 0 });
+        const address = control.server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected the local daemon control port');
+        writeDaemonState({ pid: process.pid, httpPort: address.port, controlToken, startedAt: Date.now(), startedWithCliVersion: 'test' });
+
+        const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+        const operation: ActionOperationSnapshotV1 = { version: 1, operationId: randomUUID(), revision: 3, actionId, requestId,
+          scope: { accountId: guest.id, machineId }, title: 'Create Session', state: 'succeeded', cancellation: 'supported',
+          createdAt: 1, startedAt: 1, settledAt: 2, result: { sessionId } };
+        const observe = createWorkflowInvocationRecoveryObserver({ credentials, machineId,
+          actionExecutor: { execute: async () => { throw new Error('Stop starts nothing'); } },
+          nativeActionOperations: { get: async () => ({ kind: 'found', operation }),
+            cancel: async () => { throw new Error('The start already ended'); },
+            wait: async () => { throw new Error('The start already ended'); } },
+        });
+        const outcome = await observe({ run: { id: workflow.runId, state: 'cancelled' },
+          index: { id: workflow.invocationRecordId, lifecycle: 'admitting' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'first', scope: [] },
+            attempt: '0', logicalInvocationRecordId: workflow.invocationRecordId,
+            execution: { kind: 'action', actionId, actionRequestId: requestId, localInputId: requestId,
+              input: { creationKey: requestId }, output: { operation },
+              awaitedOperations: [{ key: 'startup', serverId: homeId, machineId, operationId: operation.operationId }] } },
+          terminalParent: true, cancellationRequested: true,
+        });
+        expect(requests).toContainEqual({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/${encodeURIComponent(originalId)}/discard`,
+          status: 404, signed: true });
+        expect(outcome).toEqual({ kind: 'cancelled', code: 'workflow_startup_session_stopped', execution: { kind: 'session_ready', sessionId } });
+        expect(runner.exitCode !== null || runner.signalCode !== null).toBe(true);
+        return;
+      }
       const homeSocket = Object.assign(createAuthenticatedFakeSocket({ data: {
         clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId,
         authAuthority: 'account_automation',
@@ -1159,9 +1233,8 @@ describe('a guest Workflow step on a restricted computer', () => {
           machineId, readInstallation: () => installation, request, options,
         });
       };
-      const originalId = deriveWorkflowSessionInputLocalIdV2(workflow);
       const originalAdmission = await enqueueWorkflowSessionInput({
-        credentials, sessionId, workflow, targetMachineId: machineId, text: 'Do the first job',
+        credentials, sessionId, workflow, targetMachineId: machineId, text: stopLaterInput ? 'Do the second job' : 'Do the first job',
         machineAdmissionTransport,
       });
       expect(originalAdmission, JSON.stringify({ originalAdmission, requests })).toMatchObject({ status: 'accepted', localId: originalId });
@@ -1209,6 +1282,32 @@ describe('a guest Workflow step on a restricted computer', () => {
         expect(accepted).toMatchObject({ acceptedTurnId: turnId, acceptedTurnKind: 'newTurn' });
         return { seq: accepted.seq, turnFacts };
       };
+      if (stopLaterInput) {
+        const accepted = phase === 'stop accepted later input';
+        const turnId = randomUUID();
+        if (accepted) await accept(originalId, turnId);
+        const { session: retained, signed } = await openRestrictedQuotaContinuationSession({ sessionId, token });
+        if (retained.material.mode === 'e2ee') retained.material.dataEncryptionKey.fill(0);
+        const url = `/v2/sessions/${sessionId}/pending/${encodeURIComponent(originalId)}/discard`;
+        const payload = { reason: 'session_input_cancelled' };
+        const headers = await signed.authority.authorizeRequest({
+          method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId), body: undefined,
+        });
+        expect(headers).not.toBeNull();
+        const response = await app.inject({ method: 'POST', url, payload, headers: headers ?? undefined });
+        const where = { sessionId_localId: { sessionId, localId: originalId } };
+        if (accepted) {
+          expect(response.statusCode, response.body).toBe(404);
+          expect(response.json()).toEqual({ error: 'not-found' });
+          expect(await db.sessionMessage.findUnique({ where })).toMatchObject({ acceptedTurnId: turnId });
+        } else {
+          expect(response.statusCode, response.body).toBe(200);
+          expect(await db.sessionPendingMessage.findUnique({ where })).toMatchObject({
+            status: 'discarded', discardedReason: payload.reason,
+          });
+        }
+        return;
+      }
       const failedTurnId = randomUUID();
       const refusedBeforeAcceptance = phase === 'refused before acceptance';
       let recoveryNow = Date.now();
@@ -1218,7 +1317,7 @@ describe('a guest Workflow step on a restricted computer', () => {
           connectedService: { serviceId: singleAccount.serviceId, profileId: singleAccount.profileId, groupId: null },
         },
       });
-      const issue = makeIssue(refusedBeforeAcceptance ? undefined : phase === 'native reader' ? 'codex-provider-turn-1' : failedTurnId);
+      const issue = makeIssue(refusedBeforeAcceptance ? undefined : usesNativeReader ? 'codex-provider-turn-1' : failedTurnId);
       const releasePath = `/v2/sessions/${sessionId}/pending/${encodeURIComponent(originalId)}/action`;
       if (refusedBeforeAcceptance) {
         expect(await materializeNextPendingMessage({ ...provider, deliveryState: 'provider',
@@ -1243,7 +1342,9 @@ describe('a guest Workflow step on a restricted computer', () => {
           transcriptAnchors: { startUserMessageSeq: originalSeq, userMessageSeqs: [originalSeq] } });
         await applyTurn(failedTurnId, { action: 'fail', issue });
       }
-      const observe = (localId: string) => observeWorkflowSessionInputResult({ credentials, sessionId, localId, snapshotAtMs: Date.now() });
+      const observe = (localId: string) => observeWorkflowSessionInputResult({
+        credentials, sessionId, localId, originalInputLocalId: originalId, snapshotAtMs: Date.now(),
+      });
       const original = await observe(originalId);
       if (!original.ok) throw new Error(`The failed input observation returned ${original.code}`);
       const initial = classifyWorkflowSessionInputResult(original.result, original.replyOutcome);
@@ -1314,7 +1415,7 @@ describe('a guest Workflow step on a restricted computer', () => {
       const openScheduler = () => createRuntimeAuthRecoverySchedulerForDaemon({
         activeServerDir: homeDir, nowMs: () => recoveryNow,
         readInputReportSource: (candidate, issue) => {
-          if (candidate !== sessionId || phase === 'native reader') return null;
+          if (candidate !== sessionId || usesNativeReader) return null;
           return !replyBeforeReport || hasConnectedServiceInputReportSource({
             selections: [selection], issue, declaredServiceIds: () => [selection.serviceId],
           }) ? provider : null;
@@ -1400,7 +1501,7 @@ describe('a guest Workflow step on a restricted computer', () => {
           await wakeAfter(resetsAtMs);
         }
         const expected = refusedBeforeAcceptance ? inputLocalId
-          : deriveRestrictedSessionContinuationLocalId(sessionId, originalId, failure.agentTurnId!);
+          : deriveRestrictedSessionContinuationLocalId(sessionId, inputLocalId, failure.agentTurnId!);
         expect(resetOutcomes.at(-1), JSON.stringify(machineEnqueues.map(({ request }) => request.localId)))
           .toMatchObject({ status: 'continuation_enqueued' });
         expect(scheduler.readForSession(sessionId)).toContainEqual(expect.objectContaining({
@@ -1411,12 +1512,13 @@ describe('a guest Workflow step on a restricted computer', () => {
         })).toEqual({ kind: 'continued', localId: expected });
         return expected;
       };
-      const nativeRecovery = createSessionInputUsageLimitRecovery({
+      const openNativeReader = () => createSessionInputUsageLimitRecovery({
         pool: scheduler, restrictedCredentials: credentials,
         withSession: async () => { throw new Error('The restricted installation has no Account context'); },
         subscribe: () => () => {},
       });
-      const resumeWithNativeReader = async () => {
+      let nativeRecovery = openNativeReader();
+      const openNativeRunner = () => {
         const runner = createSessionUsageLimitRecoveryRuntime({
           sessionId, currentMachineId: machineId, getMetadata: () => metadata,
           updateMetadata: async update => {
@@ -1435,13 +1537,15 @@ describe('a guest Workflow step on a restricted computer', () => {
           machineAdmissionTransport, nowMs: () => recoveryNow,
         });
         onTestFinished(() => runner.dispose());
-        await runner.observeFailure(issue);
-        const resetsAtMs = issue.usageLimit?.resetAtMs;
+        return runner;
+      };
+      const resumeNative = async (runner: ReturnType<typeof openNativeRunner>, failure: typeof issue, inputLocalId: string, turnId: string) => {
+        const resetsAtMs = failure.usageLimit?.resetAtMs;
         if (resetsAtMs == null) throw new Error('Expected the native wait reset time');
         recoveryNow = resetsAtMs + 1;
         expect(await runner.controls.checkUsageLimitRecoveryNow({ sessionId })).toMatchObject({ ok: true });
         expect(metadata.sessionUsageLimitRecoveryV1?.status).toBe('cancelled');
-        return deriveRestrictedSessionContinuationLocalId(sessionId, originalId, failedTurnId);
+        return deriveRestrictedSessionContinuationLocalId(sessionId, inputLocalId, turnId);
       };
       const continuationAnswered = Promise.withResolvers<void>();
       const workflowStore = createInMemoryWorkflowCoordinatorStore();
@@ -1482,7 +1586,11 @@ describe('a guest Workflow step on a restricted computer', () => {
           runningWorkflow.then(result => result.state),
         ])).toBe('waiting for report');
       }
-      const firstId = phase === 'native reader' ? await resumeWithNativeReader() : await (async () => {
+      const nativeRunner = usesNativeReader ? openNativeRunner() : undefined;
+      const firstId = nativeRunner ? await (async () => {
+        await nativeRunner.observeFailure(issue);
+        return await resumeNative(nativeRunner, issue, originalId, failedTurnId);
+      })() : await (async () => {
         const finishReport = replyBeforeReport ? scheduler.trackInputFailureReport({
           sessionId, inputLocalId: originalId, failureOccurredAt: issue.occurredAt,
         }) : undefined;
@@ -1542,6 +1650,20 @@ describe('a guest Workflow step on a restricted computer', () => {
           transcriptAnchors: { startUserMessageSeq: first.seq, userMessageSeqs: [first.seq] } });
         const secondIssue = makeIssue(secondFailedTurnId);
         await applyTurn(secondFailedTurnId, { action: 'fail', issue: secondIssue });
+        if (nativeRunner) {
+          await nativeRunner.observeFailure(secondIssue);
+          expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'waiting' });
+          nativeRunner.dispose();
+          scheduler.dispose();
+          scheduler = openScheduler();
+          nativeRecovery = openNativeReader();
+          expect(await nativeRecovery.readInputContinuation({
+            sessionId, inputLocalId: originalId, issue, failureOccurredAt: issue.occurredAt,
+            signal: new AbortController().signal,
+          })).toEqual({ kind: 'continued', localId: firstId });
+          const localId = await resumeNative(openNativeRunner(), secondIssue, firstId, secondFailedTurnId);
+          return { localId, secondFailedTurnId, secondFailureAt: secondIssue.occurredAt, turnInvocation: first.turnFacts.workflowInvocation };
+        }
         const secondWait = await beginWait(firstId, secondIssue);
         if (secondWait.resetsAtMs === null) throw new Error('Expected the second account limit reset time');
         if (phase === 'stop during second wait') {
@@ -1576,7 +1698,7 @@ describe('a guest Workflow step on a restricted computer', () => {
         expect(localId).not.toBe(firstId);
         return { localId, secondFailedTurnId, secondFailureAt: secondIssue.occurredAt, turnInvocation: first.turnFacts.workflowInvocation };
       };
-      const resumed = phase === 'native reader' || usesQuotaProbe || refusedBeforeAcceptance
+      const resumed = (nativeRunner && !restartsAfterSecondWait) || usesQuotaProbe || refusedBeforeAcceptance
         ? { localId: firstId, secondFailedTurnId: undefined, secondFailureAt: undefined, turnInvocation: workflow } : await secondReset();
       if (!resumed) return;
       const { localId, secondFailedTurnId, secondFailureAt, turnInvocation } = resumed;
@@ -1607,7 +1729,7 @@ describe('a guest Workflow step on a restricted computer', () => {
       }
       const result = await followWorkflowSessionInputContinuation({ sessionId, localId: originalId, initial,
         readDeadlineMs: () => undefined,
-        readContinuation: phase === 'native reader' ? nativeRecovery.readInputContinuation : input => scheduler.readInputContinuation(input),
+        readContinuation: usesNativeReader ? nativeRecovery.readInputContinuation : input => scheduler.readInputContinuation(input),
         observe: async observedLocalId => {
           expect([firstId, localId]).toContain(observedLocalId);
           const observed = await observe(observedLocalId);
@@ -1625,6 +1747,36 @@ describe('a guest Workflow step on a restricted computer', () => {
       if (refusedBeforeAcceptance) {
         expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([originalId]);
         expect(requests).toContainEqual({ method: 'PATCH', url: releasePath, status: 200, signed: true });
+        if (mode === 'plain') {
+          const localId = randomUUID();
+          const guestToken = await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+          const enqueued = await app.inject({
+            method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+            headers: { authorization: `Bearer ${guestToken}` },
+            payload: { localId, messageRole: 'user', reply: { mode: 'wait' }, requestedAction: { v: 1, kind: 'enqueue' },
+              content: body({ role: 'user', content: { type: 'text', text: 'The person typed this' } }) },
+          });
+          expect(enqueued.statusCode, enqueued.body).toBe(200);
+          expect(await materializeNextPendingMessage({ ...provider, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+          expect(await blockPendingDelivery({ ...provider, localId, reason: 'provider_rejected_before_acceptance', runtimeIssueV1: issue }))
+            .toMatchObject({ ok: true, didUpdate: true });
+          const { session: retained, signed } = await openRestrictedQuotaContinuationSession({ sessionId, token });
+          if (retained.material.mode === 'e2ee') retained.material.dataEncryptionKey.fill(0);
+          const requestRetry = async (path: string, expectedQuotaRefusalAtMs: number) => {
+            const body = { requestedAction: { v: 1, kind: 'enqueue' }, expectedQuotaRefusalAtMs };
+            const headers = await signed.authority.authorizeRequest({ method: 'PATCH', path, body });
+            expect(headers).not.toBeNull();
+            return await app.inject({ method: 'PATCH', url: path, headers: headers ?? undefined, payload: body });
+          };
+          const where = { sessionId_localId: { sessionId, localId } };
+          const before = await db.sessionPendingMessage.findUniqueOrThrow({ where });
+          const reopen = await requestRetry(`/v2/sessions/${sessionId}/pending/${encodeURIComponent(localId)}/action`, issue.occurredAt);
+          expect(reopen.statusCode, reopen.body).toBe(403);
+          expect(reopen.json()).toMatchObject({ error: 'credential_scope_denied' });
+          expect(await db.sessionPendingMessage.findUniqueOrThrow({ where })).toEqual(before);
+        }
       } else {
         const enqueues = machineEnqueues.filter(({ request }) => request.localId === localId);
         expect(enqueues.map(({ request }) => request)).toMatchObject([

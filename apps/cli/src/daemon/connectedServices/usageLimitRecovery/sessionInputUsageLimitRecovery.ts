@@ -1,5 +1,6 @@
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import {
   isPendingUsageLimitRecoveryStatus,
   isSessionUsageLimitRecoveryForIssue,
@@ -11,7 +12,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { readSessionPresentationContentFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
-import { createContinuationLocalId, resolveRestrictedUsageLimitContinuationLocalId, resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from '../continuation/continuationLocalId';
+import { createContinuationLocalId, resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from '../continuation/continuationLocalId';
 import { openRestrictedQuotaContinuationSession } from '../continuation/sendSessionContinuationMessage';
 import type { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { waitForChange } from '@/utils/async/waitForChange';
@@ -32,7 +33,7 @@ export type ReadSessionInputRecoveryContinuation = (
 type StopWaitParams = Parameters<typeof cancelStoredSessionUsageLimitWait>[0];
 type NativeWaitScope = Pick<StopWaitParams, 'credentials' | 'mutationCustody' | 'stopRunningWait'>;
 type SessionEnd = 'session_archived' | 'session_deleted';
-type RestrictedRead = Pick<Awaited<ReturnType<typeof openRestrictedQuotaContinuationSession>>, 'binding' | 'signed'>;
+type RestrictedRead = Pick<Awaited<ReturnType<typeof openRestrictedQuotaContinuationSession>>, 'signed'>;
 
 async function readEnqueuedNativeContinuation(input: Readonly<{
   token: string;
@@ -69,7 +70,7 @@ async function readEnqueuedNativeContinuation(input: Readonly<{
   );
   if (!interruptedOriginId) return undefined;
   const localId = restricted
-    ? resolveRestrictedUsageLimitContinuationLocalId({ binding: restricted.binding, sessionId, inputLocalId, endedTurnId: interruptedOriginId })
+    ? deriveRestrictedSessionContinuationLocalId(sessionId, inputLocalId, interruptedOriginId)
     : createContinuationLocalId(sessionId, usageLimitContinuationAttemptId(recovery), interruptedOriginId);
   // A finished wait also represents Stop and suppression. Only an input that
   // Home actually admitted proves the reset sent a continuation.
@@ -106,9 +107,10 @@ export function createSessionInputUsageLimitRecovery(deps: Readonly<{
         const decide = async (recovery: SessionUsageLimitRecoveryV1 | null | undefined, token: string, restricted?: RestrictedRead) => {
           const sameWait = recovery && matches(issue, recovery) ? recovery : undefined;
           if (sameWait && isPendingUsageLimitRecoveryStatus(sameWait.status)) return { kind: 'waiting' as const };
-          if (sameWait?.status === 'cancelled') {
+          // A later wait can replace the signed Session's metadata after Home admitted this continuation.
+          if (recovery && (sameWait?.status === 'cancelled' || restricted && !sameWait)) {
             const localId = await readEnqueuedNativeContinuation({ token, sessionId: query.sessionId,
-              inputLocalId: query.inputLocalId, issue, recovery: sameWait, signal, restricted });
+              inputLocalId: query.inputLocalId, issue, recovery, signal, restricted });
             if (localId !== undefined) return { kind: 'continued' as const, localId };
           }
           return query.waitingKnown
@@ -120,10 +122,10 @@ export function createSessionInputUsageLimitRecovery(deps: Readonly<{
           const sessionId = query.sessionId;
           if (deps.restrictedCredentials) {
             const { token } = deps.restrictedCredentials;
-            const { session, binding, signed } = await openRestrictedQuotaContinuationSession({ token, sessionId, signal });
+            const { session, signed } = await openRestrictedQuotaContinuationSession({ token, sessionId, signal });
             try {
               const { metadata } = readSessionPresentationContentFromMaterial(session);
-              return await decide(readSessionUsageLimitRecoveryFromMetadata(metadata), token, { binding, signed });
+              return await decide(readSessionUsageLimitRecoveryFromMetadata(metadata), token, { signed });
             } finally {
               if (session.material.mode === 'e2ee') session.material.dataEncryptionKey.fill(0);
             }

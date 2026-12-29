@@ -20,7 +20,7 @@ import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import { admitPendingResetWitness, canPendingResetEndOnMachine, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
 import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustody } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -83,7 +83,6 @@ import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import { isWorkflowRunHeldByMachine, isWorkflowRunHeldForGuestInTx } from '@/app/workflows/workflowRunHeldByMachine';
-import { readPressedWorkflowStepRecordId } from '@/app/workflows/pressedWorkflowRunAdmission';
 import { readRunningRestrictedMachineSessionInTx } from '@/app/api/utils/apiTokenRouteAdmission';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1409,13 +1408,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             });
             const restrictedOriginal = restrictedQuotaContinuation && recovery ? await readRecoveryOriginal(recovery) : null;
             const step = restrictedQuotaContinuation?.step;
-            const workflow = step && createStoredReadSchema(SessionMessageReplyProgressV1Schema)
-                .safeParse(restrictedOriginal?.replyProgress).data?.workflow;
+            const workflow = restrictedQuotaContinuation && restrictedOriginal && step
+                ? readPlacedWorkflowInputInvocation(restrictedOriginal, step.runId, { ...restrictedQuotaContinuation.placement, sessionId })
+                : undefined;
             if (restrictedQuotaContinuation && recovery) {
-                if (!restrictedOriginal || step && (workflow?.purpose !== 'invocation' || workflow.runId !== step.runId
-                    || workflow.invocationRecordId !== readPressedWorkflowStepRecordId(step.runId, step.creationKey))) return staleRecovery;
-                const originalLocalId = workflow ? deriveWorkflowSessionInputLocalIdV2(workflow) : recovery.originalLocalId;
-                if (localId !== deriveRestrictedSessionContinuationLocalId(sessionId, originalLocalId, recovery.turnId)) return staleRecovery;
+                if (!restrictedOriginal || step && !workflow) return staleRecovery;
+                if (localId !== deriveRestrictedSessionContinuationLocalId(sessionId, recovery.originalLocalId, recovery.turnId)) return staleRecovery;
             }
             const suppressedReceipt = retainedPending?.status === 'discarded' && retainedPending.discardedReason === 'session_input_muted'
                 ? readStoredSessionInputAdmissionReceipt(retainedPending.inputAdmissionReceipt) : undefined;

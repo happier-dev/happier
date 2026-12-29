@@ -901,7 +901,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         ? { ok: false as const, code: 'cancelled' as const, withdrawn: true }
         : observed;
     };
-    const cancelAcceptedInput = async (sessionId: string, localId: string, originOffer = originInput, failureIssue?: SessionRuntimeIssueV1) => {
+    const cancelAcceptedInput = async (sessionId: string, localId: string, originOffer = originInput, failureIssue?: SessionRuntimeIssueV1,
+      originalInputLocalId?: string) => {
       if (originOffer) {
         if (!deps.originSessionInput) return { kind: 'needs_attention' as const, code: 'workflow_origin_input_withdrawal_unavailable' };
         try {
@@ -950,6 +951,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           try {
             const settled = await observeSessionInput({
               credentials: deps.credentials, sessionId, localId,
+              ...(originalInputLocalId !== undefined ? { originalInputLocalId } : {}),
               ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}),
               ...(inputDeadlineMs !== undefined
                 ? { deadlineMs: inputDeadlineMs }
@@ -989,9 +991,10 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     // Observation ended because this attempt was aborted. Only an abort with
     // stop authority retires/cancels the exact accepted input; a bare claim
     // interruption leaves the Session turn running for reclaim/reattach.
-    const settleAcceptedInputAfterAbort = async (sessionId: string, localId: string, originOffer = originInput) => {
+    const settleAcceptedInputAfterAbort = async (sessionId: string, localId: string, originOffer = originInput,
+      originalInputLocalId?: string) => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
-      return await cancelAcceptedInput(sessionId, localId, originOffer);
+      return await cancelAcceptedInput(sessionId, localId, originOffer, undefined, originalInputLocalId);
     };
     const settleBeforeAdmissionAfterAbort = (): WorkflowStepExecutionResult => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
@@ -1048,7 +1051,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           execution: { kind: 'session', sessionId, localInputId: localId }, sessionQuotaWait,
         }) ?? Promise.resolve(),
         observe: nextLocalId => observeSessionInput({
-          credentials: deps.credentials, sessionId, localId: nextLocalId,
+          credentials: deps.credentials, sessionId, localId: nextLocalId, originalInputLocalId: localId,
           ...(inputDeadlineMs !== undefined ? { deadlineMs: inputDeadlineMs }
             : params.step.timeoutMs !== undefined ? { onInputMaterialized: (acceptedAtMs: number) =>
               params.onInputAccepted({ kind: 'session', sessionId, localInputId: localId }, acceptedAtMs) } : {}),
@@ -1060,12 +1063,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         unavailable: code => ({ kind: 'needs_attention', code }),
         shouldStopOnAbort: () => stopsWorkflowOwnedWork(params.signal),
         stopInput: async (stoppedLocalId, failureIssue) => {
-          const stopped = await cancelAcceptedInput(sessionId, stoppedLocalId, false, failureIssue);
+          const stopped = await cancelAcceptedInput(sessionId, stoppedLocalId, false, failureIssue, localId);
           if (stopped.kind === 'needs_attention' && stopped.code !== 'notCurrent') throw new Error(stopped.code);
         },
         abort: async stoppedLocalId => stoppedLocalId === undefined
           ? settleBeforeAdmissionAfterAbort()
-          : await settleAcceptedInputAfterAbort(sessionId, stoppedLocalId, originInput && stoppedLocalId === localId),
+          : await settleAcceptedInputAfterAbort(sessionId, stoppedLocalId, originInput && stoppedLocalId === localId, localId),
       });
     };
     const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;

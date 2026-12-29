@@ -1,8 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { deriveWorkflowSessionInputLocalIdV2, readPressedWorkflowStepRecordId } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { CONTINUATION_LOCAL_ID_PREFIX, deriveRestrictedSessionContinuationLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { CONTINUATION_LOCAL_ID_PREFIX, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -35,20 +33,4 @@ export function createContinuationLocalId(sessionId: string, attemptId: string, 
     throw new Error('connected_service_continuation_local_id_invalid');
   }
   return validated;
-}
-
-/** A signed start identifies the Workflow input across every turn in its continuation chain. */
-export function resolveRestrictedUsageLimitContinuationLocalId(options: Readonly<{
-  binding: Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'enrolledWorkflowRunStep'>>;
-  sessionId: string;
-  inputLocalId: string;
-  endedTurnId: string;
-}>): string {
-  const { binding, sessionId, inputLocalId, endedTurnId } = options;
-  const step = binding.enrolledWorkflowRunStep;
-  if (!step) return deriveRestrictedSessionContinuationLocalId(sessionId, inputLocalId, endedTurnId);
-  const invocationRecordId = readPressedWorkflowStepRecordId(step.runId, step.creationKey);
-  if (!invocationRecordId) throw new Error('continued_turn_input_unavailable');
-  const originalLocalId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: step.runId, invocationRecordId });
-  return deriveRestrictedSessionContinuationLocalId(sessionId, originalLocalId, endedTurnId);
 }

@@ -29356,8 +29356,10 @@ describe("external Action execution authorization", () => {
             const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
                 sessionId_localId: { sessionId, localId: continuationId },
             } });
-            const receipt = readStoredSessionInputAdmissionReceipt(pending.inputAdmissionReceipt);
-            expect(receipt).toMatchObject({ issuer: 'authenticatedAccount', actorAccountId: accountId });
+            expect(readStoredSessionInputAdmissionReceipt(pending.inputAdmissionReceipt))
+                .toMatchObject({ issuer: 'authenticatedAccount', actorAccountId: accountId });
+            const receipt = { v: 1, issuer: 'authenticatedMachine',
+                admittedTarget: { homeId, accountId, sessionId, machineId, installationId } } as const;
 
             const ordinaryRead = await call('GET', sessionId, `/v2/sessions/${sessionId}/messages/by-local-id/first%3Amessage`);
             expect(ordinaryRead.statusCode, ordinaryRead.body).toBe(200);
@@ -29367,12 +29369,13 @@ describe("external Action execution authorization", () => {
             const replyProgress = (stepWorkflow: typeof workflow) => createSessionInputReplyProgressInTx(db, {
                 accountId, requestSessionId: sessionId, reply: { mode: 'wait', workflow: stepWorkflow },
             });
-            const otherWorkflow = { ...workflow, invocationRecordId: crypto.randomUUID() };
+            const otherWorkflow = { ...workflow, runId: crypto.randomUUID(), invocationRecordId: crypto.randomUUID() };
             const otherStepId = deriveWorkflowSessionInputLocalIdV2(otherWorkflow);
             const missingId = createContinuationLocalId(sessionId, 'absent', stepId);
             const discardMissing = await call('POST', sessionId,
                 `/v2/sessions/${sessionId}/pending/${encodeURIComponent(missingId)}/discard`, { reason: 'manual' });
-            expect.soft(discardMissing.statusCode, discardMissing.body).toBe(403);
+            expect.soft(discardMissing.statusCode, discardMissing.body).toBe(404);
+            expect.soft(discardMissing.json()).toEqual({ error: "not-found" });
             const publishedId = createContinuationLocalId(sessionId, 'published-during-read', stepId);
             publishBeforeReply = async () => {
                 await enqueue(sessionId, publishedId);
@@ -29386,11 +29389,11 @@ describe("external Action execution authorization", () => {
             await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId, localId: publishedId } } });
 
             await db.sessionMessage.create({ data: {
-                sessionId, localId: stepId, seq: 2, messageRole: 'user', content,
+                sessionId, localId: stepId, seq: 2, messageRole: 'user', content, inputAdmissionReceipt: receipt,
                 replyProgress: await replyProgress(workflow) ?? undefined,
             } });
             await db.sessionMessage.create({ data: {
-                sessionId, localId: otherStepId, seq: 3, messageRole: 'user', content,
+                sessionId, localId: otherStepId, seq: 3, messageRole: 'user', content, inputAdmissionReceipt: receipt,
                 replyProgress: await replyProgress(otherWorkflow) ?? undefined,
             } });
             await db.sessionMessage.create({ data: { sessionId, localId: otherActorId, seq: 4, messageRole: 'user', content,
@@ -29407,16 +29410,19 @@ describe("external Action execution authorization", () => {
             const unsignedWait = await read(otherContinuationId);
             expect.soft(unsignedWait.statusCode, unsignedWait.body).toBe(403);
             await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId, localId: otherContinuationId } },
-                data: { replyProgress: await replyProgress(otherWorkflow) ?? undefined } });
-            await db.sessionPendingMessage.update({ where: { id: pending.id },
                 data: { replyProgress: await replyProgress(workflow) ?? undefined } });
+            const accountInput = await read(otherContinuationId);
+            expect.soft(accountInput.statusCode, accountInput.body).toBe(403);
+            if (accountInput.statusCode === 403) expect(accountInput.json()).toMatchObject({ error: 'credential_scope_denied' });
+            await db.sessionPendingMessage.update({ where: { id: pending.id },
+                data: { inputAdmissionReceipt: receipt, replyProgress: await replyProgress(workflow) ?? undefined } });
             for (const response of [
                 await read(otherContinuationId),
                 await read(otherStepId),
                 await read(otherActorId),
                 await read(siblingContinuationId, siblingId),
                 await read('first:message'),
-                await call('POST', sessionId, `/v2/sessions/${sessionId}/pending/${encodeURIComponent(continuationId)}/discard`, { reason: 'manual' }),
+                await call('POST', sessionId, `/v2/sessions/${sessionId}/pending/${encodeURIComponent(otherContinuationId)}/discard`, { reason: 'manual' }),
                 await call('POST', sessionId, `/v2/sessions/${sessionId}/pending/${encodeURIComponent(otherStepId)}/discard`, { reason: 'manual' }),
             ]) expect.soft(response.statusCode, response.body).toBe(403);
 
@@ -29441,6 +29447,13 @@ describe("external Action execution authorization", () => {
             } } });
             const moved = await read(continuationId);
             expect(moved.statusCode, moved.body).toBe(403);
+
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: receipt.admittedTarget } });
+            expect((await read(continuationId)).statusCode).toBe(200);
+            await db.account.update({ where: { id: accountId }, data: { tokenEpoch: { increment: 1 } } });
+            const withdrawn = await read(continuationId);
+            expect([401, 403], withdrawn.body).toContain(withdrawn.statusCode);
+            expect(withdrawn.json()).not.toHaveProperty('progress');
         } finally {
             await app.close();
         }

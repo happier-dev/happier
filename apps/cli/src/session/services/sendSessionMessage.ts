@@ -283,6 +283,8 @@ export type WaitForSessionInputResultParams = Readonly<{
    * read as above. The reader checks by itself that the sealed answer belongs to this input, because Home only names a row.
    */
   throughSignedStart?: true;
+  /** The original Workflow input whose reply is fulfilled by a quota continuation. */
+  originalInputLocalId?: string;
   /** Workflow custody may close while this exact input waits for host dispatch. */
   beforeInputObservation?: () => Promise<void>;
   /** The input owner's committed transcript timestamp is the accepted fact. */
@@ -1694,7 +1696,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       materializedContent: promptDelivery.message.content,
       ...(params.observeReply && promptDelivery.message.sidechainId ? { sidechainId: promptDelivery.message.sidechainId } : {}),
       ctx: sessionTarget.ctx,
-      ...(params.throughSignedStart ? { answerOfInput: ('signedWorkflowInputLocalId' in sessionTarget && sessionTarget.signedWorkflowInputLocalId) || localId } : {}),
+      ...(params.throughSignedStart ? { answerOfInput: params.originalInputLocalId ?? localId } : {}),
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
       events,

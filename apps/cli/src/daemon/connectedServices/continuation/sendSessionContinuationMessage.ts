@@ -7,6 +7,7 @@ import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, rea
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming';
+import { deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -34,8 +35,6 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
-
-import { resolveRestrictedUsageLimitContinuationLocalId } from './continuationLocalId';
 
 function readRecordProperty(value: unknown, key: string): unknown {
   return value && typeof value === 'object' ? (value as Readonly<Record<string, unknown>>)[key] : undefined;
@@ -297,9 +296,7 @@ async function sendRestrictedQuotaContinuation(
       const inputAdmission = originalAuthority?.v === 2
         ? buildWorkflowSessionInputAdmissionV2(originalAuthority.workflow, { requestedPermissionCeiling, actionRequestAttributionV1 })
         : buildTrustedHostSessionInputAdmissionV1(null, actionRequestAttributionV1, requestedPermissionCeiling);
-      const localId = resolveRestrictedUsageLimitContinuationLocalId({
-        binding, sessionId, inputLocalId: original.localId, endedTurnId: turn.turnId,
-      });
+      const localId = deriveRestrictedSessionContinuationLocalId(sessionId, original.localId, turn.turnId);
       const machineAdmissionTransport = params.machineAdmissionTransport ?? getDaemonMachineAdmissionTransport(home.serverId);
       const sent = await sendSessionMessage({
         ...params,

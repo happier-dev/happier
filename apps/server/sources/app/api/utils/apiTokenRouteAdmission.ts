@@ -41,21 +41,19 @@ import {
 } from "@/app/api/routes/automations/automationWorkerPublisher";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
-import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from "@/app/teams/credentials/sessionBinding";
-import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
+import type { SessionInputMachineTargetV1 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 import { SessionWorkDepthV1Schema } from "@happier-dev/protocol/sessions/creation/sessionCreateOriginV1";
-import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
-import { isCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
+import { isCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1,
     readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
@@ -250,24 +248,18 @@ export async function admitRestrictedMachineActionRoute(
         if (request.method !== "GET" || request.body !== undefined || request.url !== path) return false;
         return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
     }
-    if (sessionRoute === "runtime-quota-retry") {
-        // The signed Start binds the current placement. The Pending owner checks
-        // the input's author, blocked action and exact refusal before reopening it.
-        if (typeof params.localId !== "string"
-            || request.url !== `/v2/sessions/${encodedSessionId}/pending/${encodeURIComponent(params.localId)}/action`) return false;
+    if (sessionRoute === "runtime-call" || sessionRoute === "runtime-quota-retry") {
+        const quotaRetry = sessionRoute === "runtime-quota-retry";
+        const call = quotaRetry ? undefined : readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
+        if (quotaRetry ? typeof params.localId !== "string"
+            || request.url !== `/v2/sessions/${encodedSessionId}/pending/${encodeURIComponent(params.localId)}/action`
+            : !call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
         const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
-        return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true }))
-            ? { kind: sessionRoute, ...scope } : false;
-    }
-    if (sessionRoute === "runtime-call") {
-        // The route's own Session access check still runs, as this Session's owner.
-        const call = readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
-        if (!call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
-        const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
+        const checksStepInput = call?.enrolledStepInput || quotaRetry && binding.enrolledWorkflowRunStep !== undefined;
         return await inReadSnapshot(async tx => {
             if (!await readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true })) return false;
-            const stepInput = call.enrolledStepInput
-                ? await admitEnrolledStepInput(tx, binding, sessionId, params.localId, call.method === "GET")
+            const stepInput = checksStepInput
+                ? await admitEnrolledStepInput(tx, binding, { ...scope, sessionId }, params.localId, call?.method === "GET")
                 : true;
             if (stepInput === false) return false;
             return stepInput === "reply-unavailable"
@@ -298,23 +290,19 @@ export async function admitRestrictedMachineActionRoute(
         installationId, ...(binding.startSavedSecrets || binding.startConnectedAccounts ? { apiTokenStart: binding } : {}) };
 }
 
-const storedStepReplyProgress = createStoredReadSchema(SessionMessageReplyProgressV1Schema);
-
-/** The signed start names the invocation the input must have been admitted for. */
-async function admitEnrolledStepInput(tx: Tx, binding: VerifiedExternalActionExecutionRequest["binding"], sessionId: string,
+/** The signed start binds placement. The retained input binds the invocation within the Run. */
+async function admitEnrolledStepInput(tx: Tx, binding: VerifiedExternalActionExecutionRequest["binding"], placement: SessionInputMachineTargetV1,
     localId: unknown, readsReply: boolean): Promise<boolean | "reply-unavailable"> {
     const step = binding.enrolledWorkflowRunStep;
     if (!step || typeof localId !== "string") return false;
-    const invocationRecordId = readPressedWorkflowStepRecordId(step.runId, step.creationKey);
-    if (!invocationRecordId) return false;
-    if (!readsReply && localId !== deriveWorkflowSessionInputLocalIdV2({ purpose: "invocation", runId: step.runId, invocationRecordId })) return false;
+    if (!readPressedWorkflowStepRecordId(step.runId, step.creationKey)) return false;
     if (!step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
         machineId: binding.machineId }, tx)) return false;
-    const address = { where: { sessionId_localId: { sessionId, localId } }, select: { replyProgress: true } };
+    const address = { where: { sessionId_localId: { sessionId: placement.sessionId, localId } },
+        select: { replyProgress: true, inputAdmissionReceipt: true } };
     const input = await tx.sessionPendingMessage.findUnique(address) ?? await tx.sessionMessage.findUnique(address);
     if (!input) return readsReply ? "reply-unavailable" : true;
-    const workflow = storedStepReplyProgress.safeParse(input.replyProgress).data?.workflow;
-    return workflow?.runId === step.runId && workflow.invocationRecordId === invocationRecordId;
+    return readPlacedWorkflowInputInvocation(input, step.runId, placement) !== undefined;
 }
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;

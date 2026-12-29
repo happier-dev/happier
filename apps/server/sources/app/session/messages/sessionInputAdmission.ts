@@ -5,6 +5,7 @@ import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from "
 import type { EmbedVisitorSender } from "@/app/session/access/sessionAccessAuthentication";
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SessionInputMachineTargetV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
@@ -208,6 +209,21 @@ export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: 
 export function sameMachineTarget(left: SessionInputMachineTargetV1, right: SessionInputMachineTargetV1): boolean {
     return left.homeId === right.homeId && left.accountId === right.accountId && left.sessionId === right.sessionId
         && left.machineId === right.machineId && left.installationId === right.installationId;
+}
+
+const storedWorkflowReply = createStoredReadSchema(SessionMessageReplyProgressV1Schema);
+
+/** Read the invocation retained on the exact input admitted for this Run and placement. */
+export function readPlacedWorkflowInputInvocation(
+    input: Readonly<{ replyProgress: unknown; inputAdmissionReceipt: unknown }>,
+    runId: string,
+    placement: SessionInputMachineTargetV1,
+) {
+    const workflow = storedWorkflowReply.safeParse(input.replyProgress).data?.workflow;
+    if (workflow?.purpose !== 'invocation' || workflow.runId !== runId) return undefined;
+    const receipt = readStoredSessionInputAdmissionReceipt(input.inputAdmissionReceipt);
+    return receipt?.issuer === 'authenticatedMachine' && receipt.admittedTarget && sameMachineTarget(receipt.admittedTarget, placement)
+        ? workflow : undefined;
 }
 
 /** Parsing placement is shared by point reads and publication set reads. */

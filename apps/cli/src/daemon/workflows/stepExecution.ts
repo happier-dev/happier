@@ -575,6 +575,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   localId: string;
+  originalInputLocalId?: string;
   /** Read current state for recovery without expiring the reply obligation. */
   snapshotAtMs?: number;
   deadlineMs?: number;
@@ -609,7 +610,8 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     ...(params.observeThroughHomeReplyWait ? { observeThroughHomeReplyWait: true } : {}),
     observation,
     ...(resolvedSessionTarget ? { resolvedSessionTarget } : {}),
-    ...(resolvedSessionTarget?.accountEncryptionCurrentness === null ? { throughSignedStart: true as const } : {}),
+    ...(resolvedSessionTarget?.accountEncryptionCurrentness === null ? { throughSignedStart: true as const,
+      ...(params.originalInputLocalId !== undefined ? { originalInputLocalId: params.originalInputLocalId } : {}) } : {}),
     ...(params.onResolvedSessionTarget ? { onResolvedSessionTarget: params.onResolvedSessionTarget } : {}),
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
