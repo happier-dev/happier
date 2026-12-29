@@ -409,7 +409,7 @@ import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverA
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { isScopedReviewStartTargetV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isPlainSharedReviewStartBindingV1, isScopedReviewStartTargetV1, readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 export type VerifiedExternalActionPrincipal = VerifiedApiTokenPrincipal
     | (Extract<ExternalActionServerPrincipalV1, { authentication: unknown }>
@@ -6433,8 +6433,9 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         const scopedFirst = isScopedReviewStartTargetV1(verified.binding);
         const signedNewRound = root === REVIEW_NEW_ROUND_ACTION_ID_V1 ? verified.binding.reviewNewRound : undefined;
         const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
-        if ((scopedFirst || signedNewRound) && proof.method.toUpperCase() === 'POST'
-            && (preparingFindings || proof.path === '/v1/reviews/comments/mutations/commitBatch')) {
+        if (proof.method.toUpperCase() === 'POST'
+            && (preparingFindings || proof.path === '/v1/reviews/comments/mutations/commitBatch')
+            && (scopedFirst || signedNewRound || isPlainSharedReviewStartBindingV1(verified.binding))) {
             const { accountId, machineId, installationId } = verified.binding;
             const scopedReviewId = signedNewRound?.reviewId ?? deriveAdmittedDetachedReviewIdV1(verified.binding);
             const roundOrdinal = signedNewRound?.roundOrdinal ?? 1;

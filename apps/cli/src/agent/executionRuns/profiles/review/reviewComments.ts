@@ -31,6 +31,7 @@ import { readRequesterAccountActionTransportContext, readRequesterReviewKey } fr
 import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isPlainSharedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { StoredCredentials } from '@/persistence';
 import { createReviewCommentSnapshotResolver, resolveDeferredHostedPatchSide } from '@/agent/reviews/comments/snapshots';
 import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -90,7 +91,9 @@ function createRequesterReviewRunPorts(requester: Readonly<{
     createCredentialedAccountArtifactStore(credentials, reviewKey ? { reviewKey } : {}),
   )));
   const { authorization } = requester;
-  const authorizationHeaders = authorization?.binding.reviewNewRound ? reviewRunAuthorizationHeaders(authorization) : undefined;
+  const authorizationHeaders = authorization
+    && (authorization.binding.reviewNewRound || isPlainSharedReviewStartBindingV1(authorization.binding))
+    ? reviewRunAuthorizationHeaders(authorization) : undefined;
   return {
     ...(reviewKey ? { holdsReviewKey: true as const } : {}),
     execute: Object.assign((...args: Parameters<ReviewCommentActionExecutor>) => invoke(() => comments(...args)), {

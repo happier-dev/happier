@@ -7777,14 +7777,16 @@ describe("external Action execution authorization", () => {
 
         it.each([
             ['first', 'the round ends'], ['new', 'the round ends'], ['new', 'the Review is deleted'],
-            ['new', 'the Account is closed'],
+            ['new', 'the Account is closed'], ['plain first', 'the round ends'],
         ] as const)('saves a detached Review finding through its %s round request until %s', async (round, ending) => {
             const { registerReviewCommentRoutes } = await import('@/app/reviews/comments/routes');
             const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
             const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
             const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
             const { REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
-            const { computeCanonicalDomainSeparatedKeyedDigest } = await import('@happier-dev/protocol/crypto/canonicalDigest');
+            const { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedKeyedDigest } =
+                await import('@happier-dev/protocol/crypto/canonicalDigest');
+            const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
             const { REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } = await import('@happier-dev/protocol/reviews/comments/content');
             const { createReviewCommentPrincipalSigningInputV1, stringifyReviewCommentPrincipalCanonicalJsonV1 } =
                 await import('@happier-dev/protocol/reviews/comments/actions');
@@ -7816,35 +7818,44 @@ describe("external Action execution authorization", () => {
                     }) };
                 };
                 const otherReviewId = crypto.randomUUID();
-                const accountId = shared.requester.accountId;
+                const plain = round === 'plain first';
+                const accountId = plain ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id : shared.requester.accountId;
+                if (plain) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    actorAccountId: shared.fixture.account.id, machineId: shared.machineId,
+                    principal: { kind: 'account', accountId }, level: 'view', accessClass: 'full',
+                }))).toMatchObject({ kind: 'saved' });
                 const workspace = { machineId: shared.machineId, path: '/repo' };
                 const actor = { kind: 'executionRun', runId: 'review-run', agentId: 'codex' } as const;
                 const createReview = async (id: string) => {
                     const key = randomBytes(32);
                     await db.artifact.create({ data: { id, accountId,
                         kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }),
-                        header: encryptWithDataKey({ kind: REVIEW_ARTIFACT_KIND_V1 }, key),
-                        body: encryptWithDataKey({}, key),
-                        dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
+                        header: plain ? decodeBase64(encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1 }))
+                            : encryptWithDataKey({ kind: REVIEW_ARTIFACT_KIND_V1 }, key),
+                        body: plain ? decodeBase64(encodePlainArtifactStoredContent({})) : encryptWithDataKey({}, key),
+                        dataEncryptionKey: plain ? decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) : sealEncryptedDataKeyEnvelopeV1({
                             purpose: 'artifact', suite: 'self', dataKey: key, contentRoot: shared.requester.rotatedRoot, randomBytes,
                         }),
                         reviewMetadata: { create: { sourceKind: 'direct', subjectKind: 'repository',
                             state: round === 'new' ? 'completed' : 'running', currentRoundOrdinal: 1, startedAt: new Date() } },
                     } });
-                    return { accountId, mode: 'e2ee' as const, material: null, resource: {
-                        reviewId: id, mode: 'e2ee' as const,
+                    const mode = plain ? 'plain' as const : 'e2ee' as const;
+                    return { accountId, mode, material: null, resource: {
+                        reviewId: id, mode,
                         open: async (content: import('@happier-dev/protocol').StoredJsonContentEnvelope) =>
-                            content.t === 'encrypted' ? decryptWithDataKey(decodeBase64(content.c), key) : null,
-                        seal: async (value: unknown) => ({ t: 'encrypted' as const, c: encodeBase64(encryptWithDataKey(value, key)) }),
-                        commitment: (purpose: string, value: string) => computeCanonicalDomainSeparatedKeyedDigest(
-                            key, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [id, purpose, value]),
+                            content.t === 'encrypted' ? decryptWithDataKey(decodeBase64(content.c), key) : content.v,
+                        seal: async (value: unknown) => plain ? { t: 'plain' as const, v: value }
+                            : { t: 'encrypted' as const, c: encodeBase64(encryptWithDataKey(value, key)) },
+                        commitment: (purpose: string, value: string) => plain
+                            ? computeCanonicalDomainSeparatedDigest(REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [id, purpose, value])
+                            : computeCanonicalDomainSeparatedKeyedDigest(key, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [id, purpose, value]),
                     } };
                 };
                 const existingReview = reviewNewRoundId ? await createReview(reviewNewRoundId) : undefined;
                 const { response, bearer } = round === 'new' ? await mintNewRound(reviewNewRoundId) : await shared.mint('review.start', {
                     target: { kind: 'detached' }, instructions: 'Review the repository',
                     reviewers: [{ kind: 'engine', engineId: 'codex' }],
-                });
+                }, { accountId });
                 const register = (receipt: typeof response) => {
                     expect(receipt.statusCode, receipt.body).toBe(200);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(receipt.json());
@@ -7853,6 +7864,10 @@ describe("external Action execution authorization", () => {
                     return authorization;
                 };
                 const minted = register(response);
+                if (plain) {
+                    expect(minted.binding).toMatchObject({ accountEncryptionMode: 'plain', accountId, custodianAccountId: shared.fixture.account.id });
+                    expect(minted.binding.restrictedTarget).toBeUndefined();
+                }
                 const ordinal = round === 'new' ? 2 : 1;
                 if (reviewNewRoundId) expect(minted.binding).toMatchObject({ reviewNewRound: { reviewId: reviewNewRoundId, roundOrdinal: ordinal } });
                 const reviewId = reviewNewRoundId ?? deriveAdmittedDetachedReviewIdV1(minted.binding);
@@ -7863,19 +7878,24 @@ describe("external Action execution authorization", () => {
                     snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the failure path.',
                     authorIntent: 'propose', clientMutationId: crypto.randomUUID() };
                 const asMachine = (authorization: typeof minted, path: string, body: unknown,
-                    installationId?: string, method: 'POST' | 'GET' = 'POST') => app.inject({
-                    method, url: path, payload: body,
-                    headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: action,
-                        method, path, body, installationId, privateKey: shared.fixture.keyPair.secretKey }),
-                });
+                    installationId?: string, method: 'POST' | 'GET' = 'POST') => {
+                    // The daemon signs the HTTP representation, with unset optional fields omitted.
+                    const wireBody = body === undefined ? undefined : JSON.parse(JSON.stringify(body));
+                    return app.inject({ method, url: path, payload: wireBody,
+                        headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: action,
+                            method, path, body: wireBody, installationId, privateKey: shared.fixture.keyPair.secretKey }),
+                    });
+                };
                 /** The guest's own sign-in advances the Review, as its computer does with the guest's credentials. */
                 const startRound = async (currentRoundOrdinal: number) => {
                     const { headerVersion, bodyVersion } = await db.artifact.findUniqueOrThrow({ where: { id: reviewId },
                         select: { headerVersion: true, bodyVersion: true } });
+                    const header = await context.resource.seal({ kind: REVIEW_ARTIFACT_KIND_V1 });
+                    const body = await context.resource.seal({ currentRoundOrdinal });
                     const started = await app.inject({ method: 'POST', url: `/v1/artifacts/${reviewId}`,
                         headers: { authorization: `Bearer ${bearer}` }, payload: {
-                            header: (await context.resource.seal({ kind: REVIEW_ARTIFACT_KIND_V1 })).c,
-                            body: (await context.resource.seal({ currentRoundOrdinal })).c,
+                            header: header.t === 'plain' ? encodePlainArtifactStoredContent(header.v) : header.c,
+                            body: body.t === 'plain' ? encodePlainArtifactStoredContent(body.v) : body.c,
                             kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }),
                             expectedHeaderVersion: headerVersion, expectedBodyVersion: bodyVersion, updateOperationId: crypto.randomUUID(),
                             reviewMetadata: { sourceKind: 'direct', subjectKind: 'repository', projectSourceId: null, workflowId: null,
@@ -7911,6 +7931,13 @@ describe("external Action execution authorization", () => {
                         if (round === 'new' && batch.path.endsWith('/prepareBatch')) {
                             expect((await send(batch.path, body)).statusCode).toBe(401);
                             await startRound(ordinal);
+                        }
+                        if (plain && batch.path.endsWith('/prepareBatch')) {
+                            const ordinary = await app.inject({ method: 'POST', url: batch.path, payload: body,
+                                headers: { authorization: `Bearer ${bearer}` } });
+                            expect(ordinary.json()).toMatchObject({ items: [{
+                                ok: false, errorCode: 'review_comment_permission_denied',
+                            }] });
                         }
                         const applied = await send(batch.path, body);
                         expect(applied.statusCode, applied.body).toBe(200);

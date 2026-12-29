@@ -21,7 +21,7 @@ import { encodeRequesterCredentials, type StoredCredentials } from '@/persistenc
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
-import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandler } from '@/api/rpc/types';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -230,7 +230,9 @@ async function startReview(request: ReviewRequest = {}) {
     const material = resolveCliAccountScopedCryptoMaterial(credentials);
     const inspectRunner = request.detachedEngine && request.encrypted && !request.restricted && !request.newRoundOf
       && !request.agentSession && custodianAccountId !== requesterId;
-    const turn = inspectRunner ? createDeferred() : undefined;
+    const inspectPlainFindings = request.detachedEngine && !request.encrypted && !request.restricted
+      && !request.restrictedInstallation && !request.newRoundOf && !request.agentSession && custodianAccountId !== requesterId;
+    const turn = inspectRunner || inspectPlainFindings ? createDeferred() : undefined;
     if (turn) onTestFinished(() => turn.resolve());
     // Foreign encrypted requests carry only independent invocation and Review keys.
     // The requester's Account root is used here, on the sending side, to wrap the Review key.
@@ -389,7 +391,7 @@ async function startReview(request: ReviewRequest = {}) {
       } };
       return path.startsWith('/v1/artifacts/') && artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
     });
-    const findingPrepares: unknown[] = [];
+    const findingPrepares: { body: unknown; signature: unknown }[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
       if (path === `/v1/actions/${actionId}/execution-authorization/verify`
@@ -410,7 +412,7 @@ async function startReview(request: ReviewRequest = {}) {
       }
       if (path.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], path, body);
       if (path === '/v1/reviews/comments/mutations/prepareBatch') {
-        findingPrepares.push(body);
+        findingPrepares.push({ body, signature: config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] });
         return { status: 403, data: { error: 'review_comment_permission_denied' } };
       }
       if (!path.startsWith('/v1/artifacts')) return { status: 404, data: {} };
@@ -653,7 +655,7 @@ async function startReview(request: ReviewRequest = {}) {
       runId: run.runId, requester: executionRuns.get(run.runId)?.requesterWorkAttributionV1,
     })) ?? [];
     const reviewInstructions = runs.map(({ runId }) => executionRuns?.get(runId)?.instructions);
-    if (turn && executionRuns && runs[0]) {
+    if (inspectRunner && turn && executionRuns && runs[0]) {
       const [{ runId }] = runs;
       const captureIdentity = createExecutionRunConnectedServicesRunnerIdentityCapture({
         machineId, serverId: homeId, externalActionAccountId: custodianAccountId, trackedSessionsByKey: new Map(),
@@ -684,12 +686,16 @@ async function startReview(request: ReviewRequest = {}) {
       const settled = executionRuns.get(runId);
       expect(findingPrepares, JSON.stringify({ status: settled?.status, error: settled?.error,
         output: settled?.latestToolResult })).toHaveLength(1);
-      const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(findingPrepares[0]).items;
+      const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(findingPrepares[0]?.body).items;
       expect(item!.input).toMatchObject({ mutation: { actionId: 'reviews.comments.create', input: {
         reviewId: deriveAdmittedDetachedReviewIdV1(authorization.binding), runId,
       } } });
       const proof = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item!.principalHeader!, 'base64url').toString('utf8')));
       expect(proof).toMatchObject({ actor: { kind: 'executionRun', runId }, proof: { machineId, installationId: installation.installationId } });
+    }
+    if (inspectPlainFindings && runs[0]) {
+      turn?.resolve();
+      await executionRuns?.waitForTerminal(runs[0].runId);
     }
     if (request.checkRunProofRequired) {
       const firstRun = runs[0];
@@ -840,7 +846,7 @@ async function startReview(request: ReviewRequest = {}) {
       expect(openRunStartChoicesReceiptV1(contentRoot, { ...rootAuthorization.binding, runId: run.runId }, receipt))
         .toEqual([{ reviewer }]);
     }
-    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, reviewInstructions, runOwnerEntered, homeVerifications };
+    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, reviewInstructions, runOwnerEntered, homeVerifications, findingPrepares };
   }); } finally { await channel.close(); }
 }
 
@@ -911,6 +917,7 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.machineRequests.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE))
       .toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
     expect(review.machineRequests).not.toContain(RPC_METHODS.CAPABILITIES_DETECT);
+    expect(review.findingPrepares).toEqual([{ body: expect.anything(), signature: expect.any(String) }]);
   });
 
   it('starts the guest’s detached Review on a Full installation with their named sign-in and read-only workspace access', async () => {

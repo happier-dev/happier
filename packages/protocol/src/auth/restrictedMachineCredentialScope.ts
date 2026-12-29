@@ -122,6 +122,13 @@ export function isScopedReviewStartBindingV1(binding: ExternalActionExecutionAut
     && (binding.accountEncryptionMode === 'plain' ? binding.restrictedTarget === true : binding.restrictedReviewStartCodec === true);
 }
 
+/** A direct plain Review on a shared computer signs its finding writes with its admission. */
+export function isPlainSharedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.actionId === REVIEW_START_ACTION_ID_V1 && binding.accountEncryptionMode === 'plain'
+    && binding.custodianAccountId !== undefined && binding.accountId !== binding.custodianAccountId
+    && !binding.restrictedTarget && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
+}
+
 /** Signed scoped codecs carry only installation-specific Action material. */
 export function readRestrictedRequesterAccountRefusalV1(
   binding: Readonly<{
