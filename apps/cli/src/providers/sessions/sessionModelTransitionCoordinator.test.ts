@@ -2656,6 +2656,91 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(published).toMatchObject({ reason: result.reason });
   });
 
+  it('inherits the Provider model in consecutive Runs after reopening Pi for the completion message', async () => {
+    const { composeProviderBindingMaterialization } = await import('../spawn/compose');
+    const { createPiSessionModelsSource } = await import('../../../../../packages/plugins/pi/src/agent/runtime/modelsSource');
+    const { PI_PROVIDER_ID, PI_PROVIDER_MODELS_FILE } = await import('../../../../../packages/plugins/pi/src/agent/providerBinding');
+    const agentTargetKey = 'agent:happier.agent.pi/pi';
+    const selection = { ...provider('pc_work', 'provider-model'), agentTargetKey };
+    const initial = authorized({ ...native('native-model'), agentTargetKey });
+    const planned = authorized(selection, 'restart_session');
+    const basis: ProviderRuntimeBindingBasisV1 = {
+      ...planned.runtimeBindingBasis!,
+      agentTargetKey,
+      prepared: { v: 1, materialization: 'configFile' },
+      agentSupport: { ...planned.runtimeBindingBasis!.agentSupport, materialization: 'configFile', applyPolicy: 'restart_session' },
+    };
+    const metadata: SessionProviderBindingMetadataV1 = {
+      ...planned.sessionBindingMetadata!, materialization: 'configFile', runtimeBindingBasis: basis,
+    };
+    let observe!: (modelId: string | null) => void;
+    let running: string | null = initial.selection.modelId;
+    const harness = createHarness({
+      initialTarget: initial,
+      authorize: async next => {
+        if (next.providerConnectionId === null) return initial;
+        return { ...planned, providerBinding: null, sessionBindingMetadata: null, runtimeBindingBasis: null };
+      },
+      readRuntimeModelId: () => running,
+      subscribeRuntimeModelChanges: listener => { observe = listener; return () => {}; },
+    });
+    const materializationBaseDir = await mkdtemp(join(tmpdir(), 'happier-pi-provider-reopen-'));
+    const openProviderRuntime = async () => {
+      running = null;
+      observe(running);
+      const { launchMaterialization } = await composeProviderBindingMaterialization({
+        materializationBaseDir,
+        materialization: { v: 1, kind: 'configFile', env: [], files: [{ relativePath: PI_PROVIDER_MODELS_FILE, utf8: '{}' }] },
+      });
+      const opened = {
+        ...planned, sessionBindingMetadata: metadata, runtimeBindingBasis: basis,
+        providerBinding: projectAgentSessionProviderBindingV1({ metadata, materialization: launchMaterialization }),
+      };
+      await harness.coordinator.admitReplacementTarget(opened);
+      const models = createPiSessionModelsSource({
+        providerConnectionId: selection.providerConnectionId!,
+        providerModelId: selection.modelId,
+        readState: async () => ({ model: { provider: PI_PROVIDER_ID, id: selection.modelId } }),
+        onError: error => { throw error; },
+      });
+      const subscription = models.subscribe(snapshot => {
+        running = snapshot.currentModelId ?? null;
+        observe(running);
+      });
+      try { await models.refresh(); }
+      finally { subscription.dispose(); models.dispose(); }
+      return opened;
+    };
+    const startRun = async () => {
+      await harness.coordinator.reconcileRuntimeModel();
+      return await harness.coordinator.readChildStartTarget({ waitForReady: true });
+    };
+    const message = vi.fn(async () => {});
+    try {
+      harness.coordinator.markStartupSettled();
+      const sent = await harness.coordinator.submit(selection, {
+        source: 'prompt',
+        restartRuntime: { required: true, run: async () => { await openProviderRuntime(); } },
+        runWithActiveSelection: async transfer => { await transfer({
+          abortSignal: new AbortController().signal, dispatch: message,
+        }); },
+      });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      expect(message).toHaveBeenCalledOnce();
+      const firstRun = await startRun();
+      expect(firstRun, JSON.stringify(firstRun)).toMatchObject({ status: 'applied', target: { selection } });
+      if (firstRun.status !== 'applied') throw new Error('Expected the first Run to inherit the Provider');
+      // The Run completion is a new parent turn, which opens a fresh native runtime.
+      const reopened = await openProviderRuntime();
+      expect(reopened.providerBinding.materialization).not.toEqual(firstRun.target.providerBinding?.materialization);
+      const secondRun = await startRun();
+      expect(secondRun, JSON.stringify(secondRun)).toMatchObject({ status: 'applied', target: reopened });
+    } finally {
+      await harness.coordinator.dispose();
+      await rm(materializationBaseDir, { recursive: true, force: true });
+    }
+  });
+
   it('publishes an admitted same-selection replacement target before making it active', async () => {
     const initial = authorized(provider('pc_work', 'old'));
     const successor = {

@@ -292,13 +292,17 @@ function runtimeModelIdReadbackCanProveTarget(
   }
   const bindingBasis = (
     target: AuthorizedSessionModelTransitionTarget,
-  ): unknown => target.providerBinding === null
-    ? null
-    : {
-        source: target.providerBinding.source
-          ?? { kind: 'account_provider_connection', connectionId: target.providerBinding.connectionId },
-        materialization: target.providerBinding.materialization,
-      };
+  ): unknown => {
+    const binding = target.providerBinding;
+    if (binding === null) return null;
+    const { materialization } = binding;
+    const source = binding.source ?? { kind: 'account_provider_connection', connectionId: binding.connectionId };
+    if (materialization.kind !== 'configFile') return { source, materialization };
+    // Each config-file launch stages its authorized config in a fresh directory.
+    // Readback proves the upstream binding independently of that local allocation.
+    const { rootPath: _rootPath, ...configFileBasis } = materialization;
+    return { source, materialization: configFileBasis };
+  };
   const metadataBasis = (
     target: AuthorizedSessionModelTransitionTarget,
   ): unknown => {
