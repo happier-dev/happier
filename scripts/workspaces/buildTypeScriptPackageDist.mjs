@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { createDistTypeScriptProjectConfig, DIST_TEST_EXCLUDES } from './distTypeScriptProjectConfig.mjs';
 export { createDistTypeScriptProjectConfig } from './distTypeScriptProjectConfig.mjs';
-import { exitWithCommandResult, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { exitWithCommandResult, runCaptureResult, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { runWorkspaceBuildAdmission } from '../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs';
 
 import { assertNoMissingLocalImports } from './distLocalImports.mjs';
@@ -40,6 +40,7 @@ import {
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { withWorkspaceOutputScriptArgs } from './workspaceOutputScriptArgs.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
+import { summarizeTypeScriptDiagnostics } from './typeScriptDiagnostics.mjs';
 import { resolveTypeScriptProjectPathFromArgs } from './prepareTypeScriptProjectBuild.mjs';
 import { resolveWorkspaceBuildMode, resolveWorkspaceTypeScriptCompilerArgs, WORKSPACE_DIST_CHECK_ONLY_ENV } from './workspaceChildBuildEnv.mjs';
 import { callerHoldsWorkspaceBundleLock, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -207,6 +208,27 @@ async function runStagedOutputScripts({
 async function runChecked(command, args, options, runCommandImpl) {
   const result = await runCommandImpl(command, args, { ...options, ownedProcessGroup: true });
   assertTypeScriptBuildCommandSucceeded(result);
+}
+
+/** Without type checks only the text of a declaration can fail, and the compiler has written all JavaScript by then.
+ * Returns what it said of such declarations. A syntax error or a compiler that did not finish still fails the build. */
+async function runUncheckedCompiler(command, args, { stdio, ...options }) {
+  const { exitCode, signal, out, err } = await runCaptureResult(command, args, { ...options, ownedProcessGroup: true });
+  if (stdio === 'inherit') { process.stdout.write(out); process.stderr.write(err); }
+  const diagnostics = !signal && exitCode ? summarizeTypeScriptDiagnostics(`${out}\n${err}`) : null;
+  if (!diagnostics) assertTypeScriptBuildCommandSucceeded({ status: exitCode ?? 1, signal });
+  return diagnostics;
+}
+
+/** The compiler leaves out a declaration it could not write. The one published before serves until the source is repaired. */
+async function fillMissingDeclarations({ outputDir, publishedDir }) {
+  for (const path of await readdir(outputDir, { recursive: true })) {
+    if (!path.endsWith('.js')) continue;
+    const declaration = path.replace(/\.js$/u, '.d.ts');
+    if (existsSync(join(outputDir, declaration))) continue;
+    const published = join(publishedDir, declaration);
+    await writeFile(join(outputDir, declaration), existsSync(published) ? await readFile(published) : 'export {};\n');
+  }
 }
 
 export function assertTypeScriptBuildCommandSucceeded(result, label = 'TypeScript package build') {
@@ -725,8 +747,10 @@ export async function buildTypeScriptPackageDist({
         processExecPath: process.execPath,
         env: stagedBuildEnv,
       });
+      let undeclared = null;
       try {
-        await runChecked(
+        const compile = buildMode !== 'strict' && runCommandImpl === runCommand ? runUncheckedCompiler : runChecked;
+        undeclared = await compile(
           invocation.command,
           [...(invocation.argsPrefix ?? []), ...compilerArgs, ...(invocation.compilerThreadArgs ?? [])],
           {
@@ -765,6 +789,10 @@ export async function buildTypeScriptPackageDist({
         finalOutputDir: distDir,
         packageDir: resolvedPackageDir,
       });
+      if (undeclared) {
+        await fillMissingDeclarations({ outputDir: stagedDistDir, publishedDir: join(sourcePackage ?? resolvedPackageDir, 'dist') });
+        process.stderr.write(`[workspace-build] ${packageJson.name}: the JavaScript is new, ${undeclared.errorCount} declarations could not be written: ${undeclared.files.join(', ')}\n`);
+      }
 
       await runStagedOutputScripts({
         packageDir: resolvedPackageDir,

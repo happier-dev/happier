@@ -455,6 +455,37 @@ test('buildTypeScriptPackageDist produces consumable native QA and source-dev em
   assert.equal(await hashFixtureDist(join(packageDir, 'dist')), retained);
 });
 
+test('a declaration that cannot be written holds back no JavaScript of a runtime build, and a syntax error does', async (t) => {
+  const packageDir = await createPackageFixture(t, 'build-ts-package-undeclared');
+  const source = join(packageDir, 'src', 'index.ts');
+  const build = mode => buildTypeScriptPackageDist({ packageDir, args: ['-p', 'tsconfig.json'], stdio: 'ignore',
+    env: { HAPPIER_WORKSPACE_BUILD_MODE: mode, npm_lifecycle_event: 'build' } });
+  const read = path => readFile(join(packageDir, 'dist', path), 'utf-8');
+  await writeFile(source, "export const built = 'before';\n");
+  await build('source-dev');
+  // TS4094: such a class has no declaration.
+  const undeclared = "export { added } from './added.js';\nexport const built = 'after';\n";
+  const added = 'export const added = class { private value = 1; };\n';
+  await writeFile(join(packageDir, 'src', 'added.ts'), added);
+  await writeFile(source, undeclared + added.replace('added', 'own'));
+  await assert.rejects(build('strict'), /TypeScript package build failed/);
+  assert.match(await read('index.js'), /before/);
+  for (let i = 0; i < 2; i += 1) {
+    await build('source-dev');
+    assert.match(await read('index.js'), /after/);
+    assert.match(await read('added.js'), /added = class/, 'a new file that others import is there too');
+    assert.match(await read('index.d.ts'), /before/, 'the declaration published before serves');
+    assert.ok(existsSync(join(packageDir, 'dist', 'added.d.ts')));
+  }
+  await writeFile(source, 'export const = ;\n');
+  await assert.rejects(build('source-dev'), /TypeScript package build failed/);
+  assert.match(await read('index.js'), /after/);
+  await writeFile(join(packageDir, 'src', 'added.ts'), 'export const added = 1;\n');
+  await writeFile(source, "export { added } from './added.js';\nexport const built = 'repaired';\n");
+  await build('source-dev');
+  assert.match(await read('index.d.ts'), /repaired/);
+});
+
 test('buildTypeScriptPackageDist removes stale outputs whose source no longer exists', async (t) => {
   const packageDir = await createPackageFixture(t, 'build-ts-package-retired-source');
   await writeFile(join(packageDir, 'src', 'index.ts'), 'export const built = true;\n', 'utf-8');
