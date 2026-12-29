@@ -55,9 +55,9 @@ const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 const KINDS = { ordinary: [160, 60], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [4, 1], large: [2, 3] };
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
-function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
+function sh(command, { cwd = root, env, minutes = 15, onLine, signal } = {}) {
   return new Promise(done => {
-    const child = spawn('timeout', ['-k', '10', `${minutes}m`, 'sh', '-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('timeout', ['-k', '10', `${minutes}m`, 'sh', '-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], signal });
     const said = [];
     for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', onLine ?? (line => said.push(line)));
     child.on('close', code => {
@@ -168,7 +168,7 @@ function strayErrors(output) {
     return { file: file?.[1] ?? file?.[2] ?? '', text: /^Caused by: (.*)$/mu.exec(one)?.[1] ?? lines(one)[0] ?? '' };
   });
 }
-const WORKER = /\/[^\s"'()]*?\/(?:run\/runs\/[^/]+|installed-[^/]+)\//gu; // a run's own folder, or the packages it shares
+const WORKER = /\/[^\s"'()]*?\/(?:run\/runs\/[^/]+|installed-[^/]+)\/(?:[^\s"'()]*?happier-workspace-capture[^/]+\/repo\/)?/gu; // a run's own folder, or the packages it shares, or the copy a build is made in
 const DIAGNOSTIC = /^(?:(.+?)\((\d+),\d+\): )?error (TS\d+): (.*)$/u;
 
 /** The compiler's messages in one output; file names become repository paths, line numbers stay out of the key. */
@@ -228,7 +228,7 @@ function revisionOf(sha) {
   const text = file => (texts ??= importLines(sha))(file);
   const packages = files.filter(path => /^(?:apps|packages|packages\/plugins)\/[^/]+\/package\.json$/u.test(path)).map(path => {
     const manifest = JSON.parse(git('show', `${sha}:${path}`));
-    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck),
+    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck), builds: Boolean(manifest.scripts?.build),
       uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   });
   const changes = new Map();
@@ -242,7 +242,7 @@ function revisionOf(sha) {
     }
     return changes.get(from);
   };
-  return revision = { sha, packages, text, since };
+  return revision = { sha, packages, files: new Set(files), text, since };
 }
 
 const ASCII = 'not ASCII ';
@@ -285,7 +285,7 @@ export async function types({ entry, sha, tell, large }) {
   delete entry.notRun;
   const known = entry.packages ?? {};
   entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
-  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([key, { folder }]) => key.startsWith(ASCII) || entry.packages[folder]));
+  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => !folder || entry.packages[folder]));
   entry.sha = sha;
   await asciiRules({ entry, sha, tell, text });
   // Each package was read at its own revision. What no change since then can reach is as good as read at this one.
@@ -349,6 +349,59 @@ export async function types({ entry, sha, tell, large }) {
   tell({});
 }
 
+const BUILD = 'build ';
+/** Builds the packages a change reaches with GitHub's own command, in one run beside the readings of the types: some errors
+ *  only show in the declarations a build writes. The command goes on past a package that fails and says of each how it ended.
+ *  Nothing is said of a package that needs one that failed. */
+export async function builds({ entry, sha, tell }) {
+  const { packages, files, text, since } = revisionOf(sha);
+  const folders = new Map(packages.filter(({ folder, builds }) => builds && folder.startsWith('packages/')).map(({ folder, name }) => [name, folder]));
+  const known = entry.builds ?? {};
+  entry.builds = Object.fromEntries([...folders.values()].map(folder => [folder, { ...known[folder] }]));
+  const of = key => key.startsWith(BUILD) ? key.split(' ')[1] : undefined;
+  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([key]) => !of(key) || entry.builds[of(key)]));
+  const due = [...folders].filter(([, folder]) => {
+    const one = entry.builds[folder];
+    if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
+    return one.sha !== sha && one.tried !== sha;
+  });
+  if (!due.length) return;
+  const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${due.map(([name]) => name).join(' ')}`,
+    { minutes: LONGEST, options: '--env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
+  const said = run.output.split('\n');
+  const ends = said.flatMap((line, at) => {
+    const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];
+    return folders.has(name) ? [{ at, folder: folders.get(name), failed: how === 'failed' }] : [];
+  });
+  // What was killed says nothing about the code.
+  const killed = [75, 124, 137].includes(run.code) || /sig=SIG|ENOSPC|out of memory/iu.test(run.output);
+  const [failures, ended] = [new Map(), new Set(ends.filter(({ failed }) => !failed).map(({ folder }) => folder))];
+  const from = folder => entry.builds[folder].sha ?? null;
+  for (const [at, line] of said.entries()) {
+    // Several packages build at once, so a message belongs to the next one that failed and has this file.
+    for (const { folder } of ends.filter(one => one.failed && one.at > at)) {
+      const [found] = diagnostics(line, folder);
+      if (!found) break;
+      if (!files.has(found[1].file)) continue;
+      failures.set(`${BUILD}${folder} ${found[0]}`, { ...found[1], from: from(folder) });
+      ended.add(folder);
+      break;
+    }
+  }
+  const told = (start, at) => tail(said.slice(start, at).join('\n'));
+  for (const [i, { at, folder }] of ends.entries()) if (!ended.has(folder) && !killed) {
+    failures.set(`${BUILD}${folder}`, { file: `${folder}/`, from: from(folder), text: `${folder}/: it does not build: ${told((ends[i - 1]?.at ?? -1) + 1, at) || told(0, at)}` });
+    ended.add(folder);
+  }
+  const events = compare(entry, { failures, keep: (failure, key) => !ended.has(of(key)) }, sha, 'types', text);
+  for (const [, folder] of due) entry.builds[folder].tried = sha;
+  for (const folder of ended) entry.builds[folder].sha = sha;
+  const missing = due.filter(([, folder]) => !ended.has(folder)).map(([, folder]) => folder);
+  entry.unbuilt = missing.length ? `the build of ${missing.length} packages, ${ended.size ? 'they need one that failed' : run.reason}: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}` : undefined;
+  tellLanes([...failures.keys()].map(key => entry.failures[key]).filter(failure => failure.since === sha && failure.known));
+  tell({ events });
+}
+
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */
 export function importersOf(files, read) {
   const stem = file => file.replace(/(?:\.(?:web|native|ios|android))?\.[cm]?[jt]sx?$/u, '');
@@ -407,19 +460,23 @@ export default async function* nodeReport(events) {
 // The contracts with the database need one: this command starts it in Docker and fills it.
 const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 /** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. The types of
- *  an app have none (0): the slowest worker needs far longer than the others, and a reading that was cut off is worth nothing. */
-async function launch(sha, folder, command, { minutes = 15, options = '' } = {}) {
+ *  an app have none (0): the slowest worker needs far longer than the others, and a reading that was cut off is worth nothing.
+ *  With `patience`, one that has no place after so many minutes ends, and the next round asks for the newest state. */
+async function launch(sha, folder, command, { minutes = 15, options = '', patience } = {}) {
   const [asked, said] = [Date.now(), []];
   let [placed, checking] = [];
-  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- ${minutes ? `timeout -k 10 ${minutes}m ` : ''}${command}`, { minutes: 1440, onLine: line => {
+  const waits = new AbortController();
+  const tired = patience && setTimeout(() => waits.abort(), patience * MINUTE);
+  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- ${minutes ? `timeout -k 10 ${minutes}m ` : ''}${command}`, { minutes: 1440, signal: waits.signal, onLine: line => {
     said.push(line);
-    if (runningOn(line)) placed = Date.now();
+    if (runningOn(line)) { placed = Date.now(); clearTimeout(tired); }
     const first = COMPILED.exec(line);
     if (first) checking ??= Date.now() - first[3];
   } });
+  clearTimeout(tired);
   const output = said.join('\n');
   const seconds = (from, to) => from && to && Math.max(0, Math.round((to - from) / 1000));
-  return { ...result({ code, output }, minutes, runningOn(output)), waited: seconds(asked, placed), prepared: seconds(placed, checking) };
+  return { ...result({ code, output }, minutes, runningOn(output)), tired: waits.signal.aborted, waited: seconds(asked, placed), prepared: seconds(placed, checking) };
 }
 /** What the compiler runner says after each project: its name, its memory, its time. */
 const COMPILED = /^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/mu;
@@ -485,7 +542,7 @@ function startsLoad({ entry, sha, tell, read }, { code, reports, reason }) {
 
 /** Runs edited test files, the last landed first, then red and interrupted ones again. What a round has no room for waits in
  *  `entry.open`, so a restart loses only what was running. `only` takes the tests of one of the KINDS. */
-export async function tests({ entry, sha, tell, only }) {
+export async function tests({ entry, sha, tell, only, patience = 30 }) {
   if (!entry.sha) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
@@ -656,7 +713,8 @@ export async function tests({ entry, sha, tell, only }) {
       const options = one.large ? '--large --queue-first' : '--queue-last';
       const run = await (one.kind === 'database'
         ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: `--required-tools=docker ${options}` })
-        : launch(sha, one.folder, command(one), { minutes: 45, options }));
+        : launch(sha, one.folder, command(one), { minutes: 45, options, patience: one.large ? undefined : patience }));
+      if (run.tired) return; // its files keep their turn
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
   };
@@ -848,7 +906,7 @@ export function render(state, { running = {}, landing, note, restart }) {
   const gaps = [];
   for (const name of STEPS) {
     const entry = state[name];
-    const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.notRun ?? []];
+    const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.unbuilt ? [entry.unbuilt] : [], ...entry?.notRun ?? []];
     gaps.push(own);
     if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
     const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== WAITS);
@@ -1016,11 +1074,11 @@ async function follow(folder) {
   };
   const loops = { generated: () => remote('generated'), tests: () => Promise.all(Object.keys(KINDS).map(only => local('tests', options => tests({ ...options, only }), () => git('rev-parse', NEWEST).trim(), `tests (${only})`))),
     // One group that waits long for a place holds up no other.
-    types: () => Promise.all([...LARGE, undefined].map(large => local('types', options => types({ ...options, large }), () => {
+    types: () => Promise.all([...LARGE, undefined, BUILD].map(large => local('types', options => large === BUILD ? builds(options) : types({ ...options, large }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
-    }, large ? `types (${large})` : 'types (small packages)'))) };
+    }, large === BUILD ? 'types (builds of the packages)' : large ? `types (${large})` : 'types (small packages)'))) };
   // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
   const sweep = async worker => {
     for (;;) {

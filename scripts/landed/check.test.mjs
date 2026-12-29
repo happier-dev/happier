@@ -149,6 +149,60 @@ test('names new type errors with the commit that made them, and never calls an u
 
 });
 
+test('names what only the build of a package finds with the commit that made it, and builds only what a landing reaches', async t => {
+  const { repo, write, commit, start, entry } = repository(t);
+  // In place of the build command. Several packages build at once, so what they print comes before how each of them ended.
+  write('scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs', `import { spawnSync } from 'node:child_process';
+const made = process.argv.slice(3).map(name => [name, spawnSync('sh', ['build.sh'], { cwd: 'packages/' + name, encoding: 'utf8' })]);
+const failed = made.filter(([, { status }]) => status);
+for (const [, { stdout }] of made) process.stdout.write(stdout);
+for (const [name, { status }] of made) if (name !== 'reader' || !failed.some(([one]) => one === 'b')) console.log('[workspace-build] ' + name + ': ' + (status ? 'failed' : 'rebuilt') + '; work=1ms queue=0ms');
+if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (code=1, sig=null)\\n' + failed[0][1].stdout); process.exitCode = 1; }
+`);
+  for (const [name, dependencies] of [['a', {}], ['b', {}], ['other', {}], ['reader', { b: 'workspace:*' }]]) {
+    write(`packages/${name}/package.json`, JSON.stringify({ name, dependencies, scripts: { build: 'sh build.sh' } }));
+    write(`packages/${name}/build.sh`, 'echo made\n');
+    write(`packages/${name}/src/${name}.ts`, 'export const value = 1;\n');
+  }
+  start();
+  write('.project/tmp/TWO/FROM-P03.md', '- an older word\n');
+  const told = () => readFileSync(join(repo, '.project/tmp/TWO/FROM-P03.md'), 'utf8').trim().split('\n').slice(1);
+  const asked = () => { const text = existsSync(join(repo, 'asked')) ? readFileSync(join(repo, 'asked'), 'utf8') : ''; rmSync(join(repo, 'asked'), { force: true }); return [...text.matchAll(/--skip-plugin-publication (.*)/gu)].map(([, names]) => names); };
+  const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const builds = async () => {
+    const events = [];
+    await check.builds({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: message => events.push(...message.events ?? []) });
+    return events;
+  };
+  assert.deepEqual([await builds(), entry.failures, entry.unbuilt, asked()], [[], {}, undefined, ['a b other reader']]);
+  assert.deepEqual([await builds(), asked()], [[], []], 'nothing landed');
+
+  write('packages/a/build.sh', "echo \"src/a.ts(3,1): error TS2883: No name without '$TMPDIR/tmp/happier-workspace-capture.1.2/repo/packages/b'.\"; exit 1\n");
+  write('packages/a/src/a.ts', 'export const value = 2;\n');
+  write('packages/b/build.sh', 'echo "Error: no page was made"; exit 1\n');
+  commit('feat: break two builds', 'TWO');
+  const events = await builds();
+  assert.deepEqual(asked(), ['a b reader']);
+  assert.match(events[0], /^NEW types packages\/a\/src\/a\.ts\(3\): TS2883: No name without 'packages\/b'\. <- .*break two builds/u);
+  assert.match(events[1], /^NEW types packages\/b\/: it does not build: .*no page was made.* <- .*break two builds/u);
+  assert.equal(events.length, 2);
+  assert.equal(told().length, 2);
+  assert.match(entry.unbuilt, /^the build of 1 packages, they need one that failed: packages\/reader$/u);
+
+  write('packages/other/src/other.ts', 'export const value = 2;\n');
+  write('packages/other/build.sh', 'exit 137\n');
+  commit('feat: go on', 'TWO');
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `${launcher}exit 137\n`);
+  assert.deepEqual([await builds(), entry.unbuilt.includes('packages/other')], [[], true], 'what was killed is no result');
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
+
+  for (const name of ['a', 'b', 'other']) write(`packages/${name}/build.sh`, 'echo made\n');
+  commit('fix: build all of them', 'TWO');
+  assert.deepEqual((await builds()).map(event => event.slice(0, 27)), ['GONE types packages/a/src/a', 'GONE types packages/b/: it ']);
+  assert.deepEqual([entry.failures, entry.unbuilt], [{}, undefined]);
+});
+
 test('an interrupted reading leaves the one before as it was, and says so until the next complete one', async t => {
   const { write, commit, start, types, entry } = repository(t);
   const says = (messages, ending = '') => {
@@ -945,6 +999,27 @@ test('a test that waits for Docker holds up no other kind, and nothing runs twic
   await waiting;
   assert.deepEqual(Object.keys(entry.open), ['apps/server/sources/rows.dbcontract.spec.ts']);
   assert.equal(readFileSync(join(repo, 'asked'), 'utf8').match(/^--base=/gmu).length, 3);
+});
+
+test('a run that waits long behind all others ends, and the next round asks for the newest state', async t => {
+  const { repo, entry, write, commit, file } = await repositoryWithTests(t);
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+  write('packages/a/one.config.ts', "export default { test: { include: ['src/*.integration.*'] } };\n");
+  file('one.integration', "it('is one', () => expect(value).toBe(1));");
+  commit('test: add one', 'TWO');
+  const { tests: round } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const newest = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const one = patience => round({ entry, sha: newest(), tell: () => {}, only: 'integration', patience });
+  const path = 'packages/a/src/one.integration.test.ts';
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), "#!/bin/sh\necho '[hstack-exec] every worker is full; waiting' >&2\nexec sleep 60\n");
+  await one(0.01);
+  assert.deepEqual([entry.ran[path], entry.open[path].reason, entry.open[path].tried], [undefined, 'waits for its turn', undefined]);
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
+  write('notes.md', 'x\n');
+  commit('docs: unrelated', 'TWO');
+  await one(10);
+  assert.deepEqual([entry.ran[path], entry.open], [newest(), {}]);
 });
 
 test('a green result from GitHub counts for what landed before it and did not change since, and takes older red rows along', async t => {
