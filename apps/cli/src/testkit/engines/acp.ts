@@ -46,6 +46,7 @@ type AcpPromptRecording = readonly (
   | { update: object }
   | { permission: Readonly<{ toolCall: object; options: readonly object[] }>; expectedOptionId?: string }
   | { stopReason: string }
+  | { error: { code: number; message: string; data?: object } }
 )[];
 
 type AcpModelCatalog = Readonly<{
@@ -64,6 +65,7 @@ type AcpWire = Readonly<{
   resetEffortOnModelChange?: true;
   models?: 'metadata' | 'suffix';
   recordedModelCatalog?: AcpModelCatalog;
+  recordedLaunchModel?: (env: Readonly<Record<string, string | undefined>>) => string | undefined;
   journal?: 'gemini' | 'kimi';
   /** The vendor's own modes. A conversation opens in the first. */
   modes?: readonly [string, ...string[]];
@@ -173,7 +175,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         } else if ('update' in frame) {
           update(frame.update);
         } else {
-          endTurn({ result: { stopReason: frame.stopReason } });
+          endTurn('error' in frame ? frame : { result: { stopReason: frame.stopReason } });
         }
       }
     }
@@ -211,7 +213,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const geminiChat = (sessionId: string) => geminiLaunchHome
         ? join(geminiLaunchHome, '.gemini', 'tmp', 'workspace', 'chats', `session-${sessionId}.jsonl`)
         : undefined;
-      const catalog = wire.recordedModelCatalog;
+      const launchModel = wire.recordedLaunchModel?.(launchEnv);
+      const catalog: AcpModelCatalog | undefined = wire.recordedModelCatalog ?? (launchModel
+        ? { currentModelId: launchModel, models: [{ id: launchModel, name: launchModel }] }
+        : undefined);
       const modelChoices = catalog?.models.map(({ id, name }) => ({ value: id, name }))
         ?? ['default-model', 'chosen-model'].map(value => ({ value, name: value }));
       const models = modelChoices.map(({ value }) => value);
@@ -663,8 +668,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
 export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini' });
 const kiloModes = ['code', 'ask', 'debug', 'orchestrator', 'plan'] as const;
 export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes });
-export const withRecordedKiloEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
-  acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, recordPrompt });
+export const withRecordedKiloEngine = (
+  recordPrompt: NonNullable<AcpWire['recordPrompt']>,
+  recordedLaunchModel?: AcpWire['recordedLaunchModel'],
+) => acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, recordPrompt, recordedLaunchModel });
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
 export const withQuietCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true, quietStart: true });
 const copilotWire = { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true } satisfies AcpWire;

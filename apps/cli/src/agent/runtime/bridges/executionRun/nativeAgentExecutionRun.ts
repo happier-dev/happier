@@ -2674,6 +2674,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 stateSharing: resolveNativeAgentSessionStateSharingPolicy(params.lease.agentId),
                 ...markBackgroundTask(params.options),
                 ...(launchEnvironment ? { launchEnvironment } : {}),
+                ...(params.options.runnerConnectedAccountPurposes
+                    ? { runnerConnectedAccountPurposes: params.options.runnerConnectedAccountPurposes } : {}),
                 ...(params.options.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: params.options.runtimeDescriptorV1 }
                     : {}),

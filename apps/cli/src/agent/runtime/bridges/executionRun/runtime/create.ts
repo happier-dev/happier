@@ -604,10 +604,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let isolationUnsetEnvKeys: ReturnType<typeof normalizeUnsetEnvKeys>;
             const prepareRunnerAccount = credentialResolution.agent.catalogEntry?.prepareConnectedAccountLaunchEnvironment;
             const prepareRunnerLaunch = () => {
-                // A Run on a connected account takes its Agent's preparation, as a Session does; one on a model source takes that source's
-                // address and key. A review engine also needs the purposes.
-                if (!opts.runnerAgentTarget && (!connectedServicesEnv || !prepareRunnerAccount || providerLaunch?.providerBinding)) return undefined;
+                // Native Agent runtimes also consume daemon-applied purposes without a catalog preparation hook.
+                if (!opts.runnerAgentTarget && (!connectedServicesEnv || providerLaunch?.providerBinding)) return undefined;
                 if (connectedServicesEnv && connectedServicesEnv.producedConnectedAccountPurposes === undefined) {
+                    if (!opts.runnerAgentTarget && !prepareRunnerAccount) return undefined;
                     throw new ExecutionRunConnectedServicesError('Execution-run Connected Account purpose materialization is unavailable. Restart the daemon.', 'connected_service_run_materialization_unavailable');
                 }
                 const purposes = connectedServicesEnv?.producedConnectedAccountPurposes ?? [];
