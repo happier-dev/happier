@@ -340,10 +340,13 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         if (!outcome?.ok) return outcome;
         const value = outcome.result;
         if (value) {
+            // A missing or failed public lookup cannot resolve an awaiting stage receipt.
+            if (result?.status === 'awaiting_maintainer' && (value.status === 'missing' || value.status === 'failed')) {
+                if (value.status === 'failed') setError(value.code ?? 'publication_action_failed');
+                return outcome;
+            }
             if (value.status === 'published') setPublished(value);
             setResult(previous => {
-                // A public lookup cannot see the staged upload while approval is pending.
-                if (previous?.status === 'awaiting_maintainer' && value.status === 'missing') return previous;
                 return previous && 'github' in previous && !('diagnostics' in value) ? { ...value, github: previous.github } : value;
             });
         }

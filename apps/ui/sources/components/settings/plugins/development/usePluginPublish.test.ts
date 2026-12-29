@@ -784,6 +784,7 @@ describe('mounted plugin publisher', () => {
     });
     it('continues selected GitHub effects only after a staged version is explicitly proven public', async () => {
         const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().inspection?.status).toBe('ready'));
         await act(async () => { await hook.getCurrent().selectProfile('npm'); hook.getCurrent().setMode('staged'); });
         await act(async () => { await hook.getCurrent().prepare(); });
         answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
@@ -793,10 +794,16 @@ describe('mounted plugin publisher', () => {
         const reviewUrl = 'https://npm.example.test/stage/review';
         answer('plugins.dev.publish', { status: 'awaiting_maintainer', ...coordinate, reviewUrl });
         await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(hook.getCurrent().result).toMatchObject({ status: 'awaiting_maintainer', reviewUrl });
         expect(hook.getCurrent().canContinueGithub).toBe(false);
         answer('plugins.dev.publication.status', { status: 'missing', ...coordinate, registryOrigin: profile.origin });
         await act(async () => { await hook.getCurrent().checkPublication(); });
         expect(hook.getCurrent().result).toMatchObject({ status: 'awaiting_maintainer', reviewUrl });
+        expect(hook.getCurrent().canPublish).toBe(false);
+        answer('plugins.dev.publication.status', { status: 'failed', ...coordinate, registryOrigin: profile.origin, code: 'invalid_response' });
+        await act(async () => { await hook.getCurrent().checkPublication(); });
+        expect(hook.getCurrent().result).toMatchObject({ status: 'awaiting_maintainer', reviewUrl });
+        expect(hook.getCurrent().error).toBe('invalid_response');
         expect(hook.getCurrent().canPublish).toBe(false);
         answer('plugins.dev.publication.status', { status: 'published', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' });
         await act(async () => { await hook.getCurrent().checkPublication(); });
