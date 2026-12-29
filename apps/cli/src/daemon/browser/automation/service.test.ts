@@ -134,7 +134,7 @@ describe('browser automation daemon service', () => {
     } finally { finishRelease(); service.dispose(); }
   });
 
-  it('yields disconnected viewer control after physical release without releasing a newer viewer', async () => {
+  it('preserves the human hold across disconnect and leaves a reconnected viewer in control', async () => {
     let finishRelease: () => void = () => undefined;
     const release = new Promise<void>(resolve => { finishRelease = resolve; });
     const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), releaseInput: () => release } });
@@ -143,12 +143,16 @@ describe('browser automation daemon service', () => {
       service.claimViewerInput({ ...view, viewerId: 'old' });
       const disconnecting = service.releaseViewerInput({ ...view, viewerId: 'old' });
       expect(service.getStatus(view).controller).toBe('human');
-      expect(service.claimViewerInput({ ...view, viewerId: 'new' })).toEqual({ ok: true });
+      service.registerViewer({ ...view, viewerId: 'new' });
       finishRelease();
       await disconnecting;
       expect(service.isViewerControlling({ ...view, viewerId: 'new' })).toBe(true);
       await service.releaseViewerInput({ ...view, viewerId: 'new' });
-      await vi.waitFor(() => expect(service.getStatus(view).controller).toBe('none'));
+      expect(service.getStatus(view).controller).toBe('human');
+      service.registerViewer({ ...view, viewerId: 'reopened' });
+      expect(service.isViewerControlling({ ...view, viewerId: 'reopened' })).toBe(true);
+      expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: true });
+      expect(service.getStatus(view).controller).toBe('none');
     } finally { finishRelease(); service.dispose(); }
   });
 
@@ -181,8 +185,54 @@ describe('browser automation daemon service', () => {
       expect(service.claimViewerInput(first)).toEqual({ ok: true });
       await service.releaseViewerInput(first);
       expect(service.isViewerControlling(first)).toBe(false);
-      expect(service.getStatus(view).controller).toBe('none');
+      expect(service.getStatus(view).controller).toBe('human');
     } finally { service.dispose(); }
+  });
+
+  it('keeps an unacknowledged takeover on its bound view through input drain and reconnect', async () => {
+    const started = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const actions: string[] = [];
+    const service = createBrowserAutomationDaemonService({ adapter: {
+      ...readOnlyAdapter(),
+      execute: async input => {
+        actions.push(input.actionKind);
+        if (actions.length === 1) {
+          started.resolve();
+          await settled.promise;
+          return { status: 'canceled', fidelity: 'cdp', trustedInput: true, interruptionCompletion: 'stopped' };
+        }
+        return { status: 'succeeded', fidelity: 'cdp', trustedInput: true };
+      },
+    } });
+    const otherView = { ...view, viewId: 'other' };
+    const click = { actionKind: 'click', payload: { locator: { kind: 'css', value: '#submit' } } } as const;
+    try {
+      service.registerViewer({ ...view, viewerId: 'original' });
+      const input = service.execute(request(click));
+      await started.promise;
+      const takeover = service.recordHumanInput({ ...view, authority: 'present_user', viewerId: 'original' });
+      const disconnect = service.releaseViewerInput({ ...view, viewerId: 'original' });
+      expect(service.getStatus(view)).toMatchObject({ controller: 'human', interruptionSettling: true });
+      settled.resolve();
+      expect(await input).toMatchObject({ status: 'canceled' });
+      await takeover;
+      await disconnect;
+
+      await service.recordHumanInput({ ...otherView, authority: 'present_user' });
+      const reopened = { ...view, viewerId: 'reopened' };
+      service.registerViewer(reopened);
+      expect(service.isViewerControlling(reopened)).toBe(true);
+      expect(await service.execute(request(click))).toMatchObject({ errorCode: 'human_interrupted' });
+      expect(await service.handBack({ ...reopened, authority: 'present_user' })).toEqual({ ok: true });
+      expect(service.getStatus(otherView).controller).toBe('human');
+      expect(await service.execute(request({ ...otherView, ...click }))).toMatchObject({ errorCode: 'human_interrupted' });
+      expect(await service.execute(request(click))).toMatchObject({ errorCode: 'stale_navigation' });
+      expect(actions).toEqual(['click']);
+      expect(await service.execute(request())).toMatchObject({ status: 'succeeded' });
+      expect(await service.execute(request(click))).toMatchObject({ status: 'succeeded' });
+      expect(actions).toEqual(['click', 'snapshot', 'click']);
+    } finally { settled.resolve(); service.dispose(); }
   });
 
   it('gives control to the screen that types an address, also from the screen that had it', async () => {
