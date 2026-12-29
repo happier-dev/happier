@@ -21,6 +21,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, MACHINE_LIST_AC
 import { bindCallerInput } from "@happier-dev/protocol/actions/executor/callerInput";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
+    evaluateApiTokenActionDiscoveryV1,
     findActionSpec,
     getActionSpec,
     listActionSpecMcpToolBindings,
@@ -323,8 +324,7 @@ async function listAccountRemoteMcpTools(
             return false;
         }
         if (!limited) return true;
-        const admission = evaluateApiTokenGrantV1({ grant, actionId, surface: "mcp", discovery: true });
-        return admission.ok || admission.reason === "target_required";
+        return evaluateApiTokenActionDiscoveryV1({ grant, actionId, surface: "mcp" }).ok;
     });
 }
 

@@ -347,7 +347,7 @@ import { SessionAgentTransitionRequestV1Schema } from '../sessions/agentTransiti
 import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { ComputerSelectedTargetResponseV1Schema, ComputerTargetSelectRequestV1Schema, ComputerTargetsListResponseV1Schema, computerTargetKeyV1 } from '../computer/v1.js';
 import { isSessionFollowActionIdV1, SessionFollowActionInputSchemasV1 } from '../sessions/follow/actions.js';
-import { evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenActionDecidedByEnvironmentV1, isApiTokenActionEffectWithinTargetV1, isApiTokenGrantActionAllowedV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1, isPermissionModeGrantedV1, readApiTokenActionNamedTargetsV1 } from '../auth/apiTokenGrant.js';
+import { evaluateApiTokenGrantV1, hasApiTokenGrantLimitsV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenActionDecidedByEnvironmentV1, isApiTokenActionEffectWithinTargetV1, isApiTokenGrantActionAllowedV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1, isPermissionModeGrantedV1, readApiTokenActionNamedTargetsV1 } from '../auth/apiTokenGrant.js';
 import { isApprovalWithdrawalDecisionV1, resolveCredentialActionAdmissionV1, resolveWorkspaceWriteActionAdmissionV1, requiresPresentUserExecutionAuthorityForActionInputV1, computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from './decisionAuthority.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionNeedsYouRaiseInputV1Schema } from '../sessions/permissions/questionV1.js';
@@ -488,7 +488,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import type { ActionDefinitionSummaryV1 } from './actionDefinitionV1.js';
-import { AgentInventoryProbeInputSchema, DetachedExecutionRunSendInputSchema, ExecutionRunPermissionRespondInputSchema, SessionListActionInputV1Schema, SessionModelSetInputSchema, SessionSendMessageInputSchema, SessionTargetsResolveInputV1Schema, findActionSpec, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, listActionSpecs, isActionSpecSurfacedOn, isPluginActionCallerPolicySatisfied, type ActionRequiredAuthority, type ActionSpec, type PublicActionResultById } from './actionSpecs.js';
+import { AgentInventoryProbeInputSchema, DetachedExecutionRunSendInputSchema, ExecutionRunPermissionRespondInputSchema, SessionListActionInputV1Schema, SessionModelSetInputSchema, SessionSendMessageInputSchema, SessionTargetsResolveInputV1Schema, evaluateApiTokenActionDiscoveryV1, findActionSpec, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, listActionSpecs, isActionSpecSurfacedOn, isPluginActionCallerPolicySatisfied, type ActionRequiredAuthority, type ActionSpec, type PublicActionResultById } from './actionSpecs.js';
 import {
   SESSION_LIST_AWARENESS_UNSUPPORTED_ERROR_CODE,
   SESSION_LIST_AWARENESS_VIEW_V1,
@@ -1686,7 +1686,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     actionId: string,
     ctx: ActionExecutorContext,
     input?: unknown,
-    discovery = false,
+    discoveryMode: boolean | { catalogSurface: 'api' | 'cli' | 'mcp' } = false,
     sourceMachineIds?: ReadonlyMap<string, string>,
     hostInternal = false,
     targetOnly = false,
@@ -1696,6 +1696,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const credential = ctx.externalActionCredential;
     if (!credential) return null;
     const { grant } = credential;
+    const discovery = discoveryMode !== false;
+    const catalogSurface = typeof discoveryMode === 'object' ? discoveryMode.catalogSurface : undefined;
     const workflowTokenSurface = readWorkflowTokenApprovalSurface(ctx);
     const credentialSurface = workflowTokenSurface ?? ctx.surface ?? undefined;
     const usageChild = (ctx as UsageReadChildContext)[admittedUsageReadChild];
@@ -1733,6 +1735,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const reviewedRoot = reviewedParent && !isContributedActionRoot(reviewedParent.actionId) ? reviewedParent : null;
     hostInternal ||= reviewedChild !== null;
     const deploymentRoot = readDeploymentRoleRootInputV1(ctx, actionId, input, hostInternal || discovery, discovery);
+    if (catalogSurface && !inheritedRead && !reviewedRoot && !deploymentRoot && hasApiTokenGrantLimitsV1(grant)) {
+      const admission = evaluateApiTokenActionDiscoveryV1({ grant, actionId, surface: catalogSurface });
+      return admission.ok ? null : { ok: false, errorCode: 'credential_scope_denied',
+        error: readApiTokenGrantDenialMessageV1(admission.reason, actionId) ?? 'credential_scope_denied',
+        details: { reason: admission.reason, actionId } };
+    }
     // A child of admitted work spends its root's Environment below; a deploy or an operation read always names its own.
     const environmentScoped = (actionId === 'deployments.deploy' || actionId === 'action.operations.get' || !reviewedRoot && !deploymentRoot)
       && isApiTokenActionDecidedByEnvironmentV1(grant, actionId, readRecord(input).environmentId !== undefined
@@ -8835,6 +8843,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const dispatchAgentsSubagents1Result = await dispatchAgentsSubagents1({ actionId, data, parsed, ctx, deps, startExecutionRunWithSelection });
       if (dispatchAgentsSubagents1Result !== null) return dispatchAgentsSubagents1Result;
 
+        const catalogAdmission = ctx.surface === 'api' || ctx.surface === 'cli' || ctx.surface === 'mcp'
+          ? { catalogSurface: ctx.surface } as const : true;
+
         if (actionId === 'action.spec.search') {
           // The read is admitted on its invoking surface. Automation targets
           // include host-internal effects; their external exposure does not
@@ -8853,7 +8864,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 includeOutputSchema: !purpose && ctx.surface !== 'agent' && ctx.surface !== 'mcp' && ctx.surface !== 'cli' && ctx.surface !== 'voice',
                 query: typeof data.query === 'string' ? data.query : '',
                 limit: data.limit === null || typeof data.limit === 'number' ? data.limit : undefined,
-                isActionEnabled: (id) => !credentialScopeFailure(id, discoveryContext, undefined, true)
+                isActionEnabled: (id) => !credentialScopeFailure(id, discoveryContext, undefined, purpose ? true : catalogAdmission)
                   && (purpose === 'automation' || (purpose === 'workflow_step' && isWorkflowStepOnlyActionIdV1(id))
                     ? isHostInternalActionEnabled(getActionSpec(id), discoveryContext, readInvocationSettings)
                     : resolveAvailabilityForContext(getActionSpec(id), discoveryContext, false, 'catalog_search', readInvocationSettings)?.available === true),
@@ -8892,7 +8903,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           };
           const requestedSpec: ActionSpec | null = findActionSpec(requestedId) ?? null;
           if (requestedSpec) {
-            const credentialFailure = credentialScopeFailure(requestedId, ctx, undefined, true);
+            const credentialFailure = credentialScopeFailure(requestedId, ctx, undefined, ctx.workflowActionContractRead ? true : catalogAdmission);
             if (credentialFailure) return credentialFailure;
             // Workflow preparation reads the same published contract through the
             // app relay, including for steps with no direct app dispatch.

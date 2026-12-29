@@ -676,6 +676,81 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }
         });
 
+        it.each(["Home MCP", "stdio MCP Action HTTP", "API Action HTTP"])("uses the same Session grant for tools, Action search and specs through %s", async (entry) => {
+            const { account, app, request } = await createCatalogProbe();
+            try {
+                if (entry !== "Home MCP") registerExternalActionRoutes(app, { dispatch: async () => { throw new Error("Unexpected Machine dispatch for a Home catalog read"); } });
+                const session = await db.session.create({ data: {
+                    accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadata: "{}",
+                } });
+                const mint = async (grant: Parameters<typeof auth.createApiToken>[0]["grant"]) => {
+                    const { token } = await auth.createApiToken({
+                        accountId: account.id, tokenId: crypto.randomUUID(),
+                        label: await preparePlainAccountApiTokenLabel(account.id, "Scoped Action discovery"),
+                        grant,
+                    });
+                    return `Bearer ${token}`;
+                };
+                const limits = ApiTokenGrantV1Schema.parse({
+                    ...API_TOKEN_FULL_GRANT_V1,
+                    approve: true,
+                    actions: { families: [], ids: ["projects.list", "account.apiTokens.list", "follow.list", "session.status.get"] },
+                    targets: { sessions: [session.id], machines: [] },
+                });
+                const scoped = await mint(limits);
+                const cannotDecide = await mint({ ...limits, approve: false });
+                const full = await mint(API_TOKEN_FULL_GRANT_V1);
+                const call = async (bearer: string, method: "search" | "get", args: object) => {
+                    if (entry === "Home MCP") {
+                        const result = await request("tools/call", { name: `action_spec_${method}`, arguments: args }, bearer);
+                        return { isError: result.isError === true, value: JSON.parse(result.content[0].text) };
+                    }
+                    // The saved-token stdio client dispatches this Action envelope with the MCP surface claim.
+                    const response = await app.inject({
+                        method: "POST", url: `/v1/actions/action.spec.${method}`,
+                        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: bearer },
+                        payload: { v: 1, ...(entry === "stdio MCP Action HTTP" ? { surface: "mcp" } : {}), requestId: crypto.randomUUID(), input: args },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    const { execution } = response.json();
+                    return { isError: !execution.ok, value: execution.ok ? execution.result : execution };
+                };
+
+                if (entry === "Home MCP") {
+                    const listed = await request("tools/list", {}, scoped);
+                    expect(listed.tools).toContainEqual(expect.objectContaining({ name: "session_status_get" }));
+                    expect(listed.tools).not.toContainEqual(expect.objectContaining({ name: "projects_list" }));
+                }
+                for (const id of ["session.status.get", "follow.list"]) {
+                    expect((await call(scoped, "search", { query: id })).value.actionSpecs)
+                        .toContainEqual(expect.objectContaining({ id }));
+                    expect((await call(scoped, "get", { id })).value.actionSpec).toMatchObject({ id });
+                }
+                const decide = "approval.request.decide";
+                const searchIds = async (bearer: string) => (await call(bearer, "search", { query: decide })).value.actionSpecs
+                    .map((spec: { id: string }) => spec.id);
+                expect.soft(await searchIds(scoped)).toContain(decide);
+                expect.soft((await call(scoped, "get", { id: decide })).value.actionSpec).toMatchObject({ id: decide });
+                expect.soft(await searchIds(cannotDecide)).not.toContain(decide);
+                expect.soft(await call(cannotDecide, "get", { id: decide }))
+                    .toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied", details: { reason: "action_not_granted" } } });
+                expect((await call(full, "search", { query: "projects.list" })).value.actionSpecs)
+                    .toContainEqual(expect.objectContaining({ id: "projects.list" }));
+                expect((await call(full, "get", { id: "projects.list" })).value.actionSpec)
+                    .toMatchObject({ id: "projects.list" });
+
+                for (const id of ["projects.list", "account.apiTokens.list"]) {
+                    const { value: { actionSpecs } } = await call(scoped, "search", { query: id });
+                    expect.soft(actionSpecs.map((spec: { id: string }) => spec.id), id).not.toContain(id);
+                    const { isError, value: { errorCode, details } } = await call(scoped, "get", { id });
+                    expect.soft({ isError, errorCode, reason: details?.reason }, id)
+                        .toEqual({ isError: true, errorCode: "credential_scope_denied", reason: "target_not_granted" });
+                }
+            } finally {
+                await app.close();
+            }
+        });
+
         it("lists only Actions whose effect fits a granted Session or Machine target", async () => {
             const { account, app, request } = await createCatalogProbe();
             try {

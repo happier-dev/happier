@@ -1,3 +1,4 @@
+import { evaluateApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCredentialV1.js';
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { SESSION_DELETE_ACTION_ID_V1 } from './projectActionIdsV1.js';
@@ -2063,6 +2064,14 @@ export const PublicActionIdSchema = lazyZodSchema(() => z.custom<PublicActionId>
   },
   { message: 'Action is not available on the public API surface' },
 ));
+
+/** External catalogs can show Actions whose required operand can be picked from the grant. */
+export function evaluateApiTokenActionDiscoveryV1(input: Pick<Parameters<typeof evaluateApiTokenGrantV1>[0],
+  'grant' | 'actionId' | 'surface'>): ReturnType<typeof evaluateApiTokenGrantV1> {
+  const admission = evaluateApiTokenGrantV1({ ...input, discovery: true });
+  if (!admission.ok && admission.reason !== 'target_required') return admission;
+  return PublicActionIdSchema.safeParse(input.actionId).success ? { ok: true } : { ok: false, reason: 'action_not_granted' };
+}
 
 function projectPublicActionInputSchemas(
   specs: readonly ActionSpecWithoutApproval[],

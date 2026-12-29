@@ -6,7 +6,7 @@ import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actio
 import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/protocol/actions";
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/specs/session/reads";
-import { WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from "@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
@@ -340,13 +340,15 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
         externalHttp: true,
         execute: (input, _request, context) => getCatalogActionExecutor().execute("workflow.starters.resolve", input, context),
     }],
-    ["action.spec.search", {
+    [ACTION_SPEC_SEARCH_ACTION_ID_V1, {
         content: "clear",
-        execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.search", input, context),
+        externalHttp: true,
+        execute: (input, _request, context) => getCatalogActionExecutor().execute(ACTION_SPEC_SEARCH_ACTION_ID_V1, input, context),
     }],
-    ["action.spec.get", {
+    [ACTION_SPEC_GET_ACTION_ID_V1, {
         content: "clear",
-        execute: (input, _request, context) => getCatalogActionExecutor().execute("action.spec.get", input, context),
+        externalHttp: true,
+        execute: (input, _request, context) => getCatalogActionExecutor().execute(ACTION_SPEC_GET_ACTION_ID_V1, input, context),
     }],
 ]);
 

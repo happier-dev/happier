@@ -1193,11 +1193,12 @@ function createClient(
         : undefined;
       if (encryption && target && !target.success) {
         // Loaded only here: this module carries every Action id, and most calls name a target.
-        const { isWorkflowRunContentReadActionIdV1, isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { isActionSpecReadActionIdV1, isWorkflowRunContentReadActionIdV1, isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const homeCatalog = effectiveTarget === undefined && isActionSpecReadActionIdV1(actionId);
         if (effectiveTarget === undefined && isWorkflowRunContentReadActionIdV1(actionId)) {
           await sealLimitedInvocation?.();
         }
-        if (!protectedInvocation && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
+        if (!protectedInvocation && !homeCatalog && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
           });

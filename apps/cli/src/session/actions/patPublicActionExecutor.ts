@@ -1,6 +1,7 @@
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import {
   ACTION_INVOKE_ACTION_ID_V1,
+  isActionSpecReadActionIdV1,
   isSessionListActionId,
   isWorkflowRunContentReadActionIdV1,
   isWorkflowRunSummaryActionIdV1,
@@ -770,9 +771,14 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     allowConfiguredMachineTarget: params.allowConfiguredMachineTarget,
   });
   if (!target.ok) {
+    const noMachine = requestedMachineId === undefined && target.code === 'machine_offline'
+      && Array.isArray(target.details?.machineIds) && target.details.machineIds.length === 0;
+    // The clear catalog is available on Home when there is no Machine to select.
+    if (noMachine && !params.context?.externalActionTarget && isActionSpecReadActionIdV1(publicActionId.data)) {
+      return { kind: 'ready', input: params.input };
+    }
     // A token for chosen Sessions is shown no computer, running or not. On an encrypted Account it can't open the list.
-    if (isSessionListActionId(publicActionId.data) && requestedMachineId === undefined
-      && target.code === 'machine_offline' && Array.isArray(target.details?.machineIds) && target.details.machineIds.length === 0
+    if (noMachine && isSessionListActionId(publicActionId.data)
       && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionPublicKey
       && await usesSessionOnlyPatTargets({ ...params, ...(signal ? { signal } : {}) })) {
       return { kind: 'settled', result: { ok: false, errorCode: 'e2ee_machine_required', error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } };
