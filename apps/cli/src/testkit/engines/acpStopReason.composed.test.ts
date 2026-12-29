@@ -56,6 +56,51 @@ describe.each([
   }));
 });
 
+describe.each([
+  {
+    agent: 'Copilot', withEngine: withRecordedCopilotEngine,
+    retry: 'Info: Request failed due to a transient API error. Retrying...',
+  },
+  {
+    agent: 'Kimi', withEngine: withRecordedKimiEngine,
+    retry: '\n\nModel request failed; retrying (attempt 2) · in 1s · overloaded · Overloaded\n\n',
+  },
+])('$agent resumes an interrupted answer', ({ withEngine, retry }) => {
+  const draft = 'The first unfinished';
+  const answer = 'The complete answer.';
+  const chunk = (text: string, messageId?: string) => ({
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+      ...(messageId === undefined ? {} : { messageId }) },
+  });
+  const recovery = () => [
+    chunk(draft, 'first-attempt'), chunk(retry), chunk(answer, 'replacement-attempt'), { stopReason: 'end_turn' },
+  ];
+
+  it('keeps only the replacement in the Session', () => withEngine(recovery)(async engine => {
+    const session = await openSession(engine, 'Report what happened.');
+    try {
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      const texts = session.readAppTranscriptSources().rows.flatMap(row =>
+        row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+      expect(texts.join('')).toBe(answer);
+    } finally { await session.dispose(); }
+  }));
+
+  it('returns only the replacement to a Workflow', () => withEngine(recovery)(async engine => {
+    const run = await startRun(engine, 'Report what happened.', {
+      bounded: true, workflowRunId: 'workflow-recovered-answer',
+    });
+    try {
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      const saved = run.readRun()!;
+      const observation = await observeWorkflowDetachedExecutionRunInput({
+        runId: saved.runId, localInputId: saved.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
+      });
+      expect(observation).toMatchObject({ kind: 'completed', result: answer });
+    } finally { await run.dispose(); }
+  }));
+});
+
 it('fails a Session-owned kept ACP Run when its next turn is silent', () => withCustomAcpEngine(async engine => {
   const conversation = await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {

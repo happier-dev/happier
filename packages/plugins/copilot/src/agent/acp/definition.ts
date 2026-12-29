@@ -142,7 +142,8 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
     },
     // Copilot tags model answers and prints its own progress and warnings as one untagged chunk each.
     isOutputNotice: text => /^(?:Info|Warning): [^ \t\r\n]/.test(text),
-    isInterruptedOutputNotice: text => text === 'Info: Response was interrupted due to a server error. Retrying...',
+    isInterruptedOutputNotice: text => text === 'Info: Response was interrupted due to a server error. Retrying...'
+      || text === 'Info: Request failed due to a transient API error. Retrying...',
     projectOutputDiagnostic(text, turn) {
       return projectCopilotOutputDiagnostic(text, undefined, turn?.hasNativeMessageId);
     },
