@@ -326,7 +326,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             () => resolveMarkdownEditorTheme(theme, props.presentation),
             [
                 props.presentation,
-                theme.colors.input.background,
+                theme.colors.edge.fill,
                 theme.colors.surface.base,
                 theme.dark,
                 theme.colors.surface.inset,
