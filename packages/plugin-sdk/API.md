@@ -3325,6 +3325,7 @@
 | `./protocol` | `SessionPullRequestWatchPolicyV1Schema` | value | any |
 | `./protocol` | `SessionPullRequestWatchStateV1` | type | any |
 | `./protocol` | `SessionPullRequestWatchStateV1Schema` | value | any |
+| `./protocol` | `TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1` | value | any |
 | `./protocol` | `TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1` | value | any |
 | `./protocol` | `TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1` | value | any |

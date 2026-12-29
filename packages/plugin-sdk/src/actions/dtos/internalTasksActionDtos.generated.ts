@@ -137,6 +137,10 @@ export type InternalTasksActionResultById = {
         status: 'failed';
         reason: string;
     } | {
+        status: 'present_content_withheld';
+        address: ActionDtoShape_76dc332f6b1ba4cd;
+        reason: 'resource_encryption_material_unavailable';
+    } | {
         status: 'refused';
         reason: string;
     } | {

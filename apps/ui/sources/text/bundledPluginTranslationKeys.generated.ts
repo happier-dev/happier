@@ -2458,6 +2458,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.openFile'
     | 'plugins.database.connect.openSavedSecret'
     | 'plugins.database.connect.pending'
+    | 'plugins.database.connect.provisionReadOnlyBody'
+    | 'plugins.database.connect.provisionReadOnlyTitle'
     | 'plugins.database.connect.remove'
     | 'plugins.database.connect.removeDetail'
     | 'plugins.database.connect.removedLoginWorks'
@@ -2466,6 +2468,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.save'
     | 'plugins.database.connect.section'
     | 'plugins.database.connect.sectionDescription'
+    | 'plugins.database.connect.shareAgain'
+    | 'plugins.database.connect.shareReadOnlyBody'
+    | 'plugins.database.connect.shareReadOnlyTitle'
     | 'plugins.database.connect.shareWithTeam'
     | 'plugins.database.connect.sharedWith'
     | 'plugins.database.connect.source'
@@ -2475,11 +2480,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.sourceOnceDetail'
     | 'plugins.database.connect.sourceServer'
     | 'plugins.database.connect.sourceServerDetail'
+    | 'plugins.database.connect.stopSharingOnComputer'
     | 'plugins.database.connect.teamFullLogin'
     | 'plugins.database.connect.teamFullLoginDetail'
     | 'plugins.database.connect.teamGets'
     | 'plugins.database.connect.teamReadOnly'
     | 'plugins.database.connect.teamReadOnlyDetail'
+    | 'plugins.database.connect.teamReadOnlyProvisionUnknown'
+    | 'plugins.database.connect.teamReadOnlyUnavailable'
     | 'plugins.database.connect.test'
     | 'plugins.database.connect.unshare'
     | 'plugins.database.connection.unverifiedServer'
@@ -2599,6 +2607,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.database_cancelled'
     | 'plugins.database.failure.database_connection_already_shared'
     | 'plugins.database.failure.database_connection_refused'
+    | 'plugins.database.failure.database_connection_share_grant_unfinished'
+    | 'plugins.database.failure.database_connection_share_link_unfinished'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_editing_off'
     | 'plugins.database.failure.database_not_an_editor'
@@ -14433,6 +14443,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.openFile",
   "plugins.database.connect.openSavedSecret",
   "plugins.database.connect.pending",
+  "plugins.database.connect.provisionReadOnlyBody",
+  "plugins.database.connect.provisionReadOnlyTitle",
   "plugins.database.connect.remove",
   "plugins.database.connect.removeDetail",
   "plugins.database.connect.removedLoginWorks",
@@ -14441,6 +14453,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.save",
   "plugins.database.connect.section",
   "plugins.database.connect.sectionDescription",
+  "plugins.database.connect.shareAgain",
+  "plugins.database.connect.shareReadOnlyBody",
+  "plugins.database.connect.shareReadOnlyTitle",
   "plugins.database.connect.shareWithTeam",
   "plugins.database.connect.sharedWith",
   "plugins.database.connect.source",
@@ -14450,11 +14465,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.sourceOnceDetail",
   "plugins.database.connect.sourceServer",
   "plugins.database.connect.sourceServerDetail",
+  "plugins.database.connect.stopSharingOnComputer",
   "plugins.database.connect.teamFullLogin",
   "plugins.database.connect.teamFullLoginDetail",
   "plugins.database.connect.teamGets",
   "plugins.database.connect.teamReadOnly",
   "plugins.database.connect.teamReadOnlyDetail",
+  "plugins.database.connect.teamReadOnlyProvisionUnknown",
+  "plugins.database.connect.teamReadOnlyUnavailable",
   "plugins.database.connect.test",
   "plugins.database.connect.unshare",
   "plugins.database.connection.unverifiedServer",
@@ -14574,6 +14592,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.database_cancelled",
   "plugins.database.failure.database_connection_already_shared",
   "plugins.database.failure.database_connection_refused",
+  "plugins.database.failure.database_connection_share_grant_unfinished",
+  "plugins.database.failure.database_connection_share_link_unfinished",
   "plugins.database.failure.database_connection_unavailable",
   "plugins.database.failure.database_editing_off",
   "plugins.database.failure.database_not_an_editor",
