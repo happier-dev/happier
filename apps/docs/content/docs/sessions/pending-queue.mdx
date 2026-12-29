@@ -46,6 +46,8 @@ Happier uses Pending when a message needs to wait, including when the session is
 
 In 0.3 development builds, choosing **Steer now** in a remote Claude session moves running commands and helpers to the background so Claude can read your message immediately. Claude reports when that work finishes. The default **Steer** setting leaves it in the foreground and Claude reads the message at the next tool boundary.
 
+In 0.3 development builds, use **Settings → Composer → Timing → Several waiting messages** to choose **Together**. Messages from the same person go into one turn when model and permissions match. If the Agent can't take them while it works, they go in one at a time. The first message that cannot join waits for its own turn.
+
 ### Automatic resume after sending
 
 Under **Inactive sessions**, choose how future sends behave for resumable inactive sessions:

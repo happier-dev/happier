@@ -1551,7 +1551,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           settle: () => this.settleReopeningInput(runId, reopening),
         },
       } : {}),
-      ...(!bounded ? { onUnsettledInputDrained: () => this.notifyReplacementInputDrained(runId) } : {}),
+      ...(!bounded ? {
+        onUnsettledInputDrained: () => this.notifyReplacementInputDrained(runId),
+        readTogetherOpeningInputId: () => controller.turnInFlight && !controller.delegatedTurn
+          && this.runs.get(runId)?.runtimeSettings?.accountSettings?.sessionPendingQueueDrainMode === 'drain_all'
+          ? controller.currentInputTurn?.inputIds[0] : undefined,
+      } : {}),
       homeRefused: this.homeRefused.signal,
       getMetadataSnapshot: () => host.session.getMetadataSnapshot(),
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),

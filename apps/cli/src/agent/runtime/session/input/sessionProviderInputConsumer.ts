@@ -1263,10 +1263,11 @@ async function materializeNextPendingForDrain(
       const deliveryTiming = opts.resolvePendingQueueDeliveryTiming?.() ?? opts.pendingQueueDeliveryTiming;
       const result = await materializeWithRuntimeActivityTail(
           session,
-          buildMaterializeOptions(
-            reconcileWhenEmpty,
-            deliveryTiming,
-          ),
+          {
+            ...buildMaterializeOptions(reconcileWhenEmpty, deliveryTiming),
+            ...(opts.togetherWithLocalId && opts.abortSignal
+              ? { togetherTurn: { localId: opts.togetherWithLocalId, signal: opts.abortSignal } } : {}),
+          },
           opts.abortSignal ?? new AbortController().signal,
         );
       logInputConsumerMaterializationDecision({

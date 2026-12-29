@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
 import { homeCloudPendingRequester, readHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -51,7 +52,7 @@ import {
     type PendingProviderAction,
 } from "@/app/session/pending/selectPendingProviderInvocation";
 import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/app/session/pending/pendingActivationAuthorization";
-import { readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
 import { settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -453,6 +454,7 @@ type MaterializeNextPendingMessageParams = Readonly<{
     expectedSidechainId?: string | null;
     retainedContext?: RetainedPendingContextV1;
     waitingSendNowLocalIds?: readonly string[];
+    togetherWithLocalId?: string;
 }> & PendingClaimCustody;
 
 export async function materializeNextPendingMessage(
@@ -719,6 +721,31 @@ async function materializePendingTargetInTx(
                     deferredReason: 'waiting_for_predecessor', deliveryState: noopDeliveryState } as const;
             }
 
+            // The computer names the input that opened its steerable turn. Its
+            // protected receipt remains the sender and target authority after settlement.
+            const openingInput = params.togetherWithLocalId && foregroundState === 'active_steerable'
+                && explicitActionsOnly !== 'waiting_for_quota_reset' && !params.retainedContext
+                ? await tx.sessionMessage.findFirst({ where: {
+                    sessionId, localId: params.togetherWithLocalId, messageRole: 'user', acceptedTurnKind: 'newTurn',
+                    targetExecutionRunId: params.targetExecutionRunId, sidechainId: params.expectedSidechainId,
+                }, select: { inputAdmissionReceipt: true } })
+                    ?? await tx.sessionPendingMessage.findFirst({ where: {
+                        sessionId, localId: params.togetherWithLocalId, targetExecutionRunId: params.targetExecutionRunId,
+                        OR: [
+                            { status: 'discarded', discardedReason: 'provider_accepted' },
+                            ...(acceptedCustody.has(params.togetherWithLocalId)
+                                ? [{ deliveryState: 'delivering', providerAction: 'send' }] : []),
+                        ],
+                    }, select: { inputAdmissionReceipt: true } })
+                : null;
+            const openingReceipt = readStoredSessionInputAdmissionReceipt(openingInput?.inputAdmissionReceipt);
+            const readTogetherActor = (receipt: SessionInputAdmissionReceiptV1 | null | undefined) => {
+                if (!receipt || receipt.sentByEmbedVisitor || receipt.followDeliveryV1 || receipt.nextTurnNote
+                    || (receipt.issuer === 'authenticatedAccount' ? receipt.eventKind : receipt.discussionAddressing)) return null;
+                return readVerifiedSessionInputActorAccountId(receipt);
+            };
+            const openingActor = readTogetherActor(openingReceipt);
+
             const visibleCandidates = (rows: NonNullable<typeof targetCandidates>) => rows.filter(row => {
                 // C7-held Discussion originals already have protected Pending
                 // custody. They stay visible there without blocking independent
@@ -822,6 +849,19 @@ async function materializePendingTargetInTx(
                         select: pendingClaimCandidateSelect,
                     }));
                 }
+                if (openingActor) {
+                    const head = await tx.sessionPendingMessage.findFirst({
+                        where: { ...candidateScope, OR: [{ deliveryState: null }, { deliveryState: { not: 'delivering' } }] },
+                        orderBy: { position: 'asc' }, select: { position: true },
+                    });
+                    if (head) {
+                        const seen = new Set(pendingCandidates.map(row => row.localId));
+                        const tied = await tx.sessionPendingMessage.findMany({
+                            where: { ...candidateScope, position: head.position }, select: pendingClaimCandidateSelect,
+                        });
+                        pendingCandidates.push(...tied.filter(row => !seen.has(row.localId)));
+                    }
+                }
             }
             const invocationSelection = selectPendingProviderInvocation({
                 rows: pendingCandidates,
@@ -831,6 +871,12 @@ async function materializePendingTargetInTx(
                 explicitActionsOnly,
                 allowBackgroundSteering: ordinarySessionClaim,
                 waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,
+                ...(openingActor ? { canSteerWaitingInput: (candidate) => {
+                    const receipt = readStoredSessionInputAdmissionReceipt(candidate.inputAdmissionReceipt);
+                    return readTogetherActor(receipt) === openingActor
+                        && isDeepStrictEqual(receipt?.admittedTarget, openingReceipt?.admittedTarget)
+                        && isDeepStrictEqual(receipt?.callerInputConstraints, openingReceipt?.callerInputConstraints);
+                } } : {}),
                 readRuntimeActivity,
             });
             if ("deferredReason" in invocationSelection && invocationSelection.deferredReason !== "no_pending") {

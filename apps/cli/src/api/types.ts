@@ -599,7 +599,9 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
 }))
 
 export { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentOwner;
+export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentOwner & Readonly<{
+  pendingTogetherTurnSignal?: AbortSignal;
+}>;
 
 export const AgentMessageSchema = lazyZodSchema(() => z.looseObject({
   role: z.literal('agent'),

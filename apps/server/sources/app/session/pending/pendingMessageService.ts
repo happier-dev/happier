@@ -5496,7 +5496,7 @@ export async function blockPendingDelivery(params: {
                         && existing.deliveryBlockedReason === reason
                         && existing.providerAction === null
                         && requestedAction.success
-                        && requestedAction.data.kind === "steer_if_active"
+                        && isConditionalPendingSteerClaim({ requestedAction: requestedAction.data, providerAction: 'steer' })
                     ) {
                         return {
                             ok: true,

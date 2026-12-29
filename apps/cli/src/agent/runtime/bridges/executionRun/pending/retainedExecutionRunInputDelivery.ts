@@ -570,6 +570,11 @@ export function createRetainedExecutionRunInputDelivery(
                 ? await options.prepareNextBoundedTurn(runtimeInput, providerAction === 'interrupt_and_send') : runtimeInput;
             const preparedOccurrenceRefusal = readOccurrenceRefusal();
             if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
+            if (wantsSteer && input.pendingRequestedAction?.kind === 'enqueue'
+                && input.isTogetherRunTurnCurrent?.() !== true) {
+                return waitForOwnTurn({ code: 'execution_run_steer_unsupported',
+                    message: 'The current turn cannot take this input.', severity: 'error' });
+            }
             turnEpoch = controller.turnEpoch;
             options.beforeNativeInputDispatch?.(localId, wantsSteer);
         } catch {

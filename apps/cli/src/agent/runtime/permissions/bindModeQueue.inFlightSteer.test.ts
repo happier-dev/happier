@@ -236,6 +236,55 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(next?.message.structuredInput?.mentions).toHaveLength(1);
   });
 
+  it('keeps the queued opener identity when the prompt loop takes the next input', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+    });
+
+    emitUserMessage({
+      content: { text: 'open' }, localId: 'opening-input', meta: {},
+      pendingProviderAction: 'send', pendingRequestedAction: { v: 1, kind: 'enqueue' },
+    });
+
+    expect((await queue.waitForMessagesAndGetAsString())?.message)
+      .toMatchObject({ localId: 'opening-input', opensPendingDrain: true });
+  });
+
+  it('hands waiting inputs to a live turn in order and returns one offered after that turn ends', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const openingTurn = new AbortController();
+    const nativeAdmissions: string[] = [];
+    const rejectPromptBeforeProvider = vi.fn();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true,
+        steerText: async (_text, meta) => { if (meta?.localId) nativeAdmissions.push(meta.localId); },
+        registerProviderAcceptedEffect: () => undefined,
+        rejectPromptBeforeProvider,
+      },
+    });
+    const offer = (localId: string) => emitUserMessage({
+      content: { text: localId }, localId, meta: {}, pendingProviderAction: 'steer',
+      pendingRequestedAction: { v: 1, kind: 'enqueue' }, pendingTogetherTurnSignal: openingTurn.signal,
+    });
+    offer('second');
+    offer('third');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nativeAdmissions).toEqual(['second', 'third']);
+    openingTurn.abort();
+    offer('missed-turn');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nativeAdmissions).toEqual(['second', 'third']);
+    expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
+      reason: 'conditional_steer_unavailable', localIds: ['missed-turn'],
+    }));
+    expect(queue.size()).toBe(0);
+  });
+
   it('keeps session role instructions out of the steer context slot', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue } = createQueue();

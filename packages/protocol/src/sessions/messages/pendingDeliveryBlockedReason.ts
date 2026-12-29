@@ -65,5 +65,7 @@ export function isConditionalPendingSteerClaim(params: Readonly<{
   requestedAction: PendingRequestedActionV1 | null | undefined;
   providerAction: PendingProviderAction | null | undefined;
 }>): boolean {
-  return params.requestedAction?.kind === 'steer_if_active' && params.providerAction === 'steer';
+  return params.providerAction === 'steer' && (
+    params.requestedAction?.kind === 'steer_if_active' || params.requestedAction?.kind === 'enqueue'
+  );
 }

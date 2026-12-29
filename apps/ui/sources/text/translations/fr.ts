@@ -15454,16 +15454,12 @@ settingsSession: {
           waitForTurnSubtitle: 'Garde le message dans En attente, où tu peux le modifier ou le réordonner, et l’envoie à la fin du tour.',
           interruptSubtitle: 'Arrête ce que fait l’agent et envoie le message tout de suite.',
         },
-        pendingDrainModeTitle: "Traitement de la file d’attente",
-        pendingDrainModeFooter:
-          "Choisis si l’agent prend un seul message en file chaque fois qu’il est prêt ou s’il traite toute la file d’un coup.",
+        pendingDrainModeTitle: "Plusieurs messages en attente",
         pendingDrainMode: {
-          oneAtATimeTitle: "Un message à la fois",
-          oneAtATimeSubtitle:
-            "Ne traite que le message suivant chaque fois que l’agent devient prêt.",
-          drainAllTitle: "Vider toute la file d’attente",
-          drainAllSubtitle:
-            "Traite tous les messages en file d’un coup dès que l’agent est prêt (ancien comportement).",
+          oneAtATimeTitle: "Un à la fois",
+          oneAtATimeSubtitle: "L’agent répond à chaque message avant que le suivant ne lui soit envoyé.",
+          drainAllTitle: "Ensemble",
+          drainAllSubtitle: "Les messages de la même personne sont envoyés dans un même tour si le modèle et les autorisations sont identiques. Si l’agent ne peut pas les recevoir pendant qu’il travaille, ils sont envoyés un par un.",
         },
         pendingDeliveryTimingTitle: "Moment d’envoi de la file d’attente",
         pendingDeliveryTimingFooter:

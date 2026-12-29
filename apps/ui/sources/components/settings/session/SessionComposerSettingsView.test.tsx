@@ -127,7 +127,7 @@ describe('SessionComposerSettingsView', () => {
         expect(choice?.props.options.map((option: { id: string }) => option.id)).toEqual(['add_to_turn', 'wait_for_turn', 'interrupt']);
         expect(findChoice(screen, 'settings-composer-busy-steer')).toBeNull();
         // Every send passes through Pending first, so its queue settings always apply.
-        expect(findChoice(screen, 'settings-composer-pending-drain')).toBeNull();
+        expect(findChoice(screen, 'settings-composer-pending-drain')?.props.value).toBe('one_at_a_time');
         expect(findChoice(screen, 'settings-composer-pending-timing')?.props.disabled).toBeFalsy();
 
         await screen.pressByTestIdAsync('settings-composer-send-mode:wait_for_turn');

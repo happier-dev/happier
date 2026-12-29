@@ -15727,16 +15727,12 @@ settingsSession: {
           waitForTurnSubtitle: 'Mantém a mensagem em Pendentes, onde você pode editá-la ou reordená-la, e envia quando o turno terminar.',
           interruptSubtitle: 'Para o que o agente está fazendo e envia a mensagem na hora.',
         },
-        pendingDrainModeTitle: "Processamento da fila pendente",
-        pendingDrainModeFooter:
-          "Escolha se o agente pega uma mensagem por vez quando fica pronto ou agrupa toda a fila pendente.",
+        pendingDrainModeTitle: "Várias mensagens em espera",
         pendingDrainMode: {
-          oneAtATimeTitle: "Uma mensagem por vez",
-          oneAtATimeSubtitle:
-            "Processa apenas a próxima mensagem pendente sempre que o agente fica pronto.",
-          drainAllTitle: "Esvaziar todas as pendentes",
-          drainAllSubtitle:
-            "Processa todas as mensagens enfileiradas juntas no próximo ponto de prontidão (comportamento legado).",
+          oneAtATimeTitle: "Uma por vez",
+          oneAtATimeSubtitle: "O agente responde a cada mensagem antes de receber a próxima.",
+          drainAllTitle: "Juntas",
+          drainAllSubtitle: "As mensagens da mesma pessoa são enviadas em um único turno quando o modelo e as permissões são iguais. Se o agente não puder recebê-las enquanto trabalha, elas são enviadas uma de cada vez.",
         },
         pendingDeliveryTimingTitle: "Tempo da fila pendente",
         pendingDeliveryTimingFooter:

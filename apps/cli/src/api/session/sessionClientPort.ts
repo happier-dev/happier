@@ -63,6 +63,7 @@ export type PendingMaterializationDiagnosticPhase =
 
 export type MaterializeNextPendingOptions = {
   reconcileWhenEmpty?: 'force' | 'throttled' | 'skip';
+  togetherTurn?: Readonly<{ localId: string; signal: AbortSignal }>;
   deliveryTiming?: PendingMaterializationDeliveryTiming;
   expectedRuntimeActivityRevision?: number;
   /** Locally held Follow wakes whose source Home uses to constrain the next claim. */

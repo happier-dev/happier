@@ -161,6 +161,20 @@ steer the active turn shows the `steer_unavailable_waiting_for_turn` wait reason
 When an ordinary Session is ready for a foreground turn and tracked background
 work is still active, a `steer_if_active` message can start the foreground turn
 ahead of automatic inputs waiting for the background work to finish.
+
+**Several waiting messages** defaults to **One at a time**. The **Together**
+description is “Messages from the same person go into one turn when model and
+permissions match. If the Agent can't take them while it works, they go in one
+at a time.”
+
+In a computer Session or a retained Run,
+a steerable turn opened by a queued message can take the compatible waiting
+messages at the front of the same queue. Each uses its own Pending claim and
+steer settlement. The Home checks the sender and target from the opening
+message's admission receipt, and the computer checks model, permissions and
+the live turn before steering. The first message that cannot join waits for
+its own turn. Home Cloud drains one turn at a time.
+
 Automatic resume lives in its own **Inactive sessions** group.
 
 Composer shortcuts in development source use the platform modifier: Command on

@@ -70,6 +70,7 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** Original user text when the Agent receives a rendered prompt. */
   displayText?: string;
   localId: string | null;
+  opensPendingDrain?: true;
   localIds?: readonly string[];
   structuredInput?: HappierStructuredInputV1;
   forgeEvidence?: SessionInputForgeEvidenceV1;
@@ -177,6 +178,7 @@ export function combinePermissionModeQueuedPrompts(
     ...(prompts.some(prompt => prompt.displayText !== undefined)
       ? { displayText: prompts.map(prompt => prompt.displayText ?? prompt.text).join('\n') } : {}),
     localId: first?.localId ?? null,
+    ...(prompts.length === 1 && first?.opensPendingDrain ? { opensPendingDrain: true as const } : {}),
     ...(first?.actionRequestAttributionV1 ? { actionRequestAttributionV1: first.actionRequestAttributionV1 } : {}),
     ...(prompts.length > 0 && prompts.every(prompt => prompt.nobodyTyped) ? { nobodyTyped: true as const } : {}),
     ...(first?.structuredInput ? { structuredInput: first.structuredInput } : {}),

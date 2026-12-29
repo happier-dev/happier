@@ -73,6 +73,7 @@ export type DrainPendingStoppedReason =
 export type DrainPendingOptions = Readonly<{
   reason?: string;
   abortSignal?: AbortSignal;
+  togetherWithLocalId?: string;
   shouldContinue?: () => boolean | Promise<boolean>;
   logPrefix?: string;
 }>;

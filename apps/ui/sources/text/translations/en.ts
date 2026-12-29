@@ -17084,16 +17084,12 @@ const enSettingsSession = {
       waitForTurnSubtitle: 'Keep the message in Pending, where you can edit or reorder it, and send it when the turn finishes.',
       interruptSubtitle: 'Stop what the agent is doing and send the message right away.',
     },
-    pendingDrainModeTitle: 'Pending queue processing',
-    pendingDrainModeFooter:
-      'Choose whether the agent takes one queued message per ready boundary or batches the whole pending queue.',
+    pendingDrainModeTitle: "Several waiting messages",
     pendingDrainMode: {
-      oneAtATimeTitle: 'One message at a time',
-      oneAtATimeSubtitle:
-        'Process only the next pending message each time the agent becomes ready.',
-      drainAllTitle: 'Drain all pending messages',
-      drainAllSubtitle:
-        'Process all queued messages together at the next ready boundary (legacy behavior).',
+      oneAtATimeTitle: "One at a time",
+      oneAtATimeSubtitle: "The Agent answers each message before the next one goes in.",
+      drainAllTitle: "Together",
+      drainAllSubtitle: "Messages from the same person go into one turn when model and permissions match. If the Agent can't take them while it works, they go in one at a time.",
     },
     pendingDeliveryTimingTitle: 'Pending queue timing',
     pendingDeliveryTimingFooter:

@@ -15447,16 +15447,12 @@ settingsSession: {
           waitForTurnSubtitle: 'Wiadomość zostaje w Oczekujących, gdzie możesz ją edytować lub zmienić kolejność, i zostanie wysłana po turze.',
           interruptSubtitle: 'Zatrzymuje pracę agenta i od razu wysyła wiadomość.',
         },
-        pendingDrainModeTitle: "Przetwarzanie kolejki oczekujących",
-        pendingDrainModeFooter:
-          "Wybierz, czy agent pobiera jedną wiadomość przy każdej gotowości, czy grupuje całą kolejkę oczekujących.",
+        pendingDrainModeTitle: "Kilka oczekujących wiadomości",
         pendingDrainMode: {
-          oneAtATimeTitle: "Jedna wiadomość naraz",
-          oneAtATimeSubtitle:
-            "Przetwarzaj tylko następną oczekującą wiadomość za każdym razem, gdy agent jest gotowy.",
-          drainAllTitle: "Opróżnij wszystkie oczekujące",
-          drainAllSubtitle:
-            "Przetwarzaj razem wszystkie wiadomości w kolejce przy następnej gotowości (starsze zachowanie).",
+          oneAtATimeTitle: "Po jednej",
+          oneAtATimeSubtitle: "Agent odpowiada na każdą wiadomość przed odebraniem następnej.",
+          drainAllTitle: "Razem",
+          drainAllSubtitle: "Wiadomości od tej samej osoby trafiają do agenta w jednej turze, jeśli mają ten sam model i te same uprawnienia. Jeśli agent nie może ich przyjąć w trakcie pracy, trafiają do niego pojedynczo.",
         },
         pendingDeliveryTimingTitle: "Czas kolejki oczekujących",
         pendingDeliveryTimingFooter:

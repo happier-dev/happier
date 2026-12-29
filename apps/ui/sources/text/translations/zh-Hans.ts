@@ -15257,16 +15257,12 @@ settingsSession: {
         waitForTurnSubtitle: '将消息留在待发送中，你可以编辑或调整顺序，本轮结束后再发送。',
         interruptSubtitle: '停止代理当前的工作并立即发送消息。',
       },
-      pendingDrainModeTitle: "待发送队列处理",
-      pendingDrainModeFooter:
-        "选择代理每次就绪时只处理一条消息，还是一次处理整个待发送队列。",
+      pendingDrainModeTitle: "多条等待发送的消息",
       pendingDrainMode: {
-        oneAtATimeTitle: "一次一条消息",
-        oneAtATimeSubtitle:
-          "代理每次就绪时，只处理下一条待发送消息。",
-        drainAllTitle: "处理所有待发送消息",
-        drainAllSubtitle:
-          "在下一次就绪时一起处理队列中的所有消息（旧行为）。",
+        oneAtATimeTitle: "逐条发送",
+        oneAtATimeSubtitle: "智能体回复当前消息后，才会收到下一条。",
+        drainAllTitle: "一起发送",
+        drainAllSubtitle: "模型和权限相同时，同一个人的消息会在同一轮中发送。如果智能体在工作时无法接收这些消息，它们会逐条发送。",
       },
       pendingDeliveryTimingTitle: "待发送队列时机",
       pendingDeliveryTimingFooter:

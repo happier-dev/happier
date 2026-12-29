@@ -2488,6 +2488,13 @@ export class ApiSessionClient extends EventEmitter {
             getPendingClaimForegroundState: () => this.materializationRuntime.getPendingClaimForegroundState(
                 this.agentState?.capabilities?.inFlightSteerAvailable === true,
             ),
+            allowTogetherPendingDrain: () => {
+                const protectedSettings = this.getProtectedSessionSettings();
+                if (protectedSettings !== undefined) return protectedSettings?.sessionPendingQueueDrainMode === 'drain_all';
+                const snapshot = getActiveAccountSettingsSnapshot();
+                return snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token)
+                    && snapshot.settings.sessionPendingQueueDrainMode === 'drain_all';
+            },
             resolvePendingClaimDeliveryTiming: (requested) => {
                 if (this.protectedSettingsCarrier === 'observed' && !this.getProtectedSessionSettings()) {
                     this.pendingClaimUsedSettingsBarrier = true;
@@ -2923,12 +2930,14 @@ export class ApiSessionClient extends EventEmitter {
         if (!settings.settingsWithheld && settings.settingsVersion < this.accountSettingsHighestObservedVersion) return;
         this.protectedSettingsRefusal = undefined;
         const previousTiming = this.protectedSessionSettings?.sessionPendingQueueDeliveryTiming;
+        const previousDrainMode = this.protectedSessionSettings?.sessionPendingQueueDrainMode;
         this.protectedSessionSettings = settings;
         this.accountSettingsHighestObservedVersion = settings.settingsVersion;
         const usedBarrier = this.pendingClaimUsedSettingsBarrier;
         this.pendingClaimUsedSettingsBarrier = false;
-        if (settings.sessionPendingQueueDeliveryTiming !== 'after_runtime_idle' &&
-            (usedBarrier || previousTiming !== settings.sessionPendingQueueDeliveryTiming)) {
+        if (previousDrainMode !== settings.sessionPendingQueueDrainMode
+            || settings.sessionPendingQueueDeliveryTiming !== 'after_runtime_idle'
+                && (usedBarrier || previousTiming !== settings.sessionPendingQueueDeliveryTiming)) {
             this.wakePendingMaterialization();
         }
     }

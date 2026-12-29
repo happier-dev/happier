@@ -91,7 +91,7 @@ import { UsageSessionWriteTimingV1Schema, UsageWriteTimingBoundsV1Schema } from 
 import { ExecutionRunSessionUpdateStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { PendingClaimCustodySchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { PendingClaimCustodySchema, PendingTogetherClaimSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
@@ -2422,7 +2422,8 @@ export function sessionUpdateHandler(
                     // The claiming host's held main-route custody: their statuses ride on this reply
                     // instead of a separate Pending list read before the claim.
                     const claimCustody = PendingClaimCustodySchema.safeParse(executionRunTarget || retained ? {} : raw);
-                    if (!claimCustody.success) {
+                    const together = PendingTogetherClaimSchema.safeParse(retained ? {} : targetRequest?.success ? targetRequest.data : raw);
+                    if (!claimCustody.success || !together.success) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
@@ -2436,6 +2437,7 @@ export function sessionUpdateHandler(
                             deliveryTiming,
                             foregroundState,
                             ...claimCustody.data,
+                            ...together.data,
                             ...(retained ? { retainedContext: retained.retainedContext } : {}),
                             ...(expectedRuntimeActivityRevision != null ? { expectedRuntimeActivityRevision } : {}),
                             publisherAuthority,

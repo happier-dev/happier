@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { createSessionProviderPendingDrainAdapter } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import type { SessionProviderInputConsumerSession } from '@/agent/runtime/session/input/_types';
 import type {
@@ -70,6 +72,7 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     /** Bind through the exact parent Session client custody owner. */
     bindPendingInput: (binding: ExecutionRunPendingInputBinding) => ExecutionRunPendingInputPortLike;
     readRuntimeActivity: () => ExecutionRunRuntimeActivity;
+    readTogetherOpeningInputId?: () => string | undefined;
     allowInputDuringRunnerReplacement?: boolean;
     /** The exact input this occurrence was opened to take from its predecessor. */
     reopeningInput?: Readonly<{ localId: string; isPending: () => boolean; settle: () => void }>;
@@ -162,6 +165,16 @@ export function createExecutionRunPendingInputConsumer(
     const wakeWaiters = new Set<() => void>();
     let pumping: Promise<void> | null = null;
     let waitingSendNowLocalIds: readonly string[] = [];
+    let openingInput: { localId: string; meta: ExecutionRunAdmittedPendingInputV1['meta'] } | undefined;
+    const readTogetherWithLocalId = () => openingInput?.localId === options.readTogetherOpeningInputId?.()
+        ? openingInput?.localId : undefined;
+    const readInputConfiguration = (meta: ExecutionRunAdmittedPendingInputV1['meta']) => {
+        const model = readSessionMessageModelSelectionV1(meta);
+        return model.status === 'invalid' ? null : {
+            model: model.status === 'valid' ? model.selection : meta?.model,
+            permissionMode: meta?.permissionMode,
+        };
+    };
     /** Messages the Agent didn't take into the working turn, which wait at the Home again. */
     let returned = 0;
 
@@ -186,8 +199,22 @@ export function createExecutionRunPendingInputConsumer(
         if (localId.length === 0) return false;
         // A claim whose answer was lost is handed out again; the Agent gets it once.
         if (admitted.has(localId)) return true;
-        if (input.pendingProviderAction !== 'steer') waitingSendNowLocalIds = waitingBeforeClaim ?? [];
-        const entry = { localId, input, admission: getOrCreatePendingAdmission(localId) };
+        if (input.pendingProviderAction !== 'steer') {
+            waitingSendNowLocalIds = waitingBeforeClaim ?? [];
+            openingInput = input.pendingProviderAction === 'send' && input.pendingRequestedAction?.kind === 'enqueue'
+                ? { localId, meta: input.meta } : undefined;
+        }
+        const checkTogetherTurn = input.isTogetherRunTurnCurrent;
+        const openingConfiguration = checkTogetherTurn ? readInputConfiguration(openingInput?.meta) : null;
+        const entry = {
+            localId,
+            input: checkTogetherTurn ? {
+                ...input,
+                isTogetherRunTurnCurrent: () => openingConfiguration !== null
+                    && isDeepStrictEqual(openingConfiguration, readInputConfiguration(input.meta)) && checkTogetherTurn(),
+            } : input,
+            admission: getOrCreatePendingAdmission(localId),
+        };
         admitted.set(localId, entry);
         claimed.push(entry);
         if (options.reopeningInput?.localId === localId) options.reopeningInput.settle();
@@ -200,6 +227,7 @@ export function createExecutionRunPendingInputConsumer(
         isCurrent: () => !disposed && options.isCurrent(),
         foregroundState: () => resolveForegroundState(options.readRuntimeActivity()),
         readWaitingSendNowLocalIds: () => waitingSendNowLocalIds,
+        ...(options.readTogetherOpeningInputId ? { readTogetherWithLocalId } : {}),
         getMetadataSnapshot: options.getMetadataSnapshot ?? (() => null),
         ...(options.readPermissionCeiling ? { readPermissionCeiling: options.readPermissionCeiling } : {}),
         consume: admit,

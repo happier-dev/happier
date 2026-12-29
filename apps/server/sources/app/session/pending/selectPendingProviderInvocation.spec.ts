@@ -9,6 +9,34 @@ const row = (localId: string, kind: 'enqueue' | 'steer_if_active' | 'steer_now' 
 });
 
 describe('selectPendingProviderInvocation', () => {
+    it('steers only a compatible waiting head after earlier steering settles', () => {
+        const held = { ...row('held', 'enqueue', 1), deliveryState: 'delivering', providerAction: 'steer' };
+        const first = row('first', 'enqueue', 2);
+        const second = row('second', 'enqueue', 3);
+        const options = {
+            foregroundState: 'active_steerable' as const,
+            deliveryTiming: 'after_foreground_ready' as const,
+            readRuntimeActivity: () => 'active' as const,
+            steerPipelineOpen: true,
+        };
+        const withTogether = { ...options, canSteerWaitingInput: (candidate: { localId: string }) => candidate.localId !== 'first' };
+        expect(selectPendingProviderInvocation({ ...withTogether, rows: [second, held, first] }))
+            .toEqual({ deferredReason: 'waiting_for_predecessor' });
+        expect(selectPendingProviderInvocation({ ...withTogether, rows: [second, held] }))
+            .toEqual({ deferredReason: 'waiting_for_predecessor' });
+        expect(selectPendingProviderInvocation({ ...withTogether, rows: [second], steerPipelineOpen: false }))
+            .toEqual({ localId: 'second', providerAction: 'steer' });
+        expect(selectPendingProviderInvocation({ ...options, rows: [second, held] }))
+            .toEqual({ deferredReason: 'waiting_for_predecessor' });
+        expect(selectPendingProviderInvocation({ ...withTogether, rows: [second], steerPipelineOpen: false,
+            explicitActionsOnly: 'waiting_for_quota_reset' })).toEqual({ deferredReason: 'waiting_for_quota_reset' });
+        expect(selectPendingProviderInvocation({ ...withTogether, rows: [{ ...first, deliveryBlockedReason: 'conditional_steer_unavailable' }, second],
+            steerPipelineOpen: false, canSteerWaitingInput: () => true }))
+            .toEqual({ deferredReason: 'waiting_for_foreground_turn' });
+        expect(selectPendingProviderInvocation({ ...withTogether, rows: [second], steerPipelineOpen: false,
+            foregroundState: 'active_unsteerable' })).toEqual({ deferredReason: 'waiting_for_foreground_turn' });
+    });
+
     it('claims explicit Run recovery ahead of unclaimed blocked input only while ready', () => {
         const recovery = { localId: 'recovery', position: 2, requestedAction: { v: 2, kind: 'recover_execution_run' } };
         const readRuntimeActivity = vi.fn(() => 'active' as const);

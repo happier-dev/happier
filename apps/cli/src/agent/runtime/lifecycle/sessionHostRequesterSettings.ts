@@ -17,6 +17,7 @@ const id = z.string().check(z.minLength(1));
 export const ProtectedSessionLiveSettingsSchema = lazyZodSchema(() => z.strictObject({
   settingsVersion: revision,
   sessionPendingQueueDeliveryTiming: ACCOUNT_SETTING_ARTIFACTS.shape.sessionPendingQueueDeliveryTiming,
+  sessionPendingQueueDrainMode: z.optional(z.literal('drain_all')),
   readyIncludeMessageText: z.boolean(),
   coordinationAutonomousCheckIn: z.optional(ACCOUNT_SETTING_ARTIFACTS.shape.coordinationAutonomousCheckIn),
   /** Which Actions this person's Agent is offered. The daemon still decides every call. */
@@ -39,6 +40,7 @@ export const ProtectedSessionRunSettingsSchema = lazyZodSchema(() => {
     codingPromptBehaviorV1: fields.codingPromptBehaviorV1,
     executionRunsNotifyParentOnCompletionDefault: fields.executionRunsNotifyParentOnCompletionDefault,
     providerDefaultModelSelectionsByAgentTargetKeyV1: fields.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    sessionPendingQueueDrainMode: z.optional(z.literal('drain_all')),
     settingsWithheld: z.optional(z.literal(true)),
     /** Present when this person's start brought their Roles, and names those that could not come along. */
     rolesLeftOut: z.optional(z.array(RoleLeftOutV1Schema)),
@@ -54,6 +56,8 @@ export function projectProtectedSessionRunSettings({ settings, settingsWithheld,
     codingPromptBehaviorV1: settings.codingPromptBehaviorV1,
     executionRunsNotifyParentOnCompletionDefault: settings.executionRunsNotifyParentOnCompletionDefault,
     providerDefaultModelSelectionsByAgentTargetKeyV1: settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    ...(!settingsWithheld && settings.sessionPendingQueueDrainMode === 'drain_all'
+      ? { sessionPendingQueueDrainMode: 'drain_all' as const } : {}),
     ...(settingsWithheld ? { settingsWithheld } : {}),
     ...(rolesLeftOut ? { rolesLeftOut } : {}),
   };
@@ -62,12 +66,15 @@ export function projectProtectedSessionRunSettings({ settings, settingsWithheld,
 export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
   settingsVersion: number;
   settings: Pick<ActiveAccountSettingsSnapshot['settings'], 'sessionPendingQueueDeliveryTiming' | 'notificationsSettingsV1'>
-    & Pick<ProtectedSessionLiveSettings, 'coordinationAutonomousCheckIn' | 'actionsSettingsV1'>;
+    & Pick<ProtectedSessionLiveSettings, 'coordinationAutonomousCheckIn' | 'actionsSettingsV1'>
+    & Partial<Pick<ActiveAccountSettingsSnapshot['settings'], 'sessionPendingQueueDrainMode'>>;
   settingsWithheld?: true;
 }>): ProtectedSessionLiveSettings {
   return {
     settingsVersion: snapshot.settingsVersion,
     sessionPendingQueueDeliveryTiming: snapshot.settings.sessionPendingQueueDeliveryTiming,
+    ...(!snapshot.settingsWithheld && snapshot.settings.sessionPendingQueueDrainMode === 'drain_all'
+      ? { sessionPendingQueueDrainMode: 'drain_all' as const } : {}),
     readyIncludeMessageText: snapshot.settings.notificationsSettingsV1.readyIncludeMessageText,
     ...(!snapshot.settingsWithheld && snapshot.settings.coordinationAutonomousCheckIn
       ? { coordinationAutonomousCheckIn: snapshot.settings.coordinationAutonomousCheckIn } : {}),
@@ -90,7 +97,7 @@ export function subscribeProtectedSessionLiveSettings(
   };
   readProjection();
   const releaseKeys = publication.subscribe(readProjection, {
-    settings: ['sessionPendingQueueDeliveryTiming', 'notificationsSettingsV1', 'coordinationAutonomousCheckIn', 'actionsSettingsV1'],
+    settings: ['sessionPendingQueueDeliveryTiming', 'sessionPendingQueueDrainMode', 'notificationsSettingsV1', 'coordinationAutonomousCheckIn', 'actionsSettingsV1'],
   });
   const releaseConvergence = publication.subscribeConvergence(version => {
     listener(version !== null && projection ? { ...projection, settingsVersion: version } : null);
@@ -117,6 +124,7 @@ export const SessionHostRequesterSettingsSchema = lazyZodSchema(() => {
         backendEnabledByTargetKey: z.optional(fields.backendEnabledByTargetKey),
         sessionDefaultPermissionModeByTargetKey: z.optional(fields.sessionDefaultPermissionModeByTargetKey),
         sessionPendingQueueDeliveryTiming: z.optional(fields.sessionPendingQueueDeliveryTiming),
+        sessionPendingQueueDrainMode: z.optional(z.literal('drain_all')),
         coordinationAutonomousCheckIn: z.optional(fields.coordinationAutonomousCheckIn),
         actionsSettingsV1: z.optional(fields.actionsSettingsV1),
         notificationsSettingsV1: z.optional(z.strictObject({ readyIncludeMessageText: z.boolean() })),
@@ -145,7 +153,7 @@ export function projectSessionHostRequesterSettings(
   const idleEnabled = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionEnabledByTargetKey', target);
   const idleMinimum = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionMinContextTokensByTargetKey', target);
   const idleWindow = readAccountSettingValueForBackendTarget(snapshot.settings, 'sessionIdleCompactionCacheWindowOverrideMsByTargetKey', target);
-  const { settingsVersion, sessionPendingQueueDeliveryTiming, readyIncludeMessageText, coordinationAutonomousCheckIn, actionsSettingsV1 } =
+  const { settingsVersion, sessionPendingQueueDeliveryTiming, sessionPendingQueueDrainMode, readyIncludeMessageText, coordinationAutonomousCheckIn, actionsSettingsV1 } =
     projectProtectedSessionLiveSettings({ ...snapshot, settingsWithheld });
   return SessionHostRequesterSettingsSchema.parse({
     ...launch,
@@ -153,6 +161,7 @@ export function projectSessionHostRequesterSettings(
       ...(targetKey && backendEnabled !== undefined ? { backendEnabledByTargetKey: { [targetKey]: backendEnabled } } : {}),
       ...(targetKey && permissionMode !== undefined ? { sessionDefaultPermissionModeByTargetKey: { [targetKey]: permissionMode } } : {}),
       sessionPendingQueueDeliveryTiming,
+      ...(sessionPendingQueueDrainMode ? { sessionPendingQueueDrainMode } : {}),
       ...(coordinationAutonomousCheckIn ? { coordinationAutonomousCheckIn } : {}),
       ...(actionsSettingsV1 ? { actionsSettingsV1 } : {}),
       notificationsSettingsV1: { readyIncludeMessageText },

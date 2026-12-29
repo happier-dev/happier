@@ -778,7 +778,7 @@ export async function runPermissionModePromptLoop(opts: {
     activeTurnPendingPumpController = null;
     controller.abort('permission-mode-prompt-loop:turn-ended');
   };
-  const startActiveTurnPendingPump = (): void => {
+  const startActiveTurnPendingPump = (togetherWithLocalId?: string): void => {
     // Arm the single Pending consumer for the live turn. The server decides whether a
     // claimed row is enqueue, send-now/interrupt, or steer. Steering capability is not
     // a prerequisite for send-now interrupt while the turn is in flight.
@@ -793,6 +793,7 @@ export async function runPermissionModePromptLoop(opts: {
       shouldContinue: () => turnInFlight,
       logPrefix: `[${opts.providerName}]`,
       reason: 'active-turn',
+      ...(togetherWithLocalId ? { togetherWithLocalId } : {}),
     }).catch(() => {
       logger.debug(`[${opts.providerName}] Active-turn Pending pump stopped after non-fatal error`);
     }).finally(() => {
@@ -2044,7 +2045,8 @@ export async function runPermissionModePromptLoop(opts: {
         if (typeof readyTurnContext === 'function') readReadyTurnContext = readyTurnContext;
         opts.runtime.beginTurnLifecycle();
         beganTurn = true;
-        startActiveTurnPendingPump();
+        const togetherOpeningLocalId = message.message.opensPendingDrain ? localId ?? undefined : undefined;
+        startActiveTurnPendingPump(togetherOpeningLocalId);
         const acknowledgeHostContextAccepted = (pendingSettlement?: Promise<void>): void => {
           if (!localId) return;
           if (hostContextOnly && hostContextOnly.kind !== 'session_follow') hostContextOnly.acknowledgeAccepted();
@@ -2122,7 +2124,7 @@ export async function runPermissionModePromptLoop(opts: {
         // Runtime adapters update exact steerability synchronously when provider dispatch
         // acquires a live turn. Re-check only at that lifecycle edge; no cadence or inferred
         // turn-in-flight state is allowed to start the Pending pump.
-        startActiveTurnPendingPump();
+        startActiveTurnPendingPump(togetherOpeningLocalId);
         try {
           await providerSend;
         } catch (error) {
@@ -2141,7 +2143,7 @@ export async function runPermissionModePromptLoop(opts: {
             ...promptDeliveryMeta, onBeforeProviderSend: markProviderSend,
             hostRetainsInputOnAdmissionFailure: isConnectedServicePoolAdmissionPending,
           });
-          startActiveTurnPendingPump();
+          startActiveTurnPendingPump(togetherOpeningLocalId);
           await reopenedSend;
         }
         recordPreparationPhase('native_send_returned');

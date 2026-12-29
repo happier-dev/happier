@@ -66,6 +66,7 @@ export const SessionPendingExecutionRunMaterializeNextRequestV2Schema = lazyZodS
   foregroundState: z.enum(['ready', 'active_steerable', 'active_unsteerable']),
   /** Run publisher carries the waiting inputs Home observed before it started this turn. */
   waitingSendNowLocalIds: z.optional(z.array(PendingLocalIdSchema)),
+  togetherWithLocalId: z.optional(PendingLocalIdSchema),
 }));
 export type SessionPendingExecutionRunMaterializeNextRequestV2 = z.infer<typeof SessionPendingExecutionRunMaterializeNextRequestV2Schema>;
 

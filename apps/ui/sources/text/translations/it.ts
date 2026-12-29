@@ -15847,16 +15847,12 @@ settingsSession: {
           waitForTurnSubtitle: 'Tiene il messaggio in In sospeso, dove puoi modificarlo o riordinarlo, e lo invia a fine turno.',
           interruptSubtitle: 'Ferma ciò che l’agente sta facendo e invia subito il messaggio.',
         },
-        pendingDrainModeTitle: "Elaborazione della coda in attesa",
-        pendingDrainModeFooter:
-          "Scegli se l'agente prende un messaggio per ogni punto di disponibilità o raggruppa tutta la coda in attesa.",
+        pendingDrainModeTitle: "Più messaggi in attesa",
         pendingDrainMode: {
-          oneAtATimeTitle: "Un messaggio alla volta",
-          oneAtATimeSubtitle:
-            "Elabora solo il messaggio in attesa successivo ogni volta che l'agente è pronto.",
-          drainAllTitle: "Svuota tutti i messaggi in attesa",
-          drainAllSubtitle:
-            "Elabora insieme tutti i messaggi in coda al prossimo punto di disponibilità (comportamento legacy).",
+          oneAtATimeTitle: "Uno alla volta",
+          oneAtATimeSubtitle: "L’agente risponde a ogni messaggio prima di ricevere il successivo.",
+          drainAllTitle: "Insieme",
+          drainAllSubtitle: "I messaggi della stessa persona arrivano in un unico turno se il modello e le autorizzazioni coincidono. Se l’agente non può riceverli mentre lavora, arrivano uno alla volta.",
         },
         pendingDeliveryTimingTitle: "Tempistica della coda in attesa",
         pendingDeliveryTimingFooter:

@@ -1079,6 +1079,43 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     ]);
   });
 
+  it('steers into the nominated opening turn when Home accepts the waiting input', async () => {
+    const socket = createSocketStub();
+    socketAckMock.mockImplementation(async (event: string, payload: unknown) => {
+      if (event !== 'pending-materialize-next') return { v: 1, result: { status: 'accepted', localId: 'waiting-input' } };
+      if (typeof payload !== 'object' || payload === null || !('togetherWithLocalId' in payload)
+        || payload.togetherWithLocalId !== 'opening-input') {
+        return { ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 };
+      }
+      return {
+        ok: true, didMaterialize: true, didWrite: true, localId: 'waiting-input',
+        pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 7,
+        message: { id: 'm2', seq: 2, localId: 'waiting-input', providerAction: 'steer', messageRole: 'user',
+          requestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'waiting' } } },
+          createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true } },
+      };
+    });
+    const contract = {
+      mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const, pendingInput: 'v1' as const,
+      pendingInputProtocolVersion: 8, publisherAuthority: 'indeterminate' as const, sessionConnectionEpoch: 1, socket: socket as never,
+    };
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) } as never),
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 }),
+      getPendingClaimForegroundState: () => 'active_steerable',
+      allowTogetherPendingDrain: () => true,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      deliverMaterializedUserMessageToAgentQueue: () => true,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely({
+      togetherTurn: { localId: 'opening-input', signal: new AbortController().signal },
+    })).resolves.toMatchObject({ type: 'materialized', localId: 'waiting-input' });
+  });
+
   it.each([true, false])('hands a claimed message to the Agent only while this computer does not hold it already (held: %s)', async held => {
     const socket = createSocketStub();
     socketAckMock.mockImplementation(async (event: string) => event === 'pending-materialize-next' ? {

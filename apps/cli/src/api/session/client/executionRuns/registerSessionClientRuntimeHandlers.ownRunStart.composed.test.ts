@@ -3,7 +3,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
-import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { ProtectedSessionRunSettingsSchema, projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { reloadConfiguration } from '@/configuration';
@@ -74,6 +74,15 @@ async function withProtectedSession(useSession: (fixture: {
         }
     });
 }
+
+it('carries Together into the Run starter from the requester’s available Settings', () => {
+    const settings = accountSettingsParse({ sessionPendingQueueDrainMode: 'drain_all' });
+    const readDrainMode = (settingsWithheld?: true) => ProtectedSessionRunSettingsSchema.parse(
+        projectProtectedSessionRunSettings({ settings, settingsWithheld }),
+    ).sessionPendingQueueDrainMode;
+    expect(readDrainMode()).toBe('drain_all');
+    expect(readDrainMode(true)).toBeUndefined();
+});
 
 // The guest switched starting background Agents off, so the answer shows whose Settings decided.
 it.each([

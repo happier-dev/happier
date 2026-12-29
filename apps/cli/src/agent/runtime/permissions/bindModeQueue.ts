@@ -430,6 +430,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       : null;
     const isExactClaimedSteer = pendingProviderAction === 'steer';
     const requestedAction = (() => {
+      if (message.pendingRequestedAction == null) return null;
       try {
         return normalizePendingRequestedActionV1(
           message.pendingRequestedAction,
@@ -438,6 +439,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         return null;
       }
     })();
+    const automaticSteer = isExactClaimedSteer && requestedAction?.kind === 'enqueue';
     const exactSteerRejectionReason = isConditionalPendingSteerClaim({
       requestedAction,
       providerAction: pendingProviderAction,
@@ -467,6 +469,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       text: followDelivery ? '' : text,
       ...(teamMessage.kind === 'team' ? { displayText: message.content.text } : {}),
       localId,
+      ...(pendingProviderAction === 'send' && requestedAction?.kind === 'enqueue' ? { opensPendingDrain: true as const } : {}),
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
       ...(causalPermissionAuthority && message[nativePendingVerifiedPresentOwner] === true
         ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
@@ -642,6 +645,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
     };
+    const matchesTogetherTurn = (): boolean => message.pendingTogetherTurnSignal?.aborted === false
+      && !didChangePermissionMode()
+      && (modelSelection ? steer?.isActivePromptModelSelection?.(modelSelection) === true : !steer?.readArmedModelSelection?.());
     const canSteerCurrentProviderTurn = Boolean(
       steer &&
       steer.supportsInFlightSteer() &&
@@ -650,8 +656,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       !isNonSteerablePromptPayload(text) &&
       steer.isLocallyAnsweredCommand?.(text) !== true &&
       (!modelOverride || (modelSelection !== null && steer.isActivePromptModelSelection?.(modelSelection) === true)) &&
-      (isExactClaimedSteer || !steer.readArmedModelSelection?.()) &&
-      (!didChangePermissionMode() || typeof steer.applyConfigDeltaInFlight === 'function')
+      (automaticSteer ? matchesTogetherTurn() : (
+        (isExactClaimedSteer || !steer.readArmedModelSelection?.()) &&
+        (!didChangePermissionMode() || typeof steer.applyConfigDeltaInFlight === 'function')
+      ))
     );
     if (isExactClaimedSteer && !canSteerCurrentProviderTurn) {
       queueUnavailableSteer();
@@ -691,7 +699,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           // input waits in the serialized dispatcher. Re-read its owner here.
           const needsConfigDelta = didChangePermissionMode();
           const applyConfigDelta = needsConfigDelta ? steer.applyConfigDeltaInFlight : undefined;
-          if (needsConfigDelta && !applyConfigDelta) {
+          if (automaticSteer ? !matchesTogetherTurn() : needsConfigDelta && !applyConfigDelta) {
             queueUnavailableSteer();
             return;
           }
@@ -794,6 +802,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               if (stopForLostBinding()) return true;
               if (
                 steer.supportsInFlightSteer()
+                && (!automaticSteer || matchesTogetherTurn())
                 && (steer.canSteerPrompt?.(steerCandidate) ?? steer.isTurnInFlight())
                 && (steer.isProviderInputAdmitted?.() ?? true)
               ) return false;

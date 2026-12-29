@@ -35,7 +35,6 @@ beforeEach(() => {
         agentInputEnterToSendNative: false,
         sessionMessageSendMode: 'server_pending',
         sessionBusySteerSendPolicy: 'steer_immediately',
-        sessionPendingQueueDrainMode: 'drain_all',
         sessionPendingQueueDeliveryTiming: 'after_foreground_ready',
         alwaysShowContextSize: true,
     };
@@ -73,10 +72,13 @@ async function renderComposerSettings(): Promise<SettingsScreen> {
 }
 
 describe('Session composer settings pending queue drain mode', () => {
-    it('offers delivery timing while keeping the stored drain preference off the screen', async () => {
+    it('offers both delivery choices and defaults to one waiting message at a time', async () => {
         const screen = await renderComposerSettings();
 
-        expect(screen.findAllByType(Item).some(node => node.props.testID === 'settings-composer-pending-drain')).toBe(false);
+        const drain = segmentedRow(screen, 'settings-composer-pending-drain');
+        expect(drain.props.title).toBe('settingsSession.messageSending.pendingDrainModeTitle');
+        expect(segmentIds(screen, 'settings-composer-pending-drain')).toEqual(['one_at_a_time', 'drain_all']);
+        expect(drain.props.rightElement.props.activeTabId).toBe('one_at_a_time');
 
         const timing = segmentedRow(screen, 'settings-composer-pending-timing');
         expect(timing.props.title).toBe('settingsSession.messageSending.pendingDeliveryTimingTitle');
@@ -85,8 +87,14 @@ describe('Session composer settings pending queue drain mode', () => {
         expect(timing.props.rightElement.props.activeTabId).toBe('after_foreground_ready');
     });
 
-    it('updates delivery timing and preserves the stored legacy preference', async () => {
+    it('persists the Together choice independently of delivery timing', async () => {
         const screen = await renderComposerSettings();
+
+        await act(async () => {
+            segmentedRow(screen, 'settings-composer-pending-drain').props.rightElement.props.onSelectTab('drain_all');
+        });
+        await vi.waitFor(() => expect(account?.persistedSettings.sessionPendingQueueDrainMode).toBe('drain_all'));
+        expect(storage.getState().settings.sessionPendingQueueDeliveryTiming).toBe('after_foreground_ready');
 
         await act(async () => {
             segmentedRow(screen, 'settings-composer-pending-timing').props.rightElement.props.onSelectTab('after_runtime_idle');

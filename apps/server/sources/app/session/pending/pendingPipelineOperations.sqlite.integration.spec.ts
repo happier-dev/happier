@@ -35,8 +35,10 @@ const authentication = createPresentUserSessionAccessAuthentication();
 /** Prisma operations per hot-turn event on the shipped SQLite light server (real IO, observed at Prisma's request adapter). */
 describe('pending pipeline operations per turn event (real SQLite)', () => {
     let harness: LightSqliteHarness;
+    const statementKinds = new AsyncLocalStorage<string[]>();
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-pending-pipeline-ops-', initAuth: false,
+            onSqliteStatementAttempt: sql => { statementKinds.getStore()?.push(sql.trimStart().split(/\s+/, 1)[0].toUpperCase()); },
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
                 HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID } });
     }, 120_000);
@@ -344,6 +346,29 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: person.localId } });
     });
 
+    it.each([1, 5, 20])('measures a scalar claim with %i waiting messages', async waiting => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        for (let index = 0; index < waiting; index++) {
+            const localId = `pending-${index}`;
+            expect(await enqueuePendingMessage({ ...context, authentication, localId, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+            })).toMatchObject({ ok: true, didWrite: true });
+        }
+        const sql: string[] = [];
+        const measured = await statementKinds.run(sql, () => operations(() => materializeNextPendingMessage({ ...context, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+            publisherAuthority: { ...binding, committedFence: registered.committedFence } })));
+        expect(measured.result).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'pending-0' } });
+        expect(sql.length).toBeGreaterThan(0);
+        process.stdout.write(`STEERMANY_SCALAR_SQLITE_OPS waiting=${waiting} sql=${sql.length} requests=${measured.operations.length} statements=${sql.join(',')}\n`);
+    });
+
     it('sends one message deciding the Machine target once', async () => {
         const f = await placedSession();
         await send(f);
@@ -422,6 +447,117 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(3);
         // The resolved row and one custody carry. RED: 3.
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
+    });
+
+    it.each(['accepted', 'returned at quota'] as const)('steers the compatible waiting prefix with separate custody (%s)', async (result) => {
+        const { owner, machine, session } = await placedSession();
+        const editor = await inviteEditor(owner.id, session.id);
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const content = (text: string) => ({ t: 'plain', v: { role: 'user', content: { type: 'text', text } } } as const);
+        const enqueue = async (localId: string, actorUserId = owner.id) => {
+            expect(await enqueuePendingMessage({ ...context, actorUserId, localId, authentication, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'enqueue' }, content: content(localId) })).toMatchObject({ ok: true, didWrite: true });
+        };
+        const claim = (foregroundState: 'ready' | 'active_steerable', togetherWithLocalId?: string) =>
+            materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState, togetherWithLocalId });
+        const turnId = randomUUID();
+        const accept = async (localId: string, kind: 'newTurn' | 'steer', text = localId, acceptedTurnId = turnId) => {
+            expect(await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
+                decision: { kind: 'admit', finalContent: content(text) } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId,
+                acceptedTurn: { kind, turnId: acceptedTurnId } })).toMatchObject({ ok: true, didResolve: true });
+        };
+
+        for (const localId of ['first', 'second', 'removed', 'third']) await enqueue(localId);
+        await enqueue('from-editor', editor);
+        await enqueue('same-person-after-editor');
+        expect(await claim('ready')).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'first', providerAction: 'send' } });
+        expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
+            v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'begin', turnId, observedAt: Date.now(),
+        } })).toMatchObject({ ok: true, didApply: true });
+        await accept('first', 'newTurn');
+
+        expect(await claim('active_steerable')).toMatchObject({ ok: true, didMaterialize: false });
+        expect(await updatePendingMessage({ ...context, authentication, localId: 'second', messageRole: 'user',
+            content: content('edited') })).toMatchObject({ ok: true });
+        expect(await deletePendingMessage({ ...context, authentication, localId: 'removed' })).toMatchObject({ ok: true });
+
+        expect(await claim('active_steerable', 'first')).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'second', providerAction: 'steer', content: content('edited') },
+        });
+        if (result === 'returned at quota') {
+            expect(await blockPendingDelivery({ ...context, publisherAuthority, localId: 'second',
+                reason: 'conditional_steer_unavailable' })).toMatchObject({ ok: true, didUpdate: true });
+            expect(await blockPendingDelivery({ ...context, publisherAuthority, localId: 'second',
+                reason: 'conditional_steer_unavailable' })).toMatchObject({ ok: true, didUpdate: false });
+            expect(await claim('active_steerable', 'first')).toMatchObject({ ok: true, didMaterialize: false });
+            const publishWait = (intentRevision: number, wait: Parameters<typeof publishSessionUsageLimitWaitInTx>[1]['wait']) =>
+                inTx(tx => publishSessionUsageLimitWaitInTx(tx, { sessionId: session.id, accountId: owner.id,
+                    archived: false, intentRevision, wait }));
+            await publishWait(1, { status: 'armed', dueAtMs: Date.now() + 60_000 });
+            expect(await claim('ready')).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
+            const publishTurn = async (action: 'begin' | 'complete', id: string) => {
+                expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
+                    v: 1, sessionId: session.id, mutationId: randomUUID(), action, turnId: id, observedAt: Date.now(),
+                } })).toMatchObject({ ok: true, didApply: true });
+            };
+            await publishTurn('complete', turnId);
+
+            const continuationId = CONTINUATION_LOCAL_ID_PREFIX + randomUUID();
+            const enqueueContinuation = () => enqueuePendingMessage({ ...context, authentication, localId: continuationId,
+                messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' }, content: content('Continue where you left off'),
+            });
+            expect(await enqueueContinuation()).toMatchObject({ ok: true, didWrite: true });
+            await publishWait(2, { status: 'cleared', dueAtMs: null });
+            expect(await claim('ready')).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId: continuationId, providerAction: 'send' },
+            });
+            const continuationTurn = randomUUID();
+            await publishTurn('begin', continuationTurn);
+            await accept(continuationId, 'newTurn', 'Continue where you left off', continuationTurn);
+            expect(await enqueueContinuation()).toMatchObject({ ok: true, didWrite: false });
+            expect(await claim('active_steerable', continuationId)).toMatchObject({ ok: true, didMaterialize: false });
+            await publishTurn('complete', continuationTurn);
+
+            expect(await claim('ready')).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId: 'second', providerAction: 'send', content: content('edited') },
+            });
+            const nextTurn = randomUUID();
+            await publishTurn('begin', nextTurn);
+            await accept('second', 'newTurn', 'edited', nextTurn);
+            expect(await claim('active_steerable', 'second')).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId: 'third', providerAction: 'steer' },
+            });
+            await accept('third', 'steer', 'third', nextTurn);
+            expect(await claim('active_steerable', 'second')).toMatchObject({ ok: true, didMaterialize: false });
+            const recoveredTranscript = await db.sessionMessage.findMany({ where: { sessionId: session.id, messageRole: 'user' },
+                orderBy: { seq: 'asc' }, select: { localId: true, acceptedTurnId: true } });
+            expect(recoveredTranscript).toEqual([
+                { localId: 'first', acceptedTurnId: turnId },
+                { localId: continuationId, acceptedTurnId: continuationTurn },
+                { localId: 'second', acceptedTurnId: nextTurn },
+                { localId: 'third', acceptedTurnId: nextTurn },
+            ]);
+            return;
+        }
+        await accept('second', 'steer', 'edited');
+        expect(await claim('active_steerable', 'first')).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'third', providerAction: 'steer' },
+        });
+        await accept('third', 'steer');
+        expect(await claim('active_steerable', 'first')).toMatchObject({ ok: true, didMaterialize: false });
+        const transcript = await db.sessionMessage.findMany({ where: { sessionId: session.id, messageRole: 'user' },
+            orderBy: { seq: 'asc' }, select: { localId: true, acceptedTurnId: true } });
+        expect(transcript).toEqual(['first', 'second', 'third'].map(localId => ({ localId, acceptedTurnId: turnId })));
+        expect(await claim('ready')).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'from-editor', providerAction: 'send' },
+        });
     });
 
     describe('a Session whose conversation is kept outside the Home', () => {

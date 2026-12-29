@@ -15921,16 +15921,12 @@ settingsSession: {
         waitForTurnSubtitle: 'メッセージを保留中に置き、編集や並べ替えをしたうえで、ターンが終わったら送信します。',
         interruptSubtitle: 'エージェントの作業を止めて、すぐにメッセージを送信します。',
       },
-        pendingDrainModeTitle: "保留キューの処理",
-        pendingDrainModeFooter:
-          "エージェントが準備できるたびに1件だけ処理するか、保留キュー全体をまとめて処理するかを選びます。",
+        pendingDrainModeTitle: "複数の待機中のメッセージ",
         pendingDrainMode: {
-          oneAtATimeTitle: "1件ずつ処理",
-          oneAtATimeSubtitle:
-            "エージェントが準備できるたびに、次の保留メッセージだけを処理します。",
-          drainAllTitle: "保留メッセージをすべて処理",
-          drainAllSubtitle:
-            "次の準備完了タイミングで、キュー内の全メッセージをまとめて処理します（従来の動作）。",
+          oneAtATimeTitle: "1件ずつ",
+          oneAtATimeSubtitle: "エージェントは各メッセージに返信してから次のメッセージを受け取ります。",
+          drainAllTitle: "まとめて",
+          drainAllSubtitle: "モデルと権限が同じ場合、同じ人からのメッセージは同じターンに届きます。エージェントが作業中に受け取れない場合は、1件ずつ届きます。",
         },
         pendingDeliveryTimingTitle: "保留キューのタイミング",
         pendingDeliveryTimingFooter:

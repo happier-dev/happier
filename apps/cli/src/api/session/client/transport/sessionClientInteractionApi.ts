@@ -63,7 +63,7 @@ import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V7 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V7, PENDING_INPUT_PROTOCOL_VERSION_V8 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
 import type { SessionInputRequest, SessionInputAuthority, SessionInputSettlementValidationV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from '@/session/services/sessionInputEqualityEnvelope';
@@ -95,6 +95,7 @@ export type ExecutionRunAdmittedPendingInputV1 = {
     inputAdmissionReceipt: PendingQueueMaterializedMessage['inputAdmissionReceipt'] | null;
     pendingProviderAction: PendingQueueMaterializedMessage['providerAction'] | null;
     pendingRequestedAction?: PendingQueueMaterializedMessage['requestedAction'];
+    isTogetherRunTurnCurrent?: () => boolean;
 }>;
 
 export type ExecutionRunPendingInputBinding = Readonly<{
@@ -103,6 +104,7 @@ export type ExecutionRunPendingInputBinding = Readonly<{
     isCurrent: () => boolean;
     foregroundState: () => PendingClaimForegroundState;
     readWaitingSendNowLocalIds?: () => readonly string[];
+    readTogetherWithLocalId?: () => string | undefined;
     getMetadataSnapshot: () => Metadata | null;
     readPermissionCeiling?: (
         request: SessionInputRequest,
@@ -613,6 +615,7 @@ export function createSessionClientInteractionApi(
         retireClaimedProviderInputIfClosing?: (localId: string) => Promise<boolean> | undefined;
         shouldAttemptPendingMaterialization: () => boolean;
         getPendingClaimForegroundState: () => PendingClaimForegroundState;
+        allowTogetherPendingDrain?: () => boolean;
         resolvePendingClaimDeliveryTiming?: (
             requested: PendingMaterializationDeliveryTiming | undefined,
         ) => PendingMaterializationDeliveryTiming | undefined;
@@ -745,6 +748,10 @@ export function createSessionClientInteractionApi(
         }
         const deliveryTiming = target ? opts.deliveryTiming
             : deps.resolvePendingClaimDeliveryTiming?.(opts.deliveryTiming) ?? opts.deliveryTiming;
+        const togetherTurn = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V8
+            && !target && !retainedContextLocalIds.length && opts.togetherTurn?.signal.aborted === false
+            && deps.allowTogetherPendingDrain?.() ? opts.togetherTurn : undefined;
+        let togetherRunOpeningLocalId: string | undefined;
         let materializeResult: PendingQueueMaterializeNextResult;
         let targetAuthorAccountId: string | null = null;
         let claimCustodyLocalIds: readonly string[] = [];
@@ -759,12 +766,16 @@ export function createSessionClientInteractionApi(
                     if (target) {
                         const foregroundState = target.foregroundState();
                         const supportsWaitingSendNow = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V7;
+                        togetherRunOpeningLocalId = foregroundState === 'active_steerable'
+                            && (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V8
+                            ? target.readTogetherWithLocalId?.() : undefined;
                         const result = await materializeNextPendingExecutionRunMessage({
                             signal: deps.signal ?? metadataWaitAbortController.signal,
                             socket, sessionId: deps.sessionId, recipient: target.recipient,
                             sidechainId: target.sidechainId,
                             deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                             foregroundState,
+                            ...(togetherRunOpeningLocalId ? { togetherWithLocalId: togetherRunOpeningLocalId } : {}),
                             ...(supportsWaitingSendNow && target.readWaitingSendNowLocalIds ? {
                                 waitingSendNowLocalIds: foregroundState === 'ready' ? [] : [...target.readWaitingSendNowLocalIds()],
                             } : {}),
@@ -784,6 +795,7 @@ export function createSessionClientInteractionApi(
                         deliveryStateOptIn: true,
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                         foregroundState: deps.getPendingClaimForegroundState(),
+                        ...(togetherTurn ? { togetherWithLocalId: togetherTurn.localId } : {}),
                         ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds } } : {}),
                         ...custody,
                         ...(deliveryTiming === 'after_runtime_idle' && opts.expectedRuntimeActivityRevision !== undefined
@@ -1004,10 +1016,20 @@ export function createSessionClientInteractionApi(
                 inputAdmissionReceipt: materializedMessage?.inputAdmissionReceipt ?? null,
                 pendingProviderAction: materializedMessage?.providerAction ?? null,
                 pendingRequestedAction: materializedMessage?.requestedAction,
+                ...(togetherRunOpeningLocalId && materializedMessage?.providerAction === 'steer'
+                    && materializedMessage.requestedAction.kind === 'enqueue' ? {
+                        isTogetherRunTurnCurrent: () => target.isCurrent()
+                            && target.readTogetherWithLocalId?.() === togetherRunOpeningLocalId,
+                    } : {}),
             }, materializeResult.waitingSendNowLocalIds))
             : materializedUserMessage
             ? (deps.deliverMaterializedUserMessageToAgentQueue?.(
-                { ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal },
+                {
+                    ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal,
+                    ...(togetherTurn && materializedMessage?.providerAction === 'steer'
+                        && materializedMessage.requestedAction.kind === 'enqueue'
+                        ? { pendingTogetherTurnSignal: togetherTurn.signal } : {}),
+                },
                 materializedMessage?.providerAction ?? null,
                 materializedMessage?.requestedAction,
             ) ?? false)
@@ -1463,6 +1485,7 @@ export function createSessionClientInteractionApi(
                 deliveryTiming: opts.deliveryTiming,
                 expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision,
                 retainedFollowWakeLocalIds: opts.retainedFollowWakeLocalIds,
+                togetherTurn: opts.togetherTurn,
                 onDiagnosticPhase: opts.onDiagnosticPhase,
             };
             // An unread turn status says nothing about the queue. Nothing else re-wakes this claim, so

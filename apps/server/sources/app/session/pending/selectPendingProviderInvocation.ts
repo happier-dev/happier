@@ -224,6 +224,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
     allowBackgroundSteering?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
+    canSteerWaitingInput?: (candidate: PendingInvocationCandidate) => boolean;
 }>): PendingProviderInvocationSelection {
     const ordered = orderedPendingCandidates(params.rows);
     if (ordered.length === 0) {
@@ -265,6 +266,16 @@ export function selectPendingProviderInvocation(params: Readonly<{
         return exactAction;
     }
     if (returnedSteer) return returnedSteer;
+    if (params.canSteerWaitingInput && params.foregroundState === 'active_steerable'
+        && !steerPipelineOpen && params.explicitActionsOnly !== 'waiting_for_quota_reset' && !waitingForReturnedSteer) {
+        // Wait for earlier steering to settle so a returned input still holds the front.
+        const head = ordered[0];
+        if (head && head.deliveryState == null && !head.deliveryBlockedReason
+            && normalizePendingRequestedActionV1(head.requestedAction, 'stored').kind === 'enqueue'
+            && params.canSteerWaitingInput(head)) {
+            return { localId: head.localId, providerAction: 'steer' };
+        }
+    }
     if (params.explicitActionsOnly) return { deferredReason: params.explicitActionsOnly };
     if (waitingForReturnedSteer) return { deferredReason: 'waiting_for_foreground_turn' };
     if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };
