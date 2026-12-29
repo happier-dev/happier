@@ -2500,6 +2500,25 @@ describe('Design Panel journeys from the mounted card', () => {
         }
     });
 
+    it('only offers Keep improving for an openable result', async () => {
+        const panel = await fixture(async () => get({ finished: true, output: summary }));
+        const openMenu = async () => {
+            await act(async () => panel.button('More')?.click());
+            return [...panel.element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')]
+                .find(item => item.textContent?.startsWith('Keep improving'));
+        };
+        for (const index of [3, 4]) {
+            await act(async () => panel.tab(index).click());
+            expect.soft(await openMenu()).toBeUndefined();
+            await act(async () => document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+        }
+        await act(async () => panel.tab(2).click());
+        const improve = await openMenu();
+        expect(improve).toBeDefined();
+        await act(async () => improve!.click());
+        expect(panel.element.querySelector('.dce-improve')?.textContent).toContain('Pricing comparison');
+    });
+
     it('keeps the chosen variant visible when a dismissed Mix finishes applying', async () => {
         const finishApply = Promise.withResolvers<void>();
         const { native, applied, hostApi } = await mixedDesigns(() => finishApply.promise);

@@ -832,7 +832,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const review = mix || (selecting && !historyUnavailable) ? undefined : focus.review;
     const notes = review ? designReviewNotes(review, focusWork, focus) : [];
     const shown = shownNote?.variantId === focus.id ? notes.find(({ note, part }) => part && note.id === shownNote.noteId)?.part : undefined;
-    const keepImproving = props.onKeepImproving && !rounds?.running && !historyUnavailable
+    const keepImproving = props.onKeepImproving && !rounds?.running && ready
       ? () => props.onKeepImproving!(focus.id) : undefined;
     let reviewBlock: ReactNode = null;
     if (review) {
