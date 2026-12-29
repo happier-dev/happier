@@ -347,7 +347,7 @@ import { SessionAgentTransitionRequestV1Schema } from '../sessions/agentTransiti
 import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { ComputerSelectedTargetResponseV1Schema, ComputerTargetSelectRequestV1Schema, ComputerTargetsListResponseV1Schema, computerTargetKeyV1 } from '../computer/v1.js';
 import { isSessionFollowActionIdV1, SessionFollowActionInputSchemasV1 } from '../sessions/follow/actions.js';
-import { evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenActionDecidedByEnvironmentV1, isApiTokenGrantActionAllowedV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1, isPermissionModeGrantedV1, readApiTokenActionNamedTargetsV1 } from '../auth/apiTokenGrant.js';
+import { evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenActionDecidedByEnvironmentV1, isApiTokenActionEffectWithinTargetV1, isApiTokenGrantActionAllowedV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1, isPermissionModeGrantedV1, readApiTokenActionNamedTargetsV1 } from '../auth/apiTokenGrant.js';
 import { isApprovalWithdrawalDecisionV1, resolveCredentialActionAdmissionV1, resolveWorkspaceWriteActionAdmissionV1, requiresPresentUserExecutionAuthorityForActionInputV1, computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from './decisionAuthority.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionNeedsYouRaiseInputV1Schema } from '../sessions/permissions/questionV1.js';
@@ -1841,7 +1841,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const setupResult: typeof result = result.ok && Array.isArray(setupTargets) && !setupTargets.every(setupTarget =>
       isApiTokenGrantTargetMemberV1(grant, { kind: 'machine', machineId: normalizeId(readRecord(setupTarget).machineId) }))
       ? { ok: false, reason: 'target_not_granted' } : result;
-    const refusedOperand = result.ok && grant.targets !== null && !rootInputAction && !environmentScoped
+    // The grant was read against the kind of input. This input may be the form for the whole Account.
+    const reachesAccount = result.ok && grant.targets !== null && !rootInputAction && !environmentScoped && evaluateScope === evaluateApiTokenGrantV1
+      && target?.kind === 'session' && input !== undefined && !isApiTokenActionEffectWithinTargetV1(grant, actionId, target, undefined, input);
+    const refusedOperand = reachesAccount ? null : result.ok && grant.targets !== null && !rootInputAction && !environmentScoped
       ? readApiTokenActionNamedTargetsV1(actionId, input).find(named => !isApiTokenGrantTargetMemberV1(grant, named, named?.kind !== 'session' ? undefined
         : sourceMachineIds?.get(named.sessionId) ?? (named.sessionId === sessionId && target?.kind === 'session' ? targetMachineId : undefined))) : undefined;
     if (refusedOperand !== undefined) return {

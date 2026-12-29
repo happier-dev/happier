@@ -699,6 +699,25 @@ describe('ActionExecutor API token grant admission', () => {
     expect(invokeContributedAction).toHaveBeenCalledOnce();
   });
 
+  it('lists what a given Session follows, never what the whole Account follows', async () => {
+    const listed: unknown[] = [];
+    const executor = createActionExecutor({ sessionFollowAction: async ({ input }: { input: unknown }) => {
+      listed.push(input);
+      return { ok: false, errorCode: 'home_answered', error: 'home_answered' };
+    } } as unknown as ActionExecutorDeps);
+    const ctx: ActionExecutorContext = { ...context(['follow.list']), serverId: 'home', externalActionTarget: { kind: 'session', sessionId: 's1' } };
+    const refused = { ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+    for (const input of [{ direction: 'following', receiver: { kind: 'account' } }, { direction: 'following', receiver: { kind: 'session', sessionId: 's2' } },
+      { direction: 'followers', source: { kind: 'session', sessionId: 's2' } }]) {
+      expect(await executor.execute('follow.list', input, ctx), JSON.stringify(input)).toMatchObject(refused);
+    }
+    expect(listed).toEqual([]);
+    for (const input of [{ direction: 'following', receiver: { kind: 'session', sessionId: 's1' } }, { direction: 'followers', source: { kind: 'session', sessionId: 's1' } }]) {
+      expect(await executor.execute('follow.list', input, ctx), JSON.stringify(input)).toMatchObject({ errorCode: 'home_answered' });
+    }
+    expect(listed).toHaveLength(2);
+  });
+
   it('refuses a Session-restricted grant an omitted declared Session operand instead of substituting its routing target', async () => {
     // An omitted declared operand means an Account-wide read (for example every
     // Session↔PR relation). The routed Session target must not stand in for it.

@@ -428,7 +428,8 @@ export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): bo
  * The Machine that manages or creates another computer is only its controller, and a Machine that sends a request to
  * a Store changes nothing of its own, so neither of them holds that effect.
  * A read that names nothing answers for the whole Account, so it stays inside only where Home narrows it to the
- * grant or it runs on the named Machine.
+ * grant or it runs on the named Machine. Sent to a Session, a read Home answers may have one form for that Session
+ * and one for the whole Account; there, too, the opened input decides.
  */
 export function isApiTokenActionEffectWithinTargetV1(grant: ApiTokenGrantV1, actionId: string, target: ExternalActionTargetV1,
   placement?: ActionExecutionPlacement, input?: unknown): boolean {
@@ -448,6 +449,7 @@ export function isApiTokenActionEffectWithinTargetV1(grant: ApiTokenGrantV1, act
     return READS_WITHIN_ANY_TARGET.has(actionId) || inputNamesSubject(spec.inputSchema, spec.invocationServerIdForInput !== undefined)
       // Environments narrow Usage to their own (`projectApiTokenUsageQueryV1`).
       || !!grant.targets?.environments?.length && ACTION_ID_FAMILIES_V1.usage.some(id => id === actionId)
+      || target.kind === 'session' && !!spec.serverTransport && (input === undefined ? inputNamesTarget(spec.inputSchema) : readNamedTargets(input).length > 0)
       || holdsEffect && target.kind === 'machine' && (placement ? placement === 'machine' : !!spec.executionPlacements?.includes('machine'));
   }
   if (spec.sideEffectClass !== 'write' || spec.serverTransport) {

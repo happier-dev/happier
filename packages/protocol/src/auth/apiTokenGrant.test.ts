@@ -475,6 +475,18 @@ describe('API token grant admission', () => {
     expect(evaluate({ grant: limited, actionId: 'workflow.run.start', target: machine })).toEqual({ ok: true });
   });
 
+  it('lets a token for a Session read what Home keeps for that Session, not the form for the whole Account', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const reads = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && spec.sideEffectClass === 'read' && spec.serverTransport
+      && evaluate({ grant: limited, actionId: spec.id, target: session }).ok && !evaluate({ grant: limited, actionId: spec.id, target: machine }).ok);
+    expect(reads.map(spec => spec.id).sort()).toEqual(['follow.list', 'session.delivery.mute.list']);
+    const within = (actionId: string, input: unknown) => isApiTokenActionEffectWithinTargetV1(limited, actionId, session, undefined, input);
+    expect(within('follow.list', { direction: 'following', receiver: { kind: 'session', sessionId: 's1' } })).toBe(true);
+    expect(within('follow.list', { direction: 'followers', source: { kind: 'session', sessionId: 's1' } })).toBe(true);
+    expect(within('follow.list', { direction: 'following', receiver: { kind: 'account' } })).toBe(false);
+    expect(within('session.delivery.mute.list', { receiver: { kind: 'account' } })).toBe(false);
+  });
+
   it('lets a limited token change only what names a Session or Machine, and a full one everything its person picked', () => {
     const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
     const changes = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && (spec.serverTransport || spec.sideEffectClass === 'danger' || spec.sideEffectClass === 'external')
@@ -483,7 +495,7 @@ describe('API token grant admission', () => {
       'deployments.environments.create', 'deployments.environments.update', 'deployments.teardown', 'follow.remove',
       'follow.set', 'machines.access.grant.remove', 'machines.access.grant.set', 'machines.access.leave',
       'machines.alwaysOn.enrollment.set', 'machines.driveReach.set', 'machines.maintenance.set', 'machines.remove',
-      'machines.replacement.clear', 'machines.replacement.set', 'projects.starters.create', 'session.access.context.set',
+      'machines.replacement.clear', 'machines.replacement.set', 'session.access.context.set',
       'session.access.grant.remove', 'session.access.grant.set', 'session.attention.set', 'session.coordinator.enable',
       'session.delete', 'session.delivery.mute.remove', 'session.delivery.mute.set', 'session.exchange.control',
       'session.folder.set', 'session.manager.set', 'session.organization.pin.set', 'session.pending.action.set',

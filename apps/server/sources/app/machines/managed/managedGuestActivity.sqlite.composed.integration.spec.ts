@@ -106,7 +106,8 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
         await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: { currentAdmission: { kind: 'control',
             request: { action: actionId, requestId, input: controlInput } } } } });
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
-            targets: { sessions: [], machines: [controller.id] } };
+            // A token for the managing computer alone may not change the computers it manages.
+            targets: null };
         const pat = kind === 'pat' ? await auth.createApiToken({ accountId: requester.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(requester.id, 'Managed effect'), grant }) : null;
         const actor = accountExecutor ? owner : requester;
         const signer = accountExecutor === 'guest' ? guest : controller;
