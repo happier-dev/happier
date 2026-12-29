@@ -1,7 +1,7 @@
 export function parseUnifiedDiffFilePaths(unifiedDiff: string): string[] {
     const lines = unifiedDiff.split('\n');
 
-    const normalizeDiffPath = (raw: string): string => {
+    const normalizeDiffPath = (raw: string, stripGitPrefix = true): string => {
         let out = String(raw ?? '').trim();
         if (!out) return '';
         // Drop surrounding quotes if present.
@@ -10,7 +10,7 @@ export function parseUnifiedDiffFilePaths(unifiedDiff: string): string[] {
         }
         // Best-effort: unescape common git diff escaping for spaces and quotes.
         out = out.replace(/\\ /g, ' ').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-        out = out.replace(/^a\//, '').replace(/^b\//, '');
+        if (stripGitPrefix) out = out.replace(/^[ab]\//, '');
         return out;
     };
 
@@ -45,23 +45,32 @@ export function parseUnifiedDiffFilePaths(unifiedDiff: string): string[] {
         return out;
     };
 
-    // Prefer `diff --git a/... b/...` which is robust across new/deleted/renamed files.
+    // A rename's destination has its own unprefixed header. Otherwise a matching
+    // pair of unquoted Git paths has its separating space exactly in the middle.
     const fromGitHeader: string[] = [];
+    let destination: string | null = null;
     for (const line of lines) {
-        if (!line.startsWith('diff --git ')) continue;
-        const parts = splitGitHeaderTokens(line);
-        const bPart = parts[3] ?? null;
-        if (!bPart) continue;
-        const filePath = normalizeDiffPath(bPart);
-        if (filePath && filePath !== '/dev/null') fromGitHeader.push(filePath);
+        if (line.startsWith('diff --git ')) {
+            if (destination && destination !== '/dev/null') fromGitHeader.push(destination);
+            const raw = line.slice('diff --git '.length);
+            const middle = Math.floor(raw.length / 2);
+            const from = raw.slice(0, middle);
+            const to = raw.slice(middle + 1);
+            const isUnquotedSameFile = raw[middle] === ' ' && from.startsWith('a/') && to.startsWith('b/')
+                && from.slice(2) === to.slice(2);
+            destination = normalizeDiffPath(isUnquotedSameFile ? to : splitGitHeaderTokens(raw)[1] ?? '');
+        } else if (destination !== null && line.startsWith('rename to ')) {
+            destination = normalizeDiffPath(line.slice('rename to '.length), false);
+        }
     }
+    if (destination && destination !== '/dev/null') fromGitHeader.push(destination);
     if (fromGitHeader.length > 0) return Array.from(new Set(fromGitHeader));
 
     // Fallback: scan `+++` lines if the diff format is missing `diff --git`.
     const fromPlusPlus: string[] = [];
     for (const line of lines) {
-        if (line.startsWith('+++ b/') || line.startsWith('+++ ')) {
-            const filePath = normalizeDiffPath(line.replace(/^\+\+\+ (b\/)?/, ''));
+        if (line.startsWith('+++ ')) {
+            const filePath = normalizeDiffPath(line.slice(4));
             if (filePath && filePath !== '/dev/null') fromPlusPlus.push(filePath);
         }
     }
