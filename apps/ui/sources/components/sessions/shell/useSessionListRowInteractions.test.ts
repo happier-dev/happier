@@ -561,18 +561,20 @@ describe('useSessionListRowInteractions', () => {
         const scrollToOffset = vi.fn();
         const initialInput = buildInteractionsInput({ listItems: twoSessionListItems, scrollToOffset });
         const hook = await renderMutableInteractions(initialInput);
+        let offset = 0;
         const sessionKey = sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId: 's2' });
         try {
             await act(async () => {
                 hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 300) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's1'), { measureInWindow: callback => callback(0, 1000, 300, 500) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's2'), { measureInWindow: callback => callback(0, 160, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's1'), { measureInWindow: callback => callback(0, 1000 - offset, 300, 500) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, 's2'), { measureInWindow: callback => callback(0, 160 - offset, 300, 40) });
                 hook.getCurrent().stagedMove.handleRowKey({ sessionKey, label: 'Two', key: ' ' });
             });
             await act(async () => { hook.getCurrent().stagedMove.handleRowKey({ sessionKey, label: 'Two', key: 'ArrowUp' }); });
             expect(scrollToOffset).toHaveBeenCalled();
             expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(0);
-            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: 900 } } }); });
+            offset = 900;
+            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: offset } } }); });
             expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(1);
             expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(99);
             await hook.rerender({ ...initialInput, sessionListLayoutV1: 'recent_activity' });
@@ -743,6 +745,34 @@ describe('useSessionListRowInteractions', () => {
                 expect(setOrder).not.toHaveBeenCalled();
             }
         } finally { await hook.unmount(); }
+    });
+
+    it('places a row that arrived while the list was scrolling where it really stands', async () => {
+        const serverId = ACTIVE_SCOPE.serverId;
+        const template = twoSessionListItems[2]!;
+        if (template.type !== 'session') throw new Error('Expected a Session fixture');
+        const hook = await renderInteractions({ listItems: [...twoSessionListItems, { ...template, sessionId: 's3' }] });
+        const sessionKey = sessionAddressKey({ serverId, sessionId: 's1' });
+        const targetId = treeRowId.session(serverId, 's3');
+        let offset = 0;
+        const row = (contentY: number) => ({ getBoundingClientRectFn: () => ({ x: 0, y: contentY - offset, width: 300, height: 30 }) });
+        try {
+            await act(async () => {
+                hook.getCurrent().handleTreeViewportMeasure({ getBoundingClientRectFn: () => ({ x: 0, y: 0, width: 300, height: 600 }) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's1'), row(100));
+                hook.getCurrent().handleDragStart(sessionKey);
+            });
+            // The list has scrolled one step; its scroll event comes after the new row was drawn and measured.
+            offset = 12;
+            await act(async () => { hook.getCurrent().registerTreeRowBounds(targetId, row(500)); });
+            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: offset } } }); });
+            let resolved: UseSessionInlineDragResolvedDrop | undefined;
+            act(() => { resolved = hook.getCurrent().resolveDropResult({ sessionKey, groupKey: 'project-a', pointer: { x: 10, y: 492 } }); });
+            expect(resolved!.geometry).toMatchObject({ kind: 'line', targetId, edge: 'top', geometry: { top: 487 } });
+        } finally {
+            act(() => hook.getCurrent().handleDragCancel());
+            await hook.unmount();
+        }
     });
 
     it('re-measures stationary later rows when an earlier row resizes mid-drag, keeping the lifted source slot', async () => {
@@ -936,15 +966,16 @@ describe('useSessionListRowInteractions', () => {
         const hook = await renderInteractions({ listItems: items, sessionSections: containerKind === 'folder'
             ? [{ address: { serverId, sectionId: 'folder-a' }, display: { status: 'available', value: { name: 'Folder A', icon: null } }, sortKey: null }] : [] });
         const sessionKey = sessionAddressKey({ serverId, sessionId: 's2' });
+        let offset = 0;
         const groupKey = containerKind === 'folder' ? folderGroupKey : 'project-a';
         try {
             await act(async () => {
                 hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 50, 300, 300) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.workspaceRoot('project-a'), { measureInWindow: callback => callback(0, 50, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.workspaceRoot('project-a'), { measureInWindow: callback => callback(0, 50 - offset, 300, 40) });
                 if (containerKind === 'folder') hook.getCurrent().registerTreeRowBounds(treeRowId.folder(serverId, 'folder-a'),
-                    { measureInWindow: callback => callback(0, 100, 300, 40) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's1'), { measureInWindow: callback => callback(0, 150, 300, 40) });
-                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's2'), { measureInWindow: callback => callback(0, 210, 300, 40) });
+                    { measureInWindow: callback => callback(0, 100 - offset, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's1'), { measureInWindow: callback => callback(0, 150 - offset, 300, 40) });
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, 's2'), { measureInWindow: callback => callback(0, 210 - offset, 300, 40) });
                 hook.getCurrent().handleDragStart(sessionKey);
             });
             await vi.waitFor(() => {
@@ -955,7 +986,8 @@ describe('useSessionListRowInteractions', () => {
                 expect(resolved!.geometry).toMatchObject({ kind: 'outline', targetId: treeRowId.session(serverId, 's1'),
                     geometry: { top: 100, height: 40 } });
             });
-            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: 80 } } }); });
+            offset = 80;
+            await act(async () => { hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y: offset } } }); });
             let scrolled: UseSessionInlineDragResolvedDrop | undefined;
             act(() => { scrolled = hook.getCurrent().resolveDropResult({ sessionKey, groupKey, pointer: { x: 10, y: 90 } }); });
             expect(hook.getCurrent().entityDragDrop.runtime.getSnapshot().admission?.status).toBe('allowed');
