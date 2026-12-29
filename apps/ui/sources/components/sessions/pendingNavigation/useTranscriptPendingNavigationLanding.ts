@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { buildSessionMessageRouteId, type Message, type TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
+import { matchesPendingRequestTranscript, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 import type { ReducerState } from '@happier-dev/session-core/reducer';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -54,18 +55,22 @@ function resolveRouteId(input: TranscriptPendingNavigationLandingInput, messageI
         reducerState: input.reducerState });
 }
 
-function resolveLocation(input: TranscriptPendingNavigationLandingInput, requestId: string) {
-    return resolvePermissionToolCallLocations({ permissionIds: [requestId],
+function resolveLocation(input: TranscriptPendingNavigationLandingInput, occurrence: PendingRequestOccurrence) {
+    return resolvePermissionToolCallLocations({ permissionIds: [occurrence.requestId],
         messageIdsOldestFirst: Object.keys(input.messagesById), messagesById: input.messagesById,
         resolveRouteMessageId: (id, message) => resolveRouteId(input, id, message),
-    }).get(requestId);
+        acceptToolCall: message => matchesPendingRequestTranscript(occurrence, {
+            turnId: message.tool.permission?.turnId ?? message.meta?.runtimeTurnId ?? undefined,
+            createdAt: message.createdAt,
+        }),
+    }).get(occurrence.requestId);
 }
 
 /** Reveal only after the Session has hydrated; the prompt owns focus while it loads. */
 export function useTranscriptPendingNavigationLanding(input: TranscriptPendingNavigationLandingInput): void {
     const landing = usePendingNavigationLanding(input.address);
     const location = React.useMemo(() => landing?.state === 'pending' && !isSessionActionConfirmationRequest({ source: landing.requestSource })
-        ? resolveLocation(input, landing.requestId) : null, [input.messagesById, input.reducerState, landing]);
+        ? resolveLocation(input, landing.occurrence) : null, [input.messagesById, input.reducerState, landing]);
     const routeMessageId = location?.kind === 'nested' ? location.parentMessageId : location?.messageId;
     const frame = React.useRef(input);
     frame.current = input;
@@ -83,7 +88,7 @@ export function useTranscriptPendingNavigationLanding(input: TranscriptPendingNa
                 await frame.current.waitForVisualUpdate();
                 if (controller.signal.aborted) return;
                 current = frame.current;
-                const found = resolveLocation(current, landing.requestId);
+                const found = resolveLocation(current, landing.occurrence);
                 targetId = found?.kind === 'nested' ? found.parentMessageId : found?.messageId;
                 hasOlder = page.hasMore;
             }

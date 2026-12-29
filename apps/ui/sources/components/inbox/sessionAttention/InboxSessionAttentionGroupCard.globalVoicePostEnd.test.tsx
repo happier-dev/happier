@@ -690,7 +690,7 @@ describe('global Voice post-End permission custody', () => {
                     excluding: null,
                     excludingAnsweredRequests: {
                         address: { serverId: serverIdA, sessionId: SESSION_ID },
-                        requestIds: new Set([REQUEST_ID]),
+                        occurrences: [expect.objectContaining({ serverId: serverIdA, sessionId: SESSION_ID, requestId: REQUEST_ID })],
                     },
                     afterAnswer: true,
                 }));

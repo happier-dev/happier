@@ -1,4 +1,5 @@
 import { Typography } from '@/constants/Typography';
+import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import * as React from 'react';
 import { View, TouchableOpacity } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
@@ -673,7 +674,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         ? pendingUserActionRequest
         : undefined;
     // This exact request's place in a set's one Send.
-    const groupedQuestionId = request ? JSON.stringify([source.serverId, sessionId, request.id, request.turnId, request.createdAt]) : null;
+    const requestAccountId = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope.accountId : undefined;
+    const groupedQuestionId = request && sessionId ? pendingRequestOccurrenceKey({
+        serverId: source.serverId, accountId: requestAccountId, sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request),
+    }) : null;
     const currentFacts = React.useRef({ request, ownerMetadata });
     currentFacts.current = { request, ownerMetadata };
     const inTray = presentation === 'tray';
@@ -709,7 +713,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         ? { id: toolCallId, turnId: request?.turnId ?? transcriptTurnId } : null) ?? null;
     const sleepingComputer = source.useSleepingComputer?.(eligible && executionRun === undefined && !waitingAnswer) ?? null;
     const canInteract = eligible && !waitingAnswer && canEdit && !submissionOutcome && !isSubmitting && !answerUnconfirmed;
-    const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId);
+    const primaryAnswerRef = usePendingPromptPrimaryFocus(toolCallId, executionRun === undefined && canInteract, messageId, pendingRequestOccurrenceFacts(request));
     const questionV1 = activeMatchingRequest?.questionV1 ?? completedRequest?.questionV1;
     const handler = useAskUserQuestionHandler(isRunning ? activeMatchingRequest?.currentHandler : undefined, source.serverId ?? null,
         isRunning && activeMatchingRequest?.questionV1 && sessionId
@@ -873,7 +877,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
                 ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
             // A set's answer holds its move: the set moves on once, when its one Send has settled.
-            markTranscriptPromptAnswered(source, toolCallId, grouped ? { moveOn: false } : undefined);
+            markTranscriptPromptAnswered(source, toolCallId, {
+                ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId, ...(grouped ? { moveOn: false } : {}),
+            });
             // The requester has accepted this answer, so the interaction is
             // terminal here. Remembering the choice is a SEPARATE outcome: a
             // failed preference write must be reported as such and must never
@@ -935,6 +941,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     }, [
         sessionId,
         executionRun,
+        requestAccountId,
         source,
         actions,
         canInteract,
@@ -969,7 +976,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         updateForm(current => ({ ...current, busy: true }));
         try {
             const outcome = await respond();
-            if (executionRun === undefined) markTranscriptPromptAnswered(source, toolCallId, grouped ? { moveOn: false } : undefined);
+            if (executionRun === undefined) markTranscriptPromptAnswered(source, toolCallId, {
+                ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId, ...(grouped ? { moveOn: false } : {}),
+            });
             // A dismissed question of a set moves on with its set, once none of the set's questions still waits.
             if (grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId], () => moveOnFromTranscriptAnswers(source));
             if (outcome !== 'waiting') updateForm(current => ({ ...current, outcome: 'dismissed' }));
@@ -978,7 +987,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         } finally {
             updateForm(current => ({ ...current, busy: false }));
         }
-    }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion]);
+    }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion, requestAccountId]);
 
     const showActions = canInteract || isSubmitting || answerUnconfirmed;
     const dismissInBar = grouped && sendFooter.single && groupedQuestionId !== null;

@@ -35,6 +35,8 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import {
   listPendingSessionRequests,
@@ -192,8 +194,17 @@ function toPendingVoiceRequest(request: SessionPendingRequest): PendingVoiceRequ
   };
 }
 
-function getPendingRequestsForSession(sessionId: string, session: unknown): PendingVoiceRequest[] {
-  const messages = readStoredSessionMessages(storage.getState() as any, sessionId);
+function readPendingVoiceSession(sessionId: string, address?: SessionAddress | null): Session | null {
+  const state = storage.getState();
+  const local = state.sessions[sessionId];
+  if (!address) return local ?? null;
+  if (local && areServerProfileIdentifiersEquivalent(local.serverId ?? getActiveServerSnapshot().serverId, address.serverId)) return local;
+  return resolveVoiceContextSessionFromState(address, state);
+}
+
+function getPendingRequestsForSession(sessionId: string, session: unknown, address?: SessionAddress | null): PendingVoiceRequest[] {
+  const state = storage.getState();
+  const messages = address ? readStoredSessionMessagesForAddress(state, address) : readStoredSessionMessages(state, sessionId);
   const candidateSession = asSession(session);
   if (!candidateSession) {
     return [];
@@ -328,8 +339,9 @@ export function createVoiceToolHandlers(
     session: unknown,
     kind: AgentRequestKind,
     explicitRequestId: unknown,
+    address?: SessionAddress | null,
   ): { ok: true; requestId: string } | { ok: false; errorCode: string; payload?: Record<string, unknown> } => {
-    const requests = getPendingRequestsForSession(sessionId, session).filter((request) => request.requestKind === kind);
+    const requests = getPendingRequestsForSession(sessionId, session, address).filter((request) => request.requestKind === kind);
     const explicit = normalizeId(explicitRequestId);
     if (explicit) {
       const exists = requests.some((request) => request.requestId === explicit);
@@ -356,10 +368,12 @@ export function createVoiceToolHandlers(
     session: unknown,
     kind: AgentRequestKind,
     requestId: string,
+    address?: SessionAddress | null,
   ) => {
     const candidateSession = asSession(session);
     if (!candidateSession) return null;
-    const messages = readStoredSessionMessages(storage.getState() as any, sessionId);
+    const state = storage.getState();
+    const messages = address ? readStoredSessionMessagesForAddress(state, address) : readStoredSessionMessages(state, sessionId);
     return listPendingSessionRequests(candidateSession, messages)
       .find((request) => request.kind === kind && request.id === requestId) ?? null;
   };
@@ -368,14 +382,14 @@ export function createVoiceToolHandlers(
     resolvedSessionId: string,
     kind: AgentRequestKind,
     explicitRequestId: unknown,
-    opts?: Readonly<{ explicitSessionIdProvided?: boolean }>,
+    opts?: Readonly<{ explicitSessionIdProvided?: boolean; address?: SessionAddress | null }>,
   ): Promise<
     | { ok: true; sessionId: string; requestId: string }
     | { ok: false; errorCode: string; payload?: Record<string, unknown> }
   > => {
-    const sessions = (storage.getState() as any)?.sessions ?? {};
-    const resolvedSession = sessions?.[resolvedSessionId] ?? null;
-    const selected = selectPendingRequestId(resolvedSessionId, resolvedSession, kind, explicitRequestId);
+    const address = opts?.address;
+    const readSession = () => readPendingVoiceSession(resolvedSessionId, address);
+    const selected = selectPendingRequestId(resolvedSessionId, readSession(), kind, explicitRequestId, address);
     if (selected.ok) {
       return { ok: true, sessionId: resolvedSessionId, requestId: selected.requestId };
     }
@@ -386,18 +400,16 @@ export function createVoiceToolHandlers(
       const refreshSessionMessages = (sync as any).refreshSessionMessages;
       await Promise.all([
         typeof ensureVisible === 'function'
-          ? Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true })).catch(() => {})
+          ? Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true, ...(address ? { serverId: address.serverId } : {}) })).catch(() => {})
           : undefined,
         typeof refreshSessionMessages === 'function'
           // The person waits for this answer; an unreadable transcript keeps retrying behind it.
-          ? Promise.resolve(refreshSessionMessages(resolvedSessionId, { settleOnFirstAttempt: true })).catch(() => {
+          ? Promise.resolve(refreshSessionMessages(resolvedSessionId, { settleOnFirstAttempt: true, ...(address ? { serverId: address.serverId } : {}) })).catch(() => {
               notFound = { ok: false, errorCode: 'session_unavailable' };
             })
           : undefined,
       ]);
-      const refreshedSessions = (storage.getState() as any)?.sessions ?? {};
-      const refreshedResolvedSession = refreshedSessions?.[resolvedSessionId] ?? null;
-      const refreshedSelected = selectPendingRequestId(resolvedSessionId, refreshedResolvedSession, kind, explicitRequestId);
+      const refreshedSelected = selectPendingRequestId(resolvedSessionId, readSession(), kind, explicitRequestId, address);
       if (refreshedSelected.ok) {
         return { ok: true, sessionId: resolvedSessionId, requestId: refreshedSelected.requestId };
       }
@@ -1097,24 +1109,34 @@ export function createVoiceToolHandlers(
     const ledger = resolveDecisionLedger();
     const notAnswered = 'Nothing was answered. Do not say that you answered the question.';
     const gone = `${notAnswered} That question is no longer waiting for an answer. Tell the person in your own words that the question is gone.`;
+    const boundAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress() : deps.currentSessionAddress;
+    const targetServerId = (boundAddress?.sessionId === resolved.sessionId ? boundAddress.serverId : undefined)
+      ?? context?.serverId ?? deps.currentServerId ?? resolvePreferredServerIdForSessionId(resolved.sessionId);
+    const address = normalizeSessionAddress(targetServerId, resolved.sessionId);
+    const accountId = readToolAccountScope({ ...context, serverId: targetServerId })?.accountId;
+    const readSession = () => readPendingVoiceSession(resolved.sessionId, address);
+    const questionKey = (sessionId: string, request: SessionPendingRequest) =>
+      resolveVoiceSpokenDecisionRequestKey(actionId, {
+        sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request),
+      }, { serverId: targetServerId, accountId });
     const readQuestion = (sessionId: string, request: SessionPendingRequest | null) => {
       if (!request || context?.turnOrigin !== 'person') return null;
-      const key = resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId, requestId: request.id });
+      const key = questionKey(sessionId, request);
       if (key) ledger.recordRequestObserved(key);
-      const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionId });
+      const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionId, sessionAddress: address });
       if (!prefs.voiceSharePermissionRequests) return null;
       return { nextStep: formatUserActionRequest(sessionId, request.id, request.tool, request.arguments, prefs) };
     };
     const selected = await resolvePendingRequestSession(resolved.sessionId, 'user_action', data.requestId, {
-      explicitSessionIdProvided,
+      explicitSessionIdProvided, address,
     });
     if (!selected.ok) {
       const sessionId = resolved.sessionId;
       if (selected.errorCode === 'permission_request_not_found' && context?.turnOrigin === 'person' && data.disposition !== 'pass_up') {
-        const session = storage.getState().sessions[sessionId];
-        const replacement = selectPendingRequestId(sessionId, session, 'user_action', undefined);
+        const session = readSession();
+        const replacement = selectPendingRequestId(sessionId, session, 'user_action', undefined, address);
         if (replacement.ok) {
-          const question = readQuestion(sessionId, resolvePendingRequestRecord(sessionId, session, 'user_action', replacement.requestId));
+          const question = readQuestion(sessionId, resolvePendingRequestRecord(sessionId, session, 'user_action', replacement.requestId, address));
           if (question) return jsonError('spoken_decision_required', 'spoken_decision_required', { sessionId, details: { nextStep: `${gone} ${question.nextStep}` } });
         }
       }
@@ -1127,8 +1149,8 @@ export function createVoiceToolHandlers(
       return jsonError('present_user_required', 'present_user_required', { sessionId, requestId,
         details: { nextStep: `${notAnswered} Wait for the person to give their answer.` } });
     }
-    const session = storage.getState().sessions[sessionId] ?? null;
-    const requestRecord = resolvePendingRequestRecord(sessionId, session, 'user_action', requestId);
+    const requestRecord = resolvePendingRequestRecord(sessionId, readSession(), 'user_action', requestId, address);
+    const requestKey = requestRecord ? questionKey(sessionId, requestRecord) : null;
     const answers = Array.isArray(data.answers)
       ? data.answers
           .map((entry) => asPlainObject(entry))
@@ -1177,20 +1199,20 @@ export function createVoiceToolHandlers(
     }
 
     // Read the choices when a yes is ambiguous or the question has been replaced.
-    if ((derivedAnswers === null && directDecision === 'allow') || (context?.turnOrigin === 'person' && !disposition && answers.length > 0
-      && ledger.heardOnlyAnother(`user_action:${sessionId}:${requestId}`, `user_action:${sessionId}:`))) {
+    if ((derivedAnswers === null && directDecision === 'allow') || (context?.turnOrigin === 'person' && !disposition && requestKey
+      && ledger.heardOnlyAnother(requestKey, 'user_action:'))) {
       const question = readQuestion(sessionId, requestRecord);
       return jsonError('spoken_decision_required', 'spoken_decision_required', { sessionId, requestId,
         details: { nextStep: question ? `${notAnswered} ${question.nextStep}` : notAnswered } });
     }
 
-    const targetServerId = resolvePreferredServerIdForSessionId(sessionId);
     const res = await executeSpokenAction(
       actionExecute,
       'session.user_action.answer',
       {
         sessionId,
         requestId,
+        ...pendingRequestOccurrenceFacts(requestRecord),
         ...(disposition ? { disposition } : {}),
         ...(answersPayload ? { answers: answersPayload } : {}),
         ...(decisionPayload ? { decision: decisionPayload } : {}),
@@ -1199,8 +1221,7 @@ export function createVoiceToolHandlers(
       },
       {
         surface: 'voice',
-        ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
-          ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
+        ...(accountId ? { expectedAccountId: accountId } : {}),
         serverId: targetServerId,
         defaultSessionId: sessionId,
         ...(resolveVoiceActionRequestId(context)

@@ -1,6 +1,7 @@
 import { Typography } from '@/constants/Typography';
 import type { PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import * as React from 'react';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { View, TouchableOpacity } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ToolViewProps } from '../core/_registry';
@@ -183,13 +184,16 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
     const canApprovePermissions = actions !== null && sourceInteraction.canApprovePermissions && interaction?.canApprovePermissions !== false;
     const permissionRequestId = resolvePermissionRequestId(tool);
     const activeRequest = permissionRequestId ? agentState?.requests?.[permissionRequestId] : null;
-    const pendingRequest = source.usePendingRequests().permissionRequests.find(request => request.id === permissionRequestId);
     // A plan asked as a permission (an Agent that offers its own choices) is answered by its permission row, like any other tool.
     const answersHere = !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
         requestKind: tool.permission?.kind ?? activeRequest?.kind });
     const hasActivePlanRequest = typeof activeRequest?.tool === 'string'
         && normalizeToolNameForView(activeRequest.tool) === 'ExitPlanMode';
-    const turnId = (tool.permission?.turnId ?? pendingRequest?.turnId)?.trim() || undefined;
+    const turnId = (tool.permission?.turnId ?? activeRequest?.turnId)?.trim() || undefined;
+    const requestCreatedAt = turnId === activeRequest?.turnId ? activeRequest?.createdAt : undefined;
+    const accountId = source.useAuthorship().viewerScope?.accountId;
+    const occurrenceFacts = React.useMemo(() => ({ ...pendingRequestOccurrenceFacts({ turnId, createdAt: requestCreatedAt }),
+        accountId }), [accountId, requestCreatedAt, turnId]);
     const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && permissionRequestId
         ? { id: permissionRequestId, turnId } : null) ?? null;
     const canInteract = answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
@@ -205,7 +209,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
     const disabledMessage =
         resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permissionRequestId,
-        Boolean(canInteract) && !isApproving && !isRejecting && !isRequestingChanges, messageId);
+        Boolean(canInteract) && !isApproving && !isRejecting && !isRequestingChanges, messageId, occurrenceFacts);
     const handleApprove = React.useCallback(async (mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', opts?: { updatedPermissions?: unknown }) => {
         if (!sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         const permissionId = permissionRequestId;
@@ -223,7 +227,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
                 ...(mode !== undefined ? { mode } : {}),
                 ...(opts?.updatedPermissions !== undefined ? { updatedPermissions: opts.updatedPermissions } : {}),
             });
-            markTranscriptPromptAnswered(source, permissionId);
+            markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
             setIsResponded(outcome !== 'waiting');
             await approval?.adopt(permissionId);
         } catch (error) {
@@ -231,7 +235,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         } finally {
             setIsApproving(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, approval]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, approval, occurrenceFacts]);
 
     const handleApproveOptions = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -315,7 +319,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         try {
             if (!actions) return;
             const outcome = await actions.respondToPermission({ id: permissionId, approved: false, ...(turnId ? { turnId } : {}) });
-            markTranscriptPromptAnswered(source, permissionId);
+            markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
             setIsResponded(outcome !== 'waiting');
         } catch (error) {
             console.error('Failed to reject plan:', error);
@@ -323,7 +327,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
             setIsRejecting(false);
         }
     }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting,
-        redirectTarget, redirectsDraft, mountedComposer, turnId]);
+        redirectTarget, redirectsDraft, mountedComposer, turnId, occurrenceFacts]);
 
     const handleRequestChanges = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -354,7 +358,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         try {
             if (!actions) return;
             const outcome = await actions.respondToPermission({ id: permissionId, approved: false, reason: trimmed });
-            markTranscriptPromptAnswered(source, permissionId);
+            markTranscriptPromptAnswered(source, permissionId, occurrenceFacts);
             setIsResponded(outcome !== 'waiting');
         } catch (error) {
             console.error('Failed to request plan changes:', error);
@@ -362,7 +366,7 @@ function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executio
         } finally {
             setIsRejecting(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, changeRequestText]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, changeRequestText, occurrenceFacts]);
 
     return (
         <ToolSectionView>

@@ -37,7 +37,9 @@ export function deriveNewAgentRequests(prevRequests: unknown, nextRequests: unkn
     const previous = toRecord(prev[requestId]);
     const turnId = typeof raw.turnId === 'string' ? raw.turnId.trim() : '';
     const previousTurnId = typeof previous.turnId === 'string' ? previous.turnId.trim() : '';
-    if (Object.prototype.hasOwnProperty.call(prev, requestId) && (!turnId || turnId === previousTurnId)) continue;
+    const newCreation = typeof raw.createdAt === 'number' && typeof previous.createdAt === 'number'
+      && raw.createdAt !== previous.createdAt;
+    if (Object.prototype.hasOwnProperty.call(prev, requestId) && (!turnId || turnId === previousTurnId) && !newCreation) continue;
     const toolName = typeof raw?.tool === 'string' ? raw.tool.trim() : '';
     if (!toolName) continue;
     results.push({

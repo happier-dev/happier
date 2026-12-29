@@ -2,11 +2,12 @@ import * as React from 'react';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionPendingNextOutput } from '@happier-dev/protocol/actions/actionSpecs';
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceKey, type PendingRequestOccurrence, type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 
 export type PendingNavigationResult = SessionPendingNextOutput;
 export type PendingNavigationUnavailableReason = NonNullable<Extract<PendingNavigationResult, { status: 'unavailable' }>['reason']>;
-export type AnsweredPendingRequests = Readonly<{ address: SessionAddress; requestIds: ReadonlySet<string> }>;
+export type AnsweredPendingRequests = Readonly<{ address: SessionAddress; occurrences: readonly PendingRequestOccurrence[] }>;
 export type PendingNavigationInvocation = Readonly<{
     excluding?: SessionAddress | null;
     /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
@@ -23,6 +24,7 @@ export type PendingNavigationLanding = Readonly<{
     address: SessionAddress;
     requestId: string;
     requestSource?: string;
+    occurrence: PendingRequestOccurrence;
     state: 'pending' | 'settled';
     focusTarget: 'transcript' | 'prompt';
     token: number;
@@ -30,7 +32,7 @@ export type PendingNavigationLanding = Readonly<{
 
 let handler: ((options: PendingNavigationInvocation) => Promise<PendingNavigationResult>) | null = null;
 let landing: PendingNavigationLanding | null = null;
-let answered: Readonly<{ address: SessionAddress; requestId?: string; turnId?: string; requestIds?: ReadonlySet<string>; token: number }> | null = null;
+let answered: (AnsweredPendingRequests & Readonly<{ occurrence?: PendingRequestOccurrence; token: number }>) | null = null;
 let nextToken = 1;
 let inboxEmptyFocusRequest = 0;
 type NeedsYouPaneSubject = Readonly<{ kind: InboxItemFocus['kind']; serverId: string; id: string }>;
@@ -69,13 +71,14 @@ export async function invokeNextPendingRequest(options: PendingNavigationInvocat
 }
 
 /** Ephemeral landing intent; never a pending-request authority or a saved cursor. */
-export function setPendingNavigationLanding(address: SessionAddress, requestId: string, state: 'pending' | 'settled' = 'pending', focusTarget: 'transcript' | 'prompt' = 'prompt', requestSource?: string): void {
-    landing = { address, requestId, state, focusTarget, ...(requestSource ? { requestSource } : {}), token: nextToken++ };
+export function setPendingNavigationLanding(address: SessionAddress, requestId: string, state: 'pending' | 'settled' = 'pending', focusTarget: 'transcript' | 'prompt' = 'prompt', requestSource?: string, occurrence?: PendingRequestOccurrence): void {
+    landing = { address, requestId, state, focusTarget, ...(requestSource ? { requestSource } : {}),
+        occurrence: occurrence ?? { ...address, requestId }, token: nextToken++ };
     emit();
 }
 
-export function markPendingNavigationSettled(address: SessionAddress, requestId: string): void {
-    if (!landing || landing.state === 'settled' || landing.requestId !== requestId || !areSessionAddressesEqual(address, landing.address)) return;
+export function markPendingNavigationSettled(expected: PendingNavigationLanding): void {
+    if (!landing || landing.state === 'settled' || landing.token !== expected.token) return;
     landing = { ...landing, state: 'settled' };
     emit();
 }
@@ -130,30 +133,36 @@ function moveOnFrom(subject: NeedsYouPaneSubject, surface: PendingAnswerSurface 
  * once, with `moveOnFromSessionAnswer`, when its whole Send has settled.
  */
 export function markSessionPendingAnswer(address: SessionAddress, requestId: string, surface?: PendingAnswerSurface,
-    options?: Readonly<{ moveOn?: boolean; turnId?: string }>): void {
-    if (landing !== null && landing.requestId === requestId && areSessionAddressesEqual(address, landing.address)) {
+    options?: PendingRequestOccurrenceFacts & Readonly<{ moveOn?: boolean }>): void {
+    const occurrence = { ...address, requestId,
+        ...(options?.accountId != null ? { accountId: options.accountId } : {}),
+        ...(options?.turnId !== undefined ? { turnId: options.turnId } : {}),
+        ...(options?.requestCreatedAt != null ? { requestCreatedAt: options.requestCreatedAt } : {}) };
+    if (landing && matchesPendingRequestOccurrence(landing.occurrence, occurrence)) {
         landing = null;
     }
-    const previousIds = answered && areSessionAddressesEqual(address, answered.address) ? answered.requestIds : undefined;
-    const requestIds = new Set(previousIds).add(requestId);
-    answered = { address, requestId, turnId: options?.turnId, requestIds, token: nextToken++ };
+    const previous = answered && areSessionAddressesEqual(address, answered.address) ? answered : null;
+    const key = pendingRequestOccurrenceKey(occurrence);
+    const occurrences = (previous?.occurrences ?? []).filter(entry => pendingRequestOccurrenceKey(entry) !== key);
+    answered = { address, occurrence, occurrences: [...occurrences, occurrence], token: nextToken++ };
     emit();
     if (options?.moveOn !== false) moveOnFromSessionAnswer(address, surface);
 }
 
 /** The last accepted answer on this device can precede its Session projection. */
-export function wasLastSessionPendingAnswer(address: SessionAddress, requestId: string, turnId: string): boolean {
-    return answered?.requestId === requestId && answered.turnId === turnId && areSessionAddressesEqual(address, answered.address);
+export function wasLastSessionPendingAnswer(address: SessionAddress, requestId: string, turnId: string, requestCreatedAt?: number): boolean {
+    return answered?.occurrence !== undefined && matchesPendingRequestOccurrence({ ...address, requestId, turnId, requestCreatedAt }, answered.occurrence);
 }
 
 export function moveOnFromSessionAnswer(address: SessionAddress, surface?: PendingAnswerSurface): void {
-    if (!answered?.requestIds || !areSessionAddressesEqual(address, answered.address)) return;
-    moveOnFrom(sessionSubject(address), surface, { excluding: null, excludingAnsweredRequests: { address, requestIds: answered.requestIds } });
+    if (!answered?.occurrence || !areSessionAddressesEqual(address, answered.address)) return;
+    moveOnFrom(sessionSubject(address), surface, { excluding: null,
+        excludingAnsweredRequests: { address, occurrences: answered.occurrences } });
 }
 
 export function markSessionAttentionSettled(address: SessionAddress): void {
     if (landing && areSessionAddressesEqual(address, landing.address)) landing = null;
-    answered = { address, token: nextToken++ };
+    answered = { address, occurrences: [], token: nextToken++ };
     emit();
     moveOnFrom(sessionSubject(address), undefined, { excluding: address });
 }
@@ -184,12 +193,12 @@ export function usePendingNavigationLanding(address: SessionAddress | null, requ
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
-export function useSessionPendingAnswerToken(address: SessionAddress | null, requestId?: string): number | null {
+export function useSessionPendingAnswerToken(address: SessionAddress | null): number | null {
     const serverId = address?.serverId;
     const sessionId = address?.sessionId;
     const read = React.useCallback(() => (
         answered !== null && answered.address.serverId === serverId && answered.address.sessionId === sessionId
-            && (requestId === undefined || answered.requestId === requestId) ? answered.token : null
-    ), [serverId, sessionId, requestId]);
+            ? answered.token : null
+    ), [serverId, sessionId]);
     return React.useSyncExternalStore(subscribe, read, read);
 }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { View } from 'react-native';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -71,6 +72,7 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
     const actions = source.actions;
+    const accountId = source.useAuthorship().viewerScope?.accountId;
     const presentation = React.useMemo(
         () => buildPresentation(props.request, source.sessionId),
         [props.request, source.sessionId],
@@ -93,14 +95,14 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
             } else {
                 await actions.respondToPermission({ id: props.request.id, approved: false, decision: 'denied', turnId });
             }
-            markTranscriptPromptAnswered(source, props.request.id);
+            markTranscriptPromptAnswered(source, props.request.id, { ...pendingRequestOccurrenceFacts(props.request), accountId });
         } catch (error) {
             alertApprovalFailure(error);
         } finally {
             decisionInFlightRef.current = false;
             setIsDeciding(false);
         }
-    }, [actions, disabled, presentation, props.request.id, props.request.turnId, source]);
+    }, [actions, disabled, presentation, props.request, accountId, source]);
 
     if (props.disabledReason === 'inactive' && !waitingAnswer) return null;
 

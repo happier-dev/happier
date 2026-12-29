@@ -1,4 +1,5 @@
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { Typography } from '@/constants/Typography';
 import { McpAlwaysAllowDecision } from './McpAlwaysAllowDecision';
 import { buildSessionPermissionChoiceActionAnswer, presentGivenPermissionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, isRefusingPermissionChoice, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
@@ -344,7 +345,12 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const sessionId = sessionIdProp ?? '';
     const projectedTurnId = typeof permission.turnId === 'string' && permission.turnId.trim().length > 0
         ? permission.turnId.trim()
-        : undefined;
+        : projectedRequest?.turnId;
+    const occurrenceFacts = {
+        ...pendingRequestOccurrenceFacts(projectedTurnId === projectedRequest?.turnId ? projectedRequest : null),
+        turnId: projectedTurnId,
+        accountId: source.useAuthorship().viewerScope?.accountId,
+    };
     const waitingAnswer = source.useWaitingAnswer?.(requestPending && executionRun === undefined
         ? { id: permission.id, turnId: projectedTurnId } : null) ?? null;
     const sleepingComputer = source.useSleepingComputer?.(requestPending && executionRun === undefined
@@ -388,7 +394,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
     const executionRunAnswerPending = executionRun?.pendingRequestIds.has(permission.id) === true;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permission.id,
         executionRun === undefined && canApprovePermissions && permission.status === 'pending' && !disabledReason
-        && !isCurrentRequestLoading && !waitingAnswer, messageId);
+        && !isCurrentRequestLoading && !waitingAnswer, messageId, occurrenceFacts);
 
     React.useEffect(() => {
         isMounted.current = true;
@@ -458,7 +464,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             pending={permission.status === 'pending'}
             answerForSession={async () => {
                 await submitPermissionChoice('always_allow');
-                markTranscriptPromptAnswered(source, permission.id, { turnId: projectedTurnId });
+                markTranscriptPromptAnswered(source, permission.id, occurrenceFacts);
             }}
             renderDecision={(decision) => (
                 <PermissionDecisionButton
@@ -551,7 +557,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         setLoading(true);
         try {
             await operation();
-            if (executionRun === undefined) markTranscriptPromptAnswered(source, permission.id, { turnId: projectedTurnId });
+            if (executionRun === undefined) markTranscriptPromptAnswered(source, permission.id, occurrenceFacts);
         } catch (error) {
             // The response may already be applied when its result was lost: withhold both decisions
             // for this request, even if the footer that sent it is gone, instead of inviting a blind resend.

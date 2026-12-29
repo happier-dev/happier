@@ -1,6 +1,7 @@
 import type { Message } from "../messages/messageTypes.js";
 import type { AgentState } from "../state/agentState.js";
 import { isRequestInterruptedPlaceholder } from "./requestInterruptedPlaceholder.js";
+import { matchesPendingRequestTranscript, pendingRequestOccurrenceFacts } from "./pendingRequestOccurrence.js";
 import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { SessionPublicCompletedRequestV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
@@ -182,9 +183,8 @@ function mergePendingRequestMetadata(
             : secondary.source
                 ? { source: secondary.source }
                 : {}),
-        arguments: typeof preferred.arguments !== 'undefined' ? preferred.arguments : secondary.arguments,
         // An answer names the question by the time AgentState holds; a transcript row is written later.
-        createdAt: secondary.createdAt ?? preferred.createdAt,
+        createdAt: secondary.kind === 'user_action' ? secondary.createdAt : secondary.createdAt ?? preferred.createdAt,
         ...(preferred.permissionSuggestions
             ? { permissionSuggestions: preferred.permissionSuggestions }
             : secondary.permissionSuggestions
@@ -597,9 +597,9 @@ export function listPendingRequests(
 
     for (const request of pendingAgentStateRequests) {
         if (!isPendingRequestCurrent(facts, request, transcriptStates.get(request.id), isQuestionOpen)) continue;
-        // A transcript row carries the id of its question.
         const transcriptRequest = pending.get(request.id);
-        pending.set(request.id, transcriptRequest ? mergePendingRequestMetadata(transcriptRequest, request) : request);
+        const canMerge = transcriptRequest && matchesPendingRequestTranscript(pendingRequestOccurrenceFacts(request), transcriptRequest);
+        pending.set(request.id, canMerge ? mergePendingRequestMetadata(transcriptRequest, request) : request);
     }
 
     return Array.from(pending.values(), request => projectNativeChoiceAvailability(request, facts));

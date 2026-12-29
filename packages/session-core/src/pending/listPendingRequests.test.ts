@@ -58,6 +58,24 @@ const SHARED_ACTION_REQUEST = {
 };
 
 describe('public status pending request projection', () => {
+    it('keeps the replacement question and its creation time while an older question with the same ID is in the transcript', () => {
+        const previous = { questions: [{ question: 'Start the draft?' }] };
+        const current = { questions: [{ question: 'Send the draft?' }] };
+        const facts = createPendingFacts({ active: true, agentState: AgentStateSchema.parse({
+            requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: current,
+                turnId: 'same-turn', createdAt: 200 } },
+        }) });
+        const messages = [{
+            kind: 'tool-call', id: 'previous-question', createdAt: 150, children: [],
+            tool: { id: 'question', name: 'AskUserQuestion', state: 'running', input: previous,
+                createdAt: 150, startedAt: 150, completedAt: null, description: null,
+                permission: { id: 'question', kind: 'user_action', status: 'pending', turnId: 'same-turn' } },
+        }] satisfies Message[];
+
+        expect(listPendingRequests(facts, messages)).toMatchObject([
+            { id: 'question', turnId: 'same-turn', createdAt: 200, arguments: current },
+        ]);
+    });
     it('retains server question attention without a held ledger only while running and unarchived', () => {
         const facts = createPendingFacts({ active: true, agentState: null,
             projected: { permissionCount: 0, userActionCount: 1, observedAt: 100 } });

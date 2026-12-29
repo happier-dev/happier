@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { matchesPendingRequestOccurrence, type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -7,17 +8,20 @@ import { usePendingNavigationLanding, markSessionPendingAnswer, moveOnFromSessio
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
 
 /** Match the canonical landing to the mounted prompt placement, not a duplicate answer surface. */
-export function usePendingPromptLanding(requestId: string | null, messageId?: string): PendingNavigationLanding | null {
+export function usePendingPromptLanding(requestId: string | null, messageId?: string, facts?: PendingRequestOccurrenceFacts): PendingNavigationLanding | null {
     const source = useOptionalSessionTranscriptSource();
     const address = normalizeSessionAddress(source?.serverId, source?.sessionId);
     const landing = usePendingNavigationLanding(requestId === null ? null : address, requestId ?? undefined);
     const placement = messageId ? 'transcript' : 'prompt';
-    return landing?.state === 'pending' && landing.requestId === requestId && landing.focusTarget === placement ? landing : null;
+    if (!landing || landing.state !== 'pending' || landing.focusTarget !== placement) return null;
+    if (facts && landing.occurrence && !matchesPendingRequestOccurrence(landing.occurrence,
+        { ...landing.address, requestId: landing.requestId, ...facts })) return null;
+    return landing;
 }
 
 /** Focus the real answer control after it mounts; focusing never chooses or submits an answer. */
-export function usePendingPromptPrimaryFocus(requestId: string | null, enabled: boolean, messageId?: string) {
-    const landing = usePendingPromptLanding(requestId, messageId);
+export function usePendingPromptPrimaryFocus(requestId: string | null, enabled: boolean, messageId?: string, facts?: PendingRequestOccurrenceFacts) {
+    const landing = usePendingPromptLanding(requestId, messageId, facts);
     const presented = useLayoutPresentationActive();
     const nodeRef = React.useRef<unknown>(null);
     const focusedToken = React.useRef<number | null>(null);
@@ -43,7 +47,7 @@ export function usePendingPromptPrimaryFocus(requestId: string | null, enabled: 
 
 /** Successful responses reach the one app-shell Next owner with the surface they were given on. */
 export function markTranscriptPromptAnswered(source: SessionTranscriptSource, requestId: string,
-    options?: Readonly<{ moveOn?: boolean; turnId?: string }>): void {
+    options?: PendingRequestOccurrenceFacts & Readonly<{ moveOn?: boolean }>): void {
     const address = normalizeSessionAddress(source.serverId, source.sessionId);
     if (!address) return;
     markSessionPendingAnswer(address, requestId, source.answerSurface, options);

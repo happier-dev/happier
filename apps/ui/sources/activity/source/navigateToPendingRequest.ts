@@ -1,3 +1,4 @@
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { isSessionPersonallyTrackedForViewer } from '@/sync/domains/session/readState/sessionViewer';
 import { resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
@@ -25,7 +26,10 @@ export function planPendingNavigationRoute(params: Readonly<{
         || session.archivedAt != null
         || !isSessionPersonallyTrackedForViewer(session)) return { kind: 'unavailable', reason: 'target_unavailable' };
 
-    const request = details.requests.find(candidate => candidate.id === target.requestId);
+    const request = details.requests.find(candidate => matchesPendingRequestOccurrence(
+        target.occurrence ?? { ...target.address, requestId: target.requestId },
+        { ...target.address, requestId: candidate.id, ...pendingRequestOccurrenceFacts(candidate) },
+    ));
     if (!request) {
         if (!isPendingNavigationRequestAnswerable(session, { kind: target.requestKind, source: target.requestSource })) return { kind: 'unavailable', reason: 'target_unavailable' };
         return {
@@ -63,6 +67,6 @@ export async function navigateToPendingRequest(params: Readonly<{
     const plan = planPendingNavigationRoute(params);
     if (plan.kind === 'unavailable') return { status: 'unavailable', reason: plan.reason };
     params.openRoute(plan.route);
-    setPendingNavigationLanding(params.target.address, params.target.requestId, plan.state, plan.focusTarget, params.target.requestSource);
+    setPendingNavigationLanding(params.target.address, params.target.requestId, plan.state, plan.focusTarget, params.target.requestSource, params.target.occurrence);
     return { status: 'opened' };
 }

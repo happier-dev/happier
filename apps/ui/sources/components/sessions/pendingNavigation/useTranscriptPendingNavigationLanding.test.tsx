@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCallMessage, TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { TranscriptJumpResult } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
+import type { TranscriptPendingNavigationLandingInput } from './useTranscriptPendingNavigationLanding';
 
 // The socket boundary must be installed before any runtime consumer loads socket.io-client.
 installDisconnectedServerSocketBoundary();
@@ -82,6 +83,31 @@ describe('Next landing through the mounted transcript jump host', () => {
             expect(harness.native.indexWrites.at(-1)).toMatchObject({ index: 0 });
             expect(hook.getCurrent().serverId).toBe(address.serverId);
             expect(hook.getCurrent().landing).toMatchObject({ requestId: 'request', focusTarget: 'transcript' });
+        } finally { await hook.unmount(); await environment.dispose(); }
+    });
+    it('waits for the replacement when only the previous use of its request ID is loaded', async () => {
+        const environment = await restoreTranscriptJumpEnvironment();
+        const address = { serverId: environment.home.id, sessionId: 's1' };
+        function row(id: string, createdAt: number): ToolCallMessage {
+            return { kind: 'tool-call', id, localId: id, createdAt, children: [],
+                tool: { id: 'request', name: 'AskUserQuestion', state: 'running', input: {}, createdAt,
+                    startedAt: createdAt, completedAt: null, description: null, permission: { id: 'request', status: 'pending' } } };
+        }
+        const previous = row('previous', 10);
+        const replacement = row('replacement', 20);
+        const jumpToTarget = vi.fn<TranscriptPendingNavigationLandingInput['jumpToTarget']>().mockResolvedValue({ status: 'not-found', reason: 'unavailable' });
+        setPendingNavigationLanding(address, 'request', 'pending', 'prompt', undefined, { ...address, requestId: 'request', requestCreatedAt: 20 });
+        const hook = await renderHook((includeReplacement: boolean) => useTranscriptPendingNavigationLanding({
+            address, isLoaded: true, focused: true, hasOlder: false, loadOlder: null,
+            messagesById: includeReplacement ? { previous, replacement } : { previous }, items: [],
+            setToolCallsGroupExpanded: () => {}, waitForVisualUpdate: async () => {}, jumpToTarget,
+        }), { initialProps: false });
+        try {
+            await flushHookEffects();
+            expect(jumpToTarget).not.toHaveBeenCalled();
+            await hook.rerender(true);
+            await vi.waitFor(() => expect(jumpToTarget).toHaveBeenCalledOnce());
+            expect(jumpToTarget).toHaveBeenCalledWith(expect.objectContaining({ kind: 'route-message-id', routeMessageId: 'local:replacement' }), expect.anything());
         } finally { await hook.unmount(); await environment.dispose(); }
     });
     it('loads an older request through the session history owner after opening the session', async () => {

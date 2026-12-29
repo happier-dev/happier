@@ -29,6 +29,7 @@ export function reportNewAgentRequestsFromSessionTransition(
       nextRequest.toolName,
       nextRequest.toolArgs,
       nextRequest.turnId,
+      createdAt ?? undefined,
     );
   }
 }

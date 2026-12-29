@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
@@ -37,6 +38,7 @@ export const DiscussionParticipantRequestLine = React.memo(
         accountLifetime: props.accountLifetime,
         enabled: props.enabled,
       });
+    const accountId = props.accountLifetime.scope.accountId;
     const open = React.useCallback(() => {
       if (!requestHref || !oldestPendingRequest) return;
       router.push(requestHref as Href);
@@ -47,8 +49,11 @@ export const DiscussionParticipantRequestLine = React.memo(
         'pending',
         'prompt',
         oldestPendingRequest.source,
+        { serverId: props.serverId, sessionId: props.sessionId, requestId: oldestPendingRequest.id, accountId,
+          ...pendingRequestOccurrenceFacts(oldestPendingRequest) },
       );
     }, [
+      accountId,
       oldestPendingRequest,
       props.serverId,
       props.sessionId,

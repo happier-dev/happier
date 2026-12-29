@@ -786,10 +786,11 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       finalEvent(streamId, 2),
     ]);
     queueFinal();
-    const { beginLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { beginLocalVoiceSpokenDecisionLedger, resolveVoiceSpokenDecisionRequestKey } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
     ledger.beginPersonTurn();
-    ledger.recordRequestObserved('user_action:s1:req_plan');
+    ledger.recordRequestObserved(resolveVoiceSpokenDecisionRequestKey('session.user_action.answer',
+      { sessionId: 's1', requestId: 'req_plan' }, { serverId: localVoiceHomeId, accountId: 'account-a' })!);
     ledger.markReadoutFinished();
     const speechTurnSeq = ledger.beginPersonTurn();
     try {

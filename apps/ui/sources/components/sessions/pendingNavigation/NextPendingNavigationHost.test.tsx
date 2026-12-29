@@ -222,11 +222,27 @@ describe('mounted app-shell Next navigation', () => {
         });
         const address = { serverId, sessionId: session.id };
         // Both replies still appear pending in the list and the detail response during the walk.
-        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you'); });
+        const questionCreatedAt = session.agentState!.requests!.question!.createdAt!;
+        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you', { requestCreatedAt: questionCreatedAt }); });
         await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(3));
         expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
         expect(landing).toMatchObject({ requestId: 'sibling' });
+        const replacementCreatedAt = questionCreatedAt + 1;
+        const replacementWire = { ...wireSession, agentState: JSON.stringify({ requests: {
+            ...session.agentState!.requests,
+            question: { ...session.agentState!.requests!.question, createdAt: replacementCreatedAt },
+        } }), agentStateVersion: wireSession.agentStateVersion + 1 };
+        homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: input => {
+            const { sessionIds } = SessionReadBatchRequestV1Schema.parse(input);
+            return { body: { results: [replacementWire, otherWireSession].filter(record => sessionIds.includes(record.id)).map(record => ({
+                sessionId: record.id, detail: { status: 200, body: { session: record } }, turns: { status: 404, body: { error: 'not_found' } },
+            })) } };
+        } });
         await act(async () => { markSessionPendingAnswer(address, 'sibling', 'needs_you'); });
+        await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(4));
+        expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
+        expect(landing).toMatchObject({ requestId: 'question', occurrence: { requestCreatedAt: replacementCreatedAt } });
+        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you', { requestCreatedAt: replacementCreatedAt }); });
         await waitForHomeGovernance(() => expect(navigation.routes.at(-1)).toBe(`/session/also-waiting?serverId=${encodeURIComponent(serverId)}`));
 
         homes.answer(serverId, 'POST /v2/sessions/read-batch', { status: 503, body: { error: 'unavailable' } });
@@ -235,7 +251,7 @@ describe('mounted app-shell Next navigation', () => {
             await expect(execution).resolves.toEqual({ ok: true,
                 result: { status: 'unavailable', reason: 'details_unavailable' } });
         });
-        expect(navigation.routes).toHaveLength(4);
+        expect(navigation.routes).toHaveLength(5);
         await expect(invokeNextPendingRequest({ expectedServerId: 'another-home' })).resolves.toEqual({ status: 'unavailable', reason: 'scope_changed' });
         const cancel = new AbortController();
         cancel.abort();
@@ -244,7 +260,7 @@ describe('mounted app-shell Next navigation', () => {
         // Removing the production host binding must make the public Action unavailable.
         await expect(executor.execute('session.pending.next', {}, context))
             .resolves.toEqual({ ok: true, result: { status: 'unavailable', reason: 'no_navigation_host' } });
-        expect(navigation.routes).toHaveLength(4);
+        expect(navigation.routes).toHaveLength(5);
         let otherHome = '';
         await act(async () => {
             otherHome = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-next-home.test', accountId: 'other-owner' });

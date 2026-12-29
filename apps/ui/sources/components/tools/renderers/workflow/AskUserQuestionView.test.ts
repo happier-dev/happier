@@ -2357,7 +2357,10 @@ describe('AskUserQuestionView', () => {
                 excluding: null,
                 excludingAnsweredRequests: {
                     address: { serverId: account.serverId, sessionId: 's1' },
-                    requestIds: new Set(['toolu_1', 'toolu_2']),
+                    occurrences: [
+                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_1' }),
+                        expect.objectContaining({ serverId: account.serverId, sessionId: 's1', requestId: 'toolu_2' }),
+                    ],
                 },
                 afterAnswer: true,
                 openItem: expect.any(Function),

@@ -12,7 +12,9 @@ import {
   summarizeAgentRequestForVoiceHuman,
 } from './contextFormatters';
 import type { Message } from "@happier-dev/session-core/messages";
-import { resolveActivityRequestEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveVoiceSpokenDecisionRequestKey } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionInputEnqueueResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -112,6 +114,7 @@ function normalizeLifecycleAddress(address: SessionAddress): SessionAddress | nu
 async function admitSessionUpdate(address: SessionAddress): Promise<Readonly<{
   sink: VoiceContextSink;
   policy: VoiceSessionUpdatePolicy;
+  accountId: string;
 }> | null> {
   const sink = getVoiceContextSinkForSession(address.sessionId);
   if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return null;
@@ -142,7 +145,7 @@ async function admitSessionUpdate(address: SessionAddress): Promise<Readonly<{
       source: { kind: 'session', sessionId: address.sessionId },
     })) return null;
 
-  return { sink, policy };
+  return { sink, policy, accountId: lifetime.scope.accountId };
 }
 
 /**
@@ -439,7 +442,7 @@ export const voiceHooks = {
     // or machine identity to a provider.
   },
 
-  async onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any, turnId?: string) {
+  async onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any, turnId?: string, requestCreatedAt?: number) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
@@ -450,19 +453,22 @@ export const voiceHooks = {
       && buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions.length > 0) return;
     const admitted = await admitSessionUpdate(address);
     if (!admitted) return;
-    const { sink } = admitted;
+    const { sink, accountId } = admitted;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
     if (requestKind === 'permission') {
-      const announcementKey = JSON.stringify([sessionAddressKey(address), resolveActivityRequestEventIdentityV1(requestId, turnId)]);
+      const announcementKey = pendingRequestOccurrenceKey({ ...address, accountId, requestId, turnId, requestCreatedAt });
       if (voiceAttemptAnnouncedPermissionRequests.has(announcementKey)) return;
       voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
     }
     // Only a reply that starts after Voice got the words can have read them out.
     const observe = () => {
-      recordActiveVoiceSpokenRequestObserved(
-        requestKind === 'user_action' ? `user_action:${sessionId}:${requestId}` : `permission:${sessionId}:${requestId}`,
-      );
+      const key = requestKind === 'user_action'
+        ? resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
+          sessionId, requestId, turnId, requestCreatedAt,
+        }, { serverId: address.serverId, accountId })
+        : `permission:${sessionId}:${requestId}`;
+      if (key) recordActiveVoiceSpokenRequestObserved(key);
       return true;
     };
     if (sink.announceAssistantText) observe();
@@ -734,7 +740,7 @@ export const voiceHooks = {
   },
 };
 
-registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs, turnId) => {
-  fireAndForget(voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs, turnId),
+registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs, turnId, requestCreatedAt) => {
+  fireAndForget(voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs, turnId, requestCreatedAt),
     { tag: 'Voice.foregroundAgentRequest' });
 });

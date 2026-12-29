@@ -338,7 +338,7 @@ describe('InboxView session attention', () => {
             expect(next).toHaveBeenCalledTimes(1);
             expect(next).toHaveBeenLastCalledWith({
                 excluding: null,
-                excludingAnsweredRequests: { address: paneSession, requestIds: new Set(['pane-request']) },
+                excludingAnsweredRequests: { address: paneSession, occurrences: [{ ...paneSession, requestId: 'pane-request' }] },
                 afterAnswer: true,
                 openItem: expect.any(Function),
             });

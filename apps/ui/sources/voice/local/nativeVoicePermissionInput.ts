@@ -1,4 +1,4 @@
-import { resolveActivityRequestEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
+import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import { t } from '@/text';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
@@ -75,15 +75,20 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   let reading: Promise<void> | null = null;
   let responseSettlement: Promise<NativePermissionDecision | null> = Promise.resolve(null);
   const answeredRequests = new Set<string>();
-  const requestKey = (address: SessionAddress, request: Pick<SessionPendingRequest, 'id' | 'turnId'>) =>
-    JSON.stringify([address.serverId, address.sessionId, resolveActivityRequestEventIdentityV1(request.id, request.turnId)]);
+  const accountIdFor = (address: SessionAddress) => {
+    const scope = params.readVoiceAgentHandle()?.accountLifetime.scope;
+    return scope && areServerProfileIdentifiersEquivalent(scope.serverId, address.serverId) ? scope.accountId : undefined;
+  };
+  const requestKey = (address: SessionAddress, request: SessionPendingRequest) =>
+    pendingRequestOccurrenceKey({ ...address, accountId: accountIdFor(address), requestId: request.id, ...pendingRequestOccurrenceFacts(request) });
   const readAddresses = () => readNativeVoiceRequestAddresses(params.controlSessionId);
   let addresses = readAddresses();
   const readPrefs = (address: SessionAddress) => getVoiceContextFormatterPrefs({
     settings: storage.getState().settings, sessionAddress: address, sessionId: address.sessionId, isCurrentAttemptTarget: true,
   });
   const readQuestionKey = ({ address, request }: NativePermissionPrompt) => resolveVoiceSpokenDecisionRequestKey(
-    SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId: address.sessionId, requestId: request.id },
+    SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId: address.sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request) },
+    { serverId: address.serverId, accountId: accountIdFor(address) },
   );
   const resolveChoices = ({ address, request }: NativePermissionPrompt) => {
     const input = {
@@ -290,7 +295,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
           // This is the person's answer to the request just read aloud.
           const responding = execute.confirmed('session.permission.respond', {
             sessionId: selected.address.sessionId, requestId: selected.request.id,
-            ...(selected.request.turnId ? { turnId: selected.request.turnId } : {}), ...response,
+            ...pendingRequestOccurrenceFacts(selected.request), ...response,
           }, { surface: 'voice', serverId: selected.address.serverId, signal: params.signal,
             expectedAccountId: params.readVoiceAgentHandle()?.accountLifetime.scope.accountId });
           // The native turn can finish before the permission RPC acknowledges.
@@ -299,7 +304,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
           requireActionSuccess(await responding);
           // The native acknowledgement retires this input even while sync still
           // projects it as pending. A later Yes belongs to the next read-out ID.
-          answeredRequests.add(requestKey(selected.address, selected.request));
+          answeredRequests.add(key);
           if (prompt === selected) prompt = null;
           observe();
           settled = { ok: true, decision: appliedDecision,

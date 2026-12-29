@@ -1,3 +1,4 @@
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import { buildPendingNavigationFromSource, isPendingNavigationRequestAnswerable, selectPendingNavigationTarget, type PendingNavigationTarget } from './buildPendingNavigationFromSource';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -53,17 +54,17 @@ export async function nextPendingRequest(params: Readonly<{
         const candidate = address ? candidates.find(candidate => areSessionAddressesEqual(candidate.address, address)) : undefined;
         // The Inbox admits every other kind of attention, including blocked or unreadable Sessions.
         // Only an answerable request needs the existing exact-request landing and detail read.
-        const answered = params.excludingAnsweredRequests;
-        const answeredIds = answered && areSessionAddressesEqual(answered.address, address) ? answered.requestIds : undefined;
+        const exclusion = params.excludingAnsweredRequests;
+        const answered = exclusion && areSessionAddressesEqual(exclusion.address, address) ? exclusion : undefined;
         if (!candidate) {
-            if (answeredIds) continue;
+            if (answered) continue;
             return { kind: 'item', item, unavailableCount };
         }
-        const selected = await selectRequest({ ...params, candidates: [candidate], answeredIds });
+        const selected = await selectRequest({ ...params, candidates: [candidate], answered });
         if (selected.kind === 'unavailable' && selected.reason === 'cancelled') return selected;
         if (selected.kind === 'target') return { ...selected, item, unavailableCount: unavailableCount + selected.unavailableCount };
         if (selected.kind === 'none') {
-            if (answeredIds) continue;
+            if (answered) continue;
             return { kind: 'item', item, unavailableCount };
         }
         unavailableCount++;
@@ -78,7 +79,7 @@ async function selectRequest(params: Readonly<{
     nowMs: number;
     signal?: AbortSignal;
     candidates: ReturnType<typeof buildPendingNavigationFromSource>;
-    answeredIds?: ReadonlySet<string>;
+    answered?: AnsweredPendingRequests;
 }>): Promise<RequestTarget | Extract<NextPendingRequestResult, { kind: 'none' | 'unavailable' }>> {
     const { candidates } = params;
     const details = await Promise.all(candidates.map(async candidate => {
@@ -108,11 +109,14 @@ async function selectRequest(params: Readonly<{
             continue;
         }
         for (const request of result.requests) {
-            if (params.answeredIds?.has(request.id)) continue;
+            const occurrence = { ...candidate.address, requestId: request.id,
+                accountId: params.source.audienceScopes?.get(candidate.address.serverId)?.accountId,
+                ...pendingRequestOccurrenceFacts(request) };
+            if (params.answered?.occurrences.some(answered => matchesPendingRequestOccurrence(answered, occurrence))) continue;
             const reason = resolvePendingRequestAttentionReasonV1(request);
             if (attention.reasons.includes(reason) && isPendingNavigationRequestAnswerable(session, request)) {
                 targets.push({ address: candidate.address, requestId: request.id, requestKind: request.kind,
-                    ...(request.source ? { requestSource: request.source } : {}), createdAt: request.createdAt });
+                    ...(request.source ? { requestSource: request.source } : {}), createdAt: request.createdAt, occurrence });
             }
         }
     }

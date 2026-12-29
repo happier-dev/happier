@@ -21,6 +21,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
     /** When true, `toolIdToMessageId` (plus optional `sidechainToolIdToMessageId`) is exhaustive for transcript tool rows. */
     indexComplete?: boolean;
     resolveRouteMessageId?: ((messageId: string, message: ToolCallMessage | undefined | null) => string | null) | null;
+    acceptToolCall?: (message: ToolCallMessage) => boolean;
 }>): ReadonlyMap<string, PermissionToolCallMessageLocation | null> {
     const ids = params.permissionIds
         .map((id) => (typeof id === 'string' ? id.trim() : ''))
@@ -28,6 +29,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
     const pendingPermissionIds = new Set(ids);
     const out = new Map<string, PermissionToolCallMessageLocation | null>();
     if (pendingPermissionIds.size === 0) return out;
+    const accepts = (row: ToolCallMessage) => params.acceptToolCall?.(row) ?? true;
 
     const resolveRouteMessageId = (messageId: string, message: ToolCallMessage | undefined | null): string => {
         return params.resolveRouteMessageId?.(messageId, message) ?? messageId;
@@ -68,7 +70,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
                 const permissionIdsForMessage = unresolvedByToolMessageId.get(messageId);
                 if (!permissionIdsForMessage) continue;
                 const msg = params.messagesById[messageId];
-                if (!isToolCallMessage(msg)) continue;
+                if (!isToolCallMessage(msg) || !accepts(msg)) continue;
                 const location: PermissionToolCallMessageLocation = {
                     kind: 'top',
                     messageId: resolveRouteMessageId(messageId, msg),
@@ -90,7 +92,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
                         const child = children[c];
                         if (!isToolCallMessage(child)) continue;
                         const permissionIdsForChild = unresolvedByToolMessageId.get(child.id);
-                        if (permissionIdsForChild) {
+                        if (permissionIdsForChild && accepts(child)) {
                             const location = nestedLocation(child, parent, getRootRouteId());
                             for (const permissionId of permissionIdsForChild) out.set(permissionId, location);
                             unresolvedByToolMessageId.delete(child.id);
@@ -117,6 +119,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
             // Any remaining toolMessageId present in toolIdToMessageId but absent from messageIdsOldestFirst / children defaults to 'top'.
             for (const [toolMessageId, permissionIdsForMessage] of unresolvedByToolMessageId) {
                 const msg = params.messagesById[toolMessageId];
+                if (params.acceptToolCall && (!isToolCallMessage(msg) || !accepts(msg))) continue;
                 const location: PermissionToolCallMessageLocation = {
                     kind: 'top',
                     messageId: isToolCallMessage(msg) ? resolveRouteMessageId(toolMessageId, msg) : toolMessageId,
@@ -127,7 +130,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
         }
     }
 
-    if (out.size < pendingPermissionIds.size && !(params.indexComplete === true && hasToolIndex)) {
+    if (out.size < pendingPermissionIds.size && (params.acceptToolCall || !(params.indexComplete === true && hasToolIndex))) {
         const visitNested = (
             parent: ToolCallMessage,
             getRootRouteId: () => string,
@@ -141,7 +144,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
                     typeof child.tool?.permission?.id === 'string'
                         ? child.tool.permission.id
                         : null;
-                if (permissionId && pendingPermissionIds.has(permissionId) && !out.has(permissionId)) {
+                if (permissionId && pendingPermissionIds.has(permissionId) && !out.has(permissionId) && accepts(child)) {
                     out.set(permissionId, nestedLocation(child, parent, getRootRouteId()));
                     if (out.size >= pendingPermissionIds.size) return;
                 }
@@ -161,7 +164,7 @@ export function resolvePermissionToolCallLocations(params: Readonly<{
                 typeof m.tool?.permission?.id === 'string'
                     ? m.tool.permission.id
                     : null;
-            if (permissionId && pendingPermissionIds.has(permissionId) && !out.has(permissionId)) {
+            if (permissionId && pendingPermissionIds.has(permissionId) && !out.has(permissionId) && accepts(m)) {
                 out.set(permissionId, {
                     kind: 'top',
                     messageId: resolveRouteMessageId(m.id, m),

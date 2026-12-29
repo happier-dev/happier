@@ -3591,13 +3591,15 @@ describe('voice tool handlers', () => {
   });
 
   /** Voice reads the request out in one turn; only the person's next turn may answer it. */
-  async function readOutSpokenDecision(requestKey: string) {
-    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+  async function readOutSpokenDecision(requestId: string) {
+    const { createVoiceSpokenDecisionLedger, resolveVoiceSpokenDecisionRequestKey } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const ledger = createVoiceSpokenDecisionLedger();
     const requestTurn = ledger.beginPersonTurn();
-    ledger.recordRequestObserved(requestKey);
+    const key = resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', { sessionId: 's1', requestId },
+      { serverId: homeA, accountId: 'account-a' })!;
+    ledger.recordRequestObserved(key);
     ledger.markReadoutBegun();
-    return { ledger, requestTurn, replyTurn: ledger.beginPersonTurn() };
+    return { ledger, key, requestTurn, replyTurn: ledger.beginPersonTurn() };
   }
 
   it.each([
@@ -3688,7 +3690,7 @@ describe('voice tool handlers', () => {
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-call',
       status: 'connected', mode: 'listening', canStop: true });
     let readBack = false;
-    const spoken = await readOutSpokenDecision('user_action:s1:req_plan');
+    const spoken = await readOutSpokenDecision('req_plan');
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: spoken.ledger, playHostText: async ({ text }) => {
       expect(text).toBeTruthy();
       expect(daemonRpc).not.toHaveBeenCalled();
@@ -3759,8 +3761,7 @@ describe('voice tool handlers', () => {
       status: 'connected', mode: 'listening', canStop: true });
     onTestFinished(resetVoiceSessionStoreForTests);
     const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
-    const key = 'user_action:s1:req_plan';
-    const spoken = await readOutSpokenDecision(key);
+    const spoken = await readOutSpokenDecision('req_plan');
     const barrier = createRealtimeToolBarrierForVoiceHandlers({
       handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: homeA, decisionLedger: spoken.ledger }),
       readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
@@ -3773,7 +3774,7 @@ describe('voice tool handlers', () => {
     if (surface === 'realtime') account.artifacts.afterNextCreate(async () => { waiting.resolve(); });
     const controller = new AbortController();
     const pending = surface === 'run'
-      ? executeReverseVoiceAction(effect.actionId, effect.input, 'tap-answer-run', 'person', controller.signal, key, async () => {
+      ? executeReverseVoiceAction(effect.actionId, effect.input, 'tap-answer-run', 'person', controller.signal, spoken.key, async () => {
         waiting.resolve();
         return { status: 'completed' };
       })
@@ -3820,10 +3821,11 @@ describe('voice tool handlers', () => {
   });
 
   it.each([
-    { tool: 'named', staleId: undefined },
-    { tool: 'generic', staleId: undefined },
-    { tool: 'generic', staleId: 'old' },
-  ] as const)('binds a spoken answer to the exact question ($tool, requestId=$staleId)', async ({ tool, staleId }) => {
+    { tool: 'named', staleId: undefined, reuse: false },
+    { tool: 'generic', staleId: undefined, reuse: false },
+    { tool: 'generic', staleId: 'old', reuse: false },
+    { tool: 'generic', staleId: 'old', reuse: true },
+  ] as const)('binds a spoken answer to the exact question ($tool, requestId=$staleId, reused=$reuse)', async ({ tool, staleId, reuse }) => {
     account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
     account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
     state = storage.getState();
@@ -3831,9 +3833,9 @@ describe('voice tool handlers', () => {
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-call',
       status: 'connected', mode: 'listening', canStop: true });
     onTestFinished(resetVoiceSessionStoreForTests);
-    const show = (id: string, question: string) => {
+    const show = (id: string, question: string, createdAt?: number) => {
       state.sessions.s1.agentState.requests = {
-        [id]: { id, tool: 'AskUserQuestion', kind: 'user_action',
+        [id]: { id, tool: 'AskUserQuestion', kind: 'user_action', createdAt,
           arguments: { questions: [{ question, options: [{ label: 'Yes' }] }] } },
       };
       sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: state.sessions.s1.agentState }));
@@ -3848,17 +3850,24 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(await seen.answerUserActionRequest({ answers: [{ question: 'Which one?', values: ['Yes'] }] },
       { callId: 'seen', turnOrigin: 'person', personTurnSeq: 1 }))).toMatchObject({ ok: true });
     daemonRpc.mockClear();
-    show('old', 'Start the draft?');
-    const spoken = await readOutSpokenDecision('user_action:s1:old');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: spoken.ledger });
-    const answer = async (question: string, personTurnSeq: number, requestId?: string) => {
-      const input = { requestId, answers: [{ question, values: ['Yes'] }] };
+    show('old', 'Start the draft?', reuse ? 100 : undefined);
+    const ledger = createVoiceSpokenDecisionLedger();
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: ledger });
+    const first = ledger.beginPersonTurn();
+    const offered = JSON.parse(await tools.answerUserActionRequest({ requestId: 'old', decision: 'approve' },
+      { callId: 'offer-first', turnOrigin: 'person', personTurnSeq: first }));
+    expect(offered).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(JSON.stringify(offered)).toContain('Start the draft?');
+    ledger.markReadoutBegun();
+    const spoken = { ledger, replyTurn: ledger.beginPersonTurn() };
+    const answer = async (question: string | null, personTurnSeq: number, requestId?: string) => {
+      const input = question === null ? { requestId, decision: 'approve' } : { requestId, answers: [{ question, values: ['Yes'] }] };
       const context = { callId: `answer-${personTurnSeq}`, turnOrigin: 'person' as const, personTurnSeq };
       return JSON.parse(await (tool === 'named' ? tools.answerUserActionRequest(input, context)
         : tools.action_execute!({ actionId: 'session.user_action.answer', input }, context)));
     };
-    show('new', 'Send the draft?');
-    const stale = await answer('Send the draft?', spoken.replyTurn, staleId);
+    show(reuse ? 'old' : 'new', 'Send the draft?', reuse ? 200 : undefined);
+    const stale = await answer(reuse ? null : 'Send the draft?', spoken.replyTurn, staleId);
     expect(stale).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(JSON.stringify(stale)).toContain('Send the draft?');
     expect(daemonRpc).not.toHaveBeenCalled();
@@ -3866,11 +3875,11 @@ describe('voice tool handlers', () => {
     expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: true });
 
     show('next', 'Send the draft?');
-    spoken.ledger.recordRequestObserved('user_action:s1:next');
+    expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     spoken.ledger.markReadoutBegun();
     expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: true });
     expect(daemonRpc.mock.calls.map(([request]) => request.payload)).toEqual([
-      expect.objectContaining({ id: 'new' }),
+      expect.objectContaining({ id: reuse ? 'old' : 'new' }),
       expect.objectContaining({ id: 'next' }),
     ]);
   });
@@ -3930,7 +3939,7 @@ describe('voice tool handlers', () => {
       sessionId: 's1',
     });
     expect(daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain(RPC_METHODS.SESSION_USER_ACTION_ANSWER);
-    expect(ensureVisible.mock.calls.filter(([, options]) => options?.forceRefresh)).toEqual([['s1', { forceRefresh: true }]]);
+    expect(ensureVisible.mock.calls.filter(([, options]) => options?.forceRefresh)).toEqual([['s1', { forceRefresh: true, serverId: homeA }]]);
   });
 
   it('says that the Session cannot be read instead of waiting for its transcript', async () => {
@@ -4144,7 +4153,7 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question_after_refresh' });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
       serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
-      payload: { id: 'req_question_after_refresh', approved: true, answers: { 'Continue with the write?': ['Yes'] }, answeringClientCategory: undefined },
+      payload: { id: 'req_question_after_refresh', requestCreatedAt: 16, approved: true, answers: { 'Continue with the write?': ['Yes'] }, answeringClientCategory: undefined },
     }]);
   });
 
@@ -4181,6 +4190,7 @@ describe('voice tool handlers', () => {
     sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: { requests: {
         req_question_after_force_refresh: {
           id: 'req_question_after_force_refresh',
+          createdAt: 17,
           tool: 'AskUserQuestion',
           kind: 'user_action',
           arguments: { questions: [{ question: 'Continue with local voice QA?' }] },
@@ -4198,7 +4208,7 @@ describe('voice tool handlers', () => {
     expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question_after_force_refresh' });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
       serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
-      payload: { id: 'req_question_after_force_refresh', approved: true, answers: { 'Continue with local voice QA?': ['Yes'] }, answeringClientCategory: undefined },
+      payload: { id: 'req_question_after_force_refresh', requestCreatedAt: 17, approved: true, answers: { 'Continue with local voice QA?': ['Yes'] }, answeringClientCategory: undefined },
     }]);
   });
 

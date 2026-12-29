@@ -1,4 +1,6 @@
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import { pendingRequestOccurrenceKey, type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import {
   APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
   APPROVAL_REQUEST_GET_ACTION_ID_V1,
@@ -299,7 +301,9 @@ export function isVoiceSpokenDecisionAction(actionId: ActionId, input: unknown):
 }
 
 /** Canonical request key for Voice approvals, permissions, and question answers. */
-export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: unknown): string | null {
+export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: unknown,
+  scope?: Pick<PendingRequestOccurrenceFacts, 'accountId'> & Readonly<{ serverId?: string | null }>,
+): string | null {
   const record = readRecord(input);
   if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
     const artifactId = readTrimmedId(record.artifactId);
@@ -318,7 +322,12 @@ export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: 
   if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1) {
     const sessionId = readTrimmedId(record.sessionId);
     const requestId = readTrimmedId(record.requestId);
-    return sessionId && requestId ? `user_action:${sessionId}:${requestId}` : null;
+    if (!sessionId || !requestId) return null;
+    const turnId = readTrimmedId(record.turnId) || undefined;
+    const requestCreatedAt = typeof record.requestCreatedAt === 'number' && Number.isFinite(record.requestCreatedAt)
+      ? record.requestCreatedAt : undefined;
+    const serverId = scope?.serverId ? getServerProfileById(scope.serverId)?.serverIdentityId ?? scope.serverId : undefined;
+    return `user_action:${pendingRequestOccurrenceKey({ serverId, accountId: scope?.accountId, sessionId, requestId, turnId, requestCreatedAt })}`;
   }
   return null;
 }

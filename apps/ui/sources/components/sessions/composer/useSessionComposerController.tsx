@@ -7632,7 +7632,8 @@ export function useSessionComposerController({
             if (!choice || getSessionPermissionChoiceKind(choice) !== 'deny') return [];
             const tool = { toolName: request.tool, toolInput: request.arguments, metadata: ownerMetadata };
             const label = formatPermissionRequestDisplayHeadline(tool) ?? resolveRequestToolLabel(tool) ?? request.tool;
-            return [{ requestId: request.id, turnId, label, choice }];
+            return [{ requestId: request.id, turnId, label, choice,
+                ...(request.createdAt != null ? { requestCreatedAt: request.createdAt } : {}) }];
         });
         return targets.length > 0 ? targets : NO_PERMISSION_REDIRECT_TARGETS;
     }, [canRedirectPermission, ownerMetadata, unansweredPermissionRequests, sessionAccountScope, sessionAgentId]);
@@ -8342,7 +8343,9 @@ export function useSessionComposerController({
                                 return false;
                             }
                             declinedRedirectTargets.push(target);
-                            markTranscriptPromptAnswered(transcriptSource, target.requestId, { turnId: target.turnId });
+                            markTranscriptPromptAnswered(transcriptSource, target.requestId, {
+                                turnId: target.turnId, requestCreatedAt: target.requestCreatedAt, accountId: outboundAccountLifetime.scope.accountId,
+                            });
                         }
                         return nativeFeedback !== undefined || (!callerSignal.aborted && outboundAccountLifetime.isCurrent());
                     };
@@ -8625,7 +8628,7 @@ export function useSessionComposerController({
                         if (!canRedirectPermission || requestedRedirectTargets.length === 0) return;
                         const address = normalizeSessionAddress(transcriptSource.serverId ?? sessionRouteServerId, sessionId);
                         const waitingTargets = address ? requestedRedirectTargets.filter(target =>
-                            !wasLastSessionPendingAnswer(address, target.requestId, target.turnId)) : requestedRedirectTargets;
+                            !wasLastSessionPendingAnswer(address, target.requestId, target.turnId, target.requestCreatedAt)) : requestedRedirectTargets;
                         redirectTargets = waitingTargets.length > 0 ? waitingTargets : undefined;
                     }
 

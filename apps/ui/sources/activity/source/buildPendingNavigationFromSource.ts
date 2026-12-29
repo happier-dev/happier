@@ -1,4 +1,4 @@
-import { comparePendingRequestsByAge, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import { comparePendingRequestsByAge, type PendingRequestOccurrence, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionPersonalAttentionExpirationsForViewer, resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
@@ -16,6 +16,7 @@ export type PendingNavigationTarget = Readonly<{
     requestKind: SessionPendingRequest['kind'];
     requestSource?: string;
     createdAt: number | null;
+    occurrence?: PendingRequestOccurrence;
 }>;
 
 export { isPendingNavigationRequestAnswerable };
