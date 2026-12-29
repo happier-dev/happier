@@ -7,6 +7,7 @@ import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import 'fake-indexeddb/auto';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { dispatchEscapeToLayerStack } from '@/keyboard/escape';
 import { teamInvitationPreviewFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries,
@@ -682,10 +683,7 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.findByTestId('team-auth-entry-unavailable-action')).toBeNull();
     });
 
-    it('offers a way out of a Team it cannot enter instead of only an endless retry', async () => {
-        // Every §10 refusal ends with "or go back to your own work". A Team page
-        // opened from a public link has no other exit, so the terminal card owns
-        // one — the same exit the OAuth Team failure card already offers.
+    it.each(['leave', 'Escape'] as const)('returns to Happier from a Team refusal using %s', async (input) => {
         routerReplaceSpy.mockClear();
         endpointFetch.mockReset();
         endpointFetch.mockResolvedValue(new Response(JSON.stringify({
@@ -695,17 +693,23 @@ describe('TeamAuthEntrySurface', () => {
             reason: 'sso_required',
             autoRedirect: null,
         }), { status: 200 }));
+        const cancelEntry = vi.fn();
         const screen = await renderScreen(
-            <TeamAuthEntrySurface teamId="team-1" target={target} onSelectAction={() => {}} />,
+            <TeamAuthEntrySurface teamId="team-1" target={target} onSelectAction={() => {}} onBack={cancelEntry} />,
         );
         await waitForTestId(screen, 'team-auth-entry-unavailable');
 
         const leaveId = 'team-auth-entry-unavailable-secondary-action';
         expect(screen.findHostByTestId(leaveId)?.props.accessibilityLabel).toBe(t('teams.entry.returnToHappier'));
         expect(screen.findHostByTestId('team-auth-entry-unavailable-action')).toBeNull();
-        await screen.pressByTestIdAsync(leaveId);
+        if (input === 'leave') {
+            await screen.pressByTestIdAsync(leaveId);
+        } else {
+            await act(async () => { dispatchEscapeToLayerStack({ key: 'Escape' }); });
+        }
 
         expect(routerReplaceSpy).toHaveBeenCalledWith('/');
+        expect(cancelEntry).not.toHaveBeenCalled();
     });
 
     it('takes an already-admitted member straight on, without another sign-in or a second press', async () => {
