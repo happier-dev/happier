@@ -2102,7 +2102,7 @@ function useDiscussionPhoneChrome(standaloneDiscussion: boolean): boolean {
     return useSurfaceStateSize() === 'phone' && standaloneDiscussion;
 }
 
-function DiscussionPhoneChrome(props: Readonly<{
+export function DiscussionPhoneChrome(props: Readonly<{
     enabled: boolean;
     title?: string;
     subtitle?: string;

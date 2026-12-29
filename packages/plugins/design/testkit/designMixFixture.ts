@@ -294,6 +294,11 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                                 latestMessage: { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } };
                         }) });
                 }
+                case 'discussion.get': {
+                    const { discussionId } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.get'].parse(value);
+                    const { discussion, messages } = threads.get(discussionId)!;
+                    return { v: 1, serverId, discussion: { ...discussion, messageSeq: messages.length } };
+                }
                 case 'discussion.read': {
                     const read = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.read'].parse(value);
                     const { messages } = threads.get(read.discussionId)!;

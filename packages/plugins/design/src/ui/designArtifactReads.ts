@@ -198,6 +198,7 @@ export async function readDesignSystemDocument(
   return {
     title: typeof title === 'string' ? title : say('plugins.design.ui.designSystem', 'Design system'),
     access: artifact.access,
+    storageMode: artifact.storageMode,
     revision: artifact.revision,
     seq: artifact.seq,
     storeCopy: readStoreCopy(artifact),

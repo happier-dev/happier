@@ -73,11 +73,14 @@ export const CanvasDiscussionNoteV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type CanvasDiscussionNoteV1 = z.infer<typeof CanvasDiscussionNoteV1Schema>;
 
+function allowsCanvasCommentCreationIntent(value: Readonly<{ parentMessageRef?: unknown; expectedItemEncryptionMode?: unknown }>) {
+  return !value.parentMessageRef || !value.expectedItemEncryptionMode;
+}
+
 export const CanvasCommentReplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...canvasCommentFields(), parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
   expectedItemEncryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
-}).check(z.refine(value => !value.parentMessageRef || !value.expectedItemEncryptionMode,
-  'Creation intent requires a new Discussion')));
+}).check(z.refine(allowsCanvasCommentCreationIntent, 'Creation intent requires a new Discussion')));
 
 export const CanvasCommentAskAgentInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...canvasCommentFields(), parentMessageRef: DiscussionMessageRefV1Schema, sessionId: DiscussionIdSchema,
@@ -121,7 +124,11 @@ export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: stri
   Readonly<{ actionId: 'discussion.create'; input: DiscussionCreateInputV1 }>
   | Readonly<{ actionId: 'discussion.reply'; input: z.infer<typeof DiscussionReplyInputV1Schema> }> {
   const request = z.union([CanvasCommentReplyInputV1Schema, CanvasEditProposeInputV1Schema,
-    z.extend(CanvasDiscussionNoteV1Schema, { localId: z.optional(DiscussionLocalIdSchema) }),
+    z.extend(CanvasDiscussionNoteV1Schema, {
+      localId: z.optional(DiscussionLocalIdSchema),
+      parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
+      expectedItemEncryptionMode: z.optional(DiscussionCommentItemModeV1Schema),
+    }).check(z.refine(allowsCanvasCommentCreationIntent, 'Creation intent requires a new Discussion')),
   ]).parse(input);
   const { target, localId } = request;
   const parentMessageRef = 'parentMessageRef' in request ? request.parentMessageRef : undefined;

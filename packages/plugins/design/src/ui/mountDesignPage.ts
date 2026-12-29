@@ -21,7 +21,7 @@ import { duplicateDesignArtifact } from './designArtifactWrites.js';
 import { createDesignExpressionHost } from './designExpressionHost.js';
 import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput, type DesignRefinementNote } from './mountDesignEditor.js';
 import { DESIGN_PAGE_ID, DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
-import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, type PublishedDesignSystemScope } from './designStudioRoutes.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, openDesignStudio, readDesignRepoEvidence, readDesignSocialDraft, readDesignStudioOwner, readDesignStudioProject, readDesignStudioProposal, readDesignStudioRoute, readDesignStudioStarter, readDesignStudioSystemTab, readDesignStudioWorkspaceFile, type DesignStudioProposal, type PublishedDesignSystemScope } from './designStudioRoutes.js';
 import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPartKey, type DesignMixPart } from './editor/designNavigation.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
@@ -464,11 +464,16 @@ export async function mountDesignPage(context: RenderContext) {
         await hostApi.openResource({ kind: 'artifact', artifactId: result.artifactId }, copyOptions);
     }
 
-    function showSavedSystem(artifactId: string, systemTab?: 'components', scope?: PublishedDesignSystemScope) {
+    function showSavedSystem(artifactId: string, systemTab?: 'components', scope?: PublishedDesignSystemScope, commentFocus?: DesignStudioProposal) {
+        if (commentFocus && commentFocus.discussion.serverId !== serverId) {
+            showStatus(say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'));
+            return;
+        }
         showStudioView({ kind: 'system', artifactId, ...(scope ? { scope } : {}), ...(systemTab ? { systemTab } : {}), ...(binary ? { binary } : {}), onBack: goHome,
             serverId, currentUiContextHost: hostApi, onStoreReplace: () => showSavedSystem(artifactId, systemTab, scope),
             onStoreCopy: id => { void openSavedSystem(id).catch(unavailable); },
-            signedInLink, onDuplicate: (source, copySignal) => duplicateSavedDesign({ ...source, artifactId }, copySignal),
+            signedInLink, commentFocus, commentPresentation: { hostApi, surface: context.surface, expressionHost },
+            onDuplicate: (source, copySignal) => duplicateSavedDesign({ ...source, artifactId }, copySignal),
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
     }
 
@@ -1320,7 +1325,7 @@ export async function mountDesignPage(context: RenderContext) {
         const round = DesignImprovementRoundIdentitySchema.safeParse(launch?.round).data;
         await open(artifactId, { followLocation: true, revision, frameId, panelRunId, originalRevision, round });
     } else if (route?.kind === 'system') {
-        showSavedSystem(route.artifactId, readDesignStudioSystemTab(launchInput), route.scope);
+        showSavedSystem(route.artifactId, readDesignStudioSystemTab(launchInput), route.scope, route.comment);
     } else if (route?.kind === 'import') {
         const starter = readDesignStudioStarter(launchInput);
         if (starter === 'figma') {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
+import { Dimensions } from 'react-native';
+import { DESIGN_ARTIFACT_KINDS_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
 import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussionRepository';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
@@ -105,6 +107,53 @@ describe('Doc collaboration data through the real Actions and Discussion reposit
         await act(async () => { await hook.getCurrent().remove(); });
         expect(onDeleted).toHaveBeenCalledOnce();
         expect(homes.requestsFor(`/v1/artifacts/${artifactId}/revision/1/1`).filter(row => row.method === 'DELETE')).toHaveLength(2);
+    });
+
+    it.each(DESIGN_ARTIFACT_KINDS_V1)('keeps Loading and Back on the phone for an Inbox comment on %s', async artifactKind => {
+        const serverUrl = 'https://canvas-comment-inbox.test';
+        const serverId = await homes.addHome({ name: 'Design Home', serverUrl, accountId: 'alice', currentAccount: true });
+        connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        const studio = await createArtifactActionsClient({ serverId, accountId: 'alice' }).createArtifact({
+            header: { kind: artifactKind, title: 'Studio kit' }, body: '# Studio kit',
+        });
+        if (!('ok' in studio) || !studio.ok) throw new Error('Expected Design Artifact');
+        const { artifactId, revision } = studio.value;
+        const release = createDeferred<void>();
+        const artifactPath = `/v1/artifacts/${artifactId}`;
+        homes.answer(serverId, `GET ${artifactPath}`, { select: async (_input, request) => {
+            const response = await homes.artifacts(serverId).handle(artifactPath, request.init);
+            if (!response) throw new Error('Expected Artifact read route');
+            return { status: response.status, body: await response.json(), respondAfter: release.promise };
+        } });
+        const focus = { kind: 'discussion', serverId, id: 'existing-thread', messageId: 'exact-reply' } as const;
+        const href = resolveInboxItemPageRoute(readInboxItemFocus(createInboxItemRoute(focus).params.item)!, {
+            discussionAnchor: { kind: 'canvas', canvas: { ref: { serverId, artifactId }, revision } },
+        });
+        const url = new URL(href, serverUrl);
+        route.params = { ...Object.fromEntries(url.searchParams), discussionId: decodeURIComponent(url.pathname.split('/').at(-1)!) };
+        const { router } = await import('expo-router');
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const screen = await renderScreen(createElement(AppPaneProvider, null, createElement(DiscussionRouteScreen, { kind: 'discussion' })));
+        try {
+            await vi.waitFor(() => expect(homes.requestsFor(artifactPath).some(request => request.method === 'GET')).toBe(true));
+            expect(screen.findByTestId('inbox-canvas-discussion-loading')).not.toBeNull();
+            expect(screen.findByTestId('session-discussion-header.back')).not.toBeNull();
+            expect(router.replace).not.toHaveBeenCalled();
+            release.resolve();
+            if (artifactKind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
+                await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(
+                    `/plugins/happier.design/design-studio/system/${artifactId}/comment/${encodeURIComponent(serverId)}/existing-thread/exact-reply`,
+                ));
+            } else {
+                await vi.waitFor(() => expect(screen.findByTestId('inbox-canvas-discussion-loading')).toBeNull());
+                expect(screen.findByTestId('session-discussion-header.back')).not.toBeNull();
+                expect(router.replace).not.toHaveBeenCalled();
+            }
+        } finally {
+            release.resolve();
+            await screen.unmount();
+            window.mockRestore();
+        }
     });
 
     it.each(['controlled', 'send-override'] as const)('keeps one first-comment attempt pending and retryable with %s text', async entry => {

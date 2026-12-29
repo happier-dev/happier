@@ -169,7 +169,7 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         acceptEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.accept']>, operation?: ArtifactActionOperation) => runMutation('doc.edit.accept', input, operation),
         declineEdit: (input: z.infer<typeof DocCollaborationActionInputSchemasV1['doc.edit.decline']>, operation?: ArtifactActionOperation) => runMutation('doc.edit.decline', input, operation),
         createArtifact: (input: ArtifactActionInputV1<'artifact.create'>, operation?: ArtifactActionOperation) => runMutation('artifact.create', input, operation),
-        getArtifact: (artifactId: string) => run('artifact.get', { artifactId }),
+        getArtifact: (artifactId: string, operation?: Pick<ArtifactActionOperation, 'signal'>) => run('artifact.get', { artifactId }, operation),
         exportArtifact: (input: ArtifactActionInputV1<'artifact.export'>, operation?: ArtifactActionOperation) => runMutation('artifact.export', input, operation),
         /** An explicit workspace wins; the captured Session remains the legacy source fallback. */
         publishWorkspaceFile: (input: ArtifactActionInputV1<'artifact.publish_from_file'>, source?: Readonly<{ sessionId: string }>, operation?: ArtifactActionOperation) =>

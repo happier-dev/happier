@@ -38,10 +38,10 @@ export type DesignFeedbackDraftDevice = DesignDraftDevice & Readonly<{
 
 export function designFeedbackDraftTarget(
   device: DesignDraftDevice,
-  target: Readonly<{ frameId: string; nodeId: string }>,
+  target: Readonly<{ frameId: string; nodeId: string }> | null,
   openingThreadId: string | null,
 ): DesignFeedbackDraftDevice {
-  const keyForThread = (threadId: string | null) => `${device.key}:${JSON.stringify([target.frameId, target.nodeId, threadId])}`;
+  const keyForThread = (threadId: string | null) => `${device.key}:${JSON.stringify([target?.frameId, target?.nodeId, threadId])}`;
   return { request: device.request, key: keyForThread(openingThreadId), keyForThread };
 }
 

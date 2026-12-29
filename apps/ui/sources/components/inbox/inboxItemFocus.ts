@@ -66,7 +66,9 @@ export const INBOX_ITEM_DETAIL_REGISTRY = {
             : context?.discussionAnchor?.kind === 'task' ? buildPluginAppPageRoutePath(buildTriageEntryPageV1(context.discussionAnchor.entry))
             : buildDiscussionRouteHref({ target: {
                 kind: 'discussion', address: { serverId: focus.serverId }, discussionId: focus.id, messageId: focus.messageId,
-            } }) },
+            }, ...(context?.discussionAnchor?.kind === 'canvas'
+                && areServerProfileIdentifiersEquivalent(context.discussionAnchor.canvas.ref.serverId, focus.serverId)
+                    ? { canvasArtifactId: context.discussionAnchor.canvas.ref.artifactId } : {}) }) },
     session: { prefix: 'session:', detail: 'session', openLabel: 'inbox.work.groups.openSession',
         route: (focus: InboxItemFocus) => createActivitySurfaceSessionRoute(focus.id, focus.serverId,
             focus.kind === 'session' && readInboxJumpSeq(focus.jumpSeq) !== null ? { jumpSeq: String(focus.jumpSeq) } : undefined) },

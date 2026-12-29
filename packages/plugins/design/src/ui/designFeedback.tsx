@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, isPluginActionApprovalRequestCreated,
   prepareCanvasDiscussionMutationV1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type CanvasDiscussionNoteV1 } from '@happier-dev/plugin-sdk/actions';
@@ -11,7 +11,7 @@ import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import type { DesignRepoRef, DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover, designCommentInputText,
-  type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult, type DesignTellDrawing } from './editor/designCollaboration.js';
+  type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult, type DesignCommentThread, type DesignTellDrawing } from './editor/designCollaboration.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
 import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, recordDesignMarkupHandoff, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
@@ -67,7 +67,7 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
 }
 
 /** One comment, prepared once per draft so that posting it again is the same comment. */
-export function prepareDesignComment(target: CanvasNodeRefV1, draft: DesignCommentInput, parent: unknown,
+export function prepareDesignComment(target: CanvasDiscussionNoteV1['target'], draft: DesignCommentInput, parent: unknown,
   serverId: string, localId: string, itemEncryptionMode?: 'plain' | 'e2ee'): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
   return prepareCanvasDiscussionMutationV1({
     target, localId,
@@ -140,15 +140,11 @@ export function DesignFeedbackSheet(props: Readonly<{
     });
     return () => { closed = true; };
   }, [hostApi, subject, signal]);
-  const draftRequest = useMemo(() => hostApi.deviceState?.bind(hostApi), [hostApi]);
-  const prepared = useRef<{ key: string; action: ReturnType<typeof prepareDesignComment> }>(undefined);
-  const [posted, setPosted] = useState<{ tone: 'failed' | 'waiting'; text: string }>();
   const frame = subject?.work.frames[subject.frameId];
   const rootId = frame?.layerTree.roots[0];
   if (!subject || !frame || !rootId) return null;
   const target = designCanvasNodeRef(subject.work, subject, { frameId: subject.frameId, nodeId: rootId });
   const where = subject.title.trim() || say('plugin.design.name', 'Design');
-  const close = () => { setPosted(undefined); props.onClose(); };
   const removeDrawing = () => setDrawing(undefined);
   const tellDrawing: DesignTellDrawing | undefined = drawing === 'loading' ? { kind: 'loading' }
     : drawing && ('image' in drawing
@@ -180,19 +176,81 @@ export function DesignFeedbackSheet(props: Readonly<{
         outcome: await failureText(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'), props.presentFailure, signal) } };
     }
   }
+  return <DesignCommentSheet presentation={props.presentation} where={where} target={target}
+    itemEncryptionMode={subject.storageMode} executeAction={props.executeAction} signal={signal}
+    presentFailure={props.presentFailure} tellDrawing={tellDrawing} onTellAgent={tell} onPosted={props.onPosted} onClose={props.onClose} />;
+}
+
+type FeedbackPresentation = Pick<RenderContext, 'hostApi' | 'surface'> & { expressionHost: DesignCommentExpressionHost };
+
+export function DesignFeedbackFlowSheet(props: Readonly<{
+  presentation: FeedbackPresentation;
+  title: string;
+  onClose(): void;
+  children: ReactNode;
+}>) {
+  return (
+    <PluginUiProvider hostApi={props.presentation.hostApi} context={props.presentation.surface}>
+      <FlowSheet open onOpenChange={open => { if (!open) props.onClose(); }} title={props.title}>
+        <div className="dce">
+          <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_COLLABORATION_CSS} />
+          {props.children}
+        </div>
+      </FlowSheet>
+    </PluginUiProvider>
+  );
+}
+
+type CommittedComment = Exclude<Awaited<ReturnType<typeof postDesignComment>>, { kind: 'approval' }>;
+
+type DesignCommentComposerProps = Readonly<{
+  presentation: FeedbackPresentation;
+  where: string;
+  target: CanvasDiscussionNoteV1['target'];
+  itemEncryptionMode?: 'plain' | 'e2ee';
+  executeAction: ExecuteAction;
+  presentFailure?: PresentDesignFailure;
+  signal: AbortSignal;
+  tellDrawing?: DesignTellDrawing;
+  onTellAgent?(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult>;
+  onCommitted?(result: CommittedComment): void;
+  canComment?: boolean;
+  thread?: DesignCommentThread | null;
+  focusedMessageId?: string;
+  onThreadCreated?(threadId: string): void;
+  onCommentSettled?(): void;
+  onClose(): void;
+}>;
+
+export function DesignCommentSheet(props: DesignCommentComposerProps & { onPosted?(): void }) {
+  return <DesignFeedbackFlowSheet presentation={props.presentation}
+    title={say('plugins.design.ui.feedbackOn', 'Feedback on {where}', { where: props.where })} onClose={props.onClose}>
+    <DesignCommentComposer {...props} onCommitted={props.onPosted} onCommentSettled={props.onClose} />
+  </DesignFeedbackFlowSheet>;
+}
+
+export function DesignCommentComposer(props: DesignCommentComposerProps) {
+  const { target, where, signal, thread } = props;
+  const { hostApi } = props.presentation;
+  const draftRequest = useMemo(() => hostApi.deviceState?.bind(hostApi), [hostApi]);
+  const prepared = useRef<{ key: string; action: ReturnType<typeof prepareDesignComment> }>(undefined);
+  const [posted, setPosted] = useState<{ tone: 'failed' | 'waiting'; text: string }>();
+  const close = () => { setPosted(undefined); props.onClose(); };
   async function comment(draft: DesignCommentInput, itemEncryptionMode: 'plain' | 'e2ee' | undefined, _linkReplyTo: string | undefined,
     localId: string, commentTarget?: CanvasDiscussionNoteV1['target']): Promise<DesignCommentSubmissionResult> {
     setPosted(undefined);
     try {
       const key = JSON.stringify([localId, itemEncryptionMode]);
-      if (prepared.current?.key !== key) prepared.current = { key, action: prepareDesignComment(commentTarget && 'frameId' in commentTarget ? commentTarget : target, draft, null, target.ref.serverId, localId, itemEncryptionMode) };
-      const result = await postDesignComment(props.executeAction, prepared.current.action, null, { signal });
+      const parent = thread?.parent;
+      if (prepared.current?.key !== key) prepared.current = { key,
+        action: prepareDesignComment(commentTarget ?? target, draft, parent, target.ref.serverId, localId, itemEncryptionMode) };
+      const result = await postDesignComment(props.executeAction, prepared.current.action, parent, { signal });
       if (result.kind === 'approval') {
         setPosted({ tone: 'waiting', text: say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.') });
         return { accepted: false };
       }
       prepared.current = undefined;
-      props.onPosted?.();
+      props.onCommitted?.(result);
       return { accepted: true, ...(result.kind === 'thread' ? { threadId: result.created.discussion.id } : {}) };
     } catch (error) {
       setPosted({ tone: 'failed', text: await failureText(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'),
@@ -201,19 +259,18 @@ export function DesignFeedbackSheet(props: Readonly<{
     }
   }
   return (
-    <PluginUiProvider hostApi={props.presentation.hostApi} context={props.presentation.surface}>
-      <FlowSheet open onOpenChange={open => { if (!open) close(); }} title={say('plugins.design.ui.feedbackOn', 'Feedback on {where}', { where })}>
-        <div className="dce">
-          <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_COLLABORATION_CSS} />
-          <DesignCommentPopover thread={null} where={where} placement="sheet" style={{}} tell={{ inSession: true }} canComment
-            expressionHost={props.presentation.expressionHost}
-            itemEncryptionMode={subject.storageMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
-            draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(subject.ref) }, target, null)}
-            readCommentTarget={() => target} onAskAgent={tell} tellDrawing={tellDrawing} onReply={comment} onCommentSettled={close} onClose={close} />
-          {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>
-            <DesignIcon name="alert" size={13} /><span>{posted.text}</span></p></div> : null}
-        </div>
-      </FlowSheet>
-    </PluginUiProvider>
+    <>
+      <DesignCommentPopover thread={thread ?? null} where={where} placement="sheet" style={{}} canComment={props.canComment ?? true}
+        {...(props.onTellAgent ? { tell: { inSession: true }, onAskAgent: props.onTellAgent, tellDrawing: props.tellDrawing } : {})}
+        expressionHost={props.presentation.expressionHost}
+        itemEncryptionMode={props.itemEncryptionMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
+        draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(target.ref) },
+          'frameId' in target ? target : null, thread?.id ?? null)}
+        focusedMessageId={props.focusedMessageId}
+        readCommentTarget={() => target}
+        onReply={comment} onThreadCreated={props.onThreadCreated} onCommentSettled={props.onCommentSettled} onClose={close} />
+      {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>
+        <DesignIcon name="alert" size={13} /><span>{posted.text}</span></p></div> : null}
+    </>
   );
 }

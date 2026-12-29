@@ -100,6 +100,16 @@ describe('Home-qualified Inbox focus', () => {
         expect(resolveInboxItemPageRoute(focus)).toBe('/discussions/same-thread?serverId=saved-home&messageId=saved-root');
         expect(readInboxItemFocus('discussion:saved-home:same-thread')).toBeNull();
     });
+    it('carries the canvas and exact reply from its Inbox notice to the destination', () => {
+        const focus = { kind: 'discussion', serverId: 'home', id: 'thread', messageId: 'reply' } as const;
+        const route = resolveInboxItemPageRoute(focus, { discussionAnchor: {
+            kind: 'canvas', canvas: { ref: { serverId: 'home', artifactId: 'studio-kit' },
+                revision: { headerVersion: 1, bodyVersion: 1 } },
+        } });
+        const url = new URL(route, 'https://happier.test');
+        expect(url.pathname).toBe('/discussions/thread');
+        expect(Object.fromEntries(url.searchParams)).toEqual({ serverId: 'home', messageId: 'reply', canvasArtifactId: 'studio-kit' });
+    });
     it('round-trips an existing positive source jumpSeq anchor without inventing an anchor for missing context', () => {
         const focus = { kind: 'session', serverId: 'home-a', id: 'session-a', jumpSeq: 18 } as const;
         const route = createInboxItemRoute(focus);

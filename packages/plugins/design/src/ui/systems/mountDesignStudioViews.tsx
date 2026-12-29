@@ -3,7 +3,7 @@
  * DESIGN.md into a previewed system (`import`), and a Project's system flows (`project/<flow>`). Each composes for
  * the host's current appearance and unmounts when the page's signal aborts or the page leaves the view.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import {
@@ -31,12 +31,13 @@ import {
   readDesignSystemDocument,
   type DesignArtifactBinary,
 } from '../designArtifactReads.js';
+import { DesignSystemComments } from './DesignSystemComments.js';
 import { failureText, type PresentDesignFailure } from '../designMessages.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from '../DesignStoreUpdate.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
-  PublishedDesignSystemScope,
+  DesignStudioProposal, PublishedDesignSystemScope,
 } from '../designStudioRoutes.js';
 import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { DesignSoulPreview, type DesignSystemOwnerChoice } from './DesignSoulPreview.js';
@@ -88,6 +89,8 @@ function Waiting({
 
 type SavedSystemActions = Readonly<{
   signedInLink?: boolean;
+  commentPresentation: ComponentProps<typeof DesignSystemComments>['presentation'];
+  commentFocus?: DesignStudioProposal;
   onShare?(): Promise<unknown>;
   onDuplicate?(source: { title: string; revision: ArtifactRevisionV1 }, signal: AbortSignal): Promise<void>;
   serverId: string;
@@ -109,6 +112,8 @@ function SavedSystem({
   onBack,
   onShare,
   signedInLink,
+  commentPresentation,
+  commentFocus,
   onDuplicate,
   serverId,
   currentUiContextHost,
@@ -129,6 +134,8 @@ function SavedSystem({
     revision: ArtifactRevisionV1;
     document: Awaited<ReturnType<typeof readDesignSystemDocument>>;
   }>();
+  const [commentOpen, setCommentOpen] = useState(Boolean(commentFocus));
+  const [focus, setFocus] = useState(commentFocus);
   const [error, setError] = useState<string>();
   useEffect(() => {
     void readDesignSystemDocument(
@@ -165,6 +172,7 @@ function SavedSystem({
         initialTab={systemTab}
         onBack={onBack}
         {...storeUpdate}
+        {...(!scope ? { onComment: () => setCommentOpen(true) } : {})}
         {...(opened.owned && onShare ? { onShare } : {})}
         {...((signedInLink || opened.readOnly) && onDuplicate ? { onDuplicate: () => onDuplicate(opened, signal) } : {})}
       />
@@ -178,6 +186,17 @@ function SavedSystem({
         onReplaced={onStoreReplace} onCopy={onStoreCopy}>
         {preview}
       </DesignStoreUpdate> : preview()}
+      {commentOpen ? <DesignSystemComments
+        presentation={commentPresentation}
+        focus={focus}
+        where={title || say('plugins.design.ui.designSystem', 'Design system')}
+        target={{ v: 1, ref: { artifactId, serverId }, baseRevision: opened.revision }}
+        itemEncryptionMode={opened.document.storageMode}
+        executeAction={executeAction}
+        signal={signal}
+        presentFailure={presentFailure}
+        onClose={() => { setCommentOpen(false); setFocus(undefined); }}
+      /> : null}
     </Shell>
   );
 }

@@ -10,7 +10,8 @@ import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDis
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import { type PublicShareReviewOwnerOpenedCommentsV1Schema, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happier-dev/plugin-sdk/resources';
-import { DiscussionListResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionListResultV1Schema, DiscussionReadResultV1Schema,
+    type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignLayerEditV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignCommentAuthor, DesignCommentPart, DesignCommentThread, DesignReactionPerson, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
@@ -166,6 +167,34 @@ export async function readDesignCanvasDiscussions(
                     encryptionMode: thread.encryptionMode }] : [];
         }),
     };
+}
+
+/** Read a canvas thread at one message sequence, including the replies outside its first page. */
+export async function readDesignDiscussionMessages(
+    executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>,
+    serverId: string,
+    initial: DiscussionReadInputV1,
+    signal: AbortSignal,
+) {
+    const { discussionId, afterSeq } = initial;
+    let selection = initial;
+    let throughSeq: number | undefined = initial.throughSeq;
+    const messages: DiscussionOpenedMessageV1[] = [];
+    while (!signal.aborted) {
+        const page = DiscussionReadResultV1Schema.parse(await executeAction('discussion.read', selection, { signal }));
+        if (signal.aborted || page.serverId !== serverId || page.discussionId !== discussionId) return;
+        throughSeq ??= page.messageSeq;
+        messages.push(...page.messages);
+        const oldest = page.messages[0]?.seq;
+        const newest = page.messages.at(-1)?.seq;
+        if (afterSeq === undefined && page.hasMoreOlder && oldest !== undefined) {
+            selection = { discussionId, beforeSeq: oldest, throughSeq };
+        } else if (afterSeq !== undefined && newest !== undefined && newest < throughSeq) {
+            selection = { discussionId, afterSeq: newest, throughSeq };
+        } else {
+            return { messages, throughSeq };
+        }
+    }
 }
 
 /** Project an opened Canvas Discussion onto the selected Work, keeping its committed message references. */

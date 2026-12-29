@@ -39,7 +39,7 @@ import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
 import { DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
-import { designCommentPerson, isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions,
+import { designCommentPerson, isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions, readDesignDiscussionMessages,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
@@ -775,9 +775,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           if (row.docEditProposalDispositionV1?.state === 'open') afterSeq = Math.min(afterSeq, row.seq - 1);
         }
       }
-      let selection: DiscussionReadInputV1 = { discussionId, ...(afterSeq === undefined ? {} : { afterSeq }) };
-      let throughSeq: number | undefined;
-      const messages: DiscussionOpenedMessageV1[] = [];
       try {
         if (checkSummary) {
           const summary = DiscussionDetailsResultV1Schema.parse(await input.executeAction('discussion.get', { discussionId }, { signal }));
@@ -798,22 +795,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           }
         }
         const order = ++messageOrder;
-        for (;;) {
-          const page = DiscussionReadResultV1Schema.parse(await input.executeAction('discussion.read', selection, { signal }));
-          if (!active() || page.serverId !== ref.serverId || page.discussionId !== discussionId) return;
-          throughSeq ??= page.messageSeq;
-          messages.push(...page.messages);
-          const oldest = page.messages[0]?.seq;
-          const newest = page.messages.at(-1)?.seq;
-          if (afterSeq === undefined && page.hasMoreOlder && oldest !== undefined) {
-            selection = { discussionId, beforeSeq: oldest, throughSeq };
-          } else if (afterSeq !== undefined && newest !== undefined && newest < throughSeq) {
-            selection = { discussionId, afterSeq: newest, throughSeq };
-          } else break;
-        }
+        const result = await readDesignDiscussionMessages(input.executeAction, ref.serverId,
+          { discussionId, ...(afterSeq === undefined ? {} : { afterSeq }) }, signal);
+        if (!active() || !result) return;
         let changed = false;
-        for (const message of messages) changed = storeMessage(discussion, message, order) || changed;
-        discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, throughSeq ?? 0);
+        for (const message of result.messages) changed = storeMessage(discussion, message, order) || changed;
+        discussion.throughSeq = Math.max(discussion.throughSeq ?? 0, result.throughSeq);
         if (readAll) { readAll = false; discussion.readAtChange = change; }
         if (changed) { projectDiscussion(discussion); render(); }
       } catch (error) {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -248,6 +248,268 @@ it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height ph
     }
 });
 
+
+it.each([
+    { width: 1440, access: 'owner' },
+    { width: 390, access: 'view' },
+])('shows posted replies in an existing System thread and opens new comments at $width px', async ({ width, access }) => {
+    const { root, lifetime, artifact, context } = studioFixture(width);
+    const home = await createDesignMixFixture();
+    onTestFinished(() => home.dispose());
+    const system = {
+        v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+        tokenModes: [], provenance: [], assets: [], specimens: [],
+    };
+    const anchor = { kind: 'canvas', canvas: { ref: { serverId: 'home', artifactId: 'system' }, revision: artifact.revision } };
+    const existingThread = await home.executeNative('discussion.create', {
+        creationLocalId: 'existing-thread', title: 'Accent colours', anchor,
+        firstMessage: { localId: 'existing-comment', content: { v: 1, parts: [{ t: 'text', text: 'Can we soften the accent?' }] } },
+    }) as { discussion: { id: string }; firstMessage: { id: string } };
+    const reply = await home.executeNative('discussion.reply', {
+        discussionId: existingThread.discussion.id, replyTarget: { kind: 'message', messageId: existingThread.firstMessage.id },
+        localId: 'existing-reply', content: { v: 1, parts: [{ t: 'text', text: 'Try the lighter blue.' }] },
+    }) as { message: { id: string } };
+    const executeAction = vi.fn(async (id: string, input: Parameters<typeof home.executeNative>[1]) => {
+        if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', access, storageMode: 'plain',
+            header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+        return home.executeNative(id, input);
+    });
+    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system',
+        launchInput: access === 'view' ? { signedInLink: true } : undefined, hostApi: { executeAction },
+    }));
+    expect(executeAction.mock.calls.map(([id]) => id)).not.toContain('discussion.list');
+    await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]')!.click());
+    const existing = [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Can we soften the accent?'));
+    expect(existing).toBeDefined();
+    const sheet = existing!.closest('.dce')!;
+    await act(async () => existing!.click());
+    expect(sheet.textContent).toContain('Try the lighter blue.');
+    const replyText = 'I can update the accent this afternoon.';
+    const replyDraft = sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(replyDraft, replyText);
+        replyDraft.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const postReply = [...sheet.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Post comment')!;
+    await act(async () => postReply.click());
+    expect(sheet.querySelector('.dce-thread .msgs')?.textContent).toContain(replyText);
+    const back = sheet.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!;
+    await act(async () => back.click());
+    const add = [...sheet.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Add a comment')!;
+    await act(async () => add.click());
+    const draft = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, 'Keep the dark accent on the footer.');
+        draft.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const post = [...root.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Post comment')!;
+    await act(async () => post.click());
+    expect(root.textContent).toContain('Keep the dark accent on the footer.');
+    // The address carried by a notice opens the thread and the specific reply without pressing Comment.
+    await act(async () => lifetime.abort());
+    root.remove();
+    const focused = studioFixture(width);
+    await act(() => mountDesignPageFixture({ ...focused.context,
+        subPath: `system/system/comment/home/${existingThread.discussion.id}/${reply.message.id}`, hostApi: { executeAction },
+    }));
+    expect(focused.root.querySelector('[data-focused-comment]')?.textContent).toContain('Try the lighter blue.');
+});
+
+it('keeps the open System thread unchanged when an earlier comment or reply finishes', async () => {
+    const { root, artifact, context } = studioFixture(390);
+    const home = await createDesignMixFixture();
+    onTestFinished(() => home.dispose());
+    const ref = { serverId: 'home', artifactId: 'system' };
+    const anchor = { kind: 'canvas', canvas: { ref, revision: artifact.revision } };
+    const system = {
+        v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+        tokenModes: [], provenance: [], assets: [], specimens: [],
+    };
+    const threadA = 'Can we soften the accent?';
+    const threadB = 'Can we widen the footer?';
+    for (const [id, text] of [['accent', threadA], ['footer', threadB]]) {
+        await home.executeNative('discussion.create', {
+            creationLocalId: id, title: text, anchor,
+            firstMessage: { localId: `${id}-first-message`, content: { v: 1, parts: [{ t: 'text', text }] } },
+        });
+    }
+    const comment = { committed: Promise.withResolvers<void>(), answer: Promise.withResolvers<void>() };
+    const reply = { committed: Promise.withResolvers<void>(), answer: Promise.withResolvers<void>() };
+    const executeAction = async (id: string, input: Parameters<typeof home.executeNative>[1]) => {
+        if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: ref.artifactId, storageMode: 'plain',
+            header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+        const result = await home.executeNative(id, input);
+        const pending = id === 'discussion.create' ? comment : id === 'discussion.reply' ? reply : undefined;
+        if (pending) {
+            pending.committed.resolve();
+            await pending.answer.promise;
+        }
+        return result;
+    };
+    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system',
+        launchInput: undefined, hostApi: { executeAction } }));
+    await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]')!.click());
+    const add = [...root.querySelectorAll('button')].find(button => button.textContent === 'Add a comment')!;
+    const sheet = add.closest('.dce')!;
+    const open = (label: string) => act(async () => {
+        [...sheet.querySelectorAll('button')].find(button => button.textContent?.includes(label))!.click();
+    });
+    const back = () => act(async () => sheet.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click());
+    const messages = () => sheet.querySelector('.dce-thread .msgs')?.textContent;
+    async function post(text: string, pending: typeof comment) {
+        const draft = sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, text);
+            draft.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await open('Post comment');
+        await pending.committed.promise;
+    }
+
+    await open('Add a comment');
+    await post('Check the icon contrast.', comment);
+    await back();
+    await open(threadB);
+    expect(messages()).toContain(threadB);
+    const before = messages();
+    await act(async () => comment.answer.resolve());
+    expect(messages()).toBe(before);
+
+    await back();
+    await open(threadA);
+    expect(messages()).toContain(threadA);
+    await post('Try the light blue.', reply);
+    await back();
+    await open(threadB);
+    expect(messages()).toBe(before);
+    await act(async () => reply.answer.resolve());
+    expect(messages()).toBe(before);
+    expect(sheet.querySelector('button[aria-label="Back"]')).not.toBeNull();
+});
+
+it.each(['comment', 'reply'] as const)('retries the same System %s after the answer is lost and the System changes', async kind => {
+    const first = studioFixture(1440);
+    const home = await createDesignMixFixture();
+    onTestFinished(() => home.dispose());
+    const ref = { serverId: 'home', artifactId: 'system' };
+    const originalRevision = first.artifact.revision;
+    const updatedRevision = { headerVersion: 2, bodyVersion: 2 };
+    let currentRevision = originalRevision;
+    const system = {
+        v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+        tokenModes: [], provenance: [], assets: [], specimens: [],
+    };
+    const openingText = 'Can we soften the accent?';
+    const existing = kind === 'reply' ? await home.executeNative('discussion.create', {
+        creationLocalId: 'existing-thread', title: 'Accent colours',
+        anchor: { kind: 'canvas', canvas: { ref, revision: originalRevision } },
+        firstMessage: { localId: 'existing-comment', content: { v: 1, parts: [{ t: 'text', text: openingText }] } },
+    }) as { discussion: { id: string } } : undefined;
+    const actionId = kind === 'reply' ? 'discussion.reply' : 'discussion.create';
+    const attempts: unknown[] = [];
+    const settled = new Map<string, unknown>();
+    const executeAction = async (id: string, input: Parameters<typeof home.executeNative>[1]) => {
+        if (id === 'artifact.get') return { artifact: { ...first.artifact, artifactId: ref.artifactId,
+            storageMode: 'plain', revision: currentRevision,
+            header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+        if (id !== actionId) return home.executeNative(id, input);
+        attempts.push(input);
+        // The Home keeps a committed receipt even when the hosted bridge loses its answer.
+        const key = JSON.stringify(input);
+        if (settled.has(key)) return settled.get(key);
+        const result = await home.executeNative(id, input);
+        settled.set(key, result);
+        if (attempts.length === 1) throw new Error('The previous answer was lost.');
+        return result;
+    };
+    const stored = new Map<string, Record<string, JsonValue>>();
+    const deviceState: NonNullable<PluginUiHostApi['deviceState']> = async request => {
+        const value = stored.get(request.key);
+        if (request.operation === 'read') return { status: 'ready', value: value ?? null };
+        if (request.operation === 'update') {
+            stored.set(request.key, { ...(value ?? request.initial as Record<string, JsonValue>), ...request.set });
+        }
+        return { status: 'ready', value: null };
+    };
+    const openComposer = async ({ root, context }: ReturnType<typeof studioFixture>) => {
+        await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system', launchInput: undefined,
+            hostApi: { executeAction, deviceState } }));
+        await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]')!.click());
+        const panel = root.querySelector('.dce')!;
+        const label = existing ? openingText : 'Add a comment';
+        const open = [...panel.querySelectorAll('button')].find(button => button.textContent?.includes(label))!;
+        await act(async () => open.click());
+        return panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    };
+    const post = (root: HTMLElement) => act(async () => {
+        [...root.querySelectorAll('button')].find(button => button.textContent === 'Post comment')!.click();
+    });
+    const text = 'Keep the dark accent on the footer.';
+    const draft = await openComposer(first);
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, text);
+        draft.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await post(first.root);
+    expect(settled.size).toBe(1);
+    expect([...stored.values()]).toContainEqual(expect.objectContaining({
+        text, localId: expect.any(String), commentTarget: { v: 1, ref, baseRevision: originalRevision },
+    }));
+
+    await act(async () => first.lifetime.abort());
+    first.root.remove();
+    currentRevision = updatedRevision;
+    const second = studioFixture(1440);
+    const reopened = await openComposer(second);
+    expect(reopened.value).toBe(text);
+    await post(second.root);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toEqual(attempts[0]);
+    expect(settled.size).toBe(1);
+    const messages = second.root.querySelectorAll('.dce-thread .msgs .msg');
+    expect([...messages].filter(message => message.textContent?.includes(text))).toHaveLength(1);
+    expect([...stored.values()]).not.toContainEqual(expect.objectContaining({ text }));
+});
+
+it.each([1440, 390])('posts a whole-System comment from the signed-in link at %dpx', async width => {
+    const { root, artifact, context } = studioFixture(width);
+    const system = {
+        v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+        tokenModes: [], provenance: [], assets: [], specimens: [],
+    };
+    const executeAction = vi.fn(async (id: string, _input: unknown, _options: unknown) => {
+        if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', access: 'view', storageMode: 'plain',
+            header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+        if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+        if (id === 'discussion.create') throw new PluginError({ code: 'discussion_content_unavailable' });
+        throw new Error(id);
+    });
+    await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system',
+        launchInput: { signedInLink: true }, hostApi: { executeAction },
+    }));
+    expect(root.textContent).toContain('Studio kit');
+    const comment = root.querySelector<HTMLButtonElement>('button[aria-label="Comment"]');
+    expect(comment).not.toBeNull();
+    await act(async () => comment!.click());
+    const add = [...root.querySelectorAll('button')].find(button => button.textContent === 'Add a comment');
+    expect(add).toBeDefined();
+    await act(async () => add!.click());
+    const draft = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+    expect(draft).not.toBeNull();
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(draft, 'Please clarify the accent colour');
+        draft!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const post = [...root.querySelectorAll('button')].find(button => button.textContent === 'Post comment');
+    expect(post).not.toBeNull();
+    await act(async () => post!.click());
+    expect(executeAction).toHaveBeenCalledWith('discussion.create', expect.objectContaining({
+        expectedItemEncryptionMode: 'plain',
+        anchor: { kind: 'canvas', canvas: { ref: { serverId: 'home', artifactId: 'system' }, revision: artifact.revision } },
+        firstMessage: expect.objectContaining({ content: { v: 1, parts: [{ t: 'text', text: 'Please clarify the accent colour' }] } }),
+    }), expect.anything());
+    expect(draft!.value).toBe('Please clarify the accent colour');
+});
 
 it.each(['work', 'preview', 'signed-in link', 'session details'] as const)(
     'keeps one %s page mounted through desktop → phone → desktop with a fine pointer', async origin => {

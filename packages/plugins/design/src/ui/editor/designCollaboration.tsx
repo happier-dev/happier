@@ -630,13 +630,14 @@ export function DesignCommentPopover(props: {
     canComment: boolean;
     expressionHost?: DesignCommentExpressionHost;
     draftDevice?: DesignFeedbackDraftDevice;
+    focusedMessageId?: string;
     onThreadCreated?: (threadId: string) => void;
     onCommentSettled?: () => void;
     itemEncryptionMode?: 'plain' | 'e2ee';
     accountEncryptionMode?: 'plain' | 'e2ee';
     readCommentTarget?: () => CommentTarget | undefined;
     onReply: (draft: DesignCommentInput, itemEncryptionMode: 'plain' | 'e2ee' | undefined, linkReplyTo: string | undefined, localId: string, commentTarget?: CommentTarget) => Promise<DesignCommentSubmissionResult | undefined>;
-    onAskAgent: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
+    onAskAgent?: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
     /** Resolve the thread; offered only for an existing thread when the host can close it. */
     onResolve?: () => void;
     onRefineNote?: () => void;
@@ -647,6 +648,11 @@ export function DesignCommentPopover(props: {
     const discussionDemand = useContext(DesignDiscussionDemand);
     const openThread = discussionDemand?.openThread;
     const threadId = props.thread?.id;
+    const focusedMessage = useRef<HTMLDivElement>(null);
+    const hasFocusedMessage = props.thread?.messages.some(message => message.id === props.focusedMessageId);
+    useLayoutEffect(() => {
+        if (hasFocusedMessage) focusedMessage.current?.scrollIntoView?.({ block: 'nearest' });
+    }, [hasFocusedMessage, props.focusedMessageId]);
     useEffect(() => {
         return threadId ? openThread?.(threadId) : undefined;
     }, [threadId, openThread]);
@@ -833,7 +839,7 @@ export function DesignCommentPopover(props: {
             }
             const comment = standalone ? { text: '', expressions: [standalone] }
                 : submitted.expressions?.length ? { text: submitted.text, expressions: submitted.expressions } : submitted.text;
-            result = await (telling ? props.onAskAgent(draft)
+            result = await (telling ? props.onAskAgent?.(draft)
                 : props.onReply(comment, props.thread ? undefined : itemEncryptionMode, linkReplyTo, localId, commentTarget));
         } catch {
             // The host presents submission failures; a rejected callback also keeps the draft.
@@ -944,7 +950,9 @@ export function DesignCommentPopover(props: {
             </div> : null}
             {props.thread ? <div className="msgs">
                 {props.thread.messages.map((message) => (
-                    <div key={message.id} className={`msg${message.hidden ? ' hid' : ''}`}>
+                    <div key={message.id} className={`msg${message.hidden ? ' hid' : ''}`}
+                        ref={message.id === props.focusedMessageId ? focusedMessage : undefined}
+                        data-focused-comment={message.id === props.focusedMessageId ? '' : undefined}>
                         <span className={`dce-av sm${message.author.agent ? ' agent' : ''}`} style={message.author.agent ? undefined : { background: message.author.color }}>
                             {message.author.agent ? <DesignIcon name="sparkle" size={11} /> : <DesignFace avatarUrl={message.author.avatarUrl} initials={message.author.initials} />}
                         </span>
@@ -1040,7 +1048,7 @@ export function DesignCommentPopover(props: {
                         onClick={() => { drawing.onRemove(); setStatus(null); }}><DesignIcon name="x" size={14} /></button>
                 </>}
             </div> : null}
-            {!props.thread?.resolved ? <div className="compose">
+            {!props.thread?.resolved && (props.canComment || props.tell) ? <div className="compose">
                 <textarea ref={composer} className="dce-prompt" rows={1} value={draft} readOnly={submitting} autoFocus={!props.thread}
                     aria-label={telling ? say('plugins.design.ui.feedbackForTheAgent', 'Feedback for the agent') : say('plugins.design.ui.comment', 'Comment')} aria-describedby={props.tell ? audience : undefined}
                     placeholder={telling ? say('plugins.design.ui.tellTheAgentWhatYou', 'Tell the agent what you think') : props.thread ? say('plugins.design.ui.replyOrMention', 'Reply or @mention') : say('plugins.design.ui.addAComment', 'Add a comment')}
@@ -1466,14 +1474,16 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-thread .aud svg{flex:none;margin-top:2px;color:var(--dce-text3)}
 :is(.dce-thread,.dce-propfoot) .compose{display:flex;align-items:flex-end;gap:6px;margin:0 12px 12px;padding:6px;border-radius:12px;background:var(--dce-field);box-shadow:inset 0 0 0 1px var(--dce-border)}
 :is(.dce-thread,.dce-propfoot) .compose:focus-within{box-shadow:inset 0 0 0 1px var(--dce-text3)}
-:is(.dce-thread,.dce-propfoot) .compose .dce-prompt{height:28px;max-height:140px;padding:4px;border:0;background:none;resize:none;overflow-y:auto;line-height:var(--dce-label-line);font-size:var(--dce-label-size);font-family:inherit}
+:is(.dce-thread,.dce-propfoot) .compose .dce-prompt{flex:1;min-width:0;height:28px;max-height:140px;padding:4px;border:0;outline:none;box-shadow:none;background:none;resize:none;overflow-y:auto;line-height:var(--dce-label-line);font-size:var(--dce-label-size);font-family:inherit}
 .dce-thread .tell{display:flex;align-items:flex-start;gap:6px;margin:-4px 14px 12px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-thread .tell svg,.dce-thread .tell i{flex:none;margin-top:2px}
 .dce-thread .tell.done svg{color:var(--happier-plugin-color-success)}
 .dce-thread .tell.failed svg{color:var(--happier-plugin-color-danger)}
 .dce-thread.sheet :is(.th,.msgs,.aud){padding-inline:0}
+:is(.dce-thread,.dce-propfoot) .compose:focus-within{box-shadow:inset 0 0 0 1px var(--dce-accent)}
 .dce-thread.sheet .compose{margin:0 0 12px;padding:8px}
 .dce-thread.sheet .compose .dce-prompt{font-size:16px}
+.dce-thread .msg[data-focused-comment]{outline:1px solid var(--dce-accent);outline-offset:3px;border-radius:4px}
 .dce-thread.sheet .tell{margin:0 0 12px}
 .dce-tell-drawing{display:flex;align-items:flex-start;gap:8px;min-width:0;margin:0 0 8px;padding:8px;border-radius:8px;background:var(--dce-row-sel);color:var(--dce-text2);font-size:var(--dce-meta-size);overflow-wrap:anywhere}
 .dce-tell-drawing img{display:block;max-width:45%;max-height:120px;object-fit:contain;object-position:top left;border-radius:4px}

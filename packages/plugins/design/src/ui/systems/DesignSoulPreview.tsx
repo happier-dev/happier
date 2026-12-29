@@ -48,6 +48,7 @@ export type DesignSoulPreviewProps = Readonly<{
     onBack?(): void;
     onShare?(): Promise<unknown>;
     onDuplicate?(): Promise<void>;
+    onComment?(): void;
     /** The standalone draft lets its author choose an owner. A Project supplies its own owner. */
     ownership?: DesignSystemOwnerChoice;
     /** Absent for a saved system, which the preview only shows. */
@@ -293,6 +294,10 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                 {history.length && !phone && !props.mainPage ? <span className="dss-edits">{sayCount(history.length, ['plugins.design.ui.1Change', '1 change'], ['plugins.design.ui.changes', '{count} changes'])}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />{say('plugins.design.ui.undo', 'Undo')}</button></span> : null}
                 <span className="sp" />
                 {phone || props.mainPage ? null : specimenModeControl}
+                {props.onComment ? <button type="button" className="dce-btn secondary"
+                    aria-label={say('plugins.design.ui.comment', 'Comment')} onClick={props.onComment}>
+                    <DesignIcon name="comment" />{phone ? null : say('plugins.design.ui.comment', 'Comment')}
+                </button> : null}
                 {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />{say('plugins.design.ui.refineWithAgent', 'Refine with agent')}</button> : null}
                 {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
                     void props.onShare?.().catch(error => setMessage(errorMessage(error, say('plugins.design.ui.sharingCouldNotBeOpened', 'Sharing could not be opened.'))));

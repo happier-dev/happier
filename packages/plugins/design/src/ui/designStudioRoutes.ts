@@ -30,7 +30,7 @@ export type PublishedDesignSystemScope = Readonly<{
 export type DesignStudioRoute =
   | Readonly<{ kind: 'work'; artifactId: string }>
   | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
-  | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope }>
+  | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope; comment?: DesignStudioProposal }>
   | Readonly<{ kind: 'import' }>
   | Readonly<{ kind: 'systems'; flow: DesignHomeSystemFlow }>
   | Readonly<{ kind: 'project'; flow: DesignProjectSystemFlow }>;
@@ -59,6 +59,11 @@ export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: Desig
 export function designStudioSystemPath(artifactId: string, scope?: PublishedDesignSystemScope) {
   const path = `system/${encodeURIComponent(artifactId)}`;
   return scope ? `${path}/${encodeURIComponent(scope.projectSourceId)}/${scope.revision.bodyVersion}` : path;
+}
+export function designStudioSystemCommentPath(artifactId: string, comment: DesignStudioProposal) {
+  return [designStudioSystemPath(artifactId), 'comment', ...[
+    comment.discussion.serverId, comment.discussion.discussionId, comment.messageId,
+  ].map(encodeURIComponent)].join('/');
 }
 export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string): string | null {
   if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId);
@@ -90,6 +95,11 @@ export function readDesignStudioRoute(
     try {
       const artifactId = decodeURIComponent(value);
       if (!rest.length) return { kind: 'system', artifactId };
+      if (rest[0] === 'comment' && rest.length === 4) {
+        const [serverId, discussionId, messageId] = rest.slice(1).map(decodeURIComponent);
+        const comment = DiscussionMessageRefV1Schema.safeParse({ kind: 'discussion', discussion: { serverId, discussionId }, messageId });
+        return comment.success ? { kind: 'system', artifactId, comment: comment.data } : null;
+      }
       const [encodedSourceId, encodedBodyVersion] = rest;
       if (rest.length !== 2 || !encodedSourceId || !encodedBodyVersion || !/^\d+$/u.test(encodedBodyVersion)) return null;
       const bodyVersion = ArtifactRevisionV1Schema.shape.bodyVersion.safeParse(Number(encodedBodyVersion));
