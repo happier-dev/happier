@@ -930,6 +930,8 @@
   "plugins.design.ui.noMatchingLibraries": "Подходящих библиотек нет",
   "plugins.design.ui.retry": "Повторить",
   "plugins.design.ui.useExistingLibrary": "Использовать существующую библиотеку",
+  "plugins.design.ui.newCategory": "Новая категория",
+  "plugins.design.ui.searchCategories": "Поиск категорий",
   "plugins.design.ui.newLibrary": "Новая библиотека",
   "plugins.design.ui.forkALibrary": "Создать форк библиотеки",
   "plugins.design.ui.libraryToFork": "Библиотека для форка",

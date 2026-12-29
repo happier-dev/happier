@@ -930,6 +930,8 @@
   "plugins.design.ui.noMatchingLibraries": "一致するライブラリはありません",
   "plugins.design.ui.retry": "再試行",
   "plugins.design.ui.useExistingLibrary": "既存のライブラリを使う",
+  "plugins.design.ui.newCategory": "新しいカテゴリ",
+  "plugins.design.ui.searchCategories": "カテゴリを検索",
   "plugins.design.ui.newLibrary": "新しいライブラリ",
   "plugins.design.ui.forkALibrary": "ライブラリをフォーク",
   "plugins.design.ui.libraryToFork": "フォークするライブラリ",

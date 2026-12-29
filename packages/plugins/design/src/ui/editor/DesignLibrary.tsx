@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactAccessActionOutputSchemasV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { Button, Field, FlowSheet, HappierFieldRow, ModalCardFooterActions, Row, Stack, TextField } from '@happier-dev/plugin-ui';
+import { Button, Field, FlowSheet, HappierChoiceField, HappierFieldRow, ModalCardFooterActions, Row, Stack, TextField, usePluginTheme } from '@happier-dev/plugin-ui';
 
 import { collectDesignBlockLayer, designBlockParameters, readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
@@ -369,6 +369,9 @@ export function DesignSaveToLibrary({
   }, [open, save, libraryId, placedFrom, pickComponent, catalogAttempt]);
   const library = snapshot?.artifactId === libraryId ? snapshot : undefined;
   const components = library?.blocks ?? [];
+  const theme = usePluginTheme();
+  const categories = [...new Set(components.flatMap(block => block.category?.trim() || []))].sort((a, b) => a.localeCompare(b));
+  const categoryLabel = say('plugins.design.ui.category', 'Category');
   const updating = components.find(block => block.id === componentId);
   const parameters = useMemo(
     () => boundParameters(work, source),
@@ -581,7 +584,22 @@ export function DesignSaveToLibrary({
         </Field>
         <HappierFieldRow stack="narrow">
           <TextField label={say('plugins.design.ui.name2', 'Name')} value={title} required onChange={setTitle} onSubmitEditing={submit} />
-          <TextField label={say('plugins.design.ui.category', 'Category')} value={category} placeholder={say('plugins.design.ui.cards', 'Cards')} onChange={setCategory} onSubmitEditing={submit} />
+          <Field label={categoryLabel}>
+            <HappierChoiceField
+              label={categoryLabel}
+              theme={theme}
+              options={[{ value: '', label: say('plugins.design.ui.none', 'None') }, ...categories.map(value => ({ value, label: value }))]}
+              value={category}
+              disabled={saving}
+              customValue={{
+                value: category,
+                searchLabel: say('plugins.design.ui.searchCategories', 'Search categories'),
+                actionLabel: say('plugins.design.ui.newCategory', 'New category'),
+                onChange: value => setCategory(value.trim()),
+              }}
+              onChange={value => { if (typeof value === 'string') setCategory(value); }}
+            />
+          </Field>
         </HappierFieldRow>
         {parameters.length ? (
           <div className="dce-fld">

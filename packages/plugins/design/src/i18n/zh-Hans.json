@@ -930,6 +930,8 @@
   "plugins.design.ui.noMatchingLibraries": "没有匹配的库",
   "plugins.design.ui.retry": "重试",
   "plugins.design.ui.useExistingLibrary": "使用现有库",
+  "plugins.design.ui.newCategory": "新建类别",
+  "plugins.design.ui.searchCategories": "搜索类别",
   "plugins.design.ui.newLibrary": "新建库",
   "plugins.design.ui.forkALibrary": "复刻库",
   "plugins.design.ui.libraryToFork": "要复刻的库",

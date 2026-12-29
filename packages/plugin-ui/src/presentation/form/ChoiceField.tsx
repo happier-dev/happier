@@ -80,8 +80,11 @@ export function HappierChoiceField<Value = string>(
      * `onOpen` the field is a plain trigger for the type's own picker and draws no rows of its own.
      */
     reading?: string;
-    /** String suggestions share their picker with a manually confirmed value. */
-    customValue?: Readonly<{ value: string; onChange: (value: string) => void; testID?: string }>;
+    /**
+     * String suggestions share their picker with a custom value. An action label keeps the options
+     * searchable and opens an empty editor from a footer action.
+     */
+    customValue?: Readonly<{ value: string; onChange: (value: string) => void; testID?: string; actionLabel?: string; searchLabel?: string }>;
     onOpen?: () => void;
     /**
      * A glyph before the reading: the chosen value's own mark (a check's kind, a target's brand), so a compact select
@@ -196,11 +199,16 @@ export function HappierChoiceField<Value = string>(
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
   const anchorRef = useRef<View | null>(null);
   const [query, setQuery] = useState('');
+  const [editingCustom, setEditingCustom] = useState(false);
   useEffect(() => {
-    if (!open) setQuery('');
+    if (!open) {
+      setQuery('');
+      setEditingCustom(false);
+    }
   }, [open]);
   const floating = host !== null && props.onOpen === undefined;
-  const searchable = !props.customValue && floating && plan.options.length >= CHOICE_SEARCH_MIN_OPTIONS;
+  const customActionLabel = props.customValue?.actionLabel;
+  const searchable = customActionLabel !== undefined || (!props.customValue && floating && plan.options.length >= CHOICE_SEARCH_MIN_OPTIONS);
   // Choices that can be picked lead; disabled ones keep their relative order after them.
   const ordered = [
     ...plan.options.filter((entry) => !entry.disabled),
@@ -273,7 +281,11 @@ export function HappierChoiceField<Value = string>(
       ) : null}
     </HappierPressable>
   ));
-  const footerAction = props.footerAction;
+  const footerAction: typeof props.footerAction = customActionLabel === undefined ? props.footerAction : editingCustom ? undefined : {
+    label: customActionLabel,
+    keepOpen: true,
+    onPress: () => setEditingCustom(true),
+  };
   const footer = (style: 'floating' | 'inline', onOpenChange: (open: boolean) => void): ReactNode => footerAction ? (
     <View style={style === 'floating'
       ? { borderTopWidth: 1, borderTopColor: theme.colors.border, marginTop: HAPPIER_MENU_ROW_METRICS.groupSeparatorSpacingPx,
@@ -310,15 +322,15 @@ export function HappierChoiceField<Value = string>(
   ) : null;
   const noMatches = localization?.translate('happier.plugin-ui.select.noMatches', 'No matches') ?? 'No matches';
   const searchLabel = localization?.translate('happier.plugin-ui.select.search', 'Search') ?? 'Search';
-  // A typed answer stands where the search would: a drawn field that says it takes a new value.
   const customValuePlaceholder = props.placeholder
     ?? localization?.translate('happier.plugin-ui.select.customValue', 'Or type a new one') ?? 'Or type a new one';
-  const customEditor = (onOpenChange: (open: boolean) => void) => props.customValue ? (
+  const customEditor = (onOpenChange: (open: boolean) => void) => props.customValue && (customActionLabel === undefined || editingCustom) ? (
     <CustomChoiceEditor
-      label={props.label}
-      placeholder={customValuePlaceholder}
+      label={customActionLabel ?? props.label}
+      placeholder={customActionLabel ?? customValuePlaceholder}
       applyLabel={localization?.translate('happier.plugin-ui.select.apply', 'Apply') ?? 'Apply'}
-      value={props.customValue.value}
+      value={editingCustom ? '' : props.customValue.value}
+      confirmOnly={editingCustom}
       disabled={disabled}
       theme={theme}
       testID={props.customValue.testID}
@@ -326,6 +338,20 @@ export function HappierChoiceField<Value = string>(
       onDone={() => onOpenChange(false)}
     />
   ) : null;
+  const pickerInput = (onOpenChange: (open: boolean) => void, onQueryChange: (query: string) => void) =>
+    customEditor(onOpenChange) ?? (searchable ? (
+      <HappierTextField
+        label={props.customValue?.searchLabel ?? searchLabel}
+        placeholder={props.customValue?.searchLabel ?? searchLabel}
+        value={query}
+        onChangeText={onQueryChange}
+        appearance="search"
+        autoCapitalize="none"
+        autoCorrect={false}
+        theme={theme}
+        {...(props.testID === undefined ? {} : { testID: `${props.testID}.search` })}
+      />
+    ) : null);
   const render = ({ onOpenChange, onQueryChange }: Readonly<{
     onOpenChange: (open: boolean) => void; onQueryChange: (query: string) => void;
   }>) => (
@@ -425,26 +451,14 @@ export function HappierChoiceField<Value = string>(
                   paddingVertical: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
                 }}
               >
-                {customEditor(onOpenChange) ?? (searchable ? (
-                  <HappierTextField
-                    label={searchLabel}
-                    placeholder={searchLabel}
-                    value={query}
-                    onChangeText={onQueryChange}
-                    appearance="search"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    theme={theme}
-                    {...(props.testID === undefined ? {} : { testID: `${props.testID}.search` })}
-                  />
-                ) : null)}
-                <View
+                {pickerInput(onOpenChange, onQueryChange)}
+                {editingCustom ? null : <View
                   role={props.multiple ? 'group' : 'radiogroup'}
                   accessibilityLabel={props.label}
                   testID={props.testID}
                 >
                   <HappierScrollArea style={{ maxHeight: Math.max(0, Math.min(controls.maxHeight, CHOICE_LIST_MAX_HEIGHT * 1.5)) }}>
-                    {visible.length === 0 && !props.customValue ? (
+                    {visible.length === 0 && (searchable || !props.customValue) ? (
                       <HappierText
                         style={{
                           ...captionStyle,
@@ -457,7 +471,7 @@ export function HappierChoiceField<Value = string>(
                       </HappierText>
                     ) : rows('floating', onOpenChange)}
                   </HappierScrollArea>
-                </View>
+                </View>}
                 {footer('floating', onOpenChange)}
               </HappierSurface>
               </View>
@@ -466,8 +480,8 @@ export function HappierChoiceField<Value = string>(
         : null}
       {open && !floating && props.onOpen === undefined ? (
         <View style={{ gap: theme.spacing.small }}>
-          {customEditor(onOpenChange)}
-          <View
+          {pickerInput(onOpenChange, onQueryChange)}
+          {editingCustom ? null : <View
             role={props.multiple ? 'group' : 'radiogroup'}
             accessibilityLabel={props.label}
             testID={props.testID}
@@ -476,7 +490,7 @@ export function HappierChoiceField<Value = string>(
             <HappierScrollArea style={{ maxHeight: CHOICE_LIST_MAX_HEIGHT }}>
               {rows('inline', onOpenChange)}
             </HappierScrollArea>
-          </View>
+          </View>}
           {footer('inline', onOpenChange)}
         </View>
       ) : null}
@@ -493,12 +507,14 @@ function CustomChoiceEditor(props: Readonly<{
   value: string;
   onCommit: (value: string) => void;
   onDone: () => void;
+  confirmOnly: boolean;
   disabled: boolean;
   theme: HappierUiTheme;
   testID?: string;
 }>) {
   const { draft, change, commit } = useHappierFieldValueDraft({ value: props.value, onCommit: props.onCommit });
-  const finish = () => { commit(); props.onDone(); };
+  const disabled = props.disabled || (props.confirmOnly && draft.trim() === '');
+  const finish = () => { if (!disabled) { commit(); props.onDone(); } };
   const actionStyle = useHappierTypeRoleStyle('label', props.theme);
   return (
     <HappierTextField
@@ -508,14 +524,15 @@ function CustomChoiceEditor(props: Readonly<{
       value={draft}
       onChangeText={change}
       onSubmitEditing={finish}
-      onBlur={commit}
+      {...(props.confirmOnly ? {} : { onBlur: commit })}
+      autoFocus={props.confirmOnly}
       disabled={props.disabled}
       autoCapitalize="none"
       autoCorrect={false}
       theme={props.theme}
       testID={props.testID}
       action={(
-        <HappierPressable accessibilityRole="button" disabled={props.disabled} onPress={finish}>
+        <HappierPressable accessibilityRole="button" disabled={disabled} onPress={finish}>
           <HappierText style={{ ...actionStyle, color: props.theme.colors.secondaryText }}>{props.applyLabel}</HappierText>
         </HappierPressable>
       )}

@@ -930,6 +930,8 @@
   "plugins.design.ui.noMatchingLibraries": "沒有相符的資料庫",
   "plugins.design.ui.retry": "重試",
   "plugins.design.ui.useExistingLibrary": "使用現有資料庫",
+  "plugins.design.ui.newCategory": "新增類別",
+  "plugins.design.ui.searchCategories": "搜尋類別",
   "plugins.design.ui.newLibrary": "新增資料庫",
   "plugins.design.ui.forkALibrary": "分支資料庫",
   "plugins.design.ui.libraryToFork": "要分支的資料庫",

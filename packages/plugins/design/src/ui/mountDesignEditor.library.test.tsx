@@ -344,7 +344,10 @@ describe('Studio component library', () => {
         { artifactId: 'first', access: 'owner', header: { title: 'First library' } },
         { artifactId: 'second', access: 'owner', header: { title: 'Second library' } },
       ], nextCursor: null };
-      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: { headerVersion: 1, bodyVersion: 1 }, blocks: [] };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: { headerVersion: 1, bodyVersion: 1 }, blocks: [
+        { id: 'hero', revision: 1, title: 'Hero card', category: 'Marketing' },
+        { id: 'badge', revision: 1, title: 'Badge', category: 'Product' },
+      ] };
       throw new Error(id);
     });
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
@@ -363,13 +366,26 @@ describe('Studio component library', () => {
     await act(async () => sheet().querySelector<HTMLButtonElement>('button[aria-label^="Save to:"]')!.click());
     await act(async () => [...sheet().querySelectorAll<HTMLButtonElement>('[role=radio]')]
       .find(row => row.textContent?.includes('Second library'))!.click());
+    const pickCategory = async () => {
+      const field = sheet().querySelector<HTMLButtonElement>('[aria-label^="Category:"]');
+      expect(field, 'Category opens the shared choice field').not.toBeNull();
+      await act(async () => field!.click());
+    };
     await enter('Name', 'Launch card');
-    await enter('Category', 'Campaign');
+    await pickCategory();
+    await enter('Search categories', 'market');
+    expect(sheet().querySelector('[role="radio"][aria-label="Product"]')).toBeNull();
+    await act(async () => sheet().querySelector<HTMLElement>('[role="radio"][aria-label="Marketing"]')!.click());
+    expect(sheet().querySelector('[aria-label="Category: Marketing"]')).not.toBeNull();
+    await pickCategory();
+    await act(async () => button(sheet(), 'New category')!.click());
+    await enter('New category', 'Campaign');
+    await act(async () => button(sheet(), 'Apply')!.click());
     await resize(390);
     expect(host.querySelector('.dce-touch')).not.toBeNull();
     expect(sheet().querySelector('button[aria-label="Save to: Second library"]')).not.toBeNull();
     expect(field('Name').value).toBe('Launch card');
-    expect(field('Category').value).toBe('Campaign');
+    expect(sheet().querySelector('[aria-label="Category: Campaign"]')).not.toBeNull();
 
     await act(async () => button(sheet(), 'New library')!.click());
     await enter('Library name', 'Launch assets');
@@ -377,7 +393,7 @@ describe('Studio component library', () => {
     expect(host.querySelector('.dce-studio')).not.toBeNull();
     expect(field('Library name').value).toBe('Launch assets');
     expect(field('Name').value).toBe('Launch card');
-    expect(field('Category').value).toBe('Campaign');
+    expect(sheet().querySelector('[aria-label="Category: Campaign"]')).not.toBeNull();
     await act(async () => button(sheet(), 'Use existing library')!.click());
     expect(sheet().querySelector('button[aria-label="Save to: Second library"]')).not.toBeNull();
   });
@@ -1322,7 +1338,9 @@ describe('Studio component library', () => {
         'button[aria-label="Save to: Acme web"]',
       ),
     ).not.toBeNull();
-    const category = sheet.querySelector<HTMLInputElement>('input[aria-label=Category]')!;
+    await act(async () => sheet.querySelector<HTMLElement>('[aria-label^="Category:"]')!.click());
+    await act(async () => button(sheet, 'New category')!.click());
+    const category = sheet.querySelector<HTMLInputElement>('input[aria-label="New category"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -1330,6 +1348,7 @@ describe('Studio component library', () => {
       )!.set!.call(category, 'Buttons');
       category.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await act(async () => button(sheet, 'Apply')!.click());
     await act(async () => button(sheet, 'Save to library')!.click());
     const put = calls.find(([id]) => id === DESIGN_BLOCK_ACTION_IDS.put)?.[1];
     expect(put).toMatchObject({

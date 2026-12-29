@@ -930,6 +930,8 @@
   "plugins.design.ui.noMatchingLibraries": "Cap biblioteca coincideix",
   "plugins.design.ui.retry": "Torna-ho a provar",
   "plugins.design.ui.useExistingLibrary": "Fes servir una biblioteca existent",
+  "plugins.design.ui.newCategory": "Categoria nova",
+  "plugins.design.ui.searchCategories": "Cerca categories",
   "plugins.design.ui.newLibrary": "Biblioteca nova",
   "plugins.design.ui.forkALibrary": "Fes un fork d’una biblioteca",
   "plugins.design.ui.libraryToFork": "Biblioteca per al fork",

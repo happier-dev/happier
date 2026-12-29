@@ -930,6 +930,8 @@
   "plugins.design.ui.noMatchingLibraries": "Brak pasujących bibliotek",
   "plugins.design.ui.retry": "Spróbuj ponownie",
   "plugins.design.ui.useExistingLibrary": "Użyj istniejącej biblioteki",
+  "plugins.design.ui.newCategory": "Nowa kategoria",
+  "plugins.design.ui.searchCategories": "Szukaj kategorii",
   "plugins.design.ui.newLibrary": "Nowa biblioteka",
   "plugins.design.ui.forkALibrary": "Utwórz fork biblioteki",
   "plugins.design.ui.libraryToFork": "Biblioteka do forka",
