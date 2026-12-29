@@ -7,6 +7,20 @@ import { MACOS_ORGANIZATION_POLICY_DOMAIN, MACOS_ORGANIZATION_POLICY_KEY } from 
 
 import { withTempDir } from '../testkit/fs/tempDir';
 
+it.skipIf(process.platform === 'win32').each([false, true])('leaves a closed policy stdout pipe quietly (json: %s)', async (json) => {
+  const repo = resolve(import.meta.dirname, '../../../..');
+  await withTempDir('happier-policy-pipe-', async (home) => {
+    const result = await new Promise<{ code: number | string; stderr: string }>((done) => {
+      execFile('bash', ['-c', 'set -o pipefail; "$@" | true', 'bash', process.execPath,
+        '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+        resolve(repo, 'apps/cli/src/index.ts'), 'policy', 'show', ...(json ? ['--json'] : []),
+      ], { cwd: repo, env: { ...process.env, HAPPIER_HOME_DIR: home, NODE_DISABLE_COMPILE_CACHE: '1' } },
+      (error, _stdout, stderr) => done({ code: error?.code ?? 0, stderr }));
+    });
+    expect(result).toEqual({ code: 0, stderr: '' });
+  });
+}, 30_000);
+
 it('inspects installed and draft policy offline and writes an overwrite-protected macOS profile', async () => {
   const repo = resolve(import.meta.dirname, '../../../..');
   await withTempDir('happier-policy-cli-', async (directory) => {

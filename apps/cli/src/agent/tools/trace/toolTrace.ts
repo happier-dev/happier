@@ -115,6 +115,21 @@ let cachedFilePath: string | null = null;
 let cachedDefaultTraceFilePath: string | null = null;
 let cachedDefaultTraceDir: string | null = null;
 
+function getToolTraceWriter(): ToolTraceWriter | null {
+    if (!isToolTraceEnabled()) return null;
+
+    try {
+        const filePath = resolveToolTraceFilePath();
+        if (!cachedWriter || cachedFilePath !== filePath) {
+            cachedWriter = new ToolTraceWriter({ filePath });
+            cachedFilePath = filePath;
+        }
+        return cachedWriter;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Initialize the tool trace writer when tracing is enabled.
  *
@@ -122,25 +137,11 @@ let cachedDefaultTraceDir: string | null = null;
  * detect that tracing is enabled even if no tool events have been emitted yet.
  */
 export function initToolTraceIfEnabled(): void {
-    if (!isToolTraceEnabled()) return;
-
-    const filePath = resolveToolTraceFilePath();
-    if (!cachedWriter || cachedFilePath !== filePath) {
-        cachedFilePath = filePath;
-        cachedWriter = new ToolTraceWriter({ filePath });
-    }
+    getToolTraceWriter();
 }
 
 export function recordToolTraceEvent(params: Omit<ToolTraceEventV2, 'v' | 'ts'> & { ts?: number }): void {
-    if (!isToolTraceEnabled()) return;
-
-    const filePath = resolveToolTraceFilePath();
-    if (!cachedWriter || cachedFilePath !== filePath) {
-        cachedFilePath = filePath;
-        cachedWriter = new ToolTraceWriter({ filePath });
-    }
-
-    cachedWriter.record({
+    getToolTraceWriter()?.record({
         v: 2,
         ts: typeof params.ts === 'number' ? params.ts : Date.now(),
         direction: params.direction,

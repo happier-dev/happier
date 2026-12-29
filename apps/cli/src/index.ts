@@ -186,11 +186,16 @@ function runProgram(): void {
         try {
           const { ORGANIZATION_POLICY_CLI_ROOT } = await import('@happier-dev/protocol/actions/specs/organizationPolicyActionIdsV1');
           if (args[0] === ORGANIZATION_POLICY_CLI_ROOT) {
+            const { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } =
+              await import('./utils/writeConsoleBestEffort');
+            if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) installConsoleWriteErrorGuards();
             const { runOrganizationPolicyCli } = await import('./cli/actions/adapters/organizationPolicy');
             await runOrganizationPolicyCli(args);
             return;
           }
-        } catch {
+        } catch (error) {
+          const { isBenignConsoleWriteError } = await import('./utils/writeConsoleBestEffort');
+          if (isBenignConsoleWriteError(error)) return;
           process.stderr.write('organization_policy_command_failed\n');
           process.exitCode = 1;
           return;
