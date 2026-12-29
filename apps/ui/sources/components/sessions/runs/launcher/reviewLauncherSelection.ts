@@ -7,6 +7,7 @@ import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { joinList } from '@/utils/text/joinList';
 import { readInitialDetachedReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { readBackgroundRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
@@ -120,12 +121,19 @@ function readReviewLauncherChoiceForEngine(choices: readonly ExecutionRunLaunche
     return choices.find(item => matchesEngine({ engineId: item.reviewEngineId ?? item.backendId, value: item.targetKey }));
 }
 
-/** A direct Review with a selected Provider can go straight to start admission if inventory cannot take Account sign-in. */
+/** An explicitly placed Provider can proceed to normal Start admission when the Machine withholds Account inventory. */
 export function canStartReviewWithoutAccountInventory(input: Record<string, unknown>, instructions: string): boolean {
     const compiled = compileReviewLauncherInput({ ...input, target: { kind: 'detached' } }, instructions, null);
-    const [reviewer] = readReviewLauncherReviewers(compiled);
-    if (reviewer?.kind !== 'engine' || reviewer.profileId !== undefined || reviewer.runnerAgentTarget !== undefined
-        || compiled.narrator !== undefined || (Array.isArray(compiled.outputs) && compiled.outputs.includes('walkthrough'))) return false;
+    const reviewers = readReviewLauncherReviewers(compiled);
+    const [reviewer] = reviewers;
+    if (compiled.narrator !== undefined || (Array.isArray(compiled.outputs) && compiled.outputs.includes('walkthrough'))) return false;
+    if (reviewer?.kind === 'model') {
+        // Add an agent authors a concrete launch. Its Workflow step owns admission and does not resolve a Review engine.
+        const { modelSelection, profileId } = reviewer.launch;
+        return reviewers.length === 1 && compiled.steps === undefined && compiled.then !== 'fix' && profileId === undefined
+            && modelSelection !== undefined && readSessionModelSelectionProviderConnectionId(modelSelection) !== null;
+    }
+    if (reviewer?.kind !== 'engine' || reviewer.profileId !== undefined || reviewer.runnerAgentTarget !== undefined) return false;
     const selection = readInitialDetachedReviewEngineRunSelectionV1(compiled)?.selection;
     return !!selection && !!readBackgroundRunAgentTargetV1(selection)
         && (selection.teamCredentialModel !== undefined || readBackgroundRunSignInNeedsV1(selection).providerConnectionIds.size > 0);

@@ -2585,9 +2585,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     it.each([
-        { provider: 'named Provider', providerConnectionId: 'guest-provider' },
-        { provider: 'Machine sign-in', providerConnectionId: null },
-    ])('settles a guest’s detached Review with $provider when the Restricted Machine rejoins', async ({ providerConnectionId }) => {
+        { provider: 'named Provider on the engine', providerConnectionId: 'guest-provider', kind: 'engine' },
+        { provider: 'named Provider from Add an agent', providerConnectionId: 'guest-provider', kind: 'model' },
+        { provider: 'Machine sign-in', providerConnectionId: null, kind: 'engine' },
+    ])('settles a guest’s detached Review with $provider when the Restricted Machine rejoins', async ({ kind, providerConnectionId }) => {
         const scope = { serverId, accountId: 'account_1' };
         const custodianAccountId = 'ada';
         const machineId = 'machine_1';
@@ -2605,8 +2606,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             v: 1, actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, requestId: record(request.body).requestId, execution: inventoryRefusal,
         }));
         const modelSelection = { agentTargetKey: canonicalTargetKey('claude'), providerConnectionId, modelId: 'guest-model' };
+        const reviewer = kind === 'model' ? { kind, launch: {
+            executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude }, modelSelection: { v: 1, ref: modelSelection, updatedAt: activeAt },
+        } } : { kind, engineId: 'claude', modelSelection };
         await mount({ sessionId: null, intent: 'review', workspace: { machineId, cwd: '/repo' },
-            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude', modelSelection }] } });
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [reviewer] } });
         const reads = () => home.requests.filter(request => request.path === `/v1/actions/${REVIEW_ENGINES_LIST_ACTION_ID_V1}`).length;
         await waitFor(() => expect(reads()).toBeGreaterThan(0));
         if (providerConnectionId) await waitFor(() => expect(composer().isSendDisabled).toBe(false));
@@ -2624,6 +2629,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
         expect(input().props.value).toBe('Keep these Review instructions');
+        if (kind === 'model') return;
         await send('Keep these Review instructions');
         expect(relayedReviewStarts.at(-1)).toMatchObject({
             instructions: 'Keep these Review instructions', reviewers: [{ modelSelection }],
