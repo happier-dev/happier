@@ -89,6 +89,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
         const delivery = options.homeAddressDelivery;
         const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName, source: delivery?.source,
             ...(delivery?.certificateAttempt ? { certificateAttempt: delivery.certificateAttempt } : {}),
+            ...(!delivery ? { addressEnteredByPerson: false as const } : {}),
             signal: context.signal,
             confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async () => false),
             useMainAddress: input.acceptCanonicalUrl,

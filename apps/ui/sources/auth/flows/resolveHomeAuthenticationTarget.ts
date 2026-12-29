@@ -74,19 +74,25 @@ type SavedHomeCertificateTarget = ResolvedHomeAuthenticationTarget & Readonly<{
     certificateTarget: Extract<HomeCertificateTarget, { status: 'ready' }>;
 }>;
 
+export function resolveSavedHomeForCertificate(
+    input: Pick<VerifyHomeCertificateTargetInput, 'serverId' | 'expectedServerUrl'>,
+): ResolvedHomeAuthenticationTarget | null {
+    const target = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: input.serverId });
+    if (target && input.expectedServerUrl
+        && ![target.canonicalServerUrl, target.endpointUrl, target.addressAnchorUrl].includes(input.expectedServerUrl)) return null;
+    return target;
+}
+
 export function resolveSavedHomeCertificateTarget(
     input: Pick<VerifyHomeCertificateTargetInput, 'serverId' | 'expectedServerUrl'>,
 ): SavedHomeCertificateTarget | null {
-    const target = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: input.serverId });
-    const application = target?.certificateTarget;
-    if (!target || application?.status !== 'ready'
-        || (input.expectedServerUrl && ![target.canonicalServerUrl, target.endpointUrl, target.addressAnchorUrl]
-            .includes(input.expectedServerUrl))) {
-        return null;
-    }
-    return { ...target, certificateTarget: application };
+    const target = resolveSavedHomeForCertificate(input);
+    const certificateTarget = target?.certificateTarget;
+    return target && certificateTarget?.status === 'ready' ? { ...target, certificateTarget } : null;
 }
-type UnavailableHomeCertificateTarget = Readonly<{ status: 'unavailable'; reason: 'setup' | 'connection' }>;
+type UnavailableHomeCertificateTarget =
+    | Readonly<{ status: 'unavailable'; reason: 'setup'; gatewayUrl?: string }>
+    | Readonly<{ status: 'unavailable'; reason: 'connection' }>;
 
 /** Verify the exact approved HTTPS endpoint before lending it Home credentials. */
 export async function resolveVerifiedHomeCertificateTarget(
@@ -100,9 +106,15 @@ export async function withVerifiedHomeCertificateTarget<Result>(
     input: VerifyHomeCertificateTargetInput,
     use: (target: VerifiedHomeCertificateTarget, certificateEndpoint: PreparedHomeCertificateEndpoint | null) => Promise<Result>,
 ): Promise<Result | UnavailableHomeCertificateTarget> {
-    const target = resolveSavedHomeCertificateTarget(input);
-    if (!target) return { status: 'unavailable', reason: 'setup' };
-    const { applicationUrl } = target.certificateTarget;
+    const target = resolveSavedHomeForCertificate(input);
+    const certificateTarget = target?.certificateTarget;
+    if (!target || certificateTarget?.status !== 'ready') {
+        return {
+            status: 'unavailable', reason: 'setup',
+            ...(certificateTarget?.status === 'confirmation_required' ? { gatewayUrl: certificateTarget.applicationUrl } : {}),
+        };
+    }
+    const { applicationUrl } = certificateTarget;
     const { prepareHomeClientCertificateEndpoint } = await import('@/sync/runtime/homeClientCertificates/runtime');
     const certificateEndpoint = await prepareHomeClientCertificateEndpoint(applicationUrl, null, input.signal);
     try {

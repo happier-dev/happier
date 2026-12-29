@@ -104,11 +104,11 @@ describe('resolveHomeAuthenticationTarget', () => {
         { authority: 'advisory', entered: 'https://named.example.test:8443', useCanonical: false,
             endpoint: 'https://named.example.test:8443', certificate: 'https://named.example.test:8443' },
         { authority: 'current_connection_observation', entered: 'http://127.0.0.1:3033', useCanonical: false,
-            endpoint: 'http://127.0.0.1:3033', certificate: 'https://named.example.test' },
+            endpoint: 'http://127.0.0.1:3033', certificate: 'https://named.example.test', requiresConfirmation: true },
         { authority: 'current_connection_observation', entered: 'https://named.example.test:8443', useCanonical: true,
             endpoint: 'https://named.example.test', certificate: 'https://named.example.test' },
     ] as const)('uses the saved address $endpoint with certificate destination $certificate ($authority)', async ({
-        authority, entered, useCanonical, endpoint, certificate,
+        authority, entered, useCanonical, endpoint, certificate, ...expectations
     }) => {
         const serverIdentityId = `srv_kept_unnamed_${authority}`;
         const canonicalServerUrl = 'https://named.example.test';
@@ -121,11 +121,14 @@ describe('resolveHomeAuthenticationTarget', () => {
         });
         expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id })).toMatchObject({
             endpointUrl: endpoint,
-            certificateTarget: { status: 'ready', applicationUrl: certificate },
+            certificateTarget: { status: 'requiresConfirmation' in expectations ? 'confirmation_required' : 'ready', applicationUrl: certificate },
         });
     });
 
-    it.each(['https://application.example.test', 'https://kept-application.example.test'])('uses a separate certificate gateway from %s', async enteredUrl => {
+    it.each([
+        { enteredUrl: 'https://application.example.test', status: 'ready' },
+        { enteredUrl: 'https://kept-application.example.test', status: 'confirmation_required' },
+    ])('resolves a separate certificate gateway from $enteredUrl as $status', async ({ enteredUrl, status }) => {
         const serverIdentityId = 'srv_saved_split_gateway';
         const canonicalServerUrl = 'https://application.example.test';
         const gateway = 'https://certificates.example.test';
@@ -138,7 +141,7 @@ describe('resolveHomeAuthenticationTarget', () => {
         });
         expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id })).toMatchObject({
             endpointUrl: enteredUrl,
-            certificateTarget: { status: 'ready', applicationUrl: gateway },
+            certificateTarget: { status, applicationUrl: gateway },
         });
     });
 

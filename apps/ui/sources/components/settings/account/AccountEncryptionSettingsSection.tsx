@@ -17,6 +17,7 @@ import { useSettingActionFeedback } from '@/components/settings/shell/useSetting
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { Switch } from '@/components/ui/forms/Switch';
+import { readHomeCertificateRecoveryGateway } from '@/auth/flows/authenticationFailure';
 import { HappyError } from '@/utils/errors/errors';
 import { holdsAccountE2eeMaterial, homeAccountCredentialScope, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -492,6 +493,12 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 const withRequestId = (message: string) => e.requestId
                                                     ? `${message}\n\n${t('browserDiagnostics.host.devtools.fields.requestId')}: ${e.requestId}`
                                                     : message;
+                                                const gatewayUrl = e.code === 'first-key-external-auth-unavailable'
+                                                    ? readHomeCertificateRecoveryGateway(e.details) : undefined;
+                                                if (gatewayUrl) {
+                                                    await Modal.alertAsync(encryptionRefusalTitle(e), withRequestId(t('homesJourneys.certificate.gatewayElsewhere', { address: gatewayUrl })));
+                                                    return;
+                                                }
                                                 if (e.code === 'broker_operation_unavailable') {
                                                     await Modal.alertAsync(encryptionRefusalTitle(e), withRequestId(t('settingsAccount.encryptionCloudItemsBlock')));
                                                     return;

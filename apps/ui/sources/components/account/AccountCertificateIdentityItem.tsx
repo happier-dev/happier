@@ -30,7 +30,8 @@ export type AccountCertificateIdentityItemProps = AccountCertificateIdentityInpu
     managedTeamAddress?: Readonly<{ serverId: string; teamId: string }> | undefined;
 }>;
 
-function failureMessage(code: string): string {
+function failureMessage({ code, gatewayUrl }: NonNullable<AccountCertificateIdentityState['failure']>): string {
+    if (gatewayUrl) return t('homesJourneys.certificate.gatewayElsewhere', { address: gatewayUrl });
     switch (code) {
         case 'identity_unavailable': return t('settingsAccount.certificateElsewhereSummary');
         case 'window_closed': return t('settingsAccount.certificateWindowClosed');
@@ -89,7 +90,7 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
     // reason it can't be disconnected written on the row itself, not only in the menu.
     const busy = state.pending !== null;
     const actionsReady = state.ready;
-    const failure = state.failure ? failureMessage(state.failure.code) : null;
+    const failure = state.failure ? failureMessage(state.failure) : null;
     const homeId = props.scope?.serverId;
     if (state.status === 'unlinked') {
         return (

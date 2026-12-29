@@ -92,7 +92,8 @@ type CertificateResponse = Readonly<{
 }>;
 type CertificateOutcome =
   | Readonly<{ kind: 'authenticated'; response: CertificateResponse }>
-  | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'destination_unavailable' | 'connection_unavailable' | 'refused' }>;
+  | Readonly<{ kind: 'destination_unavailable'; gatewayUrl?: string }>
+  | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'connection_unavailable' | 'refused' }>;
 
 type CertificatePayload = Readonly<{ success?: unknown; error?: unknown; token?: unknown; pending?: unknown }>;
 async function readPayload(response: Response): Promise<CertificatePayload> {
@@ -147,14 +148,20 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   serverId: string;
   serverIdentityId: string;
   automatic: boolean;
+  confirmGateway?: (applicationUrl: string) => Promise<boolean>;
   current: () => boolean;
   signal?: AbortSignal;
 }>): Promise<CertificateOutcome> {
-  const gateway = await resolveCliHomeCertificateTarget({
+  const target = await resolveCliHomeCertificateTarget({
     target: input.target, serverIdentityId: input.serverIdentityId, signal: input.signal,
     verifiedEndpointUrl: input.runtime.carrier === 'https' ? input.runtime.runtimeOrigin : undefined,
+    ...(!input.automatic && input.confirmGateway ? { confirmGateway: input.confirmGateway } : {}),
   });
-  if (!gateway || !input.current()) return { kind: 'destination_unavailable' };
+  if (target.status === 'unavailable') {
+    return { kind: 'destination_unavailable', ...(target.gatewayUrl ? { gatewayUrl: target.gatewayUrl } : {}) };
+  }
+  if (!input.current()) return { kind: 'destination_unavailable' };
+  const gateway = target.applicationUrl;
   const post = (base: string, path: string, body: object, signal?: AbortSignal) =>
     fetchWithCredentialRedirectRefusal(`${base.replace(/\/+$/u, '')}${path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal, redirect: 'error',

@@ -1213,7 +1213,7 @@ describe('connectHomeAtAddress', () => {
         const confirmCanonicalUrl = vi.fn(async (change?: { previousUrl: string; nextUrl: string }) => Boolean(change));
         const result = await operation.connectHomeAtAddress(input({ confirmCanonicalUrl }));
         expect(result).toEqual({ kind: 'connected', profile: { ...existing, addressSelection: {
-            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: false,
+            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: false, selectedBy: 'person',
         } } });
         expect(confirmCanonicalUrl).toHaveBeenCalledWith({ previousUrl: canonicalUrl, nextUrl: enteredUrl });
     });
@@ -1422,8 +1422,29 @@ describe('connectHomeAtAddress', () => {
         expect(boundary.fetch.mock.calls.some(([, init]) => new Headers(init?.headers).has('Authorization'))).toBe(false);
         expect(await TokenStorage.getCredentialsForServerUrl(canonicalUrl, { serverId: homeIdentity })).toEqual(credentials);
         expect(profiles.getServerProfileById(existing.id)).toEqual({ ...existing, addressSelection: {
-            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: true,
+            serverIdentityId: homeIdentity, enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: true, selectedBy: 'person',
         } });
+    });
+
+    it('uses the main address when an Action explicitly accepts it over a kept address', async () => {
+        const { profiles } = await owner();
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        const descriptor = { v: 1 as const, homeServerIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl,
+            revision: 7, endpoints: [{ kind: 'https' as const, url: canonicalUrl }] };
+        const saved = await profiles.adoptHomeProfile({
+            descriptor, source: 'manual', descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: homeIdentity, canonicalServerUrl: canonicalUrl, enteredUrl, useCanonical: false, selectedBy: 'person',
+            },
+        });
+        expect(resolveHomeConnectionAddress(saved)).toBe(enteredUrl);
+        const { createMachineConnectionActionDeps } = await import('@/sync/ops/actions/machineConnectionActionDeps');
+        expect(await createMachineConnectionActionDeps().homeConnect?.({
+            address: enteredUrl, acceptCanonicalUrl: true,
+        }, { surface: 'ui' })).toMatchObject({ kind: 'connected', serverId: saved.id });
+        const updated = profiles.getServerProfileById(saved.id)!;
+        expect(resolveHomeConnectionAddress(updated)).toBe(canonicalUrl);
+        expect(updated.addressSelection).toMatchObject({ useCanonical: true, selectedBy: 'person' });
     });
 
     it.each(['identity_mismatch', 'missing_descriptor', 'cancelled'] as const)('preserves the saved Home and credential when the fresh observation is %s', async (failure) => {

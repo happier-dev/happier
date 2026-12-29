@@ -79,6 +79,30 @@ async function connect(signal?: AbortSignal, intent: 'connect' | 'replace' = 'co
     });
 }
 
+it.each(['connect', 'replace'] as const)('names the declared gateway when %s cannot use the kept address', async (intent) => {
+    const kept = 'https://alternate-home.example.test';
+    const serverIdentityId = 'srv_phone_connect_alternate';
+    const profile = await adoptHomeProfile({
+        descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway,
+            endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
+                { kind: 'https', url: gateway }] },
+        source: 'url', descriptorAuthority: 'current_connection_observation',
+        addressSelection: { serverIdentityId, canonicalServerUrl: gateway, enteredUrl: kept, useCanonical: false },
+    });
+    try {
+        await expect(beginMtlsIdentityConnection({
+            scope: { serverId: profile.id, accountId }, credentials: { token: createAccountTokenForTests(accountId) },
+            request: async () => { throw new Error('The kept-address refusal must precede the identity operation'); },
+            assertCurrent() {}, intent,
+        })).resolves.toEqual({ kind: 'failed', reason: 'destination_unavailable', gatewayUrl: gateway });
+        expect(checks).toEqual([]);
+        expect(device.staged.size).toBe(0);
+    } finally {
+        const { removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        await removeServerProfile(profile.id);
+    }
+});
+
 it('asks for a certificate on a device that has none for the address, then goes on with Connect', async () => {
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {

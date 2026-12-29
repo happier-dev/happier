@@ -2,12 +2,13 @@ import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/
 
 import { canonicalizeServerUrl, createServerUrlComparableKey } from './url/serverUrlCanonical';
 
-/** Deliberate device-local routing choice, never a replacement for Home identity. */
+/** Device-local routing selection, bound to the Home identity that answered. */
 export type HomeAddressSelection = Readonly<{
     serverIdentityId: string;
     enteredUrl: string;
     canonicalServerUrl: string;
     useCanonical: boolean;
+    selectedBy?: 'person' | 'automatic';
 }>;
 
 type AddressableHome = Readonly<{
@@ -24,7 +25,11 @@ export function parseHomeAddressSelection(value: unknown): HomeAddressSelection 
     const canonicalServerUrl = typeof record.canonicalServerUrl === 'string' ? canonicalizeServerUrl(record.canonicalServerUrl) : '';
     if (typeof record.serverIdentityId !== 'string' || !record.serverIdentityId.trim()
         || !enteredUrl || !canonicalServerUrl || typeof record.useCanonical !== 'boolean') return undefined;
-    return { serverIdentityId: record.serverIdentityId.trim(), enteredUrl, canonicalServerUrl, useCanonical: record.useCanonical };
+    const { selectedBy } = record;
+    return {
+        serverIdentityId: record.serverIdentityId.trim(), enteredUrl, canonicalServerUrl, useCanonical: record.useCanonical,
+        ...(selectedBy === 'person' || selectedBy === 'automatic' ? { selectedBy } : {}),
+    };
 }
 
 export function readHomeAddressSelection(

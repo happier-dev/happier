@@ -51,10 +51,14 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
     const expectedHome = target.serverIdentityId;
     if (!expectedHome) return refusal('connection_required');
     if (!await isCurrent()) return refusal('action_account_scope_changed');
-    const gateway = await resolveCliHomeCertificateTarget({
+    const destination = await resolveCliHomeCertificateTarget({
       serverId: target.serverId, serverIdentityId: expectedHome, signal,
     });
-    if (!gateway) return refusal('connection_required');
+    if (destination.status !== 'ready') return {
+      ...refusal('connection_required'),
+      ...(destination.gatewayUrl ? { error: `connection_required: ${destination.gatewayUrl}`, details: { gatewayUrl: destination.gatewayUrl } } : {}),
+    };
+    const gateway = destination.applicationUrl;
     signal?.throwIfAborted();
     if (!await isCurrent()) return refusal('action_account_scope_changed');
     const purpose = `account_identity_${intent}` as const;

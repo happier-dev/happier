@@ -747,9 +747,10 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
             await screen.pressByTestIdAsync('welcome-scan-existing-home');
             await vi.waitFor(() => expect(screen.findByTestId('unauth-shell-route-restore')).toBeTruthy());
 
-            const pasteAction = screen.findByTestId('restore-enter-pairing-link')
-                ? 'restore-enter-pairing-link' : 'restore-scan-paste-link';
-            await screen.pressByTestIdAsync(pasteAction);
+            const findPasteAction = () => screen.findByTestId('restore-enter-pairing-link')
+                ?? screen.findByTestId('restore-scan-paste-link');
+            await vi.waitFor(() => expect(findPasteAction()).not.toBeNull());
+            await screen.pressByTestIdAsync(findPasteAction()!.props.testID);
             expect(screen.findByTestId('restore-sign-in-use-camera')).toBeTruthy();
             await traverse('back');
             expect(screen.findByTestId('restore-sign-in-use-camera')).toBeNull();

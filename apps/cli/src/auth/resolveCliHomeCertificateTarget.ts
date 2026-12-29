@@ -1,7 +1,14 @@
 import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { resolveRetainedHttpsProfileUrl } from '@/server/serverProfileObservationsFile';
 import { normalizeBaseUrl } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSettingsWithServerProfileObservations } from '@/persistence';
+
+type CliHomeCertificateTarget =
+  | Readonly<{ status: 'ready'; applicationUrl: string }>
+  | Readonly<{ status: 'unavailable'; gatewayUrl?: string }>;
+
+const unavailable = { status: 'unavailable' } as const;
 
 /** Uses the selected profile without changing ordinary Home transport. */
 export async function resolveCliHomeCertificateTarget(input: Readonly<{
@@ -9,23 +16,32 @@ export async function resolveCliHomeCertificateTarget(input: Readonly<{
   /** A bound host can reuse its authenticated observation of this exact endpoint. */
   verifiedEndpointUrl?: string;
   signal?: AbortSignal;
-}> & (Readonly<{ serverId: string }> | Readonly<{ target: ResolvedHomeTarget }>)): Promise<string | null> {
+  confirmGateway?: (applicationUrl: string) => Promise<boolean>;
+}> & (Readonly<{ serverId: string }> | Readonly<{ target: ResolvedHomeTarget }>)): Promise<CliHomeCertificateTarget> {
   const resolved = 'target' in input ? input.target : undefined;
   const serverId = 'serverId' in input ? input.serverId : resolved?.profileId;
   const profile = serverId ? (await readSettingsWithServerProfileObservations()).servers?.[serverId] : undefined;
-  if ((serverId && !profile) || profile?.homeConnectionDescriptorAuthority === 'advisory') return null;
+  if ((serverId && !profile) || profile?.homeConnectionDescriptorAuthority === 'advisory') return unavailable;
   const descriptor = resolved?.descriptor ?? profile?.homeConnectionDescriptor;
   if (descriptor && (descriptor.homeServerIdentityId !== input.serverIdentityId
-      || (profile && profile.homeConnectionDescriptorAuthority !== 'exact'))) return null;
+      || (profile && profile.homeConnectionDescriptorAuthority !== 'exact'))) return unavailable;
+  const retained = profile && descriptor
+    ? resolveRetainedHttpsProfileUrl(profile.serverUrl, descriptor.canonicalServerUrl)
+    : undefined;
   const target = resolveHomeCertificateTarget({
-    applicationUrl: resolved?.applicationUrl ?? profile?.serverUrl,
+    applicationUrl: retained || (resolved?.applicationUrl ?? profile?.serverUrl),
+    applicationUrlWasKept: Boolean(retained),
     descriptor,
     credentialDestination: resolved?.credentialDestination,
   });
-  if (target.status !== 'ready') return null;
+  if (target.status === 'unavailable') return unavailable;
+  input.signal?.throwIfAborted();
+  if (target.status === 'confirmation_required' && !await input.confirmGateway?.(target.applicationUrl)) {
+    return { status: 'unavailable', gatewayUrl: target.applicationUrl };
+  }
   input.signal?.throwIfAborted();
   if (input.verifiedEndpointUrl && normalizeBaseUrl(input.verifiedEndpointUrl) === target.applicationUrl) {
-    return target.applicationUrl;
+    return { status: 'ready', applicationUrl: target.applicationUrl };
   }
   const observed = await observeServerFeaturesSnapshot({
     serverUrl: target.applicationUrl,
@@ -34,9 +50,9 @@ export async function resolveCliHomeCertificateTarget(input: Readonly<{
   });
   try {
     assertResolvedHomeTargetIdentity({ homeServerIdentityId: input.serverIdentityId }, readServerIdentityIdFromFeaturesSnapshot(observed));
-    return target.applicationUrl;
+    return { status: 'ready', applicationUrl: target.applicationUrl };
   } catch (error) {
-    if (error instanceof HomeTargetResolutionError) return null;
+    if (error instanceof HomeTargetResolutionError) return unavailable;
     throw error;
   }
 }

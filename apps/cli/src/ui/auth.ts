@@ -430,6 +430,12 @@ export async function doAuth(options: Readonly<{
             const result = await certificate.signInWithCliHomeCertificate({
                 method: authMethod, target, runtime: acquiredRuntime.runtime, serverId, serverIdentityId, canonicalServerUrl,
                 automatic: automatic !== null, current, signal: options.signal,
+                ...(isInteractive && automatic === null ? {
+                    confirmGateway: async (address: string) => {
+                        const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
+                        return await promptConfirmYesNo(`This Home accepts certificates at ${address}. Use yours there?`, { default: 'no', signal: options.signal });
+                    },
+                } : {}),
             }).catch(error => {
                 if (options.signal?.aborted) return cancelAuthentication();
                 const code = readNormalizedConnectionErrorCode(error);
@@ -445,7 +451,9 @@ export async function doAuth(options: Readonly<{
                 console.log(result.kind === 'restore'
                     ? `This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`
                     : result.kind === 'destination_unavailable'
-                        ? certificateAddressUnavailable
+                        ? result.gatewayUrl
+                            ? `This Home accepts certificates at ${result.gatewayUrl}, not at the address you use. Choose another way to continue.`
+                            : certificateAddressUnavailable
                         : result.kind === 'connection_unavailable'
                             ? 'Can’t reach the Home for certificate sign-in. Try again or choose another way to continue.'
                             : 'This certificate can’t sign you in. Try again or choose another way to continue.');

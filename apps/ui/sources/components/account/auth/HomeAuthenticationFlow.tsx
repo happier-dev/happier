@@ -236,6 +236,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             request,
             offerCertificateSourceChoice,
             chooseAnotherCertificate,
+            confirmCertificateGateway: true,
             loginWithCredentials: auth.loginWithCredentials,
             returnTo: props.returnTo,
             transport: props.transport,
@@ -305,9 +306,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             outcome={outcome}
             onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action, source)); }}
             onChooseAnotherCertificate={shouldOfferAnotherHomeCertificate(outcome) ? () => {
-                if (home?.serverIdentityId !== resolvedTarget?.serverIdentityId
-                    || home?.certificateTarget.status !== 'ready' || resolvedTarget?.certificateTarget.status !== 'ready'
-                    || home.certificateTarget.applicationUrl !== resolvedTarget.certificateTarget.applicationUrl) return;
+                const previous = home?.certificateTarget;
+                const current = resolvedTarget?.certificateTarget;
+                if (home?.serverIdentityId !== resolvedTarget?.serverIdentityId || previous?.status === 'unavailable'
+                    || current?.status === 'unavailable' || previous?.status !== current?.status
+                    || previous?.applicationUrl !== current?.applicationUrl) return;
                 void admission.run(homeActionTestId(action), () => runHomeAction(action, 'device', undefined, true));
             } : undefined}
             onRestore={() => {

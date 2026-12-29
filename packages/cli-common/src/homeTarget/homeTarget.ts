@@ -207,11 +207,13 @@ export function resolveHomeTargetFromDescriptor(params: Readonly<{
 
 export type HomeCertificateTarget =
   | Readonly<{ status: 'ready'; applicationUrl: string }>
+  | Readonly<{ status: 'confirmation_required'; applicationUrl: string }>
   | Readonly<{ status: 'unavailable'; reason: 'no_approved_application_origin' }>;
 
 /** Resolve the application destination that is allowed to receive a certificate operation. */
 export function resolveHomeCertificateTarget(input: Readonly<{
   applicationUrl?: string | null;
+  applicationUrlWasKept?: boolean;
   descriptor?: HomeConnectionDescriptorV1 | null;
   credentialDestination?: HomeCredentialDestinationV1 | null;
 }>): HomeCertificateTarget {
@@ -228,10 +230,13 @@ export function resolveHomeCertificateTarget(input: Readonly<{
     return !destination || isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl })
       ? applicationUrl : null;
   };
-  // The address in use may be one the Home doesn't name, or an audience only. The already
-  // admitted descriptor then supplies the gateway. The ordinary connection keeps its address.
-  const applicationUrl = readApprovedOrigin(input.applicationUrl)
-    ?? (descriptor ? readApprovedOrigin(resolveDescriptorApplicationOrigin(descriptor)) : null);
+  const selected = readApprovedOrigin(input.applicationUrl);
+  const gateway = descriptor ? readApprovedOrigin(resolveDescriptorApplicationOrigin(descriptor)) : null;
+  if (input.applicationUrlWasKept && descriptor) {
+    if (!gateway) return unavailable;
+    if (selected !== gateway) return { status: 'confirmation_required', applicationUrl: gateway };
+  }
+  const applicationUrl = selected ?? gateway;
   return applicationUrl === null ? unavailable : { status: 'ready', applicationUrl };
 }
 

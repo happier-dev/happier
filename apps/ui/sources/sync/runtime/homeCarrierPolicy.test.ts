@@ -382,6 +382,218 @@ describe('acquireEligibleHomeCarrier', () => {
         }
     });
 
+    it.each([
+        { gateway: 'https://kept.example.test:8443/happier' },
+        { gateway: 'https://public.example.test' },
+        { gateway: baseInput.descriptor.canonicalServerUrl },
+        { gateway: 'https://kept.example.test:9443/happier' },
+        { gateway: 'https://kept.example.test:8443/other' },
+    ])('honors the kept route on a mixed Home before and after reopening ($gateway)', async ({ gateway }) => {
+        setHost('desktop');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const { resolveHomeAuthenticationTarget } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+        const kept = 'https://kept.example.test:8443/happier';
+        const descriptor = { ...baseInput.descriptor, endpoints: [baseInput.descriptor.endpoints[0]!, { kind: 'https' as const, url: gateway }] };
+        const profile = await profiles.adoptHomeProfile({
+            source: 'url', descriptor, descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: descriptor.homeServerIdentityId, enteredUrl: kept,
+                canonicalServerUrl: descriptor.canonicalServerUrl, useCanonical: false,
+            },
+        });
+        acquireNativeSpy.mockResolvedValue({
+            leaseId: 'native-alternative', homeServerIdentityId: descriptor.homeServerIdentityId, endpointId: endpoint.endpointId,
+            runtimeOrigin: 'http://127.0.0.1:43123', status: 'ready', release: async () => {},
+        });
+        const checkRoutes = async () => {
+            const target = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id });
+            expect.soft(target).toMatchObject({
+                endpointUrl: kept,
+                certificateTarget: { status: gateway === kept ? 'ready' : 'confirmation_required', applicationUrl: gateway },
+            });
+            const requests = serveHome();
+            const carrier = await acquireEligibleHomeCarrier({ ...baseInput, descriptor });
+            if (carrier.kind === 'native_iroh') await carrier.release();
+            expect.soft(carrier).toMatchObject({ kind: 'https', runtimeOrigin: kept });
+            expect.soft(requests).toEqual([
+                { url: kept + '/v1/features', authorization: null },
+                { url: kept + '/v1/auth/ping', authorization: 'Bearer home-token' },
+            ]);
+        };
+        try {
+            await checkRoutes();
+            profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+            resetServerFeaturesClientForTests();
+            await checkRoutes();
+        } finally {
+            await profiles.removeServerProfile(profile.id);
+        }
+    });
+
+    it.each([
+        { canonicalServerUrl: 'http://192.168.1.5:3005', endpoints: [{ kind: 'iroh' as const, ...endpoint }] },
+        { canonicalServerUrl: 'https://canonical.example.test', endpoints: [{ kind: 'iroh' as const, ...endpoint }] },
+        { canonicalServerUrl: 'http://192.168.1.5:3005', endpoints: [{ kind: 'https' as const, url: 'http://192.168.1.6:3005' }] },
+    ])('allows certificate sign-in at a kept HTTPS address without a declared HTTPS gateway ($canonicalServerUrl, $endpoints.0.kind)', async ({ canonicalServerUrl, endpoints }) => {
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const { resolveHomeAuthenticationTarget } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+        const kept = 'https://kept.example.test:8443/happier';
+        const descriptor = { ...baseInput.descriptor, canonicalServerUrl, endpoints };
+        const profile = await profiles.adoptHomeProfile({
+            source: 'url', descriptor, descriptorAuthority: 'current_connection_observation',
+            addressSelection: {
+                serverIdentityId: descriptor.homeServerIdentityId, enteredUrl: kept,
+                canonicalServerUrl, useCanonical: false,
+            },
+        });
+        const target = { kind: 'saved_profile', profileRef: profile.id } as const;
+        const expected = { endpointUrl: kept, certificateTarget: { status: 'ready', applicationUrl: kept } };
+        try {
+            expect.soft(resolveHomeAuthenticationTarget(target)).toMatchObject(expected);
+            profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+            expect.soft(resolveHomeAuthenticationTarget(target)).toMatchObject(expected);
+        } finally {
+            await profiles.removeServerProfile(profile.id);
+        }
+    });
+
+    it.each(['first discovery', 'first QR'] as const)('keeps an older Home address on Standard only after %s', async entry => {
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const store = getStorage();
+        const previous = store.getState().localSettings;
+        const address = entry === 'first discovery' ? 'https://older.example.test:8443/happier' : 'http://127.0.0.1:3005';
+        const descriptor = baseInput.descriptor;
+        const target = { canonicalServerUrl: descriptor.canonicalServerUrl, serverIdentityId: descriptor.homeServerIdentityId };
+        const old = await profiles.upsertServerProfile({ serverUrl: address, source: 'manual' });
+        await profiles.setServerProfileIdentityForUrl(address, descriptor.homeServerIdentityId);
+        store.setState({ localSettings: { ...previous, homeApplicationCarrierEligibility: 'standard_only' } });
+        try {
+            if (entry === 'first discovery') {
+                expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({
+                    serverUrl: address, observedServerIdentityId: descriptor.homeServerIdentityId, descriptor,
+                })).toMatchObject({ kind: 'applied' });
+            } else {
+                await profiles.adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
+            }
+            profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+            expect.soft(profiles.getSavedHomeConnectionSnapshot(target)).toMatchObject({
+                chosenRuntimeOrigin: address, runtimeOriginWasKept: true,
+            });
+            serveHome();
+            await expect(acquireEligibleHomeCarrier({ ...baseInput, applicationCarrierEligibility: 'standard_only' }))
+                .resolves.toMatchObject({ kind: 'https', runtimeOrigin: address });
+        } finally {
+            store.setState({ localSettings: previous });
+            await profiles.removeServerProfile(old.id);
+        }
+    });
+
+    it.each(['typed address', 'QR adoption', 'link with a bound certificate'] as const)('keeps the correct route after a gateway moves following %s', async entry => {
+        setHost('desktop');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        const canonicalServerUrl = 'http://127.0.0.1:3005';
+        const gateway = 'https://public.example.test:8443/happier';
+        const movedGateway = 'https://moved.example.test:9443/happier';
+        const homeId = baseInput.descriptor.homeServerIdentityId;
+        const describeHome = (url: string, revision: number) => ({
+            ...baseInput.descriptor, canonicalServerUrl, revision,
+            endpoints: [{ kind: 'iroh' as const, ...endpoint }, { kind: 'https' as const, url }],
+        });
+        const descriptor = describeHome(gateway, 7);
+        const moved = describeHome(movedGateway, 8);
+        const target = { canonicalServerUrl, serverIdentityId: homeId };
+        const manual = entry === 'typed address';
+        const pairingLink = entry === 'link with a bound certificate';
+        const enteredAddress = pairingLink ? 'https://link-entry.example.test:10443/happier' : gateway;
+        acquireNativeSpy.mockResolvedValue({
+            leaseId: 'native-home', homeServerIdentityId: homeId, endpointId: endpoint.endpointId,
+            runtimeOrigin: 'http://127.0.0.1:43123', status: 'ready', release: async () => {},
+        });
+        const serveDescriptor = (published: typeof descriptor) => setRuntimeFetch(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith('/health')) return Response.json({ status: 'ok' });
+            return Response.json({
+                features: {},
+                capabilities: { server: { canonicalServerUrl }, serverIdentity: { serverIdentityId: homeId } },
+                homeConnectionDescriptor: published,
+            });
+        });
+        serveDescriptor(descriptor);
+        let profileId: string;
+        if (manual || pairingLink) {
+            if (pairingLink) nativeCertificate.prepareBinding.mockResolvedValueOnce({ status: 'ready', bindingId: 'original' });
+            const confirmCanonicalUrl = vi.fn(async () => false);
+            const connected = await connectHomeAtAddress({
+                serverUrl: enteredAddress, source: manual ? 'manual' : 'url', confirmCanonicalUrl,
+                ...(pairingLink ? { expectedServerIdentityId: homeId, advisoryDescriptor: descriptor } : {}),
+            });
+            if (connected.kind !== 'connected') throw new Error(`The Home did not connect: ${connected.kind}`);
+            if (pairingLink) expect(nativeCertificate.prepareBinding).toHaveBeenCalledWith(new URL(enteredAddress).origin, null);
+            expect(confirmCanonicalUrl).not.toHaveBeenCalled();
+            profileId = connected.profile.id;
+            expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({
+                serverUrl: enteredAddress, observedServerIdentityId: homeId, descriptor,
+            })).toMatchObject({ kind: 'applied' });
+        } else {
+            const profile = await profiles.adoptHomeProfile({
+                source: 'qr', descriptor, descriptorAuthority: 'current_connection_observation',
+            });
+            profileId = profile.id;
+        }
+        const checkRoutes = async (published: typeof descriptor, expectedAddress: string) => {
+            expect.soft(profiles.getSavedHomeConnectionAddress(target)).toBe(expectedAddress);
+            const saved = profiles.getServerProfileById(profileId)!;
+            expect.soft(profiles.resolveSavedHomeAuthenticationAddresses(saved).certificateTarget).toEqual(
+                manual && published.revision === moved.revision
+                    ? { status: 'confirmation_required', applicationUrl: movedGateway }
+                    : { status: 'ready', applicationUrl: published.revision === moved.revision ? movedGateway : gateway },
+            );
+            const separateLinkAddress = pairingLink && published.revision === descriptor.revision;
+            const requests = serveHome();
+            const carrier = await acquireEligibleHomeCarrier({
+                ...baseInput, descriptor: published,
+                applicationCarrierEligibility: separateLinkAddress ? 'standard_only' : 'automatic',
+            });
+            if (carrier.kind === 'native_iroh') await carrier.release();
+            const direct = manual || separateLinkAddress;
+            expect.soft(carrier).toMatchObject(direct ? { kind: 'https', runtimeOrigin: expectedAddress } : { kind: 'native_iroh' });
+            expect.soft(requests.map(({ url }) => url)).toEqual(direct
+                ? [expectedAddress + '/v1/features', expectedAddress + '/v1/auth/ping'] : []);
+        };
+        const reload = () => {
+            profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+            resetServerFeaturesClientForTests();
+        };
+        try {
+            await checkRoutes(descriptor, enteredAddress);
+            reload();
+            await checkRoutes(descriptor, enteredAddress);
+
+            serveDescriptor(moved);
+            await profiles.reconcileServerProfileHomeConnectionDescriptor({
+                serverUrl: enteredAddress, observedServerIdentityId: homeId, descriptor: moved, reachedDirectly: !manual,
+            });
+            await vi.waitFor(() => expect(profiles.getServerProfileById(profileId)?.homeConnectionDescriptor?.revision).toBe(moved.revision));
+            reload();
+            await checkRoutes(moved, manual ? gateway : movedGateway);
+
+            if (entry === 'QR adoption') {
+                await profiles.removeServerProfile(profileId);
+                const freshScan = await profiles.adoptHomeProfile({
+                    descriptor: moved, source: 'qr', descriptorAuthority: 'current_connection_observation',
+                    reachedApplicationOrigin: movedGateway,
+                });
+                profileId = freshScan.id;
+                reload();
+                await checkRoutes(moved, movedGateway);
+            }
+        } finally {
+            await profiles.removeServerProfile(profileId);
+        }
+    });
+
     it('keeps strict gateway repair on the retained HTTPS address of a mixed Home', async () => {
         setHost('desktop');
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');

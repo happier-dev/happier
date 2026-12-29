@@ -42,15 +42,19 @@ const nativeBoundary = vi.hoisted(() => ({ ensureHomeTunnel: vi.fn<IrohNativeLif
 const protectedHome = vi.hoisted(() => ({
     entered: 'https://terminal-certificate-home.example.test',
     suggested: 'https://terminal-certificate-home.example.test:8443',
+    main: 'https://terminal-main-certificate.example.test:8443',
 }));
 
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     HomeClientCertificatePasswordInput: null,
     homeClientCertificateNative: {
         async prepareBinding(origin: string, attempt: string | null) {
+            if (origin === protectedHome.main && attempt === 'main-trial') return { status: 'ready', bindingId: 'main-candidate' };
             return origin === protectedHome.entered && !attempt ? { status: 'ready', bindingId: 'original' } : { status: 'unbound' };
         },
         async readBinding() { return null; },
+        async commitTrial() { return { status: 'unchanged' }; },
+        async cancel() {},
         addListener() { return { remove() {} }; },
         async startEndpoint(origin: string) { return { handle: origin, port: 49151, capability: 'local-only' }; },
         async stopEndpoint() {},
@@ -673,6 +677,63 @@ it.each([
         expect(refreshAuth).not.toHaveBeenCalled();
     } finally {
         clock.mockRestore();
+    }
+});
+
+it('uses the peer after choosing a certificate for the main address in Terminal', async () => {
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: () => null });
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
+    const { acquireEligibleHomeCarrier } = await import('@/sync/runtime/homeCarrierPolicy');
+    const address = protectedHome.main;
+    const request = terminalRequest(address, 'srv_terminal_main_certificate');
+    const peer = { kind: 'iroh' as const, endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] };
+    const descriptor = {
+        v: 1 as const, canonicalServerUrl: address, homeServerIdentityId: request.serverIdentityId, revision: 1,
+        endpoints: [peer, { kind: 'https' as const, url: address }],
+    };
+    const saved = await profiles.adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
+    runtimeFetchSpy.mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/auth/request/status') {
+            return new Headers(init?.headers).get('x-happier-home-client-certificate-admission')
+                ? Response.json({ status: 'pending', supportsV2: true }) : new Response('Bad Request', { status: 400 });
+        }
+        return Response.json(createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId: request.serverIdentityId } },
+        }));
+    });
+    const parsed = { ...request, homeConnectionDescriptor: descriptor };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(request.pairing.createdAtMs);
+    const hook = await renderHook(() => useTerminalConnectContinuation({
+        request: parsed, replace: replaceSpy, revealHome: () => {}, onReject: () => {},
+    }), { wrapper: signedOut });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().certificateRepair?.address).toBe(address));
+        await act(async () => {
+            await hook.getCurrent().certificateRepair!.retryWithCertificate(createHomeCertificateAttempt(address, 'main-trial'));
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().presentation?.kind).toBe('ready'));
+        await act(async () => { hook.getCurrent().signInAction?.onPress(); });
+        await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalled());
+        profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+
+        const carrier = await acquireEligibleHomeCarrier({
+            descriptor, applicationCarrierEligibility: 'automatic', verification: { kind: 'authenticated', token: 'home-token' },
+            acquireNative: async () => ({
+                leaseId: 'main-certificate-peer', homeServerIdentityId: request.serverIdentityId, endpointId: peer.endpointId,
+                runtimeOrigin: 'http://127.0.0.1:43123', status: 'ready', release: async () => {},
+            }),
+        });
+        if (carrier.kind === 'native_iroh') await carrier.release();
+        expect(carrier).toMatchObject({ kind: 'native_iroh' });
+    } finally {
+        clock.mockRestore();
+        await hook.unmount();
+        await profiles.removeServerProfile(saved.id);
     }
 });
 

@@ -2,6 +2,7 @@ import { ActionExecuteFailureSchema, isActionApprovalDeclinedErrorCode } from '@
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
@@ -114,6 +115,16 @@ export function homeDomainFailureFromActionFailure(
         ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
         ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
     };
+
+    if (actionId === 'home.mtls.test' && code === 'home_unreachable') {
+        const details = failure.details;
+        if (typeof details === 'object' && details !== null && 'gatewayUrl' in details) {
+            const gateway = HomeApplicationOriginV1Schema.safeParse(details.gatewayUrl);
+            if (gateway.success && gateway.data.startsWith('https://')) {
+                return { kind: 'unreachable', retryable: false, code: null, details: { gatewayUrl: gateway.data }, ...evidence };
+            }
+        }
+    }
 
     // Consent ended before dispatch. Preserve its exact Action disposition as
     // a refusal rather than describing it as an unknown Home/network failure.

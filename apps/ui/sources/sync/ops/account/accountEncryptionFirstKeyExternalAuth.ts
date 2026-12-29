@@ -48,7 +48,7 @@ import {
     listServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
-import { resolveSavedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { resolveSavedHomeForCertificate } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
@@ -580,7 +580,7 @@ export async function requestAccountEncryptionFirstKeyPasswordProof(params: Read
     return parsed.data;
 }
 
-function unavailableExternalAuth(): never {
+function unavailableExternalAuth(gatewayUrl?: string): never {
     throw new HappyError(
         'first-key-external-auth-unavailable',
         false,
@@ -588,6 +588,7 @@ function unavailableExternalAuth(): never {
             status: 400,
             kind: 'auth',
             code: 'first-key-external-auth-unavailable',
+            ...(gatewayUrl ? { details: { gatewayUrl } } : {}),
         },
     );
 }
@@ -901,14 +902,20 @@ async function requestCertificateStepUp(input: Readonly<{
     requestDigest: string;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ ok: boolean; payload: unknown }> | null> {
-    const target = resolveSavedHomeCertificateTarget({
+    const target = resolveSavedHomeForCertificate({
         serverId: input.target.serverId,
         expectedServerUrl: input.target.serverUrl,
     });
-    if (!target) return null;
+    const certificateTarget = target?.certificateTarget;
+    if (certificateTarget?.status === 'confirmation_required') {
+        return input.purpose === FIRST_KEY_PURPOSE
+            ? unavailableExternalAuth(certificateTarget.applicationUrl)
+            : unavailablePasswordEnrollmentExternalAuth(certificateTarget.applicationUrl);
+    }
+    if (!target || certificateTarget?.status !== 'ready') return null;
     try {
         return await withApprovedHomeCertificateDispatch({
-            target: target.certificateTarget,
+            target: certificateTarget,
             canonicalAuthUrl: target.canonicalServerUrl,
             expectedHome: {
                 serverIdentityId: target.serverIdentityId,
@@ -1324,11 +1331,12 @@ function invalidPasswordEnrollmentExternalAuth(): never {
     });
 }
 
-function unavailablePasswordEnrollmentExternalAuth(): never {
+function unavailablePasswordEnrollmentExternalAuth(gatewayUrl?: string): never {
     throw new HappyError('password-enrollment-external-auth-unavailable', false, {
         status: 400,
         kind: 'auth',
         code: 'password-enrollment-external-auth-unavailable',
+        ...(gatewayUrl ? { details: { gatewayUrl } } : {}),
     });
 }
 

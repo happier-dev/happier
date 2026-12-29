@@ -17,6 +17,7 @@ import {
     getSavedHomeConnectionAddress,
     HomeProfileAdoptionConflictError,
     isActiveServerSelectionExplicit,
+    isKeptHomeAddress,
     resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
     setServerProfileIdentityForUrl,
@@ -48,6 +49,8 @@ export type ConnectHomeAtAddressInput = Readonly<{
     advisoryDescriptor?: HomeConnectionDescriptorV1;
     signal?: AbortSignal;
     certificateAttempt?: HomeCertificateAttempt | null;
+    /** Actions without an address entry surface do not carry a person's typed choice. */
+    addressEnteredByPerson?: false;
     /** Before a saved Home, and the sign-in kept for it, moves to an address this device hasn't used for it. */
     confirmCanonicalUrl: (addressChange: HomeAddressChangeConfirmation) => Promise<boolean>;
     /** An Action can ask for the Home's main address. A person's device keeps the address that just answered. */
@@ -287,6 +290,7 @@ async function connectAtPreparedAddress(
     const typedLinkedHome = existing?.descriptorProvenance === 'advisory-only' && existing.source === 'url' && input.source !== 'url';
     const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
     let migration: Pick<AdoptHomeProfileWithCredentialsInput, 'credentials' | 'descriptor'> | undefined;
+    let approvedAddressChange = false;
     throwIfAborted(input.signal);
     if (existing && learnedIdentity && !followsNewLink) {
         const previousUrl = existing.canonicalServerUrl ?? existing.serverUrl;
@@ -322,6 +326,7 @@ async function connectAtPreparedAddress(
                 });
                 throwIfAborted(input.signal);
                 if (!accepted) return { kind: 'declined' };
+                approvedAddressChange = true;
             }
             if (credentials) {
                 // A public identity claim alone cannot authorize forwarding an incumbent
@@ -377,9 +382,17 @@ async function connectAtPreparedAddress(
     // Typing the main address ends the use of another one kept before.
     const returnsToMain = advertisedUrl === enteredUrl && keptUrl !== undefined;
     // The address in use persists only as a selection against the Home's portable identity.
-    const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
-        && (exactLinkedAddress || chosePrivateHttp || differsFromMain || returnsToMain)
-        ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
+    const selectedBy = approvedAddressChange || (input.useMainAddress === true && useCanonical)
+        || (typedAddress && input.addressEnteredByPerson !== false)
+        ? 'person' : 'automatic';
+    const addressSelection: HomeAddressSelection | undefined = learnedIdentity
+        && advertisedUrl && (exactLinkedAddress || chosePrivateHttp || differsFromMain || returnsToMain)
+        && (selectedBy === 'person' || !existing || !isKeptHomeAddress(existing, keptUrl))
+        ? {
+            serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl,
+            useCanonical,
+            selectedBy,
+        }
         : undefined;
     const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
         if (answeredEntry) {

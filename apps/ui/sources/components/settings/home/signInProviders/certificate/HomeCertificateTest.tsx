@@ -26,7 +26,7 @@ type TestState =
     | Readonly<{ kind: 'idle' }>
     | Readonly<{ kind: 'testing' }>
     | Readonly<{ kind: 'answered'; setup: string; result: HomeMtlsTestResultV1 }>
-    | Readonly<{ kind: 'failed'; setup: string; title: string; body: string }>;
+    | Readonly<{ kind: 'failed'; setup: string; title: string; body: string; section?: HomeCertificateSectionId }>;
 
 /**
  * Test my certificate (Plan 2 HC6, lab hc6): the Home checks the certificate on this connection against its saved setup
@@ -59,14 +59,28 @@ export function HomeCertificateTest(props: Readonly<{
             failure: { kind: 'unknown', retryable: true, code: null },
         } as const));
         if (controller.signal.aborted) return;
-        setState(outcome.kind === 'succeeded'
-            ? { kind: 'answered', setup, result: outcome.value }
-            : { kind: 'failed', setup, ...homeGovernanceFailureNotice(outcome.failure, { effect: 'read' }) });
-    }, [context.scope, setup]);
+        if (outcome.kind === 'succeeded') {
+            setState({ kind: 'answered', setup, result: outcome.value });
+            return;
+        }
+        const details = 'details' in outcome.failure ? outcome.failure.details : null;
+        const gatewayUrl = details && typeof details === 'object' && 'gatewayUrl' in details
+            && typeof details.gatewayUrl === 'string' ? details.gatewayUrl : null;
+        if (gatewayUrl) {
+            const answer = homeCertificateTestAnswer(
+                { status: 'unavailable', reason: 'connection_required' }, context.homeName, context.scope.serverId,
+            );
+            setState({ kind: 'failed', setup, title: answer.title, section: answer.section ?? undefined,
+                body: `${answer.body}\n\n${t('homesJourneys.certificate.forAddress', { address: gatewayUrl })}` });
+        } else {
+            setState({ kind: 'failed', setup, ...homeGovernanceFailureNotice(outcome.failure, { effect: 'read' }) });
+        }
+    }, [context.homeName, context.scope, setup]);
 
     // An answer about another setup says nothing about this one.
     const current = (state.kind === 'answered' || state.kind === 'failed') && state.setup === setup ? state : null;
     const answer = current?.kind === 'answered' ? homeCertificateTestAnswer(current.result, context.homeName, context.scope.serverId) : null;
+    const answerSection = answer?.section ?? (current?.kind === 'failed' ? current.section : undefined);
     const testing = state.kind === 'testing';
     // Only an answer about the certificate counts; a read that never reached the Home says nothing about it, and a
     // Test not yet run this time (the row was closed and opened again) keeps what the row already says.
@@ -96,12 +110,12 @@ export function HomeCertificateTest(props: Readonly<{
                             subtitleLines={0}
                             showChevron={false}
                             accessibilityLiveRegion="polite"
-                            bottomElement={answer?.section ? (
+                            bottomElement={answerSection ? (
                                 <TextLinkButton
                                     testID={`${testID}.answer.open`}
-                                    label={homeCertificateSectionTitle(answer.section)}
+                                    label={homeCertificateSectionTitle(answerSection)}
                                     size="meta"
-                                    onPress={() => { if (answer.section) onOpenSection(answer.section); }}
+                                    onPress={() => onOpenSection(answerSection)}
                                 />
                             ) : undefined}
                             bottomElementInset="text"

@@ -28,7 +28,7 @@ import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMut
 import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, resolveRetainedHomeAddresses, type HomeAddressSelection } from './homeAddressSelection';
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed, subscribeToMobileOrganizationHomeSelection } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { resolveDescriptorApplicationOrigin, resolveHomeCarrierPreferredTransport } from '@happier-dev/cli-common/homeEnrollment';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -2198,6 +2198,22 @@ function resolveLinkedHomeApplicationOrigin(profile: ServerProfile): string | un
     return origin && isHomeApplicationTransportDowngrade(origin, profile.serverUrl) ? origin : undefined;
 }
 
+function readAnnouncedHomeAddress(profile: ServerProfile): string | null {
+    return profile.homeConnectionDescriptor ? resolveHomeRequestOrigin(profile.homeConnectionDescriptor) : null;
+}
+
+function followsDeclaredHomeAddress(profile: ServerProfile, address: string, declaredOrigin: string | null): boolean {
+    return address === declaredOrigin && isHomeApplicationTransportDowngrade(address, profile.serverUrl);
+}
+
+export function isKeptHomeAddress(profile: ServerProfile, address: string | undefined): boolean {
+    const selection = readHomeAddressSelection(profile);
+    if (selection?.useCanonical !== false || selection.enteredUrl !== address) return false;
+    return selection.selectedBy
+        ? selection.selectedBy === 'person'
+        : !followsDeclaredHomeAddress(profile, selection.enteredUrl, readAnnouncedHomeAddress(profile));
+}
+
 function readChosenHomeRuntimeOrigin(profile: ServerProfile): string | undefined {
     return projectHomeRuntimeOrigin(profile).runtimeOrigin
         ?? (readHomeAddressSelection(profile) ? resolveHomeConnectionAddress(profile) : undefined);
@@ -2208,6 +2224,7 @@ export function getSavedHomeConnectionSnapshot(target: SavedHomeConnectionTarget
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     runtimeOrigin?: string;
     chosenRuntimeOrigin?: string;
+    runtimeOriginWasKept?: true;
     personalHomeBootstrapCompleted?: true;
 }> | null {
     const profile = resolveSavedHomeConnectionProfile(target);
@@ -2219,6 +2236,7 @@ export function getSavedHomeConnectionSnapshot(target: SavedHomeConnectionTarget
         ...(homeConnectionDescriptor ? { homeConnectionDescriptor } : {}),
         ...(runtimeOrigin ? { runtimeOrigin } : {}),
         ...(chosenRuntimeOrigin ? { chosenRuntimeOrigin } : {}),
+        ...(isKeptHomeAddress(profile, chosenRuntimeOrigin) ? { runtimeOriginWasKept: true as const } : {}),
         ...(isServerProfilePersonalHomeBootstrapCompleted(profile) && profile.serverIdentityId === target.serverIdentityId
             ? { personalHomeBootstrapCompleted: true as const }
             : {}),
@@ -2355,17 +2373,18 @@ export function resolveSavedHomeAuthenticationAddresses(profile: ServerProfile):
     const descriptor = buildHomeConnectionDescriptorForProfile(profile);
     const keptEnteredAddress = selection?.enteredUrl === endpointUrl
         && (!selection.useCanonical || selection.canonicalServerUrl === endpointUrl);
-    // A Home can publish an application endpoint separate from its canonical address.
-    // A plain address for that Home still needs its announced certificate gateway.
-    const hasSeparateGateway = descriptor
-        && normalizeUrl(resolveHomeRequestOrigin(descriptor)) !== normalizeUrl(descriptor.canonicalServerUrl);
+    const declaredCertificateTarget = descriptor ? resolveHomeCertificateTarget({ descriptor }) : null;
     const useKeptHttps = keptEnteredAddress && resolveHomeClientCertificateOrigin(endpointUrl) !== null
-        && (advisoryOnly || (endpointUrl !== selection.canonicalServerUrl && !hasSeparateGateway));
+        && (advisoryOnly || (endpointUrl !== selection.canonicalServerUrl
+            && (!descriptor || declaredCertificateTarget?.status !== 'ready'
+                || (normalizeUrl(declaredCertificateTarget.applicationUrl) === normalizeUrl(descriptor.canonicalServerUrl)
+                    && resolveHomeCarrierPreferredTransport(descriptor) === 'https'))));
     return {
         endpointUrl,
         certificateTarget: resolveHomeCertificateTarget({
             applicationUrl: advisoryOnly && !useKeptHttps ? null : endpointUrl,
             descriptor: useKeptHttps ? null : descriptor,
+            applicationUrlWasKept: isKeptHomeAddress(profile, endpointUrl),
         }),
     };
 }
@@ -2553,18 +2572,18 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
 
     // An address the person chose stays the one in use, whatever address the Home announces.
     const selection = readHomeAddressSelection(profile);
-    const keptAddress = selection?.useCanonical === false ? selection.enteredUrl : null;
+    const retainedAddress = selection?.useCanonical === false ? selection.enteredUrl : null;
     const announcesAnotherAddress = normalizeUrl(descriptor.canonicalServerUrl) !== (profile.canonicalServerUrl ?? profile.serverUrl);
     // The Home names the address it was configured with, which need not be reachable from here. The saved one
     // works, so it stays until the announced one has answered as this Home.
     const announcedOrigin = resolveHomeRequestOrigin(descriptor);
-    const previousOrigin = profile.homeConnectionDescriptor ? resolveHomeRequestOrigin(profile.homeConnectionDescriptor) : null;
-    const followedPreviousOrigin = keptAddress !== null && previousOrigin === keptAddress
-        && isHomeApplicationTransportDowngrade(keptAddress, profile.serverUrl);
-    const followsNewOrigin = followedPreviousOrigin && announcedOrigin !== keptAddress
-        && !isHomeApplicationTransportDowngrade(keptAddress, announcedOrigin);
+    const previousOrigin = readAnnouncedHomeAddress(profile);
+    const followsNewOrigin = retainedAddress !== null && !isKeptHomeAddress(profile, retainedAddress)
+        && previousOrigin !== null && announcedOrigin !== previousOrigin && announcedOrigin !== retainedAddress
+        && resolveHomeClientCertificateOrigin(retainedAddress) !== null
+        && !isHomeApplicationTransportDowngrade(retainedAddress, announcedOrigin);
     if (askAnnouncedAddress && previousOrigin && (followsNewOrigin
-        || (!keptAddress && !params.reachedDirectly && (announcesAnotherAddress || announcedOrigin !== previousOrigin)))) {
+        || (!retainedAddress && !params.reachedDirectly && (announcesAnotherAddress || announcedOrigin !== previousOrigin)))) {
         if (announcesAnotherAddress) assertOrganizationHomeSelectionAllowed(descriptor.canonicalServerUrl);
         askAnnouncedAddress(announcedOrigin, profile);
         return { kind: 'unchanged', profile };
@@ -2581,7 +2600,7 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
     const answeredOnThisComputer = !profile.homeConnectionDescriptor && !selection && !params.reachedDirectly
         && !announcesAnotherAddress && normalizeUrl(params.serverUrl) === profile.serverUrl && isLoopbackServerUrl(profile.serverUrl);
     const addressInUse = followsNewOrigin ? announcedOrigin
-        : retainEnteredAddress || answeredOnThisComputer ? profile.serverUrl : announcesAnotherAddress ? keptAddress : null;
+        : retainEnteredAddress || answeredOnThisComputer ? profile.serverUrl : announcesAnotherAddress ? retainedAddress : null;
     const updated = adoptHomeProfileWithOptionsUnlocked({
         descriptor,
         source: profile.source ?? 'manual',
@@ -2594,6 +2613,9 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
                 enteredUrl: addressInUse,
                 canonicalServerUrl: descriptor.canonicalServerUrl,
                 useCanonical: answeredOnThisComputer,
+                ...(retainEnteredAddress ? {} : {
+                    selectedBy: isKeptHomeAddress(profile, addressInUse) ? 'person' : 'automatic',
+                }),
             },
         } : {}),
     }, { cacheObservedDescriptor: true });
@@ -2702,10 +2724,17 @@ function resolveHomeProfileAdoption(
     ) {
         throw new Error('Exact Home descriptor is required to change this Home connection');
     }
-    // Keep an already-saved HTTPS route when this enrollment reached that same Home there.
-    const reachedAddressSelection = !params.addressSelection && identity && reachedHttps && existing
-        && comparableUrlKey(resolveHomeConnectionAddress(existing)) === comparableUrlKey(reachedHttps)
-        ? { serverIdentityId: identity, canonicalServerUrl: url, enteredUrl: reachedHttps, useCanonical: false }
+    // Enrollment can confirm the saved HTTPS route or reach a moved gateway that was selected automatically.
+    const previousSelection = existing ? readHomeAddressSelection(existing) : undefined;
+    const reachedAddressSelection: HomeAddressSelection | undefined = !params.addressSelection && identity && reachedHttps && existing
+        && (comparableUrlKey(resolveHomeConnectionAddress(existing)) === comparableUrlKey(reachedHttps)
+            || (previousSelection?.selectedBy === 'automatic' && previousSelection.useCanonical === false
+                && resolveHomeClientCertificateOrigin(previousSelection.enteredUrl) !== null
+                && 'endpoints' in descriptor && reachedHttps === resolveHomeRequestOrigin(descriptor)))
+        ? {
+            serverIdentityId: identity, canonicalServerUrl: url, enteredUrl: reachedHttps, useCanonical: false,
+            selectedBy: isKeptHomeAddress(existing, reachedHttps) ? 'person' : 'automatic',
+        }
         : undefined;
     const addressSelection = params.addressSelection ?? reachedAddressSelection;
     let descriptorAdjudication: DescriptorRevisionAdjudication | null;
@@ -2825,6 +2854,7 @@ function retainFirstHomeApplicationAddress(params: Readonly<{
         canonicalServerUrl: params.canonicalServerUrl,
         enteredUrl,
         useCanonical: enteredUrl === params.canonicalServerUrl,
+        ...(keepsSavedHttp ? {} : { selectedBy: 'automatic' }),
     } };
 }
 

@@ -1,6 +1,7 @@
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, PlainAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
@@ -74,13 +75,14 @@ afterEach(async () => {
     storage.restore();
 });
 
-async function prepareStepUp(gatewayHomeId: string, gatewayFeaturesRedirect?: true) {
+async function prepareStepUp(gatewayHomeId: string, gatewayFeaturesRedirect?: true, keepSecondAddress = false) {
     const fixture = await createAccountEncryptionFirstKeyFixture();
     installHomeGovernanceBoundaries(homes);
     const id = await homes.addHome({
         name: 'Certificate Home', serverUrl: ordinaryUrl, serverIdentityId,
         accountId: fixture.accountId, credentials: fixture.currentCredentials,
     });
+    const kept = 'https://kept-certificate-home.example.test';
     let gatewayAvailable = false;
     homes.answer(id, '/v1/auth/entry', {
         select() {
@@ -113,25 +115,31 @@ async function prepareStepUp(gatewayHomeId: string, gatewayFeaturesRedirect?: tr
     connection = await restoreServerAccountForTest({
         serverUrl: ordinaryUrl, serverIdentityId, accountId: fixture.accountId, credentials: fixture.currentCredentials,
         async prepareHome() {
+            const descriptor: HomeConnectionDescriptorV1 = {
+                v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: ordinaryUrl, revision: 1,
+                endpoints: [
+                    { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
+                    { kind: 'https', url: gateway },
+                ],
+            };
+            const source = { source: 'url', descriptorAuthority: 'current_connection_observation' } as const;
             await adoptHomeProfile({
-                source: 'url',
-                descriptorAuthority: 'current_connection_observation',
+                ...source, descriptor,
                 // Retain the advertised HTTPS fallback while the descriptor prefers Iroh.
                 reachedApplicationOrigin: gateway,
-                descriptor: {
-                    v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: ordinaryUrl, revision: 1,
-                    endpoints: [
-                        { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
-                        { kind: 'https', url: gateway },
-                    ],
-                },
             });
+            if (keepSecondAddress) {
+                await adoptHomeProfile({
+                    ...source, descriptor,
+                    addressSelection: { serverIdentityId, canonicalServerUrl: ordinaryUrl, enteredUrl: kept, useCanonical: false },
+                });
+            }
         },
-        additionalRequestOrigins: [gateway],
+        additionalRequestOrigins: keepSecondAddress ? [gateway, kept] : [gateway],
         configureSocket: configureConnectedServerSocketBoundary,
         request: async (url, init) => {
             const address = String(url);
-            if (new URL(address).origin !== gatewayOrigin) return await homes.request(url, init);
+            if (new URL(address).origin !== gatewayOrigin) return await homes.request(address.replace(kept, ordinaryUrl), init);
             const path = new URL(address).pathname;
             const token = new Headers(init?.headers).get('authorization');
             gatewayRequests.push({ path, token, reachable: gatewayAvailable, ...(init ? { init } : {}) });
@@ -253,6 +261,27 @@ describe('Account certificate step-up carrier', () => {
         expect(context.relayRequests()).toContainEqual(expect.stringContaining(`POST ${passwordPreparationPath} HTTP/1.1`));
         expect(await context.pending()).toBeNull();
         expect(readAccountPasswordEnrollmentExternalAuthCallbackContext('mtls')).toBeNull();
+    });
+
+    it.each(['first-key', 'password-enrollment'] as const)('names the gateway without sending certificate evidence for %s at the kept address', async (flow) => {
+        installPasswordKdfWorkerBoundary();
+        const context = await prepareStepUp(serverIdentityId, undefined, true);
+        const { fixture, target } = context;
+        const { resolveHomeAuthenticationTarget } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+        expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: target.serverId })).toMatchObject({
+            endpointUrl: 'https://kept-certificate-home.example.test',
+            certificateTarget: { status: 'confirmation_required', applicationUrl: gateway },
+        });
+        const started = flow === 'first-key' ? startFirstKey(context) : startAccountPasswordEnrollmentExternalAuth({
+            accountId: fixture.accountId, currentCredentials: fixture.currentCredentials, linkedProviderIds: ['mtls'],
+            normalizedNativeEmail, newPassword: 'a synthetic password', returnTo: '/settings/account/security', target,
+        });
+        await expect(started).rejects.toMatchObject({
+            code: `${flow}-external-auth-unavailable`, details: { gatewayUrl: gateway },
+        });
+        expect(context.gatewayRequests.filter(request => request.path === '/home' + evidencePath)).toEqual([]);
+        expect(homes.requestsFor(evidencePath)).toEqual([]);
+        expect(await context.pending()).toBeNull();
     });
 
     it('sends no proof or bearer when the gateway answers for another Home', async () => {

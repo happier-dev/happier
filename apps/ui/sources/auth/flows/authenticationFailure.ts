@@ -1,6 +1,12 @@
-import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { AccountDirectoryRouteErrorResponseV1Schema, HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { AuthErrorCodeSchema } from '@happier-dev/protocol/auth/errors';
 import { HappyError } from '@/utils/errors/errors';
+
+export function readHomeCertificateRecoveryGateway(details: unknown): string | undefined {
+    if (!details || typeof details !== 'object' || !('gatewayUrl' in details)) return undefined;
+    const address = HomeApplicationOriginV1Schema.safeParse(details.gatewayUrl);
+    return address.success && new URL(address.data).protocol === 'https:' ? address.data : undefined;
+}
 
 /**
  * Client-side refusal code for a key-challenge proof issued by a Home other

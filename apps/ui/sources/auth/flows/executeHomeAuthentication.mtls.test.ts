@@ -22,7 +22,7 @@ import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUt
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { adoptHomeProfile, clearTabActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, clearTabActiveServerId, removeServerProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -904,6 +904,108 @@ describe('executeHomeAuthentication native mTLS', () => {
         expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(
             gateway, { serverId: target.descriptor.homeServerIdentityId },
         )).value).toBeNull();
+    });
+
+    it.each(['asked', 'unattended'] as const)('uses the mixed Home gateway only when %s', async decision => {
+        const serverIdentityId = 'srv_mixed_certificate_gateway';
+        const gateway = 'https://named-gateway.example.test:8443/happier';
+        const kept = 'https://kept-gateway.example.test:9443/other';
+        const localEndpoint = 'http://127.0.0.1:49151/happier';
+        boundary.approvedCertificateOrigin.current = new URL(gateway).origin;
+        boundary.otherCertificate.set(new URL(kept).origin, 'other');
+        const confirm = vi.mocked(Modal.confirm);
+        confirm.mockClear();
+        if (decision === 'asked') confirm.mockImplementationOnce(async (_title, message) => {
+            expect(message).toContain(gateway);
+            expect(boundary.startEndpoint).not.toHaveBeenCalled();
+            expect(boundary.request).not.toHaveBeenCalled();
+            return true;
+        });
+        boundary.request.mockImplementation(async (input) => {
+            const url = String(input);
+            expect(url.startsWith(localEndpoint + '/')).toBe(true);
+            if (url.endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+            }
+            if (url.endsWith('/health')) return Response.json({});
+            expect(url.endsWith('/v1/auth/mtls')).toBe(true);
+            return Response.json({ error: 'restore-required' }, { status: 409 });
+        });
+        const home = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway,
+                endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId: 'a'.repeat(64) }] },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: gateway, useCanonical: false },
+        });
+        const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+        try {
+            const outcome = await executeHomeAuthentication({
+                request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
+                loginWithCredentials: vi.fn(),
+                returnTo: '/',
+                ...(decision === 'asked' ? { confirmCertificateGateway: true } : { automatic: true }),
+            });
+            if (decision === 'asked') {
+                expect.soft(confirm).toHaveBeenCalledOnce();
+                expect.soft(boundary.startEndpoint).toHaveBeenCalledWith(new URL(gateway).origin, 'approved');
+                expect(outcome).toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+            } else {
+                expect(confirm).not.toHaveBeenCalled();
+                expect.soft(boundary.startEndpoint).not.toHaveBeenCalled();
+                expect.soft(boundary.request).not.toHaveBeenCalled();
+                expect(outcome).toEqual({ kind: 'certificate_failed', reason: 'no_https_address', gatewayUrl: gateway });
+            }
+        } finally {
+            confirm.mockClear();
+            await removeServerProfile(home.id);
+        }
+    });
+
+    it('does not open the approved gateway in the browser when it names another Home', async () => {
+        const serverIdentityId = 'srv_browser_mixed_gateway';
+        const gateway = 'https://mixed-browser-gateway.example.test:8443/happier';
+        const kept = 'https://kept-browser-address.example.test:9443/other';
+        const home = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway,
+                endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId: 'a'.repeat(64) }] },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: gateway, useCanonical: false },
+        });
+        const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+        const originalOs = Platform.OS;
+        Platform.OS = 'web';
+        const location = { origin: 'https://app.example.test', assign: vi.fn() };
+        vi.stubGlobal('location', location);
+        vi.stubGlobal('window', { location });
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        const confirm = vi.mocked(Modal.confirm);
+        confirm.mockImplementationOnce(async (_title, message) => {
+            expect(message).toContain(gateway);
+            return true;
+        });
+        boundary.request.mockImplementation(async () => Response.json({
+            features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_other_home' } },
+        }));
+        try {
+            await expect(executeHomeAuthentication({
+                request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
+                loginWithCredentials: vi.fn(),
+                returnTo: '/',
+                confirmCertificateGateway: true,
+            })).resolves.toEqual({ kind: 'certificate_failed', reason: 'destination_unavailable' });
+            expect(boundary.request).toHaveBeenCalledOnce();
+            expect(boundary.request.mock.calls[0]?.[0]).toBe(gateway + '/v1/features');
+            expect(location.assign).not.toHaveBeenCalled();
+        } finally {
+            Platform.OS = originalOs;
+            vi.unstubAllGlobals();
+            storage.restore();
+            locks.restore();
+            await removeServerProfile(home.id);
+        }
     });
 
     it('never sends the certificate chosen for a kept address to the address the Home names', async () => {

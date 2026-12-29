@@ -41,9 +41,11 @@ import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
     resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
+    verifyHomeEndpointIdentity,
     type VerifiedHomeServerFeaturesObservation,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
@@ -78,6 +80,7 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     /** A chosen method entered from a surface that has not presented its certificate sources. */
     offerCertificateSourceChoice?: true;
     chooseAnotherCertificate?: true;
+    confirmCertificateGateway?: true;
     transport?: AccountDirectoryAuthTransport;
     /** Verified /v1/features observation from Welcome; reused only for the same current Home. */
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
@@ -263,7 +266,7 @@ function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; adm
  */
 export type CertificateAuthenticationFailure =
     | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'method_off' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
-    | Readonly<{ kind: 'certificate_failed'; reason: 'no_https_address' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'no_https_address'; gatewayUrl?: string }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'account_not_eligible'; canChooseAnotherCertificate?: true }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'transport_failed'; code: HomeClientCertificateFailureCode }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'request_failed'; message?: string }>;
@@ -652,10 +655,26 @@ async function runExecutableHomeAuthentication(
     }
 
     if (request.execution.kind !== 'mtls' || request.action.id === 'connect') return;
-    const certificateTarget = resolvedTarget.certificateTarget;
+    const plannedTarget = resolvedTarget.certificateTarget;
     let trial: Readonly<{ address: string; attempt: HomeCertificateAttempt }> | undefined;
     try {
-        if (certificateTarget.status !== 'ready') return { kind: 'certificate_failed', reason: 'no_https_address' };
+        if (plannedTarget.status === 'unavailable') return { kind: 'certificate_failed', reason: 'no_https_address' };
+        const { applicationUrl } = plannedTarget;
+        const needsGatewayConfirmation = plannedTarget.status === 'confirmation_required';
+        if (needsGatewayConfirmation && (options.automatic || !options.confirmCertificateGateway)) {
+            return { kind: 'certificate_failed', reason: 'no_https_address', gatewayUrl: applicationUrl };
+        }
+        const certificateTarget = { status: 'ready' as const, applicationUrl };
+        const homeTarget = request.authority.target;
+        const targetIsCurrent = () => {
+            const current = resolveHomeAuthenticationTarget(homeTarget);
+            const currentTarget = current?.certificateTarget;
+            return current?.serverId === resolvedTarget.serverId
+                && current.serverIdentityId === resolvedTarget.serverIdentityId
+                && current.endpointUrl === resolvedTarget.endpointUrl
+                && currentTarget?.status === plannedTarget.status
+                && currentTarget.applicationUrl === applicationUrl;
+        };
         const desktopHomeCertificate = desktopHostKind() === 'tauri';
         const isWebBrowser = Platform.OS === 'web' && !desktopHomeCertificate;
         const webOrigin = isWebBrowser ? globalThis.location?.origin : undefined;
@@ -694,6 +713,16 @@ async function runExecutableHomeAuthentication(
         if (options.automatic && needsBrowserHandoff) {
             return { kind: 'certificate_failed', reason: 'consent_required' };
         }
+        const chooserShowsExactAddress = options.chooseAnotherCertificate && toServerUrlDisplay(applicationUrl) === applicationUrl;
+        if (needsGatewayConfirmation && !chooserShowsExactAddress) {
+            const approved = await Modal.confirm(
+                t('homesJourneys.certificate.gatewayQuestion'),
+                t('homesJourneys.certificate.gatewayQuestionBody', { address: applicationUrl }),
+                { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal: options.signal },
+            );
+            if (!approved || options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        }
         const readAdmittedTeam = (payload: { teamId?: unknown }) => {
             if (!options.teamAdmission) return undefined;
             if (payload.teamId === null) return null;
@@ -702,19 +731,10 @@ async function runExecutableHomeAuthentication(
         };
         const keyedEnrollment = request.action.id === 'provision' && request.action.mode === 'keyed';
         if (keyedEnrollment && !needsBrowserHandoff) {
-            const homeTarget = request.authority.target;
             const expectedAudience = resolveHomeKeyChallengeExpectedAudience(homeTarget);
             if (!expectedAudience) {
                 return { kind: 'certificate_failed', reason: 'destination_unavailable' };
             }
-            const isCurrentCertificateHome = () => {
-                const current = resolveHomeAuthenticationTarget(homeTarget);
-                return current?.serverId === resolvedTarget.serverId
-                    && current.serverIdentityId === resolvedTarget.serverIdentityId
-                    && current.endpointUrl === resolvedTarget.endpointUrl
-                    && current.certificateTarget.status === 'ready'
-                    && current.certificateTarget.applicationUrl === certificateTarget.applicationUrl;
-            };
             const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
             const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
             options.signal?.throwIfAborted();
@@ -737,7 +757,7 @@ async function runExecutableHomeAuthentication(
                 pending: await response.json().catch(() => null),
             })));
             if (options.signal?.aborted) return;
-            if (!isCurrentCertificateHome()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
             const startRefusal = readCertificateAccountRefusal(started.status, pending);
             if (startRefusal) return startRefusal;
             if (!started.ok) throw createAuthenticationFailure(started.status, pending);
@@ -757,7 +777,7 @@ async function runExecutableHomeAuthentication(
                 endpointUrl: callbackTarget.serverUrl,
                 serverId: callbackTarget.serverId,
                 ...ordinaryTransport,
-                isCurrent: isCurrentCertificateHome,
+                isCurrent: targetIsCurrent,
             });
             const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -768,7 +788,7 @@ async function runExecutableHomeAuthentication(
                 home: { canonicalServerUrl: resolvedTarget.canonicalServerUrl, audience: expectedAudience },
                 target: persistenceTarget,
                 endpoint: { ...resolvedTarget, ...ordinaryTransport },
-                current: isCurrentCertificateHome,
+                current: targetIsCurrent,
                 confirmTeamInvitation: options.teamAdmission?.invitationToken !== undefined,
                 post,
                 signal: options.signal,
@@ -794,7 +814,7 @@ async function runExecutableHomeAuthentication(
                     loginWithCredentials: options.loginWithCredentials,
                     signal: options.signal,
                     onCompleted: async () => {
-                        if (options.signal?.aborted || !isCurrentCertificateHome()) return;
+                        if (options.signal?.aborted || !targetIsCurrent()) return;
                         await options.onProvisioned?.();
                         await authenticated(credentials, teamId);
                     },
@@ -805,6 +825,18 @@ async function runExecutableHomeAuthentication(
             return;
         }
         if (needsBrowserHandoff) {
+            if (needsGatewayConfirmation) {
+                const identity = await verifyHomeEndpointIdentity({
+                    canonicalServerUrl: resolvedTarget.canonicalServerUrl,
+                    runtimeOrigin: applicationUrl,
+                    serverIdentityId: resolvedTarget.serverIdentityId,
+                    redirect: 'error',
+                    signal: options.signal,
+                });
+                if (identity.kind !== 'verified' || !targetIsCurrent()) {
+                    return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+                }
+            }
             // A saved Home's return is stored under its own address; its requests still go to the one the person kept.
             const pendingTarget = {
                 serverId: callbackTarget.serverId,
@@ -926,7 +958,8 @@ async function runExecutableHomeAuthentication(
         if (options.chooseAnotherCertificate) {
             const address = certificateTarget.applicationUrl;
             const attempt = await presentHomeCertificateChoice({ address, signal: options.signal });
-            if (!attempt) return;
+            if (!attempt || options.signal?.aborted) return;
+            if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
             trial = { address, attempt };
         }
         const signIn = (provisionPlain?: true) => withApprovedHomeCertificateDispatch({
@@ -947,14 +980,6 @@ async function runExecutableHomeAuthentication(
                     : {}),
             }),
         }, async response => ({ response, payload: await response.json().catch(() => null) })));
-        const homeTarget = request.authority.target;
-        const targetIsCurrent = () => {
-            const currentHome = resolveHomeAuthenticationTarget(homeTarget);
-            return currentHome?.serverIdentityId === resolvedTarget.serverIdentityId
-                && currentHome.serverId === resolvedTarget.serverId
-                && currentHome.certificateTarget.status === 'ready'
-                && currentHome.certificateTarget.applicationUrl === certificateTarget.applicationUrl;
-        };
         let { response, payload } = await signIn();
         if (options.signal?.aborted) return;
         if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };

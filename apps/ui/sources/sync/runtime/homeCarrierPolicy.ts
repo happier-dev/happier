@@ -332,8 +332,8 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     const declaredApplicationOrigin = resolveDescriptorApplicationOrigin(input.descriptor);
     if (selected?.chosenRuntimeOrigin && (!input.directoryEnrollment
         || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selected.chosenRuntimeOrigin).success)
-        && (preferredTransport !== 'iroh' || isPlainHttpOrigin(selected.chosenRuntimeOrigin)
-            || selected.chosenRuntimeOrigin !== declaredApplicationOrigin)) {
+        && (selected.runtimeOriginWasKept || preferredTransport !== 'iroh'
+            || isPlainHttpOrigin(selected.chosenRuntimeOrigin) || selected.chosenRuntimeOrigin !== declaredApplicationOrigin)) {
         return await admitApplicationOrigin(selected.chosenRuntimeOrigin);
     }
     // A Home saved at its plain-HTTP address declares no origin the policy may carry; that address is its route.

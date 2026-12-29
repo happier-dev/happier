@@ -27,6 +27,7 @@ export type MtlsIdentityConnectionOutcome = Readonly<{
     kind: 'failed';
     reason: 'destination_unavailable' | 'authentication_required' | 'certificate_required' | 'identity_unavailable'
         | 'identity_changed' | 'window_closed' | 'check_expired' | 'return_refused' | 'request_failed' | 'outcome_unknown';
+    gatewayUrl?: string;
 }> | Readonly<{ kind: 'cancelled' }>;
 
 export type MtlsIdentityConnectionPreview = Readonly<{
@@ -53,7 +54,8 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
     const target = resolveHomeAuthenticationTarget(homeTarget);
     const gateway = target?.certificateTarget;
     if (!target || gateway?.status !== 'ready') {
-        return { kind: 'failed', reason: 'destination_unavailable' };
+        return { kind: 'failed', reason: 'destination_unavailable',
+            ...(gateway?.status === 'confirmation_required' ? { gatewayUrl: gateway.applicationUrl } : {}) };
     }
     const desktopHost = desktopHostKind();
     const isWebBrowser = Platform.OS === 'web' && desktopHost !== 'tauri';

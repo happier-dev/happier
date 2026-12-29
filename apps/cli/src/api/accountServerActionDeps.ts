@@ -2083,13 +2083,19 @@ export function createAccountServerActionDeps(input: Readonly<{
         );
         if (!observedIdentity) return unavailable;
         const { resolveCliHomeCertificateTarget } = await import('@/auth/resolveCliHomeCertificateTarget');
-        certificateGateway = await resolveCliHomeCertificateTarget({
+        const certificateTarget = await resolveCliHomeCertificateTarget({
           serverId,
           serverIdentityId: observedIdentity,
           verifiedEndpointUrl: serverIdentityId ? serverHttpBaseUrl : authenticatedSnapshot?.observedServerUrl,
           ...(signal ? { signal } : {}),
         });
-        if (!certificateGateway) return unavailable;
+        if (certificateTarget.status !== 'ready') {
+          return certificateTarget.gatewayUrl ? {
+            ok: false, errorCode: 'connection_required',
+            error: `connection_required: ${certificateTarget.gatewayUrl}`, details: { gatewayUrl: certificateTarget.gatewayUrl },
+          } : unavailable;
+        }
+        certificateGateway = certificateTarget.applicationUrl;
       }
       // Both ordinary Home Actions and sealed Review transport use this HTTP settlement owner.
       const requestHome = async (request: Readonly<{ method: string; path: string; body?: unknown }>,
