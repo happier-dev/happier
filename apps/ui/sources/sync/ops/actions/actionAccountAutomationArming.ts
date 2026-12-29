@@ -337,6 +337,7 @@ type InstalledBrokerPressInput = Readonly<{
     proofLifetimeMs: number;
     actionId: BrokerPressV1['actionId'];
     operationId?: string;
+    schedulePermission?: BrokerPressV1['schedulePermission'];
     sessionId?: BrokerPressV1['requester']['sessionId'];
 }>;
 
@@ -365,7 +366,8 @@ export async function prepareInstalledBrokerPressForVerifiedEntries(authority: I
         if (body === undefined) return null;
         const issuedAt = Date.now();
         return signInstalledBrokerPress(seed, { v: 1, brokerId, homeId, requester: { accountId, sessionId: input.sessionId ?? null },
-            operationId: input.operationId ?? randomUUID(), actionId: input.actionId, issuedAt, expiresAt: issuedAt + input.proofLifetimeMs },
+            operationId: input.operationId ?? randomUUID(), actionId: input.actionId, issuedAt, expiresAt: issuedAt + input.proofLifetimeMs,
+            ...(input.schedulePermission ? { schedulePermission: input.schedulePermission } : {}) },
         body, Array.from(verified, entry => entry.entryDigest));
     });
 }

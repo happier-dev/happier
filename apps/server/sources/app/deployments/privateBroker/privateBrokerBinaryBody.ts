@@ -1,6 +1,7 @@
 import type { Readable } from 'node:stream';
 
-export const BROKER_BINARY_CONTENT_TYPE = 'application/octet-stream';
+export { BROKER_BINARY_CONTENT_TYPE_V1 as BROKER_BINARY_CONTENT_TYPE,
+    encodeBrokerBinaryHeaderV1 as encodeBrokerBinaryHeader } from '@happier-dev/protocol/broker/brokerJobV1';
 
 export function readBrokerBinaryBody(stream: Readable, signal: AbortSignal) {
     const iterator = stream[Symbol.asyncIterator]();
@@ -35,18 +36,23 @@ export function readBrokerBinaryBody(stream: Readable, signal: AbortSignal) {
         read,
         consume,
         readPrefix,
+        async *remainder() {
+            if (buffer.length) {
+                yield buffer;
+                buffer = Buffer.alloc(0);
+            }
+            for (;;) {
+                signal.throwIfAborted();
+                const next = await iterator.next();
+                if (next.done) return;
+                if (!Buffer.isBuffer(next.value)) throw new Error('Invalid Broker binary request');
+                yield next.value;
+            }
+        },
         async readHeader(maxBytes: number): Promise<unknown> {
             const size = (await readPrefix(4)).readUInt32BE();
             if (size > maxBytes) throw new Error('Invalid Broker body header size');
             return JSON.parse((await readPrefix(size)).toString('utf8'));
         },
     };
-}
-
-export function* encodeBrokerBinaryHeader(value: unknown) {
-    const header = Buffer.from(JSON.stringify(value));
-    const prefix = Buffer.alloc(4);
-    prefix.writeUInt32BE(header.length);
-    yield prefix;
-    yield header;
 }

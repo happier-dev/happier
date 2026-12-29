@@ -220,6 +220,7 @@ async function settleCloudRunInTx(params: {
     run?: Readonly<{ automationId: string | null; causeKind: string | null; cloudJobKind: string | null; cloudGrowthTarget: unknown }>;
     deliveryOutcome?: HostedDataViewDeliveryOutcome;
     confirmedHomeSocialPublication?: boolean;
+    retainedSocialPublication?: boolean;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     workflowOutput?: Awaited<ReturnType<typeof settleCloudWorkflowTemplateOutputInTx>> & { ok: true };
 }) {
@@ -236,7 +237,7 @@ async function settleCloudRunInTx(params: {
     if (updated.count !== 1) return false;
     await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state: params.state, now: params.now,
-        confirmedHomeSocialPublication: params.confirmedHomeSocialPublication });
+        confirmedHomeSocialPublication: params.confirmedHomeSocialPublication, retainedSocialPublication: params.retainedSocialPublication });
     if (params.run?.automationId && retiresManualSocialSchedule(params)) {
         await disableAutomationInTx(params.tx, { accountId: params.accountId,
             automationId: params.run.automationId });
@@ -471,19 +472,6 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 && await hasActiveScheduledSocialRunInTx(tx, run.accountId, socialPostIds, run.automationId, 'manual')) {
                 // The admitted press can settle History before the due occurrence reads it.
                 return { kind: 'skip' as const };
-            }
-            if (!recoveringSocial && groupedSocial && scheduledCause) {
-                const receipts = await Promise.all(socialPostIds.map(id => readMatchingSocialDraftOutcomeInTx(
-                    tx, run, id, scheduledCause.causeTriggerRevision, scheduledCause.causeScheduledFor,
-                )));
-                if (receipts.some(receipt => receipt?.brokerEffect)) {
-                    // The scheduled permission covers the exact group. A prior effect forbids resending it.
-                    const complete = receipts.every(receipt => receipt?.brokerEffect && receipt.status === 'published');
-                    await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId, previousState,
-                        state: complete ? 'succeeded' : 'outcome_uncertain',
-                        errorCode: complete ? null : 'social_partial', now, revision: run.revision, run });
-                    return { kind: 'skip' as const };
-                }
             }
             if (run.cloudJobKind === 'social_publish' && !groupedSocial && (recoveringSocial || scheduledCause)) {
                 const retainedReceipt = recoveringSocial
@@ -824,6 +812,7 @@ export type CloudAutomationRunOutcome =
 
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
     outcome: CloudAutomationRunOutcome;
+    retainedSocialPublication?: boolean;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
         { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
@@ -919,6 +908,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         const settled = await settleCloudRunInTx({ tx, runId: params.runId, accountId: run.accountId,
             previousState: 'running', state: outcome.kind, errorCode: outcome.errorCode ?? null,
             now, revision: run.revision, run, workflowOutput, projection: retainProjection ? params.projection : undefined,
+            retainedSocialPublication: params.retainedSocialPublication,
             deliveryOutcome: run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
                 && params.outcome.kind === 'succeeded' ? params.outcome.deliveryOutcome : undefined });
         if (!settled && (growth || workflowOutput)) throw new Error('Cloud effect lost its Run while settling');

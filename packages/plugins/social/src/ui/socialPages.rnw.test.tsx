@@ -7,7 +7,7 @@ import { act, cloneElement, useMemo, useState, type ReactElement, type ReactNode
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -622,6 +622,62 @@ describe('Social native surfaces', () => {
     expect(calls).toEqual([['scheduled-update', { scheduledPostId: 'draft', account: nativeAccount,
       parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4', sha256 }] }] }]]);
     expect(historyReads - beforeSave, 'Only an applied edit can invalidate history').toBe(extraReads);
+  });
+
+  it('publishes from the mounted composer and opens the stored post in Published', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+    const copy = 'Sent from the open Posts page';
+    const link = 'https://x.com/alice/status/123';
+    const publish = vi.fn(async ({ operationId }: { operationId: string }) => ({
+      operationId, targets: [{ entryDigest: 'alice', reviewedPartsDigest: 'reviewed',
+        outcome: { status: 'published', publishedAt: Date.now(), posts: [{ id: '123', url: link }] } }],
+    }));
+    const actionHost = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      storage: { account: { collection: () => collection } },
+      actions: { async execute(id: string, _input: unknown, options: ActionExecutionOptions) {
+        if (id !== SOCIAL_SCHEDULED_POST_ACTION_V1.list) throw new PluginError({ code: 'action_unavailable' });
+        options.cloudSocialPost?.openedPage?.({ rows: [] });
+        return { items: [] };
+      } },
+    } as never });
+    onTestFinished(() => actionHost.dispose());
+    const publishDefinition = social.actions[SOCIAL_ACTIONS.publish];
+    // The testkit's Account dispatcher exposes only the generic execution service.
+    // Give the real Account handler the same Broker seam as the App dispatcher.
+    const publishAction = vi.fn((input: JsonValue) => publishDefinition.run(publishDefinition.inputSchema.parse(input), {
+      surface: 'ui', requesterAccount: { accountId: 'publisher' }, invokedAtMs: Date.now(), signal: new AbortController().signal,
+      services: {
+        storage: { account: { collection: () => collection } },
+        connectedAccounts: { getBinding: async () => ({ account: nativeAccount, secretLocation: 'broker' }) },
+        actions: { cloudSocialSchedule: { publish } },
+      },
+    } as unknown as PluginAccountActionContext));
+    const page = await mountNative(context => cloneElement(surface(context) as ReactElement<{ dataClient?: unknown }>, {
+      dataClient: { watchAccountData: async (selection: { kind: string }, notify: () => void) => selection.kind === 'collection'
+        ? collection.watch({ kind: 'collection' }, notify) : { dispose() {} } },
+    }), {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'action.spec.get') return {};
+        if (id === SOCIAL_ACTIONS.publish) return publishAction((input ?? {}) as JsonValue);
+        if (id !== SOCIAL_ACTIONS.scheduledList) return null;
+        return actionHost.invokeAction(id, (input ?? {}) as JsonValue, { surface: 'ui', requesterAccount: { accountId: 'publisher' } });
+      },
+    });
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', copy);
+    await page.press(await page.findByRole('button', { name: 'Post to 1 account' }));
+    await vi.waitFor(() => expect(publishAction).toHaveBeenCalledTimes(1));
+    await expect(publishAction.mock.results[0]!.value).resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }] });
+    await vi.waitFor(() => expect(byTestId('social.posted')).not.toBeNull());
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, copy));
+    const { rows } = await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.value.outcome).toMatchObject({ posts: [{ id: '123', url: link }] });
+    expect(publish).toHaveBeenCalledTimes(1);
   });
 
   it('reloads the open Queue once for a Collection change and once for a Home change', async () => {

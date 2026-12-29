@@ -67,12 +67,12 @@ function createUiBrokerAccountCustody<Pin extends NonNullable<AppConfig['happier
         isCurrent: () => account.accountLifetime.isCurrent(), signal,
         encryptionMode: await persistence.content.resolveAccountMode('fresh-authority'),
     });
-    const post = (path: string, value: unknown) =>
+    const post = (path: string, value: unknown, binary?: { contentType: string; body: ArrayBuffer }) =>
         withActionAccountRequestSignal(account, signal, async ownedSignal => {
             const response = await account.request(path, {
                 method: 'POST', signal: ownedSignal,
-                headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify(value),
+                headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': binary?.contentType ?? 'application/json' },
+                body: binary?.body ?? JSON.stringify(value),
             }, { includeAuth: false, retry: 'none' });
             const answer: unknown = await response.json().catch(() => null);
             if (!response.ok) {

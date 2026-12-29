@@ -41,6 +41,7 @@ type PreparePermission = Readonly<{
     subject: Omit<BrokerScheduledPermissionSubjectV1, 'requester'>;
     actionId: BrokerPressV1['actionId'];
     input: JsonValue;
+    withdrawsPredecessor?: true;
     endsAt: number;
     sessionId?: BrokerScheduledPermissionSubjectV1['requester']['sessionId'];
 }> | Readonly<{
@@ -61,6 +62,7 @@ export async function prepareInstalledBrokerPermission(authority: InstalledBroke
             subject: { ...input.subject, requester: { accountId: authority.accountId, sessionId: input.sessionId ?? null } },
             actions: [{ actionId: input.actionId, rule: { kind: 'exact' as const, inputDigest: computeActionInputApprovalDigestV1(input.actionId, body.data) } }],
             endsAt: input.endsAt,
+            ...(input.withdrawsPredecessor ? { withdrawsPredecessor: input.withdrawsPredecessor } : {}),
         };
     })();
     if (!terms) return null;

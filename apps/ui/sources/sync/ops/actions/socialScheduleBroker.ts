@@ -8,7 +8,10 @@ import {
     HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationRunCause';
-import { BrokerJobSuccessV1Schema, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BROKER_BINARY_CONTENT_TYPE_V1, BrokerJobSuccessV1Schema, encodeBrokerBinaryHeaderV1,
+    HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -55,7 +58,7 @@ export function createUiCloudSocialScheduleBroker(
         return pending;
     }
     async function publish(
-        { operationId, targets, continuationOperationId }: Parameters<NonNullable<CloudSocialScheduleBroker['publish']>>[0]
+        { operationId, targets, continuationOperationId, mediaBodies }: Parameters<NonNullable<CloudSocialScheduleBroker['publish']>>[0]
             & { continuationOperationId?: string },
     ) {
         const bound = await bind();
@@ -71,7 +74,20 @@ export function createUiCloudSocialScheduleBroker(
             proofLifetimeMs: bound.pin.proofLifetimeMs, input, operationId,
         });
         if (!job) throw new PluginError({ code: 'broker_signer_unavailable' });
-        const response = BrokerJobSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
+        let answer;
+        if (mediaBodies?.length) {
+            const chunks = [...encodeBrokerBinaryHeaderV1({ job, delivery: mediaBodies.map(() => null) }), ...mediaBodies];
+            const body = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0));
+            let offset = 0;
+            for (const chunk of chunks) {
+                body.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            answer = await bound.post(HOME_BROKER_SOCIAL_MEDIA_PATH_V1, null, { contentType: BROKER_BINARY_CONTENT_TYPE_V1, body: body.buffer });
+        } else {
+            answer = await bound.post(HOME_BROKER_JOBS_PATH_V1, job);
+        }
+        const response = BrokerJobSuccessV1Schema.safeParse(answer);
         const receipt = response.success ? brokerPublicationReceipt.safeParse(response.data.result) : undefined;
         if (!receipt?.success || receipt.data.operationId !== operationId || receipt.data.targets.length > entries.length
             || receipt.data.targets.some((target, index) => target.entryDigest !== entries[index]!.entryDigest)) {
@@ -95,6 +111,7 @@ export function createUiCloudSocialScheduleBroker(
             const permission = await prepareInstalledBrokerPermission(authority, {
                 brokerId: bound.pin.brokerId, wrappingKey: bound.pin.wrappingKey, entries,
                 actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, input: publication, replaces,
+                ...(replaces ? { withdrawsPredecessor: true } : {}),
                 subject: { kind: 'schedule', automationId, triggerId: trigger.data, triggerRevision, schedule: { kind: 'once', scheduledAt } },
                 endsAt: Number.MAX_SAFE_INTEGER,
             });
@@ -116,7 +133,7 @@ export function createUiCloudSocialScheduleBroker(
         },
         publish,
         continuePublication: publish,
-        async preparePress({ brokerId, entryDigest, account, parts, continuationOperationId }) {
+        async preparePress({ brokerId, entryDigest, permission, account, parts, continuationOperationId }) {
             const bound = await bind();
             const entry = await entryFor(account);
             if (!bound || bound.pin.brokerId !== brokerId || entry?.entryDigest !== entryDigest) {
@@ -127,7 +144,7 @@ export function createUiCloudSocialScheduleBroker(
                 ...(continuationOperationId ? { continuationOperationId } : {}),
             });
             const job = await prepareInstalledBrokerPress(await bound.authority(), {
-                actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, brokerId, entries: [entry],
+                actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, brokerId, entries: [entry], schedulePermission: permission,
                 proofLifetimeMs: bound.pin.proofLifetimeMs, input,
             });
             if (!job) throw new PluginError({ code: 'broker_signer_unavailable' });

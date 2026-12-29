@@ -16,7 +16,7 @@ import { BROKER_BINARY_CONTENT_TYPE, encodeBrokerBinaryHeader, readBrokerBinaryB
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 
 export const BROKER_SOCIAL_MEDIA_PATH = '/v1/private/broker/social/media';
-const envelope = z.strictObject({
+export const BrokerSocialMediaEnvelope = z.strictObject({
     job: BrokerJobRequestWithScheduleV1Schema,
     delivery: z.array(z.nullable(z.string())),
 });
@@ -34,7 +34,7 @@ export function registerPrivateBrokerSocialMedia(
         route.post<{ Body: Readable }>(BROKER_SOCIAL_MEDIA_PATH, async (request, reply) => {
             const signal = createRequestAbortSignal(reply);
             const reader = readBrokerBinaryBody(request.body, signal);
-            const parsed = envelope.safeParse(await reader.readHeader(app.initialConfig.bodyLimit!).catch(() => null));
+            const parsed = BrokerSocialMediaEnvelope.safeParse(await reader.readHeader(app.initialConfig.bodyLimit!).catch(() => null));
             if (!parsed.success) return reply.code(403).send(brokerUnavailable());
             const header = parsed.data;
             const { brokerScheduledPublicationInput, readHostedSocialMediaDeliveryProvider } =

@@ -34,7 +34,8 @@ type SocialPublishJob = Readonly<{
     occurrenceSignal: AbortSignal;
 }>;
 type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>;
-type SocialOccurrenceOutcome = { kind: 'succeeded' } | { kind: 'failed' | 'outcome_uncertain'; errorCode: string };
+type SocialOccurrenceOutcome = ({ kind: 'succeeded' } | { kind: 'failed' | 'outcome_uncertain'; errorCode: string })
+    & { retainedSocialPublication?: true };
 let active: ReturnType<typeof createGrowthWorker> | undefined;
 
 function growthFailure(error: unknown, signal: AbortSignal) {
@@ -409,7 +410,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             const result = await worker.publish({ claim, workerId, signal, occurrenceSignal: occurrence.signal });
             if (signal.aborted || !result) return;
             await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                outcome: 'ok' in result ? socialOccurrenceOutcome(result, claim.recoveryOnly === true) : result });
+                outcome: 'ok' in result ? socialOccurrenceOutcome(result, claim.recoveryOnly === true) : result,
+                retainedSocialPublication: 'retainedSocialPublication' in result && result.retainedSocialPublication });
         } finally {
             cancelHeartbeat?.();
             if (activeOccurrences.get(claim.runId) === occurrence) activeOccurrences.delete(claim.runId);
@@ -497,7 +499,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     });
                     const brokerResults = await executeBrokerScheduledSocialIfPinned({
                         claim, env, signal: attemptSignal, occurrenceSignal, issueGrowthMediaDeliveryGrant, acquireMediaBody,
-                        postIds, posts, retainReceipt,
+                        postIds, posts, retainReceipt, workerSignal: controller.signal,
                     }).catch((error: unknown) => {
                         if (!isPluginError(error) || error.code !== 'not_due') throw error;
                         return 'not_due' as const;
@@ -555,6 +557,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             if (result.ok && 'historyError' in result.value && !await retainReceipt(scheduledPostId, result.value)) return;
                             addOutcome(socialOccurrenceOutcome(result, claim.recoveryOnly === true));
                         }
+                    }
+                    if (brokerResults?.length && brokerResults.every(result => 'retained' in result && result.retained)) {
+                        return { ...group.outcome, retainedSocialPublication: true };
                     }
                     return group.published && group.outcome.kind === 'failed'
                         ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : group.outcome;

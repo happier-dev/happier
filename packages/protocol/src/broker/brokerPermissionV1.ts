@@ -10,8 +10,8 @@ import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/
 import { TeamIdSchema } from '../teams/membership.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
-    BrokerJobV1Schema, BrokerPressV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
-    computeBrokerSealedSecretDigestV1, type BrokerPressV1, type BrokerSealedSecretV1,
+    BrokerJobV1Schema, BrokerPermissionRefV1Schema, BrokerPressV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema,
+    computeBrokerSealedSecretDigestV1, type BrokerPermissionRefV1, type BrokerPressV1, type BrokerSealedSecretV1,
 } from './brokerJobV1.js';
 
 export const BROKER_PERMISSIONS_PATH_V1 = '/v1/private/broker/permissions';
@@ -25,11 +25,7 @@ const signature = () => fixedBytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
 const scope = () => z.pick(BrokerPressV1Schema, { v: true, brokerId: true, homeId: true });
 const timestamp = DeploymentTimestampV1Schema;
 
-export const BrokerPermissionRefV1Schema = lazyZodSchema(() => z.strictObject({
-    permissionId: z.uuid(),
-    permissionDigest: BrokerPressV1Schema.shape.inputDigest,
-}));
-export type BrokerPermissionRefV1 = z.output<typeof BrokerPermissionRefV1Schema>;
+export { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from './brokerJobV1.js';
 
 export const BrokerPermissionKeyChangeDetailsV1Schema = lazyZodSchema(() => z.strictObject({
     previousPermission: BrokerPermissionRefV1Schema,
@@ -78,13 +74,16 @@ const scheduledPermission = () => z.strictObject({
     })).check(z.minLength(1), z.refine(actions => actions.every((action, index) =>
         index === 0 || actions[index - 1]!.actionId < action.actionId))),
     endsAt: timestamp,
+    /** The enrolling caller owns withdrawal of this one-time permission's predecessor. */
+    withdrawsPredecessor: z.optional(z.literal(true)),
 });
 
 export const BrokerPermissionV1Schema = lazyZodSchema(() => z.union([
     scheduledPermission(),
     z.strictObject({ ...permissionFields(), subject: personSubject() }),
 ]).check(z.refine(permission => permission.issuedAt <= permission.startsAt
-    && (!('endsAt' in permission) || permission.startsAt < permission.endsAt)
+    && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
+        && (!permission.withdrawsPredecessor || permission.replaces !== undefined)))
     && permission.permissionId !== permission.replaces?.permissionId
     && permission.withdrawalPublicKey !== permission.receiptPublicKey)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;

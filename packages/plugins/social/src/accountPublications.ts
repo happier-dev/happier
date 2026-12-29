@@ -1,3 +1,4 @@
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionContract, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -55,13 +56,22 @@ async function brokerTarget(context: Context, expectedAccount?: QualifiedConnect
     return binding.account;
 }
 
-async function brokerAttachment(attachment: StoredAttachment, project: SingleScheduleInput['project'] | undefined, context: Context) {
+async function brokerAttachment(attachment: StoredAttachment, project: SingleScheduleInput['project'] | undefined, context: Context,
+    openedBodies?: Map<StoredAttachment, Uint8Array>,
+) {
     const { actions } = context.services;
     const { signal } = context;
     let prepared: StoredAttachment;
     if (attachment.artifactId) {
+        if (openedBodies && !attachment.artifactRevision) throw refusal('artifact_source_unavailable');
+        let bytes: Uint8Array | undefined;
         const opened = await actions.execute('artifact.get', { artifactId: attachment.artifactId,
-            ...(attachment.artifactRevision ? { revision: attachment.artifactRevision } : {}) }, { signal });
+            ...(attachment.artifactRevision ? { revision: attachment.artifactRevision } : {}) }, {
+            signal,
+            ...(openedBodies ? { artifactBinaryTransfer: { opened(id, data) {
+                if (id === attachment.artifactId) bytes = data;
+            } } } : {}),
+        });
         if (isPluginActionApprovalRequestCreated(opened)) throw refusal('approval_required');
         if (!opened.artifact) throw refusal('artifact_source_unavailable');
         const { body, revision } = opened.artifact;
@@ -71,6 +81,11 @@ async function brokerAttachment(attachment: StoredAttachment, project: SingleSch
         const size = timestamp.safeParse(record?.sizeBytes);
         if (!digest.success || !mediaType.success || !size.success) throw refusal('media_invalid', { path: attachment.path });
         prepared = { ...attachment, artifactRevision: revision, sha256: digest.data, size: size.data, mimeType: mediaType.data };
+        if (openedBodies) {
+            if (!bytes) throw refusal('artifact_source_unavailable');
+            if (bytes.byteLength !== size.data) throw refusal('media_changed', { path: attachment.path });
+            openedBodies.set(prepared, bytes);
+        }
     } else {
         if (!project) throw refusal('artifact_source_unavailable');
         const captured = await actions.execute(child.capture, { path: attachment.path, project,
@@ -86,10 +101,10 @@ async function brokerAttachment(attachment: StoredAttachment, project: SingleSch
 }
 
 async function brokerParts(draft: readonly StoredPart[], project: SingleScheduleInput['project'] | undefined,
-    expectedHash: string | undefined, context: Context,
+    expectedHash: string | undefined, context: Context, openedBodies?: Map<StoredAttachment, Uint8Array>,
 ) {
     const parts = await Promise.all(draft.map(async part => ({
-        ...part, ...(part.media && { media: await Promise.all(part.media.map(media => brokerAttachment(media, project, context))) }),
+        ...part, ...(part.media && { media: await Promise.all(part.media.map(media => brokerAttachment(media, project, context, openedBodies))) }),
     })));
     const contentHash = hashContent(parts);
     if (expectedHash !== undefined && expectedHash !== contentHash) throw refusal('content_hash_mismatch');
@@ -215,14 +230,17 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
     const publish = context.services.actions.cloudSocialSchedule?.publish;
     if (!publish) throw refusal('broker_signer_unavailable');
     const operationId = pressId(context, 'publish-group');
+    const openedBodies = new Map<StoredAttachment, Uint8Array>();
     const prepared = await Promise.all(targets.map(async ({ target, index }) => {
-        if (target.parts.some(part => part.media?.length)) throw refusal('unsupported_by_provider');
-        const { parts, contentHash } = await brokerParts(target.parts, undefined, target.contentHash, context);
+        const { parts, contentHash } = await brokerParts(target.parts, undefined, target.contentHash, context, openedBodies);
         return { account: accounts[index]!, parts, contentHash, target };
     }));
-    const answer = brokerPublicationReceipt.safeParse(await publish({ operationId, targets: prepared.map(({ account, parts }) => ({
-        account, parts: parts.map(describeBrokerSocialPart),
-    })) }));
+    const mediaBodies = prepared.flatMap(({ parts }) => parts.flatMap(part => (part.media ?? []).map(media => openedBodies.get(media)!)));
+    const answer = brokerPublicationReceipt.safeParse(await publish({
+        operationId,
+        targets: prepared.map(({ account, parts }) => ({ account, parts: parts.map(describeBrokerSocialPart) })),
+        ...(mediaBodies.length ? { mediaBodies } : {}),
+    }));
     if (!answer.success || answer.data.operationId !== operationId || answer.data.targets.length > prepared.length) {
         throw refusal('outcome_unknown');
     }
@@ -305,7 +323,7 @@ async function publishText(request: Immediate, account: QualifiedConnectedAccoun
     }, { expectedRevision: 'absent', signal }));
 }
 
-export async function publishFromAccount(request: PublishInput, context: Context) {
+export async function publishFromAccount(request: PublishInput, context: Context): Promise<JsonValue> {
     const { actions } = context.services;
     const options = { signal: context.signal };
     if ('targets' in request) {

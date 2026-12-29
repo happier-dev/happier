@@ -36,8 +36,23 @@ export const BROKER_JOBS_PATH_V1 = '/v1/private/broker/jobs';
 export const HOME_BROKER_ENTRIES_PATH_V1 = '/v1/broker/entries';
 export const HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 = '/v1/broker/entries/withdraw';
 export const HOME_BROKER_JOBS_PATH_V1 = '/v1/broker/jobs';
+export const HOME_BROKER_SOCIAL_MEDIA_PATH_V1 = '/v1/broker/social/media';
+export const BROKER_BINARY_CONTENT_TYPE_V1 = 'application/octet-stream';
+
+export function encodeBrokerBinaryHeaderV1(value: unknown): readonly [Uint8Array, Uint8Array] {
+    const header = new TextEncoder().encode(JSON.stringify(value));
+    const prefix = new Uint8Array(4);
+    new DataView(prefix.buffer).setUint32(0, header.length);
+    return [prefix, header];
+}
 
 const time = () => ({ issuedAt: DeploymentTimestampV1Schema, expiresAt: DeploymentTimestampV1Schema });
+
+export const BrokerPermissionRefV1Schema = lazyZodSchema(() => z.strictObject({
+    permissionId: z.uuid(),
+    permissionDigest: digest,
+}));
+export type BrokerPermissionRefV1 = z.output<typeof BrokerPermissionRefV1Schema>;
 
 const BrokerEntryPinV1Schema = lazyZodSchema(() => z.strictObject({ entryDigest: digest }));
 export const BrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
@@ -45,6 +60,7 @@ export const BrokerPressV1Schema = lazyZodSchema(() => z.strictObject({
     entries: z.array(BrokerEntryPinV1Schema).check(z.minLength(1), z.refine(pins =>
         pins.every((pin, index) => index === 0 || pins[index - 1]!.entryDigest < pin.entryDigest))),
     actionId: z.union([ActionIdSchema, QualifiedPluginActionIdSchema]), inputDigest: digest,
+    schedulePermission: z.optional(BrokerPermissionRefV1Schema),
     requester: z.strictObject({ accountId: id, sessionId: z.nullable(id) }),
 }));
 export type BrokerPressV1 = z.output<typeof BrokerPressV1Schema>;

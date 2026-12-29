@@ -172,14 +172,17 @@ export async function executeClaimedScheduledSocial(input: ScheduledSocialJob & 
 
 const brokerGroupReceipt = z.object({
     operationId: z.string(),
-    targets: z.array(z.object({
+    targets: z.array(z.union([z.object({
+        entryDigest: z.string(),
+        retained: z.enum(['published', 'partial', 'outcome_unknown']),
+    }), z.object({
         entryDigest: z.string(),
         outcome: z.union([
             z.looseObject({ status: z.enum(['published', 'partial', 'outcome_unknown']), publishedAt: z.number(),
                 posts: z.array(z.object({ id: z.string(), url: z.string(), cid: z.optional(z.string()) })) }),
             z.looseObject({ status: z.literal('failed'), code: z.string() }),
         ]),
-    })),
+    })])),
 });
 
 async function* readMediaBody(media: HostedSocialMedia) {
@@ -194,6 +197,7 @@ async function* readMediaBody(media: HostedSocialMedia) {
 export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocialJob & Readonly<{
     postIds: readonly string[];
     posts: ReadonlyMap<string, CloudScheduledSocialPostRow>;
+    workerSignal?: AbortSignal;
     retainReceipt(postId: string, publication: unknown): Promise<boolean>;
 }>) {
     const { detectSocialMediaType, selectedScheduledDraft, selectedScheduledOutcome,
@@ -245,10 +249,13 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
             ownerAccountId: claim.requesterAccountId, actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, scheduledFor: claim.causeScheduledFor },
         input: operand,
     });
+    signal.throwIfAborted();
+    // A due job handed off to the Broker settles there even when Home stops the Run.
+    const receiptSignal = claim.manual ? signal : input.workerSignal ?? signal;
     const response = delivery.length
         ? await submitPrivateBrokerStreamBody(BROKER_SOCIAL_MEDIA_PATH,
-            Readable.toWeb(Readable.from(encodeBrokerSocialMediaRequest(job, delivery))), BrokerJobSuccessV1Schema, signal, input.env)
-        : await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, job, BrokerJobSuccessV1Schema, signal, input.env);
+            Readable.toWeb(Readable.from(encodeBrokerSocialMediaRequest(job, delivery))), BrokerJobSuccessV1Schema, receiptSignal, input.env)
+        : await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, job, BrokerJobSuccessV1Schema, receiptSignal, input.env);
     const receipt = response.ok ? brokerGroupReceipt.safeParse(response.result) : undefined;
     if (response.ok && !receipt?.success) throw refusal('cloud_effect_outcome_unknown');
     if (!response.ok && (claim.manual || response.errorCode !== 'broker_credential_withdrawn')) throw refusal(response.errorCode);
@@ -259,9 +266,13 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
     if (receipts.length > prepared.length || receipts.some((receipt, index) => receipt.entryDigest !== prepared[index]?.entryDigest)) {
         throw refusal('cloud_effect_outcome_unknown');
     }
-    const results: ({ status: 'published' | 'partial' | 'outcome_unknown' } | { status: 'failed'; code: string })[] = [];
+    const results: ({ status: 'published' | 'partial' | 'outcome_unknown'; retained?: true } | { status: 'failed'; code: string })[] = [];
     const store = createHostedGrowthStore(claim.requesterAccountId);
     for (const [index, receipt] of receipts.entries()) {
+        if ('retained' in receipt) {
+            results.push({ status: receipt.retained, retained: true });
+            continue;
+        }
         const outcome = operationId ? { ...receipt.outcome, brokerOperationId: operationId } : receipt.outcome;
         const target = targets[index]!;
         const saved = target.saved!;

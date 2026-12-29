@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { actions } from './manifest.js';
+import { hashBytes } from './postHash.js';
 import { activateAccount } from './socialAccountRuntime.js';
 import { selectedScheduledDraft, type SavedPostValue, scheduledPosts } from './postRecords.js';
 import { SOCIAL_ACTIONS } from './actionIds.js';
@@ -28,7 +29,7 @@ function harness(location: 'broker' | 'local' = 'broker') {
     let revision = 1;
     let inputs: unknown;
     let cloudGrowth: unknown;
-    const execute = async (id: string, value: Record<string, unknown>, options: ActionExecutionOptions) => {
+    const execute = vi.fn(async (id: string, value: Record<string, unknown>, options: ActionExecutionOptions) => {
         if (id === 'workflow.trigger.add') {
             await options.cloudSocialPost?.prepareSchedule?.({
                 automationId: 'automation-1', triggerId: 'schedule-trigger', triggerRevision: 0, scheduledAt: 2000,
@@ -77,7 +78,7 @@ function harness(location: 'broker' | 'local' = 'broker') {
             return { scheduledPostId: post.id, revision };
         }
         throw new PluginError({ code: 'action_unavailable' });
-    };
+    });
     function context(at: number) {
         return {
             services: { actions: { execute }, storage: { account: { collection: () => ({ get: async () => null }) } }, connectedAccounts: { materialize, getBinding: async (_purpose: string, options?: { expectedAccount?: typeof account }) => ({
@@ -87,7 +88,7 @@ function harness(location: 'broker' | 'local' = 'broker') {
             signal: new AbortController().signal,
         } as unknown as PluginInvocationContext;
     }
-    return { cloudPosts, materialize, context, select: (account: typeof binding) => { binding = account; }, isEnabled: () => enabled, active: () => ({ triggerRevision, cloudGrowth }) };
+    return { cloudPosts, materialize, context, execute, select: (account: typeof binding) => { binding = account; }, isEnabled: () => enabled, active: () => ({ triggerRevision, cloudGrowth }) };
 }
 
 it('saves a Broker-reviewed Cloud draft through the existing schedule Action without requesting the provider grant', async () => {
@@ -133,6 +134,8 @@ it('replaces the approval on a time-only edit and stops only after the current s
     const { scheduledPostId } = await actions[SOCIAL_ACTIONS.schedule].run({
         account, project, siteId: 'site-1', parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
     }, press);
+    withdraw.mockReset().mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new PluginError({ code: 'broker_operation_unavailable' })).mockResolvedValueOnce(undefined);
     await actions[SOCIAL_ACTIONS.scheduledUpdate].run({ scheduledPostId, account, scheduledAt: 3000 }, press);
     expect(review).toHaveBeenLastCalledWith({
         automationId: 'automation-1', triggerId: 'schedule-trigger', triggerRevision: 1, scheduledAt: 3000,
@@ -147,6 +150,73 @@ it('replaces the approval on a time-only edit and stops only after the current s
     expect(withdraw).toHaveBeenLastCalledWith({ brokerId: 'broker-1', permission: replacement, stop });
     expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toEqual({ status: 'cancelled' });
     expect(fixture.isEnabled()).toBe(false);
+});
+
+it.each(['plugin_collection_conflict', 'outcome_unknown'] as const)(
+    'ends the predecessor only once the Home has accepted the edit (%s)',
+    async code => {
+        const fixture = harness();
+        const context = fixture.context(1000);
+        const original = { permissionId: 'original', permissionDigest: 'original-digest' };
+        const successor = { permissionId: 'successor', permissionDigest: 'successor-digest' };
+        const stop = { t: 'plain' as const, v: null };
+        const review = vi.fn()
+            .mockResolvedValueOnce({ brokerId: 'broker-1', entryDigests: ['entry-1'], permission: original, stop })
+            .mockResolvedValueOnce({ brokerId: 'broker-1', entryDigests: ['entry-1'], permission: successor, stop });
+        const withdraw = vi.fn(async () => {
+            expect(fixture.active().triggerRevision).toBe(1);
+            if (code === 'outcome_unknown') throw new PluginError({ code: 'outcome_unknown' });
+        });
+        const execute = vi.fn(async (id: string, value: Record<string, unknown>, options: ActionExecutionOptions) => {
+            if (id !== 'workflow.trigger.update') return fixture.execute(id, value, options);
+            expect(review).toHaveBeenCalledTimes(2);
+            expect(withdraw).not.toHaveBeenCalled();
+            if (code === 'outcome_unknown') await fixture.execute(id, value, options);
+            throw new PluginError({ code });
+        });
+        const press = { ...context, services: { ...context.services,
+            actions: { execute, cloudSocialSchedule: { review, withdraw } },
+        } } as unknown as PluginAccountActionContext;
+        const { scheduledPostId } = await actions[SOCIAL_ACTIONS.schedule].run({
+            account, project, siteId: 'site-1', parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
+        }, press);
+        const edit = actions[SOCIAL_ACTIONS.scheduledUpdate].run({ scheduledPostId, scheduledAt: 3000 }, press);
+        if (code === 'plugin_collection_conflict') {
+            await expect(edit).rejects.toMatchObject({ code });
+            expect(fixture.active().triggerRevision).toBe(0);
+            expect(withdraw).not.toHaveBeenCalled();
+        } else {
+            await expect(edit).resolves.toMatchObject({ scheduledAt: 3000, permissionWithdrawalPending: true });
+            expect(withdraw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ brokerId: 'broker-1', permission: original, stop }));
+        }
+    },
+);
+
+it('publishes the pinned bytes of a prepared immediate attachment and records the post', async () => {
+    const context = harness().context(1000);
+    const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1);
+    const sha256 = hashBytes(bytes);
+    const revision = { headerVersion: 1, bodyVersion: 2 };
+    const execute = vi.fn(async (_id: string, _args: unknown, options: ActionExecutionOptions) => {
+        options.artifactBinaryTransfer?.opened?.('card', bytes);
+        return { artifact: { body: { sha256, mime: 'image/png', sizeBytes: bytes.length }, revision } };
+    });
+    const publish = vi.fn<NonNullable<CloudSocialScheduleBroker['publish']>>(async args => ({
+        operationId: args.operationId, targets: [{ entryDigest: 'entry-1', reviewedPartsDigest: 'reviewed',
+            outcome: { status: 'published', publishedAt: 1000, posts: [{ id: 'one', url: 'https://x.com/alice/status/one' }] } }],
+    }));
+    const put = vi.fn();
+    const services = { ...context.services, actions: { execute, cloudSocialSchedule: { publish } },
+        storage: { account: { collection: () => ({ put }) } } } as unknown as PluginAccountActionContext['services'];
+    const media = { path: 'card.png', artifactId: 'card', artifactRevision: revision, sha256, mimeType: 'image/png' as const, size: bytes.length };
+    await expect(actions[SOCIAL_ACTIONS.publish].run({ targets: [{ account, parts: [{ text: 'With an image', media: [media] }] }] },
+        { ...context, services })).resolves.toMatchObject({ targets: [{ outcome: { status: 'published' } }] });
+    expect(execute).toHaveBeenCalledWith('artifact.get', { artifactId: 'card', revision }, expect.anything());
+    expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        mediaBodies: [bytes], targets: [{ account, parts: [{ text: 'With an image', media: [{ sha256, size: bytes.length, type: 'image/png', name: 'card.png' }] }] }],
+    }));
+    expect(put).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: { status: 'published', publishedAt: 1000,
+        posts: [{ id: 'one', url: 'https://x.com/alice/status/one' }] } }), expect.anything());
 });
 
 it('carries a person’s signed press through the existing Publish now Action', async () => {
@@ -167,7 +237,7 @@ it('carries a person’s signed press through the existing Publish now Action', 
     }, press);
     await expect(actions[SOCIAL_ACTIONS.publish].run({ scheduledPostId, account, parts }, press))
         .resolves.toEqual({ scheduledPostId, runId: 'existing-cloud-run' });
-    expect(preparePress).toHaveBeenCalledWith({ account, brokerId: 'broker-1', entryDigest: 'entry-1', parts });
+    expect(preparePress).toHaveBeenCalledWith({ account, brokerId: 'broker-1', entryDigest: 'entry-1', permission, parts });
     expect(fixture.materialize).not.toHaveBeenCalled();
 });
 
@@ -252,7 +322,7 @@ it('targets the Project computer and preserves the refusal when the child arrive
     expect(fixture.materialize).not.toHaveBeenCalled();
 });
 
-it('refuses headless edit and Publish now of a Broker draft before replacing it or running a post', async () => {
+it.each(['cli', 'mcp', 'agent'] as const)('refuses %s edit and Publish now without Home or Broker effects', async surface => {
     const fixture = harness();
     const context = fixture.context(1000);
     const parts = [{ text: 'Ready to ship' }];
@@ -267,12 +337,14 @@ it('refuses headless edit and Publish now of a Broker draft before replacing it 
         account, project, siteId: 'site-1', parts, scheduledAt: 2000,
     }, { ...context, services });
     const retained = fixture.cloudPosts.get(scheduledPostId);
-    const headless = { ...context, surface: 'cli' as const };
+    const headless = { ...context, surface };
     await expect(actions[SOCIAL_ACTIONS.scheduledUpdate].run({ scheduledPostId, account, scheduledAt: 3000 }, headless))
         .rejects.toMatchObject({ code: 'broker_signer_unavailable' });
     await expect(actions[SOCIAL_ACTIONS.publish].run({ scheduledPostId, account, parts }, headless))
         .rejects.toMatchObject({ code: 'broker_signer_unavailable' });
     expect(fixture.cloudPosts.get(scheduledPostId)).toEqual(retained);
+    expect(fixture.active().triggerRevision).toBe(0);
+    expect(fixture.execute.mock.calls.filter(([id]) => id === 'workflow.trigger.update' || id === 'workflow.trigger.run_now')).toHaveLength(0);
     expect(fixture.materialize).not.toHaveBeenCalled();
     expect(review).toHaveBeenCalledTimes(1);
 });

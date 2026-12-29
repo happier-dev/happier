@@ -1,5 +1,5 @@
 import type { JsonValue, PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { input } from '@happier-dev/plugin-sdk/automations';
 import type { ConnectedAccountsService, QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -10,7 +10,7 @@ import { describeBrokerSocialPart } from './brokerSchedule.js';
 import { draftInput } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    collection, historyError, isReconciledFailure, jsonValue, recordedPosts, savedPost, scheduledDraftContent, scheduledPublicationClaim,
+    collection, historyError, isReconciledFailure, recordedPosts, savedPost, scheduledDraftContent, scheduledPublicationClaim,
     selectedScheduledDraft, selectedScheduledOutcome, withScheduledDraft, type SavedPost, type SavedPostValue, type StoredPart,
 } from './postRecords.js';
 import {
@@ -25,6 +25,15 @@ export type ScheduleAuthoringContext = ScheduleAccountContext & {
     services: { connectedAccounts: Pick<ConnectedAccountsService, 'getBinding'> };
 };
 type PreparedScheduleTarget = { value: SavedPostValue; mediaHandoffs: ScheduledMediaHandoff[] };
+type CloudPublicationReceipt = { scheduledPostId: string; runId: string };
+type ScheduleUpdateReceipt = {
+    scheduledPostId: string;
+    scheduledAt: number;
+    contentHash: string | null;
+    revision?: number;
+    inverseParts?: ReturnType<typeof draftInput>;
+    permissionWithdrawalPending?: true;
+};
 type PrepareEditedParts = (draft: StoredPart[], options: { account: QualifiedConnectedAccountRef;
     project: SingleScheduleInput['project'] | undefined; cloud: boolean; contentHash: string | undefined },
 ) => Promise<{ parts: StoredPart[]; contentHash: string }>;
@@ -208,7 +217,7 @@ export async function readPublicationPress(request: Exclude<ReturnType<typeof pu
 export async function runCloudPublication(
     { row, reviewedRevision, outcome }: Awaited<ReturnType<typeof readPublicationPress>>,
     context: ScheduleAccountContext, publicationPressId: string,
-) {
+): Promise<CloudPublicationReceipt | ActionApprovalRequestCreatedResult> {
     const scheduledPostId = row.id;
     if (row.automationId === null) throw refusal('scheduled_automation_required');
     const pin = row.brokerPublication;
@@ -221,13 +230,13 @@ export async function runCloudPublication(
         scheduledSocialDraftRevision: reviewedRevision,
     }, { signal: context.signal, ...(pin && preparePress ? { cloudSocialPost: {
         pressSchedule: () => preparePress({
-            account: row.account, brokerId: pin.brokerId, entryDigest: pin.entryDigest,
+            account: row.account, brokerId: pin.brokerId, entryDigest: pin.entryDigest, permission: pin.permission,
             ...(continuationOperationId ? { continuationOperationId } : {}),
             parts: row.parts.map(describeBrokerSocialPart),
         }),
     } } : {}) });
     if (isPluginActionApprovalRequestCreated(receipt)) return receipt;
-    return jsonValue.parse({ scheduledPostId, runId: receipt.run.id });
+    return { scheduledPostId, runId: receipt.run.id };
 }
 
 export function participatesInScheduleMove(row: SavedPost, selected: SavedPost) {
@@ -240,7 +249,7 @@ export function participatesInScheduleMove(row: SavedPost, selected: SavedPost) 
 
 export async function updateScheduleDraft(request: ReturnType<typeof updateInput.parse>, context: ScheduleAuthoringContext,
     prepareEditedParts: PrepareEditedParts, saved: SavedPost,
-) {
+): Promise<ScheduleUpdateReceipt | ActionApprovalRequestCreatedResult> {
     const { scheduledPostId, scheduledAt, contentHash, campaign, keywordListIds, publicToken, cloudCredential: selectedCredential } = request;
     const { invokedAtMs, signal, services } = context;
     const editsCopy = request.parts !== undefined;
@@ -296,6 +305,7 @@ export async function updateScheduleDraft(request: ReturnType<typeof updateInput
         ...(publicToken === undefined ? {} : { publicToken }),
     };
     let updated: SavedPost = saved;
+    let permissionWithdrawalPending: true | undefined;
     if (activatesDraft) {
         const nextTriggerRevision = trigger.revision + 1;
         const rows = await scheduleRows(boundTargets, saved, context);
@@ -395,13 +405,33 @@ export async function updateScheduleDraft(request: ReturnType<typeof updateInput
             if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
             activatedTriggerRevision = result.triggerRevision;
         } catch (error) {
-            if (pin || signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
-            const results = await Promise.allSettled(staged.filter(stage => stage.written).map(({ previous, updated }) =>
-                store.put(previous.value, updated.revision)));
-            const failed = results.find(result => result.status === 'rejected');
-            throw failed ? withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(failed.reason)) : error;
+            if (pin) {
+                if (signal.aborted || !isPluginError(error) || !isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+                const current = await readSchedule(automation.automationId, context).catch(() => undefined);
+                if (isPluginActionApprovalRequestCreated(current)) throw error;
+                const active = oneShotSchedule(current);
+                if (active?.revision !== nextTriggerRevision || active.schedule.kind !== 'once'
+                    || active.schedule.scheduledAt !== next.scheduledAt) throw error;
+                activatedTriggerRevision = active.revision;
+            } else {
+                if (signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+                const results = await Promise.allSettled(staged.filter(stage => stage.written).map(({ previous, updated }) =>
+                    store.put(previous.value, updated.revision)));
+                const failed = results.find(result => result.status === 'rejected');
+                throw failed ? withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(failed.reason)) : error;
+            }
         }
         if (activatedTriggerRevision !== nextTriggerRevision) throw refusal('scheduled_post_revision_conflict');
+        // The Home owns the cutover. The shared Broker occurrence also protects it
+        // while a signed withdrawal is in flight or its answer is lost.
+        const authoringBroker = services.actions.cloudSocialSchedule;
+        if (pin?.stop && authoringBroker) {
+            try {
+                await authoringBroker.withdraw({ brokerId: pin.brokerId, permission: pin.permission, stop: pin.stop });
+            } catch {
+                permissionWithdrawalPending = true;
+            }
+        }
         // The trigger is already active. The staged drafts survive a failed projection write.
         const projected = await Promise.allSettled(drafts.map(({ nextDraft, approvedDrafts }, index) =>
             store.put({ ...nextDraft, approvedDrafts, activeDraftRevision: activatedTriggerRevision }, staged[index]!.updated.revision)));
@@ -414,6 +444,7 @@ export async function updateScheduleDraft(request: ReturnType<typeof updateInput
     }
     return {
         scheduledPostId, scheduledAt: updated.value.scheduledAt, contentHash: updatedHash ?? null,
+        ...(permissionWithdrawalPending ? { permissionWithdrawalPending } : {}),
         ...(request.expectedRevision !== undefined && request.parts !== undefined
             ? { revision: updated.revision, inverseParts: draftInput(row.parts) } : {}),
     };

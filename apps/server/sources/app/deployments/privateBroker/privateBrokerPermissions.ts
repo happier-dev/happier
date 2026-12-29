@@ -35,6 +35,8 @@ type PermissionRow = Readonly<{
         permission: BrokerPermissionV1;
         digest: string;
         receipt?: BrokerPermissionWithdrawalReceiptV1;
+        occurrenceOperationId?: string;
+        manualOperations?: Record<string, string>;
     };
     signing_public_key: string;
     envelope: BrokerSealedSecretV1 | null;
@@ -45,6 +47,27 @@ const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
 const permissionResourceId = (id: string) => `permission:${id}`;
 const delegate = z.strictObject({ receiptSeed: z.string() });
+
+function scheduledOperationId(permission: Extract<BrokerPermissionV1, { endsAt: number }>, scheduledFor: number, actionId: BrokerPressV1['actionId']): string {
+    const { subject, homeId, brokerId } = permission;
+    return deriveBrokerScheduledJobOperationIdV1({
+        brokerId, homeId, accountId: subject.requester.accountId, permissionId: permission.permissionId,
+        triggerId: subject.triggerId, triggerRevision: subject.triggerRevision, actionId, scheduledFor,
+    });
+}
+
+/** A signed early press can point only to its own enrolled occurrence and entries. */
+export async function admitPrivateBrokerSchedulePress(store: Store, press: BrokerPressV1): Promise<string | undefined> {
+    const ref = press.schedulePermission;
+    if (!ref) return undefined;
+    const row = await readPermission(store, ref.permissionId);
+    if (!matchesPermission(row, ref, { ...press, ownerAccountId: press.requester.accountId })) return undefined;
+    const { permission } = row.target;
+    if (!('endsAt' in permission) || permission.subject.schedule.kind !== 'once' || permission.actions[0]?.actionId !== press.actionId
+        || permission.subject.requester.sessionId !== press.requester.sessionId
+        || !press.entries.every(entry => permission.entries.some(pin => pin.entryDigest === entry.entryDigest))) return undefined;
+    return permissionResourceId(ref.permissionId);
+}
 
 async function readPermission(store: Store, permissionId: string): Promise<PermissionRow | undefined> {
     const { rows } = await store.pool.query<PermissionRow>(`
@@ -141,6 +164,22 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         receiptSeed.fill(0);
 
         const scope = { homeId, accountId, brokerId };
+        const stagedReplacement = 'endsAt' in permission && permission.withdrawsPredecessor ? permission : undefined;
+        let occurrenceOperationId: string | undefined;
+        if (stagedReplacement && replaces) {
+            const { actionId } = stagedReplacement.actions[0]!;
+            const schedule = stagedReplacement.subject;
+            const predecessor = await readPermission(store, replaces.permissionId);
+            if (!matchesPermission(predecessor, replaces, permission)) return reply.code(403).send(brokerUnavailable());
+            const prior = predecessor.target.permission;
+            if (!('endsAt' in prior)) return reply.code(403).send(brokerUnavailable());
+            const previous = prior.subject;
+            if (prior.actions[0]?.actionId !== actionId || previous.schedule.kind !== 'once'
+                || previous.automationId !== schedule.automationId || previous.triggerId !== schedule.triggerId
+                || previous.requester.sessionId !== schedule.requester.sessionId) return reply.code(403).send(brokerUnavailable());
+            occurrenceOperationId = predecessor.target.occurrenceOperationId
+                ?? scheduledOperationId(prior, previous.schedule.scheduledAt, actionId);
+        }
         // Person revisions record enrollment order under the existing owner Account lock.
         // Signed time orders only the legacy rows which all started at revision 1.
         type EnrollmentResult = { resource_id: string | null; previous_permission: BrokerPermissionRefV1 | null };
@@ -174,7 +213,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             ), replaced AS (
                 UPDATE broker_credential_binding SET withdrawn = true
                 WHERE NOT withdrawn AND EXISTS (SELECT 1 FROM enrolled)
-                  AND (resource_id IN (SELECT resource_id FROM predecessor)
+                  AND ((NOT $13::boolean AND resource_id IN (SELECT resource_id FROM predecessor))
                     OR resource_id IN (SELECT resource_id FROM person_permissions WHERE share_id = $12))
             )
             SELECT resource_id, NULL::jsonb AS previous_permission FROM enrolled
@@ -182,10 +221,11 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             SELECT NULL::text, jsonb_build_object(
                 'permissionId', target #>> '{permission,permissionId}', 'permissionDigest', target->>'digest'
             ) FROM key_change WHERE NOT EXISTS (SELECT 1 FROM enrolled)
-        `, [permissionResourceId(permissionId), scope, { kind: 'permission', permission, digest: permissionDigest },
+        `, [permissionResourceId(permissionId), scope, { kind: 'permission', permission, digest: permissionDigest,
+            ...(occurrenceOperationId ? { occurrenceOperationId } : {}) },
             ownerKey, sealedDelegate, replaces ? permissionResourceId(replaces.permissionId) : null, replaces?.permissionDigest ?? null,
             subject.kind, subject.kind === 'person' ? subject.accountId : null, subject.kind === 'person' ? subject.teamId : null,
-            subject.kind === 'person' ? subject.signingPublicKey : null, subject.kind === 'person' ? subject.resourceId : null]));
+            subject.kind === 'person' ? subject.signingPublicKey : null, subject.kind === 'person' ? subject.resourceId : null, Boolean(stagedReplacement)]));
         const result = write?.rows[0];
         if (result?.resource_id) return reply.code(201).send({ ok: true, ...ref });
         if (write && matchesPermission(await readPermission(store, permissionId), ref, permission)) {
@@ -283,6 +323,34 @@ export async function admitPrivateBrokerPersonPermission(
     };
 }
 
+async function readScheduledManualOperationIds(store: Store, { scope, target }: PermissionRow): Promise<string[]> {
+    const { permission, manualOperations } = target;
+    const ownOperationIds = Object.values(manualOperations ?? {});
+    if (!('endsAt' in permission) || !permission.withdrawsPredecessor || !permission.replaces) return [...new Set(ownOperationIds)];
+
+    // Staged predecessors keep their receipts after withdrawal, including presses that finish after enrollment.
+    const { rows } = await store.pool.query<{ operation_id: string }>(`
+        WITH RECURSIVE staged_predecessors AS (
+            SELECT target, 1 AS depth FROM broker_credential_binding
+            WHERE resource_id = $1 AND target->>'digest' = $2 AND scope = $3::jsonb
+                AND target->>'kind' = 'permission'
+            UNION ALL
+            SELECT predecessor.target, successor.depth + 1
+            FROM staged_predecessors successor
+            JOIN broker_credential_binding predecessor
+                ON predecessor.resource_id = 'permission:' || (successor.target #>> '{permission,replaces,permissionId}')
+                AND predecessor.target->>'digest' = successor.target #>> '{permission,replaces,permissionDigest}'
+                AND predecessor.scope = $3::jsonb AND predecessor.target->>'kind' = 'permission'
+            WHERE successor.target #> '{permission,withdrawsPredecessor}' = 'true'::jsonb
+        )
+        SELECT operation_id FROM staged_predecessors
+        CROSS JOIN LATERAL jsonb_each_text(COALESCE(target->'manualOperations', '{}'::jsonb)) AS manual(entry_digest, operation_id)
+        ORDER BY depth DESC
+    `, [permissionResourceId(permission.replaces.permissionId), permission.replaces.permissionDigest, scope]);
+    // The action sees the latest checkpoint last when an entry was pressed on multiple revisions.
+    return [...new Set([...rows.map(row => row.operation_id), ...ownOperationIds])];
+}
+
 export async function admitPrivateBrokerScheduledJob(
     store: Store, { occurrence, input }: BrokerScheduledJobV1, settings: Pick<BrokerPressTimeSettings, 'restoredAt'>,
     { allowsSessionRequester }: Readonly<{ allowsSessionRequester?: boolean }>,
@@ -294,7 +362,7 @@ export async function admitPrivateBrokerScheduledJob(
     const { subject, startsAt, endsAt, issuedAt } = permission;
     if (subject.kind !== 'schedule' || (subject.requester.sessionId !== null && !allowsSessionRequester)) return signerUnavailable();
     const now = Date.now();
-    const { actionId, scheduledFor, homeId, brokerId } = occurrence;
+    const { actionId, scheduledFor } = occurrence;
     if (!isAfterBrokerRestore(issuedAt, settings.restoredAt) || now >= endsAt) return brokerUnavailable();
     if (now < startsAt || scheduledFor > now) return brokerFailure('not_due');
     if (scheduledFor >= endsAt || !isPrivateBrokerDueOccurrence({ schedule: subject.schedule, startsAt }, scheduledFor, now)) {
@@ -304,10 +372,7 @@ export async function admitPrivateBrokerScheduledJob(
     if (permission.actions.find(action => action.actionId === actionId)?.rule.inputDigest !== inputDigest) {
         return brokerFailure('scheduled_parts_mismatch');
     }
-    const operationId = deriveBrokerScheduledJobOperationIdV1({
-        brokerId, homeId, accountId: subject.requester.accountId, permissionId: permission.permissionId,
-        triggerId: subject.triggerId, triggerRevision: subject.triggerRevision, actionId, scheduledFor,
-    });
+    const operationId = row.target.occurrenceOperationId ?? scheduledOperationId(permission, scheduledFor, actionId);
     const digest = computeCanonicalDomainSeparatedDigest('happier:broker:scheduled-job:v1', [
         occurrence.permission.permissionDigest, actionId, String(scheduledFor), inputDigest,
     ]);
@@ -318,9 +383,12 @@ export async function admitPrivateBrokerScheduledJob(
     const entries = await store.readEntries(digests).catch(() => undefined);
     if (!entries || entries.length !== digests.length) return brokerUnavailable();
     if (entries.some(entry => entry.withdrawn)) return { ...withdrawn(), replay };
+    const manualOperationIds = await readScheduledManualOperationIds(store, row).catch(() => undefined);
+    if (!manualOperationIds) return brokerUnavailable();
     return {
         ok: true as const, operationId, digest, entries, digests,
         subject, requester: subject.requester, permissionResourceId: permissionResourceId(permission.permissionId),
         issuedAt, operandId: permission.permissionId,
+        manualOperationIds,
     };
 }

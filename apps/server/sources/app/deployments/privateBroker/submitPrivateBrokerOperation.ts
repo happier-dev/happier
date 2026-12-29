@@ -163,8 +163,15 @@ export async function submitPrivateBrokerStreamBody<T extends z.ZodMiniType>(
     path: PrivateBrokerBodyPath, body: ReadableStream<Uint8Array>, resultSchema: T, signal: AbortSignal,
     env: NodeJS.ProcessEnv,
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
+    return (await submitPrivateBrokerStreamBodyWithStatus(path, body, resultSchema, signal, env)).body;
+}
+
+export async function submitPrivateBrokerStreamBodyWithStatus<T extends z.ZodMiniType>(
+    path: PrivateBrokerBodyPath, body: ReadableStream<Uint8Array>, resultSchema: T, signal: AbortSignal,
+    env: NodeJS.ProcessEnv,
+): Promise<PrivateBrokerAnswer<z.output<T>>> {
     const submitted = await openPinnedBrokerResponse(path, undefined, signal, env, undefined, streamingFetchOptions(), body);
-    return (await decodePrivateBrokerResponse(submitted, resultSchema)).body;
+    return decodePrivateBrokerResponse(submitted, resultSchema);
 }
 
 async function decodePrivateBrokerResponse<T extends z.ZodMiniType>(

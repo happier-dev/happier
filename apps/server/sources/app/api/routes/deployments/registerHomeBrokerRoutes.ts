@@ -1,3 +1,6 @@
+import { Readable } from 'node:stream';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isBrokerSavedSecretWithdrawalV1 } from '@happier-dev/protocol/broker/brokerSavedSecretWithdrawalV1';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isDurableBrokerDeploymentAction } from '@/app/deployments/hostedDeploymentOperationContract';
@@ -10,6 +13,7 @@ import {
     BrokerJobSuccessV1Schema,
     HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1,
+    HOME_BROKER_SOCIAL_MEDIA_PATH_V1,
     HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntryEnrollmentV1Schema,
     BrokerEntryWithdrawalV1Schema,
@@ -35,7 +39,9 @@ import { admitTeamCredentialPrivateBrokerPress } from '@/app/teams/credentials/p
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { brokerFailure, brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
-import { submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { BROKER_BINARY_CONTENT_TYPE, encodeBrokerBinaryHeader, readBrokerBinaryBody } from '@/app/deployments/privateBroker/privateBrokerBinaryBody';
+import { BROKER_SOCIAL_MEDIA_PATH, BrokerSocialMediaEnvelope } from '@/app/deployments/privateBroker/privateBrokerSocialMedia';
+import { submitPrivateBrokerRequestWithStatus, submitPrivateBrokerStreamBodyWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import { admitHomeChannelAppInstallation, completeHomeChannelAppInstallation } from '@/app/plugins/webhooks/completeHomeChannelAppInstallation';
 
@@ -105,6 +111,30 @@ async function admitScopedBrokerOwner(
 
 /** Bind the signed request to the authenticated Account before forwarding it to its private owner. */
 export function registerHomeBrokerRoutes(app: Fastify): void {
+    const publishActionId = formatQualifiedPluginActionId({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish });
+    app.register(async route => {
+        route.addContentTypeParser(BROKER_BINARY_CONTENT_TYPE, (_request, payload, done) => done(null, payload));
+        route.post<{ Body: Readable }>(HOME_BROKER_SOCIAL_MEDIA_PATH_V1, { preHandler: app.authenticate }, async (request, reply) => {
+            if (request.headers['content-type'] !== BROKER_BINARY_CONTENT_TYPE) return reply.code(403).send(brokerUnavailable());
+            const signal = createRequestAbortSignal(reply);
+            const reader = readBrokerBinaryBody(request.body, signal);
+            const parsed = BrokerSocialMediaEnvelope.safeParse(await reader.readHeader(app.initialConfig.bodyLimit!).catch(() => null));
+            if (!parsed.success) return reply.code(403).send(brokerUnavailable());
+            const header = parsed.data;
+            if (!('press' in header.job) || header.job.press.request.actionId !== publishActionId
+                || header.job.press.request.requester.accountId !== request.userId || header.job.press.request.schedulePermission
+                || header.delivery.some(value => value !== null)) return reply.code(403).send(brokerUnavailable());
+            const body = Readable.toWeb(Readable.from((async function* () {
+                yield* encodeBrokerBinaryHeader(header);
+                yield* reader.remainder();
+            })()));
+            const answer = await submitPrivateBrokerStreamBodyWithStatus(
+                BROKER_SOCIAL_MEDIA_PATH, body, BrokerJobSuccessV1Schema, signal, process.env,
+            );
+            if (answer.cacheControl) reply.header('Cache-Control', answer.cacheControl);
+            return reply.code(answer.status).send(answer.body);
+        });
+    });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_ENTRIES_PATH_V1,
         privatePath: BROKER_ENTRIES_PATH_V1,
@@ -127,8 +157,13 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         answer: BrokerJobSuccessV1Schema,
         accountId: body => 'press' in body ? body.press.request.requester.accountId : body.occurrence.ownerAccountId,
         admit: async (body, request) => {
-            if (!('press' in body)) return;
-            const { actionId } = body.press.request;
+            if (!('press' in body)) {
+                // These occurrences use the Home worker's admitted trigger revision.
+                const { actionId } = body.occurrence;
+                return actionId === publishActionId ? { status: 403, body: brokerUnavailable() } : undefined;
+            }
+            const { actionId, schedulePermission } = body.press.request;
+            if (schedulePermission) return { status: 403, body: brokerUnavailable() };
             if (isDurableBrokerDeploymentAction(actionId) || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
                 || actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || ('sealedInput' in body
                     ? actionId === DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1

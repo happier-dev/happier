@@ -235,6 +235,7 @@ export type CloudSocialScheduleBroker = Readonly<{
   }>>;
   publish?(input: Readonly<{
     operationId: string;
+    mediaBodies?: readonly Uint8Array[];
     targets: readonly Readonly<{
       account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
       parts: readonly JsonValue[];
@@ -252,6 +253,7 @@ export type CloudSocialScheduleBroker = Readonly<{
     account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
     brokerId: string;
     entryDigest: string;
+    permission: import('@happier-dev/protocol/broker/brokerPermissionV1').BrokerPermissionRefV1;
     continuationOperationId?: string;
     parts: readonly JsonValue[];
   }>): Promise<import('@happier-dev/protocol/broker/brokerJobV1').SignedBrokerPressV1>;

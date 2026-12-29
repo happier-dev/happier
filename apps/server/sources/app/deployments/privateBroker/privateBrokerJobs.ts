@@ -30,7 +30,7 @@ import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
 import { registerPrivateBrokerSocialMedia } from './privateBrokerSocialMedia';
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
-import { admitPrivateBrokerPersonPermission, admitPrivateBrokerScheduledJob, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
+import { admitPrivateBrokerPersonPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
 import { readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth } from './privateBrokerOAuth';
@@ -44,8 +44,9 @@ type HostedCredential = Readonly<{ entryDigest: string; ref: BrokerEntryHeaderV1
 type Invocation = Readonly<{
     credentials: readonly HostedCredential[];
     operationId: string;
-    publishProgress(result: JsonValue): Promise<void>;
+    publishProgress(result: JsonValue, entryDigest?: string): Promise<void>;
     readRetainedResult(operationId: string): Promise<unknown>;
+    manualResults?: readonly unknown[];
     media?: readonly BrokerSocialMediaSource[];
     requester: BrokerPressV1['requester'];
     http: ReturnType<typeof createFetchPluginHttpRuntime>;
@@ -335,6 +336,7 @@ export function registerPrivateBrokerJobRoutes(
                 return reply.code(403).send(brokerUnavailable());
             }
             if (!run) return reply.code(403).send(brokerUnavailable());
+            let manualScheduleResourceId: string | undefined;
             let authority;
             if (scheduled) {
                 if (operation.effect !== 'write') return reply.code(403).send(brokerUnavailable());
@@ -350,8 +352,14 @@ export function registerPrivateBrokerJobRoutes(
                 });
                 if (!admitted.ok) return reply.code(403).send(admitted);
                 const { request: job } = payload.press;
+                if (job.schedulePermission) {
+                    if (person) return reply.code(403).send(brokerUnavailable());
+                    manualScheduleResourceId = await admitPrivateBrokerSchedulePress(store, job);
+                    if (!manualScheduleResourceId) return reply.code(403).send(brokerUnavailable());
+                }
                 authority = {
                     ...admitted, operationId: job.operationId, requester: job.requester, permissionResourceId: person?.permissionResourceId,
+                    manualOperationIds: [],
                 };
             }
             if (!authority.ok) {
@@ -363,10 +371,10 @@ export function registerPrivateBrokerJobRoutes(
                         return reply.code(result.ok ? 200 : 409).send(result);
                     }
                     const retained = await createPrivateBrokerJobProgress(store, operationId).readOutcome().catch(() => false as const);
-                    if (retained === false || retained && retained.digest !== digest) {
+                    if (retained === false) {
                         return reply.code(409).send(brokerUncertain());
                     }
-                    if (retained) {
+                    if (retained?.digest === digest) {
                         const success = BrokerJobSuccessV1Schema.safeParse(retained.result);
                         if (success.success) return success.data;
                         const failure = ActionExecuteFailureSchema.safeParse(retained.result);
@@ -376,7 +384,7 @@ export function registerPrivateBrokerJobRoutes(
                 }
                 return reply.code(403).send(authority);
             }
-            const { entries, digests, operationId, digest, requester, permissionResourceId } = authority;
+            const { entries, digests, operationId, digest, requester, permissionResourceId, manualOperationIds } = authority;
             if (entries.some(({ scope, envelope }) => !envelope || !('service' in scope.ref) || scope.ref.service.pluginId !== plugin.pluginId
                 || !Object.hasOwn(operation.authenticationModeIds, scope.ref.service.localId)
                 || !operation.authenticationModeIds[scope.ref.service.localId]?.includes(scope.authenticationModeId))) {
@@ -387,7 +395,12 @@ export function registerPrivateBrokerJobRoutes(
             // An admitted schedule is owned by the Broker through settlement.
             const operationSignal = permissionResourceId ? closing.signal : createRequestAbortSignal(reply);
             let invocationStarted = false;
-            const progress = createPrivateBrokerJobProgress(store, operationId);
+            const progress = createPrivateBrokerJobProgress(store, operationId, manualScheduleResourceId);
+            const readRetainedResult = async (previousOperationId: string) => {
+                if (person || previousOperationId === operationId) return undefined;
+                const previous = await createPrivateBrokerJobProgress(store, previousOperationId).readOutcome();
+                return BrokerJobSuccessV1Schema.safeParse(previous?.result).data?.result;
+            };
             const projectResult = (result: unknown) => person
                 ? { sealedAnswer: sealBrokerAnswerV1(person.answerKey, operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) }
                 : result;
@@ -416,11 +429,8 @@ export function registerPrivateBrokerJobRoutes(
                                 : progress.publish({ sealedAnswer: sealBrokerAnswerV1(person.answerKey, operationId,
                                     BROKER_PERSON_JOB_ANSWER_KIND_V1, result, randomBytes) })
                             : progress.publish,
-                        async readRetainedResult(previousOperationId) {
-                            if (person || previousOperationId === operationId) return undefined;
-                            const previous = await createPrivateBrokerJobProgress(store, previousOperationId).readOutcome();
-                            return BrokerJobSuccessV1Schema.safeParse(previous?.result).data?.result;
-                        },
+                        readRetainedResult,
+                        manualResults: await Promise.all(manualOperationIds.map(readRetainedResult)),
                     });
                     return { ok: true as const, result: projectResult(result) };
                 } catch (error) {

@@ -22,7 +22,11 @@ export function readHostedSocialMediaDeliveryProvider(provider: string) {
 }
 type Receipt = (PublishOutcome & { publishedAt: number })
     | { status: 'failed'; code: string };
-type TargetReceipt = { entryDigest: string; reviewedPartsDigest: string; outcome: Receipt };
+type PriorEffect = 'published' | 'partial' | 'outcome_unknown';
+type TargetReceipt = { entryDigest: string; reviewedPartsDigest: string } & (
+    { outcome: Receipt } | { retained: PriorEffect }
+);
+type GroupReceipt = { operationId: string; targets: TargetReceipt[] };
 
 const retainedTarget = defineProtocolObject({
     entryDigest: text,
@@ -37,16 +41,17 @@ const retainedTarget = defineProtocolObject({
 
 export const isDefinitelyUnsentSocialPublication = (code: string) => code === 'rate_limited' || code === 'verified_unsent';
 
-export async function publishBrokerScheduledGroup({ credentials, input, http, signal, publishProgress, operationId, previous, media }: Readonly<{
+export async function publishBrokerScheduledGroup({ credentials, input, http, signal, publishProgress, operationId, previous, manualResults, media }: Readonly<{
     credentials: readonly { entryDigest: string; ref: QualifiedConnectedAccountRef | { savedSecret: string }; grant: string }[];
     input: BrokerScheduledPublicationInput;
     http: Transport['http'];
     signal: AbortSignal;
-    publishProgress(result: JsonValue): Promise<void>;
+    publishProgress(result: JsonValue, entryDigest?: string): Promise<void>;
     operationId: string;
     previous?: unknown;
+    manualResults?: readonly unknown[];
     media?: readonly BrokerSocialMediaSource[];
-}>) {
+}>): Promise<GroupReceipt> {
     const byDigest = new Map(credentials.map(credential => [credential.entryDigest, credential]));
     if (input.targets.length !== byDigest.size) throw refusal('invalid_input');
     const retainedTargets = asObject(previous).targets;
@@ -56,6 +61,19 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             const parsed = retainedTarget.safeParse(receipt);
             if (parsed.success && !priorByDigest.has(parsed.data.entryDigest)) {
                 priorByDigest.set(parsed.data.entryDigest, parsed.data);
+            }
+        }
+    }
+    const earlyEffects = new Map<string, { reviewedPartsDigest: string; status: PriorEffect }>();
+    for (const result of manualResults ?? []) {
+        const receipts = asObject(result).targets;
+        if (!Array.isArray(receipts)) continue;
+        for (const receipt of receipts) {
+            const parsed = retainedTarget.safeParse(receipt);
+            if (!parsed.success) continue;
+            const { entryDigest, reviewedPartsDigest, outcome: { status } } = parsed.data;
+            if (status === 'published' || status === 'partial' || status === 'outcome_unknown') {
+                earlyEffects.set(entryDigest, { reviewedPartsDigest, status });
             }
         }
     }
@@ -87,19 +105,25 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
         if (posts.length > parts.length || (prior && prior.outcome.status === 'published' && posts.length !== parts.length)) {
             throw refusal('cloud_effect_outcome_unknown');
         }
-        return { ...target, parts, adapter, reviewedPartsDigest, posts };
+        const early = earlyEffects.get(target.entryDigest);
+        return { ...target, parts, adapter, reviewedPartsDigest, posts,
+            retained: early?.reviewedPartsDigest === reviewedPartsDigest ? early.status : undefined };
     });
     if (mediaIndex !== (media?.length ?? 0)) throw refusal('media_changed');
     const receipts: TargetReceipt[] = [];
-    for (const { entryDigest, adapter, parts, reviewedPartsDigest, posts: retainedPosts } of targets) {
+    for (const { entryDigest, adapter, parts, reviewedPartsDigest, posts: retainedPosts, retained } of targets) {
         signal.throwIfAborted();
+        if (retained) {
+            receipts.push({ entryDigest, reviewedPartsDigest, retained });
+            continue;
+        }
         const publishedAt = Date.now();
         const saveProgress = async (posts: readonly Post[], container?: Extract<PublishOutcome, { status: 'outcome_unknown' }>['container']) => {
             const outcome: Receipt = posts.length === parts.length
                 ? { status: 'published', posts: [...posts], publishedAt }
                 : { status: 'outcome_unknown', posts: [...posts], failedIndex: posts.length, profileUrl: adapter.info.profileUrl,
                     publishedAt, ...(container ? { container } : {}) };
-            await publishProgress({ operationId, targets: [...receipts, { entryDigest, reviewedPartsDigest, outcome }] });
+            await publishProgress({ operationId, targets: [...receipts, { entryDigest, reviewedPartsDigest, outcome }] }, entryDigest);
         };
         await saveProgress(retainedPosts);
         let outcome: Receipt;
@@ -116,12 +140,12 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             outcome = { status: 'failed', code: error.code };
         }
         receipts.push({ entryDigest, reviewedPartsDigest, outcome });
-        if (outcome.status !== 'published') await publishProgress({ operationId, targets: receipts });
+        if (outcome.status !== 'published') await publishProgress({ operationId, targets: receipts }, entryDigest);
     }
-    const first = receipts[0]?.outcome;
-    if (first?.status === 'failed' && receipts.every(({ outcome }) => outcome.status === 'failed'
-        && isDefinitelyUnsentSocialPublication(outcome.code))) {
-        throw refusal(first.code);
+    const first = receipts[0];
+    if (first && 'outcome' in first && first.outcome.status === 'failed' && receipts.every(receipt =>
+        'outcome' in receipt && receipt.outcome.status === 'failed' && isDefinitelyUnsentSocialPublication(receipt.outcome.code))) {
+        throw refusal(first.outcome.code);
     }
     return { operationId, targets: receipts };
 }
