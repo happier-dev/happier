@@ -176,6 +176,7 @@ export const deCrews = {
     worksBestHint: 'Du kannst sie verbinden, sobald die Crew dir gehört.',
     worksBestDraftHint: 'Verbinde sie jetzt oder später. Speichern und Starten geht auch ohne.',
     setUpLater: 'Später einrichten',
+    ownAccountMissing: 'Du hast für dieses Mitglied noch kein eigenes Konto verbunden',
     copiedWith: 'Wird mitkopiert',
     copiedWithHint: 'Beim Speichern kommen sie zu deinen Rollen und Session-Voreinstellungen.',
     alsoCopied: 'Wird auch kopiert',

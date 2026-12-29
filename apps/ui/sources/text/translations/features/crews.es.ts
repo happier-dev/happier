@@ -176,6 +176,7 @@ export const esCrews = {
     worksBestHint: 'Puedes conectarlos cuando ya sea tuyo.',
     worksBestDraftHint: 'Conéctalos ahora o más tarde. Puedes guardar y empezar sin ellos.',
     setUpLater: 'Configurar más tarde',
+    ownAccountMissing: 'No has conectado ninguna cuenta propia para este miembro',
     copiedWith: 'Se copia con él',
     copiedWithHint: 'Van a tus roles y preajustes de sesión cuando guardas.',
     alsoCopied: 'También se copia',

@@ -176,6 +176,7 @@ export const itCrews = {
     worksBestHint: 'Puoi collegarli dopo averla fatta tua.',
     worksBestDraftHint: 'Collegali ora o più tardi. Puoi salvare e iniziare anche senza.',
     setUpLater: 'Configura più tardi',
+    ownAccountMissing: 'Non hai collegato un tuo account per questo membro',
     copiedWith: 'Copiato insieme',
     copiedWithHint: 'Vanno nei tuoi ruoli e nelle preimpostazioni di sessione quando salvi.',
     alsoCopied: 'Copiati anche',

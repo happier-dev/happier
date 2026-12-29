@@ -176,6 +176,7 @@ export const zhHansCrews = {
     worksBestHint: '创建自己的小队后即可连接。',
     worksBestDraftHint: '现在或稍后连接均可。不连接也能保存和开始。',
     setUpLater: '稍后设置',
+    ownAccountMissing: '你还没有为此成员连接自己的账户',
     copiedWith: '一并复制',
     copiedWithHint: '保存后，它们会加入你的角色和会话预设。',
     alsoCopied: '同时复制',

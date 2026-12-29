@@ -179,6 +179,7 @@ export const enCrews = {
     worksBestHint: 'You can connect these after you make it yours.',
     worksBestDraftHint: 'Connect these now or later. You can save and start without them.',
     setUpLater: 'Set up later',
+    ownAccountMissing: 'You haven’t connected an account of your own for this member',
     copiedWith: 'Copied with it',
     copiedWithHint: 'They go to your Roles and Session presets when you save.',
     alsoCopied: 'Also copied',

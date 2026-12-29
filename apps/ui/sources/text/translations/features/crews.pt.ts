@@ -176,6 +176,7 @@ export const ptCrews = {
     worksBestHint: 'Você pode conectá-los depois que ela for sua.',
     worksBestDraftHint: 'Conecte agora ou depois. Você pode salvar e começar sem eles.',
     setUpLater: 'Configurar mais tarde',
+    ownAccountMissing: 'Ainda não conectou uma conta sua para este membro',
     copiedWith: 'Copiado junto',
     copiedWithHint: 'Vão para suas funções e predefinições de sessão quando você salva.',
     alsoCopied: 'Também copiado',

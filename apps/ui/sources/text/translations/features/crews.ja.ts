@@ -176,6 +176,7 @@ export const jaCrews = {
     worksBestHint: '自分用に作成したあとで接続できます。',
     worksBestDraftHint: '今すぐでも後でも接続できます。接続しなくても保存と開始ができます。',
     setUpLater: '後で設定',
+    ownAccountMissing: 'このメンバーに使う自分のアカウントがまだ接続されていません',
     copiedWith: '一緒にコピーされるもの',
     copiedWithHint: '保存すると、ロールとセッションプリセットに追加されます。',
     alsoCopied: '一緒にコピーされるもの',

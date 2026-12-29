@@ -176,6 +176,7 @@ export const caCrews = {
     worksBestHint: 'Els pots connectar quan ja sigui teu.',
     worksBestDraftHint: 'Connecta’ls ara o més tard. Pots desar i començar sense ells.',
     setUpLater: 'Configura-ho més tard',
+    ownAccountMissing: 'No has connectat cap compte propi per a aquest membre',
     copiedWith: 'Es copia amb l’equip',
     copiedWithHint: 'Van als teus rols i preajustos de sessió quan deses.',
     alsoCopied: 'També es copia',

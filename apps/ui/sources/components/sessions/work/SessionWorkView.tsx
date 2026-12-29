@@ -72,6 +72,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import type { CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
 
 import { projectSessionCrewTree } from './projectSessionCrewTree';
+import type { CrewRowAccountMissing } from './SessionCrewRowAccount';
 import { SessionCrewTree, type CrewMemberList, type CrewRowPlace, type CrewTreeRun } from './SessionCrewTree';
 import { SessionCrewLine } from './SessionCrewLine';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
@@ -526,7 +527,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
         : projectSessionCrewTree({ rows: roles.crew.rows, branchRowId: roles.crew.branchRowId, groups: fullStateGroups, rowIdByItemKey, rosterByItemKey }),
     [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const crewTree = view === 'map' && workMap ? null : crewRoster;
-    const startCrewMember = useStartCrewMember(props.sessionId, sessionServerId);
+    const [accountMissing, setAccountMissing] = React.useState<CrewRowAccountMissing>();
+    const startCrewMember = useStartCrewMember(props.sessionId, sessionServerId, (rowId, purpose) =>
+        setAccountMissing({ rowId, purpose, onSettled: () => setAccountMissing(undefined) }));
     // Only the Session's owner can start its crew. A Session row is offered until someone starts it; a Subagent row
     // takes work again each time. The key keeps the header still while other work in the pane moves.
     const startableRowsKey = crewRoster === null || ownerMetadata === null ? '[]'
@@ -799,6 +802,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             onOpenItem={openItem}
                             readRun={readCrewRun}
                             renderArchivedAction={renderCrewArchivedAction}
+                            accountMissing={accountMissing}
                             onEditRow={openCrewRow ? (row, member) => openCrewRow(row.as, { row, member }) : undefined}
                             onAddRow={openCrewRow ?? undefined}
                             leadAgentId={sessionAgentId}

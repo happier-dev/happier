@@ -33,6 +33,7 @@ import { t } from '@/text';
 import { sessionCrewName } from '@/utils/sessions/sessionCrewNames';
 import { joinList } from '@/utils/text/joinList';
 
+import { SessionCrewRowAccount, type CrewRowAccountMissing } from './SessionCrewRowAccount';
 import { useSessionCrewSourcePresentation } from './SessionCrewSetupRow';
 import { SessionCrewStopAll } from './SessionCrewStopAll';
 import { useSessionCrewRowStart } from './useSessionCrewRowStart';
@@ -145,6 +146,8 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     presented: boolean;
     /** The lead's own state word, from the same Work status owner as every row. */
     leadStatus?: WorkItem['status'] | null;
+    /** The member the person just tried to start without an account of their own. */
+    accountMissing?: CrewRowAccountMissing;
     /** The tree's closing line: Update crew, when this session's rows changed (lab updateCrew:a). */
     footer?: React.ReactNode;
 }>) {
@@ -185,7 +188,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
             </ExpandableItem>
             {pending.length > 0 ? <CrewPendingRows rows={pending} serverId={props.serverId} place={LEAD_PLACE} sessionAgentId={props.leadAgentId ?? null} crewReferences={crewReferences}
                 source={crew ? { name: crew, provenance } : undefined}
-                onEditRow={props.onEditRow} onAddRow={onAddRow && ((as, under) => onAddRow(as, { under }))} /> : null}
+                accountMissing={props.accountMissing} onEditRow={props.onEditRow} onAddRow={onAddRow && ((as, under) => onAddRow(as, { under }))} /> : null}
             {props.footer}
             </WorkFlatSheet>
         </WorkSection>
@@ -206,11 +209,15 @@ function CrewPendingRows({ rows, starters = NO_STARTERS, source, ...shared }: Li
     rows: readonly SessionCrewTreeRow[]; serverId: string; place: TreePlace; crewReferences: CrewReferences;
     /** The named Crew these rows come from, and where its list was changed since. */
     source?: Readonly<{ name: string; provenance?: string }>;
+    accountMissing?: CrewRowAccountMissing;
     /** The Agent of the Session that starts them, and the rows between it and these, nearest first. */
     sessionAgentId: string | null; starters?: readonly SessionCrewRowV1[];
 }>) {
-    const { place } = shared;
+    const { place, accountMissing } = shared;
     const [expanded, setExpanded] = React.useState(false);
+    // A start that was just refused shows its row, and what to do there.
+    const refusedHere = rows.some(({ row }) => row.rowId === accountMissing?.rowId);
+    React.useEffect(() => { if (refusedHere) setExpanded(true); }, [refusedHere]);
     const sentence = t('sessionWork.crewSetup.pending', {
         names: joinList(rows.map(({ row }) => readSessionCrewRowTitleV1(row))),
     });
@@ -236,8 +243,9 @@ function CrewPendingRows({ rows, starters = NO_STARTERS, source, ...shared }: Li
 }
 
 /** Someone who has not started: what they are for, and why they can't start when their Role or Setup is gone. */
-function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEditRow, onAddRow, crewReferences }: ListEdits & Readonly<{
+function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEditRow, onAddRow, crewReferences, accountMissing }: ListEdits & Readonly<{
     row: SessionCrewRowV1; starters: readonly SessionCrewRowV1[]; serverId: string; sessionAgentId: string | null; place: TreePlace; crewReferences: CrewReferences;
+    accountMissing?: CrewRowAccountMissing;
 }>) {
     const { problem, automationCount } = useSessionCrewRowStart(row, starters, serverId, crewReferences);
     const edit = onEditRow ? () => onEditRow(row) : undefined;
@@ -246,7 +254,8 @@ function CrewPendingRow({ row, starters, serverId, sessionAgentId, place, onEdit
     return <Item {...treeRowProps(place)} testID={testID} title={title} titleMeta={automationFact(automationCount)} titleStyle={styles.name} subtitle={row.job || undefined} density="compact"
         icon={<SessionCrewRowMark row={row} starters={starters} serverId={serverId} sessionAgentId={sessionAgentId} size={MARK_SIZE} />}
         bottomElement={problem ? <CrewRowProblem testID={`${testID}.problem`} text={problem.text}
-            action={edit ? { label: problem.fix, onPress: edit } : undefined} /> : undefined}
+            action={edit ? { label: problem.fix, onPress: edit } : undefined} />
+            : accountMissing?.rowId === row.rowId ? <SessionCrewRowAccount testID={`${testID}.account`} missing={accountMissing} serverId={serverId} /> : undefined}
         bottomElementInset="text" bottomElementOutsidePressable
         rightElement={onAddRow && acceptsCrewChildren(row) ? <CrewAddUnder testID={`${testID}.add`} under={{ name: title, rowId: row.rowId }} onAdd={onAddRow} /> : undefined}
         rightElementOutsidePressable

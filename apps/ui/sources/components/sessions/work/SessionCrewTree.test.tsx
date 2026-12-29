@@ -8,6 +8,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 import { ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { getResolvedAgentCatalogEntries } from '@/agents/backendCatalog/agentCatalogProjection';
+import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -49,6 +51,36 @@ it('draws the started rows as elbows under the lead, then who has not started, t
     await act(async () => { screen.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
     await act(async () => { screen.findAllByType(Item).find(row => row.props.testID === 'session-crew-pending-row:writer')!.props.onPress!(); });
     expect(onEditRow).toHaveBeenCalledWith(rows[2]);
+});
+
+it('shows the member that needs the person\u2019s own account and connects one on its row', async () => {
+    const rows: SessionCrewRowV1[] = [{ rowId: 'writer', as: 'session', label: 'Writer', job: 'Write it' }];
+    const tree = projectSessionCrewTree({ rows, rowIdByItemKey: new Map(), groups: NO_WORK });
+    const claude = getResolvedAgentCatalogEntries({ enabledAgentIds: ['claude'] })[0]!;
+    const { purpose, service } = claude.connectedAccounts[0]!;
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://crew-account.test', serverIdentityId: 'srv_crew_account', accountId: 'person',
+        request: async url => new URL(String(url)).pathname === '/v1/account/encryption'
+            ? Response.json({ mode: 'plain', updatedAt: 1 }) : Response.json({}, { status: 404 }),
+    });
+    const panel = (accountMissing?: React.ComponentProps<typeof SessionCrewTree>['accountMissing']) => <SessionCrewTree accountMissing={accountMissing}
+        inner={tree.roots} groups={tree.groups} title="Ship 3.0" sessionId="lead" serverId={connection.serverId} presented reportsRead
+        roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
+        onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />;
+    const shown = vi.spyOn(Modal, 'show').mockReturnValue('connect');
+    const screen = await renderScreen(panel());
+    try {
+        expect(screen.findHostByTestId('session-crew-pending-row:writer')).toBeNull();
+        await screen.update(panel({ rowId: 'writer', purpose: { consumer: claude.identity!, purpose }, onSettled: () => {} }));
+        expect(screen.getTextContent()).toContain(t('crews.ownAccountMissing'));
+        await screen.pressByTestIdAsync('session-crew-pending-row:writer.account.action');
+        expect(shown.mock.lastCall![0].props).toMatchObject({ request: { service, intent: 'link' } });
+    } finally {
+        shown.mockRestore();
+        await screen.unmount();
+        await connection.dispose();
+    }
 });
 
 it('says which Crew the ones who have not started come from', async () => {

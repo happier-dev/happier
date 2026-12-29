@@ -176,6 +176,7 @@ export const plCrews = {
     worksBestHint: 'Możesz je połączyć, gdy załoga będzie twoja.',
     worksBestDraftHint: 'Połącz je teraz lub później. Bez nich też możesz zapisać i zacząć.',
     setUpLater: 'Skonfiguruj później',
+    ownAccountMissing: 'Nie masz jeszcze własnego połączonego konta dla tego członka',
     copiedWith: 'Kopiowane razem z nią',
     copiedWithHint: 'Po zapisaniu trafią do twoich ról i ustawień wstępnych sesji.',
     alsoCopied: 'Kopiowane też',

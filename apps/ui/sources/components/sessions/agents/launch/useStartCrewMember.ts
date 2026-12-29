@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
@@ -23,9 +24,11 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 /**
  * Starts a row of this Session's Crew using its saved Role and Setup. The lead supplies the fallback place.
  * A row whose saved account can't be used offers the person's own for this one start.
- * `null` while this Session's Machine cannot take a start.
+ * When they have none for it either, `onAccountMissing` says so on the row. `null` while this Session's Machine cannot
+ * take a start.
  */
-export function useStartCrewMember(sessionId: string, serverId: string | null): ((crewRowId: string) => void) | null {
+export function useStartCrewMember(sessionId: string, serverId: string | null,
+    onAccountMissing?: (crewRowId: string, purpose: QualifiedConnectedAccountPurposeV1) => void): ((crewRowId: string) => void) | null {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const { target } = useSessionStartMachineTarget(sessionId, serverId);
     const router = useRouter();
@@ -61,6 +64,12 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
         } catch (error) {
             if (!dismissed) Modal.alert(t('session.startFailure.title'), resolveActionExecutionFailureMessage(error, t('common.requestFailed')) ?? undefined);
             return;
+        }
+        const ownPurpose = attempt.useOwnAccountForPurpose;
+        if (!result.ok && !dismissed && ownPurpose && onAccountMissing && result.errorCode === 'connected_services_default_unavailable') {
+            // Refused before anything was created.
+            attempts.current.delete(crewRowId);
+            return onAccountMissing(crewRowId, ownPurpose);
         }
         if (result.ok ? result.result.type !== 'pending' : readSessionSpawnNewFailure(result) !== null) attempts.current.delete(crewRowId);
         if (dismissed) return;

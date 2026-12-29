@@ -176,6 +176,7 @@ export const zhHantCrews = {
     worksBestHint: '建立自己的小隊後即可連接。',
     worksBestDraftHint: '現在或稍後連接皆可。不連接也能儲存和開始。',
     setUpLater: '稍後設定',
+    ownAccountMissing: '你還沒有為此成員連接自己的帳號',
     copiedWith: '一併複製',
     copiedWithHint: '儲存後，它們會加入你的角色和工作階段預設。',
     alsoCopied: '同時複製',

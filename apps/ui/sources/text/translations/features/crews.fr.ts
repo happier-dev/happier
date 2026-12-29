@@ -176,6 +176,7 @@ export const frCrews = {
     worksBestHint: 'Vous pourrez les connecter une fois l’équipe à vous.',
     worksBestDraftHint: 'Connectez-les maintenant ou plus tard. Vous pouvez enregistrer et démarrer sans eux.',
     setUpLater: 'Configurer plus tard',
+    ownAccountMissing: 'Tu n’as pas connecté de compte à toi pour ce membre',
     copiedWith: 'Copié avec elle',
     copiedWithHint: 'Ils rejoignent vos rôles et préréglages de session à l’enregistrement.',
     alsoCopied: 'Aussi copié',

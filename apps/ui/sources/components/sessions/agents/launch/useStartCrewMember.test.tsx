@@ -84,6 +84,17 @@ it('asks a start with a lost answer again on the account the person chose for it
     expect(seams.confirm).toHaveBeenCalledOnce();
 });
 
+it('names the row when the person has no account of their own for it', async () => {
+    seams.execute.mockResolvedValueOnce(withdrawn).mockResolvedValueOnce({ ok: false, errorCode: 'connected_services_default_unavailable',
+        error: 'connected_services_default_unavailable', effectAttempted: false });
+    seams.confirm.mockResolvedValueOnce(true);
+    const onAccountMissing = vi.fn();
+    const hook = await renderHook(() => useStartCrewMember('lead', 'home', onAccountMissing));
+    hook.getCurrent()!('review');
+    await vi.waitFor(() => expect(onAccountMissing).toHaveBeenCalledExactlyOnceWith('review', purpose));
+    expect(seams.alert).not.toHaveBeenCalled();
+});
+
 it('starts nothing when the person keeps the saved account', async () => {
     seams.execute.mockResolvedValueOnce(withdrawn);
     seams.confirm.mockResolvedValueOnce(false);
