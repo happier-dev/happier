@@ -1683,6 +1683,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             isPageFromOwnComputer: () => isPluginPageFromOwnComputer(callerPageOrigin, accountLifetime?.scope),
             readForeignPage,
             canManageActions,
+            isActionAdmittedWithoutManage: action => isAdmittedWithoutManage('executeAction', { action }),
             captureCurrentBinding: () => {
                 const authorityKey = readMachineAuthorityKey(readActionInputFacts());
                 return () => isInteractionCurrent() && authorityKey === readMachineAuthorityKey(readActionInputFacts());

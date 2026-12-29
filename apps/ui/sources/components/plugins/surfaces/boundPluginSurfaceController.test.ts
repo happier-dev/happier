@@ -276,6 +276,17 @@ it.each([['the person\'s own', true], ['the Machine\'s', false]] as const)('admi
     onTestFinished(() => controller.dispose());
     const answer = await controller.hostApi.handleRequest(request('executeAction', { action: 'settings/read', input: {} }));
     expect(JSON.stringify(answer).includes('host_api_method_unavailable:executeAction')).toBe(!admitted);
+    // The App's own button for the same Action follows the same decision: it is drawn and it answers a press.
+    const events: PluginUiActionControlEventV1[] = [];
+    const bound = await controller.hostApi.handleRequest(request('actionControl', { kind: 'bind', subscriptionId: 'save',
+        action: 'settings/read', presentation: { title: 'Save' } }), {
+        actionControlSubscription: { retain: () => {}, publish: event => { events.push(event); } } });
+    expect(JSON.stringify(bound).includes('host_api_method_unavailable:actionControl')).toBe(!admitted);
+    const drawn = controller.actionControls!.getSnapshot();
+    expect(drawn).toHaveLength(admitted ? 1 : 0);
+    expect(controller.actionControls!.getSnapshot()).toBe(drawn);
+    void controller.actionControls!.press('save');
+    expect(events.map(event => event.kind)).toEqual(admitted ? ['prepare'] : []);
 });
 
 it('admits a personal Account write without a daemon on a Can-use mount and refuses other writes', async () => {

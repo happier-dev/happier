@@ -83,7 +83,7 @@ function resolveMountedControlAction(pluginId: string, action: PluginUiMountedAc
         callerPluginId: pluginId, action,
     });
     const environmentDatabaseCandidate = contributed !== null && isDatabaseActionIdV1(formatQualifiedPluginActionId(contributed));
-    return { hostId, contributed, environmentDatabaseCandidate };
+    return { reference: action, hostId, contributed, environmentDatabaseCandidate };
 }
 
 type Binding = {
@@ -142,6 +142,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     /** Set while another person's computer supplies the page's code, which then reaches only that computer. */
     readForeignPage?(): ActionExecutorContext['foreignPage'];
     canManageActions?(): boolean;
+    /** The mount's own decision for a person who can use the Machine but not manage it. */
+    isActionAdmittedWithoutManage?(action: PluginUiMountedActionReferenceV1): boolean;
     captureCurrentBinding(): () => boolean;
 }>): PluginSurfaceActionControls {
     const controls = new Map<string, Binding>();
@@ -149,19 +151,25 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     const inline = new Map<string, number>();
     let snapshot: readonly MountedPluginActionControl[] = Object.freeze([]);
     let slotSnapshot: readonly MountedPluginActionControl[] = snapshot;
-    let environmentSnapshot = snapshot;
-    let environmentSlotSnapshot = snapshot;
-    const readVisible = (all: typeof snapshot, environment: typeof snapshot) =>
-        all.length === environment.length || input.canManageActions?.() !== false ? all : environment;
-    const canPresent = (action: Binding['action']) => action.environmentDatabaseCandidate || input.canManageActions?.() !== false;
+    const canPresent = (action: Binding['action']) => input.canManageActions?.() !== false
+        || action.environmentDatabaseCandidate || input.isActionAdmittedWithoutManage?.(action.reference) === true;
+    /** Keeps the same list while the same controls are visible. */
+    const createVisibleReader = () => {
+        let visible = snapshot;
+        return (all: typeof snapshot) => {
+            const next = all.filter(view => canPresent(controls.get(view.id)!.action));
+            if (next.length === all.length) return all;
+            if (next.length !== visible.length || next.some((view, index) => view !== visible[index])) visible = Object.freeze(next);
+            return visible;
+        };
+    };
+    const readVisible = createVisibleReader();
+    const readVisibleSlot = createVisibleReader();
     let disposed = false;
     const current = () => !disposed && !input.signal.aborted && input.isCurrent();
     const publish = () => {
         snapshot = Object.freeze([...controls.values()].map(binding => binding.view));
         slotSnapshot = inline.size === 0 ? snapshot : Object.freeze(snapshot.filter(view => !inline.has(view.id)));
-        environmentSnapshot = Object.freeze(snapshot.filter(view => controls.get(view.id)!.action.environmentDatabaseCandidate));
-        environmentSlotSnapshot = inline.size === 0 ? environmentSnapshot
-            : Object.freeze(environmentSnapshot.filter(view => !inline.has(view.id)));
         for (const listener of listeners) listener();
     };
     const placeInline = (id: string) => {
@@ -467,8 +475,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     };
     input.signal.addEventListener('abort', dispose, { once: true });
     return Object.freeze({ projectionScope: input.projectionScope,
-        getSnapshot: () => readVisible(snapshot, environmentSnapshot),
-        getSlotSnapshot: () => readVisible(slotSnapshot, environmentSlotSnapshot), placeInline, subscribe: (listener: () => void) => {
+        getSnapshot: () => readVisible(snapshot),
+        getSlotSnapshot: () => readVisibleSlot(slotSnapshot), placeInline, subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => { listeners.delete(listener); };
     }, handleRequest, press, commit, invalidatePreparations: () => {
