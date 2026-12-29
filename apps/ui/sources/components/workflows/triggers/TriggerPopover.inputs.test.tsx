@@ -1578,6 +1578,7 @@ describe('Run a workflow trigger inputs', () => {
         const definition = (stepName: string) => createWorkflowDefinitionFixture({ blocks: [{
             kind: 'if', id: 'has-issue', when: { kind: 'exists', value: { kind: 'literal', value: 'Issue label' } },
             then: [{ kind: 'wait', id: 'triage', name: stepName, document: { text: 'Review issue', references: [], attachments: [] } }],
+            otherwise: [],
         }] });
         const definitionSource = createWorkflowEditorReadable(definition('Old triage'));
         const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="chosen-event" set={null}

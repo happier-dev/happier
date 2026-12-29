@@ -120,6 +120,7 @@ export function NativeArtifactCoverList({ active, lifetime, children }: React.Pr
                 <View style={styles.worker} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     <HostedInlineDocumentFrame
                         key={frameGeneration}
+                        testID="native-artifact-cover-frame"
                         title="Artifact cover"
                         bundle={bundle}
                         network="none"

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createArtifactCoverQueue, type ArtifactCoverAddress } from './artifactCoverQueue';
 
 const frames = [{ svg: '<svg/>', width: 300, height: 176 }];
@@ -7,7 +8,7 @@ const light = { artifactId: 'poster', revision: '1', theme: 'light' } as const;
 
 describe('phone Artifact cover queue', () => {
     it('draws one visible card at a time, skips a card scrolled out before service and closes when idle', async () => {
-        const first = Promise.withResolvers<string | null>();
+        const first = createDeferred<string | null>();
         const frameNeeded = vi.fn();
         const write = vi.fn(async () => 'file:///poster.png');
         const draw = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce('png');
@@ -29,7 +30,7 @@ describe('phone Artifact cover queue', () => {
     });
 
     it('serves a kept revision while the renderer is busy, without opening the kept Design', async () => {
-        const first = Promise.withResolvers<string | null>();
+        const first = createDeferred<string | null>();
         const draw = vi.fn(() => first.promise);
         const queue = createArtifactCoverQueue({
             read: async ({ artifactId }) => artifactId === 'kept' ? 'file:///kept.png' : null,
@@ -50,7 +51,7 @@ describe('phone Artifact cover queue', () => {
     });
 
     it('closes on leaving and never publishes bytes from a raster that finishes after cancellation', async () => {
-        const late = Promise.withResolvers<string | null>();
+        const late = createDeferred<string | null>();
         const frameNeeded = vi.fn();
         const write = vi.fn(async () => 'file:///poster.png');
         const draw = vi.fn(() => late.promise);

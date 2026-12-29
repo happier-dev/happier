@@ -127,6 +127,7 @@ describe('HostedArtifactFrame native adapter', () => {
 
     it('puts a private PNG over a visible Design card and tears down the empty worker', async () => {
         const { createNativeArtifactCoverPresenter } = await import('./NativeArtifactCoverList.native');
+        const { createMountedPluginUiPresentationHost } = await import('../surfaces/mountedPluginUiPresentationHost');
         const lifetime = {
             scope: { serverId: 'home', accountId: 'person' },
             isCurrent: () => true,
@@ -167,7 +168,7 @@ describe('HostedArtifactFrame native adapter', () => {
         }
 
         const screen = await renderScreen(
-            <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ artifactCovers }}>
+            <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}>
                 <PluginUiScrollActivityProvider tracker={tracker}>
                     {artifactCovers.renderList({ active: true, children: <Card /> })}
                 </PluginUiScrollActivityProvider>
@@ -184,7 +185,7 @@ describe('HostedArtifactFrame native adapter', () => {
         await act(async () => frame?.onLoadEnd?.({ nativeEvent: {} }));
         const request = JSON.parse(nativeModuleMock.postHostMessage.mock.lastCall?.[1] ?? '{}');
         expect(request).toMatchObject({ width: 320, height: 200, frames: expect.arrayContaining([expect.objectContaining({ svg: expect.stringContaining('<svg') })]) });
-        await act(async () => frame?.onMessage?.({
+        await act(async () => void frame?.onMessage?.({
             nativeEvent: { data: JSON.stringify({ id: request.id, png: 'iVBORw0KGgo=' }) },
         }));
 
@@ -211,6 +212,7 @@ describe('HostedArtifactFrame native adapter', () => {
         'handles three visible Work cards: %s', async scenario => {
             const scope = { serverId: 'home', accountId: 'three-cards' };
             const { createNativeArtifactCoverPresenter } = await import('./NativeArtifactCoverList.native');
+            const { createMountedPluginUiPresentationHost } = await import('../surfaces/mountedPluginUiPresentationHost');
             const artifactCovers = createNativeArtifactCoverPresenter({
                 scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
             });
@@ -248,7 +250,7 @@ describe('HostedArtifactFrame native adapter', () => {
                 return <PhoneDesignHomeCover row={{ ...row, cover }} covers={covers} aspect={1.6} />;
             }
             const screen = await renderScreen(
-                <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ artifactCovers }}>
+                <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}>
                     <PluginUiScrollActivityProvider tracker={tracker}>
                         {artifactCovers.renderList({ active: true, children: <Cards /> })}
                     </PluginUiScrollActivityProvider>
@@ -266,14 +268,14 @@ describe('HostedArtifactFrame native adapter', () => {
             await act(async () => initial?.onLoadEnd?.({ nativeEvent: {} }));
             expect(nativeModuleMock.postHostMessage).toHaveBeenCalledOnce();
             if (scenario === 'next picture after a failed page') {
-                await act(async () => initial?.onLoadError?.({ nativeEvent: { code: 'navigation_failed' } }));
+                await act(async () => void initial?.onLoadError?.({ nativeEvent: { code: 'navigation_failed' } }));
                 await vi.waitFor(() => expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalledTimes(2));
                 const replacement = nativeViewMock.mock.calls.at(-1)?.[0];
                 expect(replacement?.inlineDocumentHandleToken).not.toBe(initial?.inlineDocumentHandleToken);
                 await act(async () => replacement?.onLoadEnd?.({ nativeEvent: {} }));
                 expect(nativeModuleMock.postHostMessage).toHaveBeenCalledTimes(2);
                 const request = JSON.parse(nativeModuleMock.postHostMessage.mock.lastCall?.[1] ?? '{}');
-                await act(async () => replacement?.onMessage?.({
+                await act(async () => void replacement?.onMessage?.({
                     nativeEvent: { data: JSON.stringify({ id: request.id, png: 'iVBORw0KGgo=' }) },
                 }));
                 await vi.waitFor(() => expect(screen.findByTestId('native-artifact-cover-picture')).toBeTruthy());
@@ -338,9 +340,8 @@ describe('HostedArtifactFrame native adapter', () => {
                     <PluginUiScrollActivityProvider tracker={tracker}>
                         {renderDesignHome({
                             plugin: { id: 'happier.design', version: '0.0.0' },
-                            view: { id: 'home', placement: 'appPage' },
                             surface: context, hostApi, signal: new AbortController().signal, activity: { active: true },
-                        })}
+                        }) as React.ReactNode}
                     </PluginUiScrollActivityProvider>
                 </PluginUiProviderInternal>
             );
@@ -368,7 +369,7 @@ describe('HostedArtifactFrame native adapter', () => {
         const frame = nativeViewMock.mock.calls.at(-1)?.[0];
         await act(async () => frame?.onLoadEnd?.({ nativeEvent: {} }));
         const request = JSON.parse(nativeModuleMock.postHostMessage.mock.lastCall?.[1] ?? '{}');
-        await act(async () => frame?.onMessage?.({
+        await act(async () => void frame?.onMessage?.({
             nativeEvent: { data: JSON.stringify({ id: request.id, png: 'iVBORw0KGgo=' }) },
         }));
         await vi.waitFor(() => expect(screen.findByTestId('native-artifact-cover-picture')).toBeTruthy());
