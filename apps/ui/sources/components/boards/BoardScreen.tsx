@@ -149,7 +149,7 @@ export const FilteredBoardScreen = React.memo(function FilteredBoardScreen(props
  */
 const MissingBoard = React.memo(function MissingBoard(props: Readonly<{ boardId: string }>) {
     const saveQueue = useWorkBoardSaveQueue();
-    const failure = resolveBoardSaveFailure(useWorkBoardSaveState(), props.boardId);
+    const failure = resolveBoardSaveFailure(useWorkBoardSaveState(), props.boardId, 'create');
     const summary = useWorkBoardSummaries().find(board => board.id === props.boardId);
     const read = useWorkBoardReadState(props.boardId);
     const retryRead = useBoardReadRetryCommand(!failure && summary ? read.retry : undefined, props.boardId, summary?.name);

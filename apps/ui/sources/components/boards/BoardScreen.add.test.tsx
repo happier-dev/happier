@@ -13,7 +13,7 @@ import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier
 
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createCompactSessionListFetchBoundary, createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
@@ -476,6 +476,68 @@ describe('What a person may do on a Board somebody shared with them', () => {
             await screen.expectReady('board-settings.name');
             expect(screen.find('board-settings.share')).toBeNull();
             expect(screen.find('board-settings.delete')).toBeNull();
+        } finally { await screen.dispose(); }
+    });
+
+    it('shows a withdrawn Board is gone after a failed rename and offers no resend', async () => {
+        const id = 'qa43-board';
+        const edited = 'Private unsaved Board name';
+        const sentDraftTo: string[] = [];
+        let withdrawn = false;
+        const screen = await mountBoard(undefined, undefined, async (path, init) => {
+            const body = String(init?.body ?? '');
+            const url = new URL(path, 'https://board-phone.test');
+            const payload = body ? JSON.parse(body) : {};
+            const stored = [payload.header, payload.body].map(value =>
+                typeof value === 'string' ? decodePlainArtifactStoredContent(value) : null,
+            );
+            if (body.includes(edited) || JSON.stringify(stored).includes(edited)) sentDraftTo.push(url.pathname);
+            if (url.pathname === `/v1/artifacts/${id}` && init?.method === 'POST') {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
+            if (!withdrawn) return null;
+            if (url.pathname === `/v1/artifacts/${id}` && (init?.method ?? 'GET') === 'GET') {
+                return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            }
+            if (url.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                return createArtifactReadBatchHttpResponse(JSON.parse(body), artifactId => ({
+                    artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
+                }));
+            }
+            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
+                return createArtifactListHttpResponse(url, []);
+            }
+            return null;
+        }, true, sharedTextWidget());
+        try {
+            await screen.expectReady('board-header.settings');
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.name');
+            const input = screen.find('board-settings.name') as HTMLInputElement;
+            await act(async () => {
+                input.focus();
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, edited);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(input.value).toBe(edited);
+            await act(async () => { input.blur(); });
+            await screen.expectReady('board-save-failed');
+            const initialSends = sentDraftTo.slice();
+            expect(new Set(initialSends)).toEqual(new Set([`/v1/artifacts/${id}`]));
+
+            withdrawn = true;
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { expect(await account.workflowArtifacts.read(id, { fresh: true })).toBeNull(); });
+            } finally { account.dispose(); }
+            await screen.expectReady('board-not-found');
+            expect(screen.find('board-not-found')?.textContent).toContain(t('boards.notFound.title'));
+            expect(screen.find('board-create-failed')).toBeNull();
+            expect(screen.find('board-save-failed')).toBeNull();
+            expect(screen.find('board-settings.name')).toBeNull();
+            expect(document.body.textContent).not.toContain(edited);
+            expect(sentDraftTo).toEqual(initialSends);
+            expect(home!.boundary.readPlainBody(id)).toContain('QA43 Board');
         } finally { await screen.dispose(); }
     });
 

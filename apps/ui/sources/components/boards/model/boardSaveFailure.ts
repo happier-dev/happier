@@ -9,8 +9,14 @@ function resolveSaveFailure(state: WorkBoardSaveState, matches: (failure: WorkBo
 }
 
 /** A Board's own failure is shown on its page, including a refused create. */
-export function resolveBoardSaveFailure(state: WorkBoardSaveState, boardId: string): WorkBoardSaveFailure | null {
-    return resolveSaveFailure(state, failure => workBoardIntentBoardId(failure.intent) === boardId);
+export function resolveBoardSaveFailure(
+    state: WorkBoardSaveState,
+    boardId: string,
+    intentKind?: WorkBoardSaveFailure['intent']['kind'],
+): WorkBoardSaveFailure | null {
+    return resolveSaveFailure(state, failure =>
+        (intentKind === undefined || failure.intent.kind === intentKind) && workBoardIntentBoardId(failure.intent) === boardId,
+    );
 }
 
 /** The collection shows a failure from the Boards whose page is not open, including a refused delete. */
