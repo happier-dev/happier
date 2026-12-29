@@ -12086,6 +12086,7 @@ const machineDetailPageTranslations = { pl: translated({
                 saveFailed: "Nie udało się zmienić ról",
                 changed: "Role zmieniono gdzie indziej. To są aktualne.",
                 sessionsOffNote: "Trwające sesje działają, dopóki się nie zakończą. Nowe startują gdzie indziej.",
+                devicesOff: "Narzędzia lokalne na tym komputerze są wyłączone. Właściciel komputera może je włączyć w sekcji Bezpieczeństwo → Role.",
                 pluginParts: ({ parts }: { parts: string }) => `Obejmuje: ${parts}.`,
                 sessions: { title: "Sesje", description: "Uruchamia i hostuje sesje, przepływy i delegowane uruchomienia." },
                 broker: { title: "Pośrednik poświadczeń", description: "Udostępnia połączone konta dostawców innym maszynom." },
@@ -17979,6 +17980,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { pl: {
         title: ({ machine }) => `Prywatnego folderu tego czatu nie ma już na ${machine}.`,
+        chosenTitle: ({ folder, machine }) => `Folderu ${folder} nie ma już na ${machine}.`,
         body: 'Możesz kontynuować w nowym, pustym folderze. Historia czatu pozostanie tutaj, ale lokalne pliki ze starego folderu nie zostaną przywrócone.',
         continue: 'Kontynuuj w nowym folderze', notNow: 'Nie teraz',
         offlineDelete: ({ machine }) => `Prywatny folder na ${machine} pozostanie, dopóki nie usuniesz go z Pamięci.`,

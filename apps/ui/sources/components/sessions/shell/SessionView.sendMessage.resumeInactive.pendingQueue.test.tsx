@@ -199,7 +199,7 @@ installSessionShellCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const translateWithParams = createTextModuleMock().t;
         return createTextModuleMock({
-            translate: (key, params) => key === 'sessionDirectoryRecovery.title' ? translateWithParams(key, params) : key,
+            translate: (key, params) => key.startsWith('sessionDirectoryRecovery.') && params ? translateWithParams(key, params) : key,
         });
     },
     modal: async () => {
@@ -3659,8 +3659,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('names the target Machine in fresh-folder recovery and requests recreation only after explicit consent', async () => {
-        updateSession({ metadata: { ...currentSession().metadata!, host: 'Controller Mac', sessionDirectoryV1: { v: 1, kind: 'managed' } } });
+    it.each([
+        { folder: 'private', marker: { v: 1, kind: 'managed' } as const, expected: 'sessionDirectoryRecovery.title(machine=Worker Mac)' },
+        { folder: 'chosen', marker: undefined, expected: 'sessionDirectoryRecovery.chosenTitle(folder=walk4,machine=Worker Mac)' },
+    ])('names the $folder folder and target Machine before asking for recreation consent', async ({ marker, expected }) => {
+        updateSession({ metadata: { ...currentSession().metadata!, path: '/root/walk4', host: 'Controller Mac', sessionDirectoryV1: marker } });
         storage.getState().applyMachines([createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true, activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, displayName: 'Worker Mac', host: 'worker.local' },
         })], true, { sourceServerId: runtime.serverId });
@@ -3673,7 +3676,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(resumeCalls()[0]?.payload).not.toMatchObject({ approvedNewDirectoryCreation: true });
         expect(screen.findByTestId('session-directory-missing')).toBeTruthy();
         expect(screen.tree.findAll(node => typeof node.type === 'string'
-            && node.props.children === 'sessionDirectoryRecovery.title(machine=Worker Mac)')).not.toHaveLength(0);
+            && node.props.children === expected)).not.toHaveLength(0);
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('session-directory-missing-continue');
         await vi.waitFor(() => expect({ resumes: resumeCalls().length, alerts: modalMockState.current?.spies.alert.mock.calls })

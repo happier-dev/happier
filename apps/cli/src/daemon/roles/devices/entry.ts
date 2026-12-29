@@ -68,6 +68,7 @@ export type DevicesRoleActivation = Readonly<{
   simulatorPreviewRoutes: SimulatorPreviewRoutes;
   browser: Readonly<{
     refreshRouteOwners: () => Promise<void>;
+    provisionRuntime: ReturnType<typeof createBrowserRoutePublication>['provisionBrowserAutomationRuntime'];
     /** The Agent's process ended; the Session can still be woken, so its sign-ins stay. */
     releaseForEndedRunner: (sessionId: string) => Promise<void>;
     endSimulatorRecordingsForStoppedSession: (sessionId: string) => Promise<void>;
@@ -201,7 +202,7 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
     shutdownSignal: ctx.shutdownSignal,
     setGuardBrowserResourceOwner: (owner) => { guardBrowserResourceOwner = owner; },
   });
-  browserRoutePublication.publishBrowserAutomationRuntimeProvisioner();
+  browserRoutePublication.publishDesignRenderRoute();
   // Browser artifact verification is optional to control readiness. The same
   // refresh owner publishes routes only after its source and feature proof;
   // retirement disposes a late adapter before it can become reachable.
@@ -216,6 +217,7 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
     simulatorPreviewRoutes,
     browser: {
       refreshRouteOwners: browserRoutePublication.refreshBrowserRouteOwners,
+      provisionRuntime: browserRoutePublication.provisionBrowserAutomationRuntime,
       releaseForEndedRunner: browserRoutePublication.releaseBrowserForEndedRunner,
       endSimulatorRecordingsForStoppedSession: browserRoutePublication.endSimulatorRecordingsForStoppedSession,
       purgeForSessionDeleted: browserRoutePublication.purgeBrowserStorageForSessionDeleted,

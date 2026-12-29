@@ -562,6 +562,23 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
     });
 
+    it('explains a missing native conversation in history and keeps the launch output in Technical details', async () => {
+        const { MessageView } = await import('./MessageView');
+        const diagnostic = 'OpenCode server request failed: 404 Not Found.';
+        const output = `OpenCode couldn't start: ${diagnostic}`;
+        const [message] = projectPersistedRows([{ id: 'missing-conversation', data: { type: 'message', message: output },
+            meta: { source: 'runtime', runtimeIssueHasNativeReason: true, runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'codex_continuation_unreachable',
+                source: 'agent_session_error', occurredAt: 1_000, sanitizedPreview: diagnostic,
+                failureCause: { phase: 'client_start', failureReason: 'unknown' },
+            } } }]);
+        const screen = await renderScreen(<MessageView message={message!} metadata={null} sessionId="s1" />);
+        expect(screen.getTextContent()).toContain('session.resumeConversationUnavailable');
+        expect(screen.getTextContent()).not.toContain(diagnostic);
+        await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
+        expect(screen.getTextContent()).toContain(diagnostic);
+    });
+
     it('renders an input rejection the same way', async () => {
         const { MessageView } = await import('./MessageView');
         const rejection = 'custom-acp input rejected: Internal error: Cannot connect to API';

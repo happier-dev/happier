@@ -12084,6 +12084,7 @@ const machineDetailPageTranslations = { fr: translated({
                 saveFailed: "Impossible de changer les rôles",
                 changed: "Les rôles ont changé ailleurs. Voici les rôles actuels.",
                 sessionsOffNote: "Les sessions en cours continuent jusqu’à leur fin. Les nouvelles démarrent ailleurs.",
+                devicesOff: "Les outils locaux sont désactivés sur cette machine. La personne qui possède la machine peut les activer dans Sécurité → Rôles.",
                 pluginParts: ({ parts }: { parts: string }) => `Comprend ${parts}.`,
                 sessions: { title: "Sessions", description: "Lance et héberge les sessions, workflows et exécutions déléguées." },
                 broker: { title: "Courtier d’identifiants", description: "Prête les comptes fournisseurs connectés à tes autres machines." },
@@ -17984,6 +17985,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { fr: {
         title: ({ machine }) => `Le dossier privé de ce chat n’est plus sur ${machine}.`,
+        chosenTitle: ({ folder, machine }) => `Le dossier ${folder} n’est plus sur ${machine}.`,
         body: 'Tu peux continuer dans un nouveau dossier vide. Ton historique restera ici, mais les fichiers locaux de l’ancien dossier ne seront pas restaurés.',
         continue: 'Continuer dans un nouveau dossier', notNow: 'Pas maintenant',
         offlineDelete: ({ machine }) => `Son dossier privé sur ${machine} restera en place jusqu’à sa suppression depuis Stockage.`,

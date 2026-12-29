@@ -29,6 +29,12 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('tells readers where the machine owner can enable Local tools', () => {
+        expect(resolveActionExecutionFailureMessage({
+            ok: false, errorCode: RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE, details: { roleId: 'devices' },
+        }, 'Fallback')).toBe('Local tools are off on this machine. Its owner can turn them on in Security → Roles.');
+    });
+
     it.each([MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1])('uses neutral provider availability text for %s', phase => {
         const errorCode = 'provider_unavailable';
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, error: errorCode,

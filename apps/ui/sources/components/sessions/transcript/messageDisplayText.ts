@@ -21,7 +21,7 @@ import { readSessionModelTransitionFailureStatus } from '@happier-dev/protocol/s
 import { isRuntimeIssueMessageMeta, readRuntimeIssueMessageMeta } from './events/runtimeIssueMessage';
 import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
 import { presentSessionAgentAuthRequired } from '../presentation/sessionAgentAuthRequiredPresentation';
-import { formatSessionFailureLine, isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue, presentExecutionRunFailure, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
+import { formatSessionFailureLine, isAgentsAtOnceLimitIssue, isSessionNativeConversationUnreachable, isUsageLimitedRuntimeIssue, presentExecutionRunFailure, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFailureNotice';
 import '@/components/tools/shell/approvals/approvalFailureOutcome';
 import {
@@ -104,7 +104,9 @@ export function prepareTranscriptMessageBody(
         && !presentedIssue?.providerKeyError
         && !(runtimeIssue?.source === 'auth_error' && presentedIssue?.transcriptSummary);
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
-    const runtimeFailure = !message.isThinking && isEmbedWindowContext() && isRuntimeIssueMessageMeta(message.meta)
+    const runtimeFailure = isSessionNativeConversationUnreachable(runtimeIssue?.code)
+        ? formatSessionFailureLine([t('session.resumeConversationUnavailable')])
+        : !message.isThinking && isEmbedWindowContext() && isRuntimeIssueMessageMeta(message.meta)
         // The host's row can name the owner's Provider, account or computer; an older one has only its code.
         ? formatSessionFailureLine([presentedIssue?.summary ?? t('session.embedded.answerFailed')])
         : runtimeIssue?.code === EXECUTION_RUN_TOOL_REFUSED

@@ -12051,6 +12051,7 @@ const machineDetailPageTranslations = { ca: translated({
                 saveFailed: "No s’han pogut canviar els rols",
                 changed: "Els rols han canviat en un altre lloc. Aquests són els actuals.",
                 sessionsOffNote: "Les sessions en curs continuen fins que s’aturen. Les noves comencen en un altre lloc.",
+                devicesOff: "Les eines locals estan desactivades en aquesta màquina. La persona propietària les pot activar a Seguretat → Rols.",
                 pluginParts: ({ parts }: { parts: string }) => `Inclou ${parts}.`,
                 sessions: { title: "Sessions", description: "Inicia i allotja sessions, fluxos i execucions delegades." },
                 broker: { title: "Intermediari de credencials", description: "Presta comptes de proveïdor connectats a les altres màquines." },
@@ -17948,6 +17949,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { ca: {
         title: ({ machine }) => `La carpeta privada d’aquest xat ja no és a ${machine}.`,
+        chosenTitle: ({ folder, machine }) => `La carpeta ${folder} ja no és a ${machine}.`,
         body: 'Pots continuar en una carpeta nova i buida. L’historial del xat es conservarà aquí, però no es restauraran els fitxers locals de la carpeta anterior.',
         continue: 'Continua en una carpeta nova', notNow: 'Ara no',
         offlineDelete: ({ machine }) => `La seva carpeta privada a ${machine} es conservarà fins que l’eliminis des d’Emmagatzematge.`,

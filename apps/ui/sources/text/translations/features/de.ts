@@ -12060,6 +12060,7 @@ const machineDetailPageTranslations = { de: translated({
                 saveFailed: "Rollen konnten nicht geändert werden",
                 changed: "Die Rollen wurden anderswo geändert. Das sind die aktuellen.",
                 sessionsOffNote: "Laufende Sessions laufen weiter, bis sie enden. Neue starten anderswo.",
+                devicesOff: "Lokale Werkzeuge sind auf diesem Computer ausgeschaltet. Wer den Computer besitzt, kann sie unter Sicherheit → Rollen einschalten.",
                 pluginParts: ({ parts }: { parts: string }) => `Umfasst ${parts}.`,
                 sessions: { title: "Sessions", description: "Startet und hostet Sessions, Workflows und delegierte Läufe." },
                 broker: { title: "Zugangsvermittler", description: "Leiht verbundene Anbieterkonten an deine anderen Rechner." },
@@ -17949,6 +17950,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { de: {
         title: ({ machine }) => `Der private Ordner dieses Chats ist nicht mehr auf ${machine}.`,
+        chosenTitle: ({ folder, machine }) => `Der Ordner ${folder} ist nicht mehr auf ${machine}.`,
         body: 'Du kannst in einem neuen, leeren Ordner fortfahren. Dein Chatverlauf bleibt hier erhalten, lokale Dateien aus dem alten Ordner werden jedoch nicht wiederhergestellt.',
         continue: 'In einem neuen Ordner fortfahren', notNow: 'Nicht jetzt',
         offlineDelete: ({ machine }) => `Der private Ordner auf ${machine} bleibt erhalten, bis du ihn unter Speicher entfernst.`,

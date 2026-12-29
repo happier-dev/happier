@@ -143,9 +143,6 @@ setBrowserDaemonAutomationRoutesProvider?: (
 setBrowserUiAutomationProvider?: (
       provider: (() => BrowserUiAutomationRouteOwner | null) | null,
     ) => void;
-setBrowserAutomationRuntimeProvisionerProvider?: (
-      provider: (() => ProvisionBrowserAutomationRuntime | null) | null,
-    ) => void;
 setBrowserDiagnosticsActionRoutesProvider?: (
       provider: (() => BrowserDiagnosticsActionRoutes | null) | null,
     ) => void;
@@ -161,7 +158,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
 }>): Readonly<{
     refreshBrowserRouteOwners: () => Promise<void>;
     publishBrowserRouteOwners: () => void;
-    publishBrowserAutomationRuntimeProvisioner: () => void;
+    provisionBrowserAutomationRuntime: ProvisionBrowserAutomationRuntime;
+    publishDesignRenderRoute: () => void;
     retire: () => void;
     dispose: () => Promise<void>;
     releaseBrowserForEndedRunner: (sessionId: string) => Promise<void>;
@@ -1248,10 +1246,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       return renderFiniteBatch?.(frames, { signal: AbortSignal.any([signal, shutdownSignal]) }) ?? unavailable;
     },
   });
-  const publishBrowserAutomationRuntimeProvisioner = (): void => {
-    runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(
-      () => browserAutomationRuntimeProvisioner.provision,
-    );
+  const publishDesignRenderRoute = (): void => {
     runtimeActionRouteProviderTarget.setDesignRenderRouteProvider?.(() =>
       controlRuntimeResourcesDisposed || shutdownSignal.aborted ? null : designRenderRoute);
   };
@@ -1280,9 +1275,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         null,
       );
     }
-    runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(
-      null,
-    );
     runtimeActionRouteProviderTarget.setBrowserUiAutomationProvider?.(null);
     runtimeActionRouteProviderTarget.setDesignRenderRouteProvider?.(null);
     if (browserDiagnosticsActionRoutes) {
@@ -1323,7 +1315,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   };
   // Mounted views must be able to read and watch the broker while feature and Chromium setup is pending.
   params.onBrowserViewDiscoveryReady?.(browserViewDiscovery, extensionBridgeActionHandler ?? undefined);
-  return { refreshBrowserRouteOwners, publishBrowserRouteOwners, publishBrowserAutomationRuntimeProvisioner,
+  return { refreshBrowserRouteOwners, publishBrowserRouteOwners,
+    provisionBrowserAutomationRuntime: browserAutomationRuntimeProvisioner.provision, publishDesignRenderRoute,
     retire, dispose, subscribeSimulatorRecordingChanges, releaseBrowserForEndedRunner, endSimulatorRecordingsForStoppedSession,
     purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
     purgeBrowserStorageForRoleDeactivation };

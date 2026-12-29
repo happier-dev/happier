@@ -12006,6 +12006,7 @@ const machineDetailPageTranslations = { ja: translated({
                 saveFailed: "ロールを変更できませんでした",
                 changed: "ロールが別の場所で変更されました。現在のロールを表示しています。",
                 sessionsOffNote: "実行中のセッションは終了するまで続きます。新しいセッションは別の場所で始まります。",
+                devicesOff: "このマシンではローカルツールが無効です。マシンの所有者は「セキュリティ」→「ロール」で有効にできます。",
                 pluginParts: ({ parts }: { parts: string }) => `${parts} を含みます。`,
                 sessions: { title: "セッション", description: "セッション、ワークフロー、委任された実行を開始・ホストします。" },
                 broker: { title: "認証情報ブローカー", description: "接続済みのプロバイダーアカウントを他のマシンに貸し出します。" },
@@ -17897,6 +17898,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { ja: {
         title: ({ machine }) => `このチャットの専用フォルダーは ${machine} にありません。`,
+        chosenTitle: ({ folder, machine }) => `フォルダー ${folder} は ${machine} にありません。`,
         body: '新しい空のフォルダーで続行できます。チャット履歴はここに残りますが、以前のフォルダーのローカルファイルは復元されません。',
         continue: '新しいフォルダーで続行', notNow: '今はしない',
         offlineDelete: ({ machine }) => `${machine} の専用フォルダーは、ストレージから削除するまで残ります。`,

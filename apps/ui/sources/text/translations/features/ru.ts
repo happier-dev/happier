@@ -12095,6 +12095,7 @@ const machineDetailPageTranslations = { ru: translated({
                 saveFailed: "Не удалось изменить роли",
                 changed: "Роли изменились в другом месте. Показаны текущие.",
                 sessionsOffNote: "Запущенные сессии работают, пока не завершатся. Новые запускаются в другом месте.",
+                devicesOff: "Локальные инструменты на этой машине отключены. Владелец машины может включить их в разделе «Безопасность» → «Роли».",
                 pluginParts: ({ parts }: { parts: string }) => `Включает: ${parts}.`,
                 sessions: { title: "Сессии", description: "Запускает и размещает сессии, процессы и делегированные запуски." },
                 broker: { title: "Брокер учётных данных", description: "Предоставляет подключённые аккаунты провайдеров другим машинам." },
@@ -17989,6 +17990,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { ru: {
         title: ({ machine }) => `Личной папки этого чата больше нет на ${machine}.`,
+        chosenTitle: ({ folder, machine }) => `Папки ${folder} больше нет на ${machine}.`,
         body: 'Можно продолжить в новой пустой папке. История чата останется здесь, но локальные файлы из прежней папки не будут восстановлены.',
         continue: 'Продолжить в новой папке', notNow: 'Не сейчас',
         offlineDelete: ({ machine }) => `Личная папка на ${machine} останется, пока вы не удалите её в разделе «Хранилище».`,

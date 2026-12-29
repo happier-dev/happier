@@ -12059,6 +12059,7 @@ const machineDetailPageTranslations = { it: translated({
                 saveFailed: "Impossibile cambiare i ruoli",
                 changed: "I ruoli sono cambiati altrove. Questi sono quelli attuali.",
                 sessionsOffNote: "Le sessioni in corso continuano finché non terminano. Le nuove partono altrove.",
+                devicesOff: "Gli strumenti locali sono disattivati su questa macchina. Chi possiede la macchina può attivarli in Sicurezza → Ruoli.",
                 pluginParts: ({ parts }: { parts: string }) => `Include ${parts}.`,
                 sessions: { title: "Sessioni", description: "Avvia e ospita sessioni, flussi e esecuzioni delegate." },
                 broker: { title: "Intermediario credenziali", description: "Presta gli account dei fornitori collegati alle tue altre macchine." },
@@ -17956,6 +17957,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { it: {
         title: ({ machine }) => `La cartella privata di questa chat non è più su ${machine}.`,
+        chosenTitle: ({ folder, machine }) => `La cartella ${folder} non è più su ${machine}.`,
         body: 'Puoi continuare in una cartella nuova e vuota. La cronologia della chat resterà qui, ma i file locali della vecchia cartella non verranno ripristinati.',
         continue: 'Continua in una nuova cartella', notNow: 'Non ora',
         offlineDelete: ({ machine }) => `La sua cartella privata su ${machine} resterà finché non la rimuoverai da Archiviazione.`,

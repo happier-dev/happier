@@ -292,6 +292,7 @@ export const english = {
             saveFailed: "Couldn’t change roles",
             changed: "Roles changed somewhere else. These are the current ones.",
             sessionsOffNote: "Running sessions keep going until they stop. New ones start elsewhere.",
+            devicesOff: "Local tools are off on this machine. Its owner can turn them on in Security → Roles.",
             pluginParts: ({ parts }: { parts: string }) => `Includes ${parts}.`,
             sessions: { title: "Sessions", description: "Starts and hosts sessions, workflows and delegated runs." },
             broker: { title: "Credential broker", description: "Lends connected provider accounts to your other machines." },

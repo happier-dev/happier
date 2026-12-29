@@ -455,6 +455,7 @@ import { type BrowserContextSource } from '../browser/context/source';
 
 
 
+import { MACHINE_ROLE_INACTIVE_ERROR_CODE } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import type { ProvisionBrowserAutomationRuntime } from '../browser/actions/runtimeActionExecutor';
 import { type BrowserAutomationRoutes } from '../browser/automation/routes';
 
@@ -10642,6 +10643,11 @@ export async function startDaemonSessionControlRuntime(
     } },
   });
   devicesRole = () => devicesRoleActivation.get('devices');
+  const refuseInactiveBrowserRole: ProvisionBrowserAutomationRuntime = async () => MACHINE_ROLE_INACTIVE_ERROR_CODE;
+  runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(() =>
+    params.machineRoles?.activeRoles().has('devices') === false
+      ? refuseInactiveBrowserRole
+      : devicesRole()?.browser.provisionRuntime ?? null);
   // Activated at the same point the devices runtimes used to be built (before control readiness).
   await devicesRoleActivation.start();
   let managedServiceDurabilityOwner: ManagedServiceDurabilityOwner | null =
@@ -10890,6 +10896,7 @@ export async function startDaemonSessionControlRuntime(
     temporaryThrottleScheduler.dispose();
     // The devices role withdraws its routes and stops its browser, recording, simulator and
     // computer runtimes (and the iOS helper child) with the daemon.
+    runtimeActionRouteProviderTarget.setBrowserAutomationRuntimeProvisionerProvider?.(null);
     await devicesRoleActivation.stop();
     if (!params.extensionBridge) {
       extensionBridge.dispose();

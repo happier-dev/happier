@@ -11967,6 +11967,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 saveFailed: "無法變更角色",
                 changed: "角色已在其他地方變更。這些是目前的角色。",
                 sessionsOffNote: "執行中的工作階段會持續到結束。新的工作階段會在其他地方開始。",
+                devicesOff: "這台電腦的本機工具已關閉。這台電腦的擁有者可以在「安全性」→「角色」中開啟這些工具。",
                 pluginParts: ({ parts }: { parts: string }) => `包括 ${parts}。`,
                 sessions: { title: "工作階段", description: "啟動並託管工作階段、工作流程和委派執行。" },
                 broker: { title: "憑證代理", description: "將已連結的提供者帳號借給你的其他機器。" },
@@ -17858,6 +17859,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { 'zh-Hant': {
         title: ({ machine }) => `此聊天的專用資料夾已不在 ${machine} 上。`,
+        chosenTitle: ({ folder, machine }) => `資料夾 ${folder} 已不在 ${machine} 上。`,
         body: '你可以在一個新的空資料夾中繼續。聊天記錄會保留在這裡，但舊資料夾中的本機檔案不會復原。',
         continue: '在新資料夾中繼續', notNow: '暫時不要',
         offlineDelete: ({ machine }) => `${machine} 上的專用資料夾將保留，直到你從「儲存空間」將其刪除。`,

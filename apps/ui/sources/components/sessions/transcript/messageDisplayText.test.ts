@@ -288,19 +288,17 @@ describe('failure line anatomy', () => {
     });
 });
 
-describe('known-cause failure rows whose Agent line carries only the code', () => {
-    it('reads as the cause the presenter words, never the raw code', () => {
-        // The host writes "<Agent> turn failed: <code>" when the Agent gave no words; the row must say the cause.
-        const text = 'Codex turn failed: codex_continuation_unreachable';
+describe('native conversation missing from the Agent history', () => {
+    it.each(['codex_continuation_unreachable', 'AGENT_RESUME_PROVIDER_STATE_MISSING'])('uses Resume dialog copy for %s', (code) => {
+        const text = `Codex turn failed: ${code}`;
         const normalized = normalizeRawMessage('continuation', 'continuation', 100, {
             role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } },
             meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
-                code: 'codex_continuation_unreachable', source: 'agent_session_error', occurredAt: 100, agentId: 'codex' } },
+                code, source: 'agent_session_error', occurredAt: 100, agentId: 'codex' } },
         });
         const message = agent({ meta: normalized?.meta, text });
         const shown = resolveTranscriptMessageDisplayText(message).text;
-        expect(shown).not.toContain('codex_continuation_unreachable');
-        expect(shown).toBe(formatSessionFailureLine([presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta)).summary]));
+        expect(shown).toBe(t('session.resumeConversationUnavailable'));
     });
 });
 

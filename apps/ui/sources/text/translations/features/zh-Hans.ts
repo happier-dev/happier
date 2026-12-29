@@ -11946,6 +11946,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 saveFailed: "无法更改角色",
                 changed: "角色已在其他地方更改。这些是当前角色。",
                 sessionsOffNote: "正在运行的会话会持续到结束。新会话会在其他地方开始。",
+                devicesOff: "这台机器上的本地工具已关闭。机器所有者可在“安全”→“角色”中开启这些工具。",
                 pluginParts: ({ parts }: { parts: string }) => `包括 ${parts}。`,
                 sessions: { title: "会话", description: "启动并托管会话、工作流和委派运行。" },
                 broker: { title: "凭据代理", description: "将已连接的提供商账号借给你的其他机器。" },
@@ -17837,6 +17838,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { 'zh-Hans': {
         title: ({ machine }) => `此聊天的专用文件夹已不在 ${machine} 上。`,
+        chosenTitle: ({ folder, machine }) => `文件夹 ${folder} 已不在 ${machine} 上。`,
         body: '你可以在一个新的空文件夹中继续。聊天记录会保留在这里，但旧文件夹中的本地文件不会恢复。',
         continue: '在新文件夹中继续', notNow: '暂时不',
         offlineDelete: ({ machine }) => `${machine} 上的专用文件夹将保留，直到你从“存储”中将其删除。`,

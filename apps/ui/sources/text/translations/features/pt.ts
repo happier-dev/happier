@@ -12045,6 +12045,7 @@ const machineDetailPageTranslations = { pt: translated({
                 saveFailed: "Não foi possível mudar as funções",
                 changed: "As funções mudaram noutro lugar. Estas são as atuais.",
                 sessionsOffNote: "As sessões em curso continuam até terminarem. As novas começam noutro lugar.",
+                devicesOff: "As ferramentas locais estão desativadas nesta máquina. O proprietário da máquina pode ativá-las em Segurança → Funções.",
                 pluginParts: ({ parts }: { parts: string }) => `Inclui ${parts}.`,
                 sessions: { title: "Sessões", description: "Inicia e hospeda sessões, fluxos e execuções delegadas." },
                 broker: { title: "Intermediário de credenciais", description: "Empresta contas de fornecedor ligadas às suas outras máquinas." },
@@ -17942,6 +17943,7 @@ const en = Shared_sessionDirectoryRecoveryTranslations.en;
 
 const sessionDirectoryRecoveryTranslations = { pt: {
         title: ({ machine }) => `A pasta privada desta conversa já não está em ${machine}.`,
+        chosenTitle: ({ folder, machine }) => `A pasta ${folder} já não está em ${machine}.`,
         body: 'Podes continuar numa pasta nova e vazia. O histórico da conversa ficará aqui, mas os ficheiros locais da pasta antiga não serão restaurados.',
         continue: 'Continuar numa pasta nova', notNow: 'Agora não',
         offlineDelete: ({ machine }) => `A pasta privada em ${machine} será mantida até você removê-la em Armazenamento.`,

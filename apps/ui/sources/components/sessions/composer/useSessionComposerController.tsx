@@ -196,6 +196,8 @@ import { useResumeCapabilityOptions } from "@/agents/hooks/useResumeCapabilityOp
 import { Session } from "@/sync/domains/state/storageTypes";
 import { type Metadata } from "@happier-dev/session-core/state";
 import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { registerSessionPendingMessageEdit } from "@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime";
 import { usePendingMessageEditDrainHold } from "./usePendingMessageEditDrainHold";
@@ -7747,7 +7749,14 @@ export function useSessionComposerController({
                     <WarningActionBanner
                         testID="session-directory-missing"
                         tone="warning"
-                        title={t('sessionDirectoryRecovery.title', { machine: machineName })}
+                        title={readSessionDirectoryKind(ownerMetadata) === 'managed'
+                            ? t('sessionDirectoryRecovery.title', { machine: machineName })
+                            : ownerMetadata?.path
+                                ? t('sessionDirectoryRecovery.chosenTitle', {
+                                    folder: resolveWorkspacePathBasenameV1(ownerMetadata.path) ?? ownerMetadata.path,
+                                    machine: machineName,
+                                })
+                                : t('session.resumeFailed')}
                         body={t('sessionDirectoryRecovery.body')}
                         actionTestID="session-directory-missing-continue"
                         actionLabel={t('sessionDirectoryRecovery.continue')}

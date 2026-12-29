@@ -425,6 +425,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     // A runtime family's refusal is read by its typed reason, not by the family-wide wrapper code. A bare reason
     // code (a Service flow's own refusal) keeps its caller's named copy.
+    if (code === RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE && asRecord(record.details)?.roleId === 'devices') {
+        return t('machineDetailPage.roles.devicesOff');
+    }
     const runtimeRefusal = readRuntimeActionDisabledReason(record);
     if (runtimeRefusal?.reason === 'browser_view_unavailable') return t('localServices.actions.failure.browserViewUnavailable');
     if (runtimeRefusal?.reason === 'browser_control_unavailable') return t('localServices.actions.failure.browserNotOpenHere');

@@ -1,6 +1,7 @@
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
+import { MACHINE_ROLE_INACTIVE_ERROR_CODE } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { executeBrowserProfileAction } from '../profiles/actions';
 import type { BrowserExtensionActionInputV1 } from '@happier-dev/protocol/actions';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
@@ -55,11 +56,13 @@ export type BrowserRecordingAttachToComposerExecutor = (
  * - `unavailable` — nothing can be provisioned on this host at all (unsupported platform, or a
  *   pinned asset with no verifiable digest). This is the pre-existing honest answer and keeps the
  *   pre-existing reason code.
+ * - `machine_role_inactive` — the Machine has Local tools turned off.
  */
 export type BrowserAutomationRuntimeProvisionOutcome =
   | 'ready'
   | 'failed'
-  | 'unavailable';
+  | 'unavailable'
+  | typeof MACHINE_ROLE_INACTIVE_ERROR_CODE;
 
 export type ProvisionBrowserAutomationRuntime =
   (options?: Readonly<{ onProvisioning?: () => void }>) => Promise<BrowserAutomationRuntimeProvisionOutcome>;
@@ -190,6 +193,9 @@ function isUserBrowserControlRequest(
   return false;
 }
 
+const inactiveBrowserRoleFailure = { ok: false, errorCode: MACHINE_ROLE_INACTIVE_ERROR_CODE,
+  error: MACHINE_ROLE_INACTIVE_ERROR_CODE, details: { roleId: 'devices' } } as const;
+
 async function executeBrowserControlAction(
   args: RuntimeActionExecuteArgs,
   input: CreateBrowserDaemonRuntimeActionExecutorInput,
@@ -249,6 +255,7 @@ async function executeBrowserControlAction(
           browserSessionId: open.browserSessionId, viewId: open.viewId, operationId: acceptance.operationId }));
       }
     } });
+    if (outcome === MACHINE_ROLE_INACTIVE_ERROR_CODE) return inactiveBrowserRoleFailure;
     if (outcome === 'failed') return provisioningFailure();
     if (outcome === 'ready') {
       await input.featureGate.refresh();
@@ -289,6 +296,7 @@ async function executeBrowserAutomationAction(
       return browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
     }
     const outcome = await input.provisionAutomationRuntime();
+    if (outcome === MACHINE_ROLE_INACTIVE_ERROR_CODE) return inactiveBrowserRoleFailure;
     if (outcome === 'failed') return provisioningFailure();
     if (outcome === 'ready') {
       await input.featureGate.refresh();
