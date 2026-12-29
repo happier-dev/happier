@@ -19,7 +19,10 @@ import * as originIdentity from '@happier-dev/protocol/machines/administration/p
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed,
     recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { createExecutionOriginMachineSnapshotPublication, type ExecutionOriginMachineSnapshotInputs } from './pluginExecutionOriginMachineSnapshots';
-import { PluginPortableReleaseManifestV1Schema, type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import {
+    PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema, PluginReleaseFactsV1Schema,
+    type PluginMachineMaterializationV1,
+} from '@happier-dev/protocol/plugins/availability/v1';
 import { GH_DEP_ID } from '@happier-dev/protocol/installables';
 import { prefetchMachineCapabilities } from '@/hooks/server/useMachineCapabilitiesCache';
 import { createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
@@ -654,6 +657,53 @@ describe('execution-origin Machine publication', () => {
         const emptySnapshot = empty.getSnapshot();
         empty.updateInputs({ ...emptyInputs, selection: { ...selection, classifyRelease: () => classifyRelease() } });
         expect(empty.getSnapshot()).toBe(emptySnapshot);
+    });
+
+    it('updates Run on release choices when the Account selects a newer version than the Machine has', () => {
+        const { inputs, connect, home, machine } = fixture();
+        const store = createPluginAccountAvailabilityReaderStore();
+        const scope = { serverId: home.id, accountId: 'account-count' };
+        const pluginId = inputs.pluginId;
+        const releaseAt = (version: string, digest: string) => PluginReleaseFactsV1Schema.parse({
+            ref: { pluginId, version },
+            normalizedManifest: {
+                schemaVersion: 2, id: pluginId, version, displayName: 'Fixture',
+                runtime: { apiVersion: 1 }, contributes: {},
+            },
+            archiveDigestSha256: `sha256:${digest.repeat(64)}`,
+            collectionContracts: [], uiSlots: [],
+            packageAssetArchive: { archiveDigestSha256: `sha256:${'d'.repeat(64)}`, resources: [] },
+        });
+        const older = releaseAt('1.0.0', 'a');
+        const installed = releaseAt('2.0.0', 'b');
+        const newer = releaseAt('3.0.0', 'c');
+        const row: PluginMachineMaterializationV1 = { serverIdentityId: home.serverIdentityId, machineId: machine.id,
+            pluginId, materializationId: 'archive', version: installed.ref.version, sourceClass: 'versionedArchive',
+            archiveDigestSha256: installed.archiveDigestSha256, portableRelease: true, enabled: true,
+            trustState: 'trusted', observedAt: 1, uiArtifacts: [] };
+        const reader = store.bind(scope);
+        const update = (release: typeof installed, cursor: number): ExecutionOriginMachineSnapshotInputs => {
+            store.replace({ scope, snapshot: { availabilityCursor: cursor, inventoryComplete: true,
+                releases: [older, installed, newer], materializations: [row],
+                snapshots: [{ serverIdentityId: home.serverIdentityId, machineId: machine.id, materializations: [row] }],
+                intentReads: [{ pluginId, response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+                    availabilityCursor: cursor, hostingCapability: { enabled: false },
+                    release, intent: { pluginId, desiredVersion: release.ref.version, enabled: true,
+                        offlineUiHosting: 'disabled', writableCollections: [], revision: `intent-${cursor}` },
+                    uiArtifacts: [], packageAssets: [],
+                }) }],
+            } });
+            const classification = reader.classifyRelease(row);
+            expect(classification).toMatchObject({ releaseContent: 'conflict', validation: { kind: 'admitted' } });
+            expect(classification.accountReleaseChoice).toBe(release === older ? 'newer' : undefined);
+            return { ...inputs, sources: [], materializations: [row],
+                selection: { availabilityRevision: classification, classifyRelease: reader.classifyRelease,
+                    storedOrigin: null, homeServerIdentityId: home.serverIdentityId } };
+        };
+        const connection = connect(update(older, 1));
+        expect(connection.getSnapshot().selection?.candidates[0]?.accountReleaseChoice).toBe('newer');
+        connection.updateInputs(update(newer, 2));
+        expect(connection.getSnapshot().selection?.candidates[0]?.accountReleaseChoice).toBeUndefined();
     });
 
     it('publishes shared descriptive candidates and election once, outside snapshot reads', () => {

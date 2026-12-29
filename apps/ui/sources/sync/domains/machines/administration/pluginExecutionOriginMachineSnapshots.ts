@@ -205,6 +205,12 @@ function sameMaterializationRows(left: readonly PluginMachineMaterializationV1[]
     return left === right || left.length === right.length && left.every((row, index) => row === right[index]);
 }
 
+function sameCandidateClassification(left: PluginMachineReleaseClassificationV1, right: PluginMachineReleaseClassificationV1) {
+    return left.releaseContent === right.releaseContent && left.accountReleaseChoice === right.accountReleaseChoice
+        && left.validation.kind === right.validation.kind
+        && (left.validation.kind !== 'rejected' || right.validation.kind === 'rejected' && left.validation.reason === right.validation.reason);
+}
+
 function sameCandidateInputs(left: ExecutionOriginMachineSnapshotInputs, right: ExecutionOriginMachineSnapshotInputs) {
     const a = left.selection;
     const b = right.selection;
@@ -218,8 +224,7 @@ function sameCandidateInputs(left: ExecutionOriginMachineSnapshotInputs, right: 
                 return candidate.source.serverId === other.source.serverId
                     && candidate.source.version === other.source.version && candidate.source.occurrenceId === other.source.occurrenceId
                     && arePluginMachineExecutionOriginsEqual(candidate.source.origin, other.source.origin)
-                    && candidate.releaseContent === other.releaseContent && candidate.validation.kind === other.validation.kind
-                    && (candidate.validation.kind !== 'rejected' || other.validation.kind === 'rejected' && candidate.validation.reason === other.validation.reason);
+                    && sameCandidateClassification(candidate, other);
             }))
         && (a?.machineRejections === b?.machineRejections || (a?.machineRejections?.length ?? 0) === (b?.machineRejections?.length ?? 0)
             && (a?.machineRejections ?? []).every((entry, index) => sameTarget(entry, b?.machineRejections?.[index])
@@ -261,9 +266,7 @@ function candidateFact(candidate: PluginExecutionOriginCandidateV1) {
 }
 
 function retainDescriptiveCandidate(old: PluginExecutionOriginCandidateV1 | undefined, candidate: PluginExecutionOriginCandidateV1) {
-    return old && candidateFact(old) === candidateFact(candidate)
-        && old.releaseContent === candidate.releaseContent && old.validation.kind === candidate.validation.kind
-        && (old.validation.kind !== 'rejected' || candidate.validation.kind === 'rejected' && old.validation.reason === candidate.validation.reason)
+    return old && candidateFact(old) === candidateFact(candidate) && sameCandidateClassification(old, candidate)
         ? old : candidate;
 }
 
