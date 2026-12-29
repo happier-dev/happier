@@ -384,6 +384,54 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     }
   });
 
+  it.each([undefined, '   ', 'Outer instructions with Session context.'])(
+    'delivers the admitted Review instructions in the first native prompt (outer: %j)', async outer => {
+      const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'direct-review-prompt' });
+      const nested = 'Look for a stale conversion factor.';
+      try {
+        await writeFile(join(repo.rootPath, repo.trackedPath), 'updated conversion factor\n');
+        runScmExecutable(repo.rootPath, 'git', ['commit', '-am', 'Conversion change']);
+        const commit = runScmExecutable(repo.rootPath, 'git', ['rev-parse', 'HEAD']);
+        await withAdmittedSessionRun({ directOwner: true, agentNativeHome: true, sessionDirectory: repo.rootPath,
+          runtimePluginIds: ['happier.scm.backend.git'], run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const sessionId = fixture.session.sessionId;
+            const actions = createExecutionRunRpcActionDeps({ manager: fixture.bridge!,
+              context: { sessionId, cwd: repo.rootPath,
+                serverId: fixture.requesterWorkAttributionV1.serverId, serverUrl: fixture.serverHttpBaseUrl,
+                runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+                readPromptCredentials: async () => fixture.credentials,
+                readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1 },
+              isExecutionRunsEnabled: () => true,
+              policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+            });
+            const result = await actions.executionRunStart(sessionId, {
+              intent: 'review', cwd: repo.rootPath, backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+              ...(outer === undefined ? {} : { instructions: outer }),
+              permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+              modelSelection: null, connectedServices: null,
+              intentInput: ReviewStartInputSchema.parse({ sessionId, cwd: repo.rootPath, scope: 'changes',
+                changeType: 'committed', source: { kind: 'commit', commit },
+                reviewers: [{ kind: 'engine', engineId: 'fixture' }], instructions: nested }),
+            });
+            expect(result, `Session Run admission: ${JSON.stringify({ result, daemon: fixture.daemonObservations })}`).toMatchObject({ runId: expect.any(String) });
+            const { runId } = ExecutionRunStartResponseSchema.parse(result);
+            try {
+              await vi.waitFor(async () => expect([native.inputs.length, (await readRun(fixture, runId)).error])
+                .toEqual([1, undefined]));
+              expect(JSON.stringify(native.inputs[0])).toContain(outer?.trim() || nested);
+            } finally {
+              await stop(fixture, runId);
+              await wait(fixture, runId);
+            }
+          } });
+      } finally {
+        await rm(repo.rootPath, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('starts a committed Review with fresh evidence in the shared Session requester Account', async () => {
     const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-session' });
     const computerOwnerAccountId = 'installed-account';

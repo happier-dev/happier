@@ -12,7 +12,7 @@ import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
-import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReviewEngineReviewerSelectionV1, ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -669,8 +669,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     const usesBackgroundTaskRunner = task !== undefined && task !== 'memory_hints';
     if (!backendTarget && !usesBackgroundTaskRunner) return beforeStart(invalidParams());
     const backendId = backendTarget ? resolveExecutionRunRuntimeBackendId(backendTarget) : undefined;
-    let normalizedReviewIntentInput: unknown;
-    let hasNormalizedReviewIntentInput = false;
+    let normalizedReviewIntentInput: ReviewStartInput | undefined;
     if (parsed.data.intent === 'review') {
       if (!backendId) return beforeStart(invalidParams());
       const reviewInput = resolveReviewExecutionRunIntentInput(parsed.data.intentInput, {
@@ -686,7 +685,6 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       if (reviewInput.kind === 'review_start') {
         normalizedReviewIntentInput = reviewInput.input;
-        hasNormalizedReviewIntentInput = true;
       }
     }
     const intentPolicy = resolveExecutionRunIntentPolicy(parsed.data.intent);
@@ -972,7 +970,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           credentials: requester?.credentials ? promptCredentials : undefined,
         } : undefined,
         promptCredentials,
-        admittedRunPromptBehaviorOverrides: admittedWorkflowRun || hasNormalizedReviewIntentInput
+        admittedRunPromptBehaviorOverrides: admittedWorkflowRun || normalizedReviewIntentInput
           ? codingPromptBehaviorOverrides : undefined,
         ...(requesterExecutionAuthorization ? { requesterExecutionAuthorization } : {}),
         ...(parsed.data.intent === 'side_question' && sessionId
@@ -986,7 +984,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // the nested start request must not select a second scope.
         sessionId,
         backendTarget: backendTarget ?? undefined,
-        ...(hasNormalizedReviewIntentInput ? { intentInput: normalizedReviewIntentInput } : {}),
+        ...(normalizedReviewIntentInput ? {
+          intentInput: normalizedReviewIntentInput,
+          instructions: runStartRequest.instructions?.trim() ? runStartRequest.instructions : normalizedReviewIntentInput.instructions,
+        } : {}),
         ...readRunRequestAuthority(requestedBy, caller, actionOptions?.causalPermissionAuthority),
         ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt)
           ? { actionRequestId: actionOptions.actionRequestId,
