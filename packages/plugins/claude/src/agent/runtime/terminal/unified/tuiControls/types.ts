@@ -3,6 +3,7 @@ import type { TerminalControlPort } from '@happier-dev/plugin-sdk/agents/runtime
 import type { ClaudeUnifiedOwnInjectedTextLog } from '../ownInjectedTextLog.js';
 import type { ClaudeTuiModeMarker } from '../screenState.js';
 import type {
+  ClaudeProviderConfigurationOutcome,
   ClaudeProviderConfigurationOutcomeStatus,
   ClaudeProviderConfigurationOutcomeTiming,
 } from '../../../providerOperations.js';
@@ -91,6 +92,7 @@ export type RuntimeConfigChangeOutcome = Readonly<{
   previous?: RuntimeConfigOutcomeScalar | undefined;
   effective?: RuntimeConfigOutcomeScalar | undefined;
   reason?: string | undefined;
+  failureCause?: ClaudeProviderConfigurationOutcome['failureCause'];
 }>;
 
 export type RuntimeConfigApplyOutcome = Readonly<{

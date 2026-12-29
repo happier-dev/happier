@@ -191,6 +191,7 @@ const withTerminal = (
   let draftCaptures = 0;
   let appliedEffort: string | null = null;
   let failSettingSubmit = false;
+  let modelRefusal: string | undefined;
   const captureComposer = (renderedMode = permissionMode) =>
     recordedComposer ? [
       ' ▐▛███▛█   Claude Code v2.1.358',
@@ -233,6 +234,11 @@ const withTerminal = (
         return;
       }
       if (key === 'Escape') draft = '';
+      if (key === 'Enter' && draft === '/model claude-cterm2-unavailable') {
+        modelRefusal = "\u276f /model claude-cterm2-unavailable\n  \u23bf \u00a0Model 'claude-cterm2-unavailable' not found";
+        draft = '';
+        return;
+      }
       if (key === 'Enter' && draft.startsWith('/effort ')) {
         if (failSettingSubmit) {
           failSettingSubmit = false;
@@ -271,7 +277,7 @@ const withTerminal = (
       if (result.status !== 'captured') return result;
       const screen = captureComposer(staleModePaint);
       staleModePaint = undefined;
-      const text = appliedEffort === null ? screen : `Set effort level to ${appliedEffort}\n${screen}`;
+      const text = [modelRefusal, appliedEffort === null ? undefined : `Set effort level to ${appliedEffort}`, screen].filter(Boolean).join('\n');
       return { ...result, capture: { ...result.capture, text: modelPickerScreen ?? permissionScreen ?? questionScreen ?? text } };
     },
   } : null);
@@ -1538,6 +1544,27 @@ it('accepts the admitted workspace policy while terminal permission is pending',
       await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({ terminalMode: 'default' }));
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true));
+
+it('carries Claude’s model refusal through the real host configuration operation', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, model: 'claude-sonnet-4-6' }, 'Start on Sonnet');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      await expect(session.updateConfiguration({ modelId: 'claude-cterm2-unavailable' })).resolves.toMatchObject({
+        status: 'failed',
+        diagnostic: {
+          code: 'provider_model_not_found',
+          details: { failureCause: {
+            code: 'provider_model_not_found',
+            providerErrorMessage: "Model 'claude-cterm2-unavailable' not found",
+          } },
+        },
+      });
+    } finally { await session.dispose(); }
+  }, true));
 
 it.each(['launched', 'pending'] as const)('does not claim Default was applied with an explicit Claude model %s', modelState =>
   withTerminal(async engine => {

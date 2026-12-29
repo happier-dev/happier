@@ -1408,7 +1408,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       return {
         status: result?.status === 'unsupported' ? 'unsupported' : 'rejected',
         diagnostic: diagnostic(
-          result?.reason ?? 'claude_configuration_rejected',
+          result?.failureCause?.code ?? result?.reason ?? 'claude_configuration_rejected',
           'Claude rejected the configuration update.',
           result?.failureCause ? result : undefined,
         ),

@@ -38,7 +38,11 @@ export type ControlAttemptResult =
   | Readonly<{ kind: 'unreachable'; reason: string }>
   | Readonly<{ kind: 'requires_restart'; reason?: string | undefined }>
   | Readonly<{ kind: 'unsupported'; reason?: string | undefined }>
-  | Readonly<{ kind: 'failed'; reason: string }>;
+  | Readonly<{
+      kind: 'failed';
+      reason: string;
+      failureCause?: RuntimeConfigChangeOutcome['failureCause'];
+    }>;
 
 export function isControlWaitingForUserDraft(result: Readonly<{
   timing?: RuntimeConfigOutcomeTimingV1 | undefined;
@@ -91,7 +95,8 @@ export function controlResultToChangeOutcome(params: Readonly<{
     case 'unsupported':
       return { ...base, status: 'unsupported', reason: result.reason };
     case 'failed':
-      return { ...base, status: 'failed', reason: result.reason };
+      return { ...base, status: 'failed', reason: result.reason,
+        ...(result.failureCause !== undefined ? { failureCause: result.failureCause } : {}) };
   }
 }
 

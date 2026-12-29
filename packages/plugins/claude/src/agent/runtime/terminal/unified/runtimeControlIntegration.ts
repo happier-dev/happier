@@ -205,11 +205,13 @@ export function mapRuntimeConfigUpdateToDesired(
 export function mapApplyOutcomeToUpdateOutcome(
   outcome: RuntimeConfigApplyOutcome,
 ): ClaudeProviderConfigurationOutcome {
-  const reason = outcome.changes.find((change) => change.reason !== undefined)?.reason;
+  const refused = outcome.changes.find((change) => change.failureCause !== undefined);
+  const reason = refused?.reason ?? outcome.changes.find((change) => change.reason !== undefined)?.reason;
   return Object.freeze({
     status: outcome.status,
     ...(outcome.timing !== undefined ? { timing: outcome.timing } : {}),
     ...(reason !== undefined ? { reason } : {}),
+    ...(refused?.failureCause !== undefined ? { failureCause: refused.failureCause } : {}),
   });
 }
 

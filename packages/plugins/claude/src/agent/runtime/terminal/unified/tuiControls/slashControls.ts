@@ -110,6 +110,8 @@ type LeftoverDialogResolution = Readonly<{
   state: ClaudeScreenState;
 }>;
 
+type SlashControlRefusal = Extract<ControlAttemptResult, { kind: 'failed' }>;
+
 type SlashControlSpec = Readonly<{
   key: 'model' | 'reasoningEffort';
   commandText: string;
@@ -125,8 +127,12 @@ type SlashControlSpec = Readonly<{
   ownsDialog?: ((state: ClaudeScreenState) => boolean) | undefined;
   /** Answer a leftover own-dialog found at the initial capture (under the settings guard). */
   resolveLeftoverDialog?: ((state: ClaudeScreenState) => Promise<LeftoverDialogResolution>) | undefined;
-  /** Precise failure reason when the control's follow-up dialog resolved as declined. */
-  detectDeclined?: ((state: ClaudeScreenState) => string | null) | undefined;
+  /** Read a definite refusal of this submission, including a declined follow-up dialog. */
+  readRefusal?: ((
+    state: ClaudeScreenState,
+    beforeTyping: ClaudeScreenState,
+    beforeEnter: ClaudeScreenState,
+  ) => SlashControlRefusal | null) | undefined;
   /**
    * Return the effective value when the safe-window screen ALREADY shows the requested value
    * (incident cmq7pyqkj, U2: a resumed TUI re-renders this conversation's effort evidence; typing
@@ -311,7 +317,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     const previousConfirmations = Math.max(spec.readConfirmationCount(state0), spec.readConfirmationCount(beforeSubmit));
 
     type PollEvaluation = Readonly<{
-      declinedReason: string | null;
+      refusal: SlashControlRefusal | null;
       effective: string | null;
       queuedByProvider: boolean;
       unrecognizedDialog: boolean;
@@ -321,30 +327,30 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       if (state.unrecognizedConfirmationDialogVisible) {
         // A dialog we caused but do not recognize (P-B): settle immediately and fail closed below —
         // stale scrollback text must never verify "through" an open unknown dialog.
-        return { declinedReason: null, effective: null, queuedByProvider: false, unrecognizedDialog: true, settled: true };
+        return { refusal: null, effective: null, queuedByProvider: false, unrecognizedDialog: true, settled: true };
       }
-      const declined = spec.detectDeclined?.(state) ?? null;
-      if (declined !== null) return { declinedReason: declined, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: true };
+      const refusal = spec.readRefusal?.(state, state0, beforeSubmit) ?? null;
+      if (refusal !== null) return { refusal, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: true };
       const verified = spec.readEffective(state);
       const confirmationCount = spec.readConfirmationCount(state);
       // Claude keeps old confirmations in the pane. A repeated value needs a new row.
       if (verified !== null && !spec.ownsDialog?.(state)
         && (confirmationCount > previousConfirmations
           || (confirmationCount === previousConfirmations && verified !== beforeTypingEffective && verified !== beforeSubmitEffective))) {
-        return { declinedReason: null, effective: verified, queuedByProvider: false, unrecognizedDialog: false, settled: true };
+        return { refusal: null, effective: verified, queuedByProvider: false, unrecognizedDialog: false, settled: true };
       }
       if ((!startedWhileGenerating && state.generating) || state.queuedMessageBannerVisible) {
         // A turn started while the command was in flight: Claude queued it (probe P-D). It was
         // DELIVERED and will run at turn end — report delivered-pending, never a failure.
-        return { declinedReason: null, effective: null, queuedByProvider: true, unrecognizedDialog: false, settled: true };
+        return { refusal: null, effective: null, queuedByProvider: true, unrecognizedDialog: false, settled: true };
       }
-      return { declinedReason: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
+      return { refusal: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
     };
 
     let finalState: ClaudeScreenState | null = preVerifyState;
     let evaluation: PollEvaluation = preVerifyState !== null
       ? evaluate(preVerifyState)
-      : { declinedReason: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
+      : { refusal: null, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: false };
     for (let poll = 0; poll < maxVerifyPolls && !evaluation.settled; poll += 1) {
       await wait(poll === 0 && preVerifyState === null ? timings.commandSettleMs : verifyPollIntervalMs);
       const captured = await captureScreenState(port);
@@ -352,7 +358,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       finalState = await spec.resolveFinalState(captured.state);
       evaluation = evaluate(finalState);
     }
-    const { declinedReason, effective, queuedByProvider } = evaluation;
+    const { refusal, effective, queuedByProvider } = evaluation;
 
     if (evaluation.unrecognizedDialog) {
       // P-B fail-closed: the command surfaced a dialog we do not recognize. No Escape (decline)
@@ -361,15 +367,14 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       return unrecognizedDialogResult();
     }
 
-    if (declinedReason !== null) {
-      // The follow-up dialog resolved as declined/kept: precise failure, never silent. The
-      // controller escalates repeated declines once to requires_interactive_control.
+    if (refusal !== null) {
       ctx.telemetry?.emit({
         name: 'unified.control.verification_mismatch',
-        properties: { key: spec.key, expected: spec.commandText, observed: declinedReason },
+        properties: { key: spec.key, expected: spec.commandText, observed: refusal.reason },
       });
+      if (refusal.failureCause) return refusal; // Restore and report any cleanup failure in finally.
       const restore = await restoreOnce();
-      return { kind: 'failed', reason: restore.ok ? declinedReason : `settings_guard:${restore.reason}` };
+      return restore.ok ? refusal : { kind: 'failed', reason: `settings_guard:${restore.reason}` };
     }
 
     if (effective === null) {
@@ -446,6 +451,16 @@ function normalizeSlashControlValue(value: string): string | null {
   return normalized;
 }
 
+function countModelNotFoundReplies(state: ClaudeScreenState, requested: string): number {
+  // Claude 2.1.347 and 2.1.358 render this reply directly below the submitted command.
+  const replyRows = /^[^\S\n]*\u276f[^\S\n]+\/model[^\S\n]+(\S+)[^\S\n]*\n[^\S\n]*\u23bf[^\S\n]+Model '([^'\n]+)' not found[^\S\n]*$/gmu;
+  let count = 0;
+  for (const [, submitted, refused] of state.text.matchAll(replyRows)) {
+    if (submitted === requested && refused === requested) count += 1;
+  }
+  return count;
+}
+
 export async function applyModelControl(ctx: SlashControlContext, model: string): Promise<ControlAttemptResult> {
   const requested = normalizeSlashControlValue(model);
   if (!requested) return { kind: 'failed', reason: 'invalid_control_value' };
@@ -468,6 +483,21 @@ export async function applyModelControl(ctx: SlashControlContext, model: string)
     },
     readEffective: (state) => state.visibleModel,
     readConfirmationCount: (state) => state.modelConfirmationCount,
+    readRefusal: (state, beforeTyping, beforeEnter) => {
+      const previousReplies = Math.max(
+        countModelNotFoundReplies(beforeTyping, requested),
+        countModelNotFoundReplies(beforeEnter, requested),
+      );
+      if (countModelNotFoundReplies(state, requested) <= previousReplies) return null;
+      const reason = `Model '${requested}' not found`;
+      return { kind: 'failed', reason, failureCause: {
+        code: 'provider_model_not_found',
+        phase: 'turn_start',
+        failureReason: 'model_selection_invalid',
+        retryable: false,
+        providerErrorMessage: reason,
+      } };
+    },
   });
 }
 
@@ -539,13 +569,13 @@ export async function applyEffortControl(ctx: SlashControlContext, effort: strin
       const latest = state.latestEffortConfirmation;
       return latest !== null && latest.level === requested ? latest.level : null;
     },
-    detectDeclined: (state) => {
+    readRefusal: (state) => {
       if (!answeredConfirm || state.effortChangeDialogVisible) return null;
       const latest = state.latestEffortConfirmation;
       // Only a kept-notice that is NEWER than the ones visible when we confirmed counts: stale
       // kept rows from an earlier dismissal must not fail a confirm that simply rendered late.
       if (latest?.kind === 'kept' && state.keptEffortNoticeCount > keptCountAtConfirm) {
-        return EFFORT_CHANGE_DECLINED_REASON;
+        return { kind: 'failed', reason: EFFORT_CHANGE_DECLINED_REASON };
       }
       return null;
     },
