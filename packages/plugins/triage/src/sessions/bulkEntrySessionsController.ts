@@ -925,6 +925,7 @@ export function createTriageBulkEntrySessionsController(
                         {
                             preference: {},
                             placement: placement.kind === 'exact' ? placement.placement : undefined,
+                            subjectLabel: request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.presentation.label : undefined,
                             actionContext: {
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),
                                 checkoutIntent,

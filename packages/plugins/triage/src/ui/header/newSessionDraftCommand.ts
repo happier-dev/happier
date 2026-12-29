@@ -60,6 +60,7 @@ export async function requestTriageNewSessionDraft(
     input: Readonly<{
         preference: TriageNewSessionPreferenceV1;
         placement?: TriageActionExecutionPlacementV1;
+        subjectLabel?: string;
         actionContext?: TriageNewSessionDraftActionContextV1;
         projectQuery?: Parameters<typeof selectTriageSessionPlacementV1>[1];
         /**
@@ -97,7 +98,8 @@ export async function requestTriageNewSessionDraft(
                 preference = preference.agentId === undefined ? {} : { agentId: preference.agentId };
             }
         }
-        const seed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
+        const baseSeed = triageNewSessionDraftSeedV1(preference, placement, input.actionContext);
+        const seed = input.subjectLabel === undefined ? baseSeed : { ...baseSeed, subjectLabel: input.subjectLabel };
         const placed = placement?.directory !== undefined || placement?.directoryIntent !== undefined;
         const previous = input.previousChoice;
         const choices = previous && projectTriageNextChoiceV1(previous.settlement);

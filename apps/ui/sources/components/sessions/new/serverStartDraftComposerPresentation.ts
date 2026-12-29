@@ -1,6 +1,4 @@
 import { Modal } from '@/modal';
-import { t } from '@/text';
-import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
 import type { PopoverAnchor } from '@/components/ui/popover';
 
 import type {
@@ -8,7 +6,7 @@ import type {
     SessionServerStartDraftSeed,
     SessionServerStartDraftTarget,
 } from './serverStartDraftComposer';
-import { SessionServerStartDraftComposerModal } from './SessionServerStartDraftComposerModal';
+import { createSessionServerStartDraftComposerChrome, SessionServerStartDraftComposerModal } from './SessionServerStartDraftComposerModal';
 
 /**
  * The one transient UI presentation for the literal host Session draft arm.
@@ -52,7 +50,7 @@ export function presentSessionServerStartDraftComposer(params: Readonly<{
         onRequestClose: close,
         onHostUnmount: close,
         closeOnBackdrop: true,
-        chrome: createAnchoredSheetChrome({ title: t('newSession.recipeComposerTitle'), anchor: params.anchor }),
+        chrome: createSessionServerStartDraftComposerChrome(params),
     });
     if (!modalId) {
         if (!settled) {

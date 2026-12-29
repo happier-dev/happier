@@ -40,6 +40,7 @@ const SessionServerStartDraftSeedSchema = z.strictObject({
         serverId: z.string().check(z.trim(), z.minLength(1)),
         machineId: z.string().check(z.trim(), z.minLength(1)),
     })),
+    subjectLabel: z.optional(z.string()),
     checkoutIntent: mini.optional(PluginUiSessionCheckoutIntentV1Schema),
     candidates: z.optional(z.array(PluginUiSessionPlacementCandidateV1Schema)),
 }).check(z.refine(seed => seed.directory === undefined || seed.directoryIntent === undefined, {
@@ -57,6 +58,7 @@ export type SessionServerStartDraftSeed = Readonly<{
     agentTarget?: PersistedBackendTargetRefV2;
     permissionMode?: PermissionMode;
     profileId?: string;
+    subjectLabel?: string;
     checkoutIntent?: PluginUiSessionCheckoutIntentV1;
     candidates?: readonly PluginUiSessionPlacementCandidateV1[];
 }>;
@@ -130,6 +132,7 @@ function readSeed(draft: PluginUiJsonObjectV1 | undefined): ReadSeed | null {
             ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
             ...(parsed.data.permissionMode ? { permissionMode: parsed.data.permissionMode as PermissionMode } : {}),
             ...(parsed.data.profileId ? { profileId: parsed.data.profileId } : {}),
+            ...(parsed.data.subjectLabel === undefined ? {} : { subjectLabel: parsed.data.subjectLabel }),
             ...(parsed.data.checkoutIntent ? { checkoutIntent: parsed.data.checkoutIntent } : {}),
             ...(parsed.data.candidates ? { candidates: parsed.data.candidates.map(candidate => ({
                 ...candidate, serverId: resolveServerProfileScopeIdForIdentifier(candidate.serverId),
