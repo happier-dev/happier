@@ -3,6 +3,7 @@ import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -769,20 +770,27 @@ describe('Workflow Run native Machine admission', () => {
         });
         // The signed App ingress has opened only the catalogue result and sent it with the decision.
         const decidingAccountId = decision === 'other requester' ? 'other-account' : accountId;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'app-decision-root',
+          binding: { accountId: decidingAccountId, custodianAccountId: 'machine-owner', serverIdentityId: homeId,
+            machineId, installationId, accountEncryptionMode: mode,
+            authentication: { kind: 'account', tokenEpoch: 0 }, actionId: 'approval.request.decide',
+            requestId: 'app-decision', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId } },
+        });
+        const requesterAccountProjection = {
+          accountId: decidingAccountId, serverId, accountEncryptionMode: mode,
+          projectAccountRowCipher: {
+            open() { throw new Error('Replaying the saved catalogue must not open Project rows'); },
+          },
+          isCurrent: async () => true,
+          readArtifact: async () => null,
+          [requesterActionContext]: {
+            savedSecretOperationContext: {},
+            invocation: { requesterPolicy: { pluginData: [{ pluginId: databaseWorkbench.manifest.id, kv: [], result: appCatalogue }] } },
+          },
+        };
         const result = await replay({ artifactId, decision: decision === 'reject' ? 'reject' : 'approve',
           context: { surface: 'ui', authority: 'present_user', runtimeAccountId: decidingAccountId, serverIdentityId: homeId,
-            externalActionExecutionAuthorization: {
-              binding: { accountId: decidingAccountId, serverIdentityId: homeId,
-                authentication: { kind: 'account', actorAccountId: decidingAccountId }, actionId: 'approval.request.decide' },
-              requesterAccountProjection: {
-                [requesterActionContext]: {
-                  savedSecretOperationContext: {},
-                  invocation: {
-                    requesterPolicy: { pluginData: [{ pluginId: databaseWorkbench.manifest.id, kv: [], result: appCatalogue }] },
-                  },
-                },
-              },
-            } as NonNullable<import('@happier-dev/protocol').ActionExecutorContext['externalActionExecutionAuthorization']>,
+            externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection },
           },
         });
         if (!result) throw new Error('Missing approval replay result');
