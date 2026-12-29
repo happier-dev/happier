@@ -1717,7 +1717,8 @@ export function readWorkflowSetupRequesterRunId(binding: ExternalActionExecution
     ? binding.workflowActionOrigin!.runId : null;
 }
 
-type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' | 'isCurrent' | 'machineSetupPreset'> & Readonly<{
+type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' | 'isCurrent'>
+  & Pick<RequesterAccountActionTransportContext, 'machineSetupPreset'> & Readonly<{
   release(): Promise<void>;
 }>;
 
