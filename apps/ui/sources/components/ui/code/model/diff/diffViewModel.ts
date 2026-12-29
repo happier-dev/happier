@@ -207,6 +207,15 @@ export function buildDiffBlocks(input: unknown): DiffBlockInput[] {
     return splitUnifiedDiffByFile(unifiedDiff, { preserveText: true }).map((block) => ({ unifiedDiff: block, filePath: undefined } satisfies DiffBlockInput));
 }
 
+export function buildCommitDiffFileEntries(unifiedDiff: string): DiffFileEntry[] {
+    const blocks = buildDiffBlocks({ unified_diff: unifiedDiff });
+    // Git's fuller format emits commit metadata even when the patch is empty.
+    if (blocks.length === 1 && blocks[0].unifiedDiff === unifiedDiff
+        && /^commit [0-9a-f]+(?:[ \r\n]|$)/.test(unifiedDiff) && /^CommitDate: /m.test(unifiedDiff)
+        && !/^diff --(?:cc|combined) /m.test(unifiedDiff)) return [];
+    return buildDiffFileEntries(blocks);
+}
+
 export function buildDiffFileEntries(blocks: DiffBlockInput[]): DiffFileEntry[] {
     return blocks
         .map((entry, idx) => {

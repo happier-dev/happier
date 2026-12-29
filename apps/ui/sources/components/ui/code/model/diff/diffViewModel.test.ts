@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildDiffFileEntries, normalizeDiffFileInputs } from './diffViewModel';
+import { buildCommitDiffFileEntries, buildDiffFileEntries, normalizeDiffFileInputs } from './diffViewModel';
 
 describe('diffViewModel', () => {
+    it('preserves raw commit diff text and Git combined patches without file headers', () => {
+        const raw = 'commit abcdef\nhost-specific text preview\n';
+        const combined = 'commit abcdef\nCommitDate: Tue Dec 29 00:00:00 2026 +0000\n\ndiff --cc logo.png\n';
+        for (const unifiedDiff of [raw, combined]) {
+            expect(buildCommitDiffFileEntries(unifiedDiff)).toEqual([expect.objectContaining({ unifiedDiff })]);
+        }
+    });
+
     it('normalizes mixed input shapes into canonical diff inputs', () => {
         const normalized = normalizeDiffFileInputs({
             files: [

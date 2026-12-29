@@ -4,7 +4,7 @@ import { Platform, View } from 'react-native';
 
 import { t } from '@/text';
 import { machineScmDiffCommit } from '@/sync/ops/scm/machineScm';
-import { buildDiffBlocks, buildDiffFileEntries } from '@/components/ui/code/model/diff/diffViewModel';
+import { buildCommitDiffFileEntries } from '@/components/ui/code/model/diff/diffViewModel';
 import { DiffFilesListView } from '@/components/ui/code/diff/DiffFilesListView';
 import { useSetting } from '@/sync/domains/state/storage';
 import { WrapLinesToggleButton } from '@/components/ui/code/WrapLinesToggleButton';
@@ -12,6 +12,7 @@ import { DiffPresentationStyleToggleButton } from '@/components/ui/code/diff/Dif
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DetailsDiffSummaryRow } from '@/components/appShell/panes/details/header/DetailsDiffSummaryRow';
 import { ScmCommitDetailsHeader } from '@/components/workspaces/scm/history/ScmCommitDetailsHeader';
+import { useScmDiffExpandedKeys } from '@/components/workspaces/scm/review/useScmDiffExpandedKeys';
 import { useScmCommitLogEntry } from '@/scm/history/useScmCommitLogEntry';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
@@ -24,6 +25,8 @@ export type WorkspaceCommitDetailsViewProps = WorkspaceScopeBase & Readonly<{
     onOpenFile?: (filePath: string) => void;
     onOpenFilePinned?: (filePath: string) => void;
 }>;
+
+const NO_VIEWABLE_INDICES: readonly number[] = [];
 
 export const WorkspaceCommitDetailsView = React.memo((props: WorkspaceCommitDetailsViewProps) => {
     const [loading, setLoading] = React.useState(true);
@@ -71,6 +74,17 @@ export const WorkspaceCommitDetailsView = React.memo((props: WorkspaceCommitDeta
         };
     }, [props.machineId, props.rootPath, props.serverId, props.sha, props.workspace, reloadToken]);
 
+    const files = React.useMemo(() => buildCommitDiffFileEntries(diff), [diff]);
+    const allKeys = React.useMemo(() => files.map((file) => file.key), [files]);
+    const { expandedKeys, toggleCollapsed } = useScmDiffExpandedKeys({
+        allKeys,
+        viewableIndices: NO_VIEWABLE_INDICES,
+        tooLarge: false,
+        aheadCount: 0,
+        behindCount: 0,
+        resetKey: `${props.workspaceCacheKey}:${props.sha}`,
+    });
+
     if (loading) {
         return <SurfaceStateCard testID="workspace-commit-details-loading" kind="loading" title={t('surfaceState.opening', { name: props.sha.slice(0, 7) })} />;
     }
@@ -89,11 +103,6 @@ export const WorkspaceCommitDetailsView = React.memo((props: WorkspaceCommitDeta
             />
         );
     }
-
-    const diffBlocks = buildDiffBlocks({ unified_diff: diff });
-    const files = buildDiffFileEntries(diffBlocks);
-    const allKeys = files.map((f) => f.key);
-    const expandedKeys = new Set(allKeys);
 
     return (
         <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
@@ -115,7 +124,7 @@ export const WorkspaceCommitDetailsView = React.memo((props: WorkspaceCommitDeta
             <DiffFilesListView
                 files={files}
                 expandedKeys={expandedKeys}
-                onToggleExpanded={() => {}}
+                onToggleExpanded={toggleCollapsed}
                 canRenderInlineDiffs
                 wrapLines={wrapLines}
                 showLineNumbers={showLineNumbers}
