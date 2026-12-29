@@ -166,6 +166,7 @@
     "@zip.js/zip.js": "^2.25.1",
     "asn1js": "3.0.7",
     "axios": "^1.22.0",
+    "bidi-js": "1.0.3",
     "chalk": "6.0.1",
     "cron-parser": "^5.10.5",
     "date-fns": "^4.1.0",

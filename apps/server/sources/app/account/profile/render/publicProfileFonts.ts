@@ -3,24 +3,41 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PUBLIC_PROFILE_FONT_COVERAGE } from './publicProfileFontCoverage.generated';
 
-export const PUBLIC_PROFILE_FONT_FILES = { regular: 'Inter-Regular.ttf', medium: 'Inter-Medium.ttf', semiBold: 'Inter-SemiBold.ttf',
-    cjk: 'NotoSansCJKsc-Regular.otf', arabic: 'NotoSansArabic-Regular.ttf', emoji: 'NotoEmoji[wght].ttf' } as const;
+import { INTER_FONT_FILES, PROFILE_FALLBACK_FONT_FILES, PUBLIC_PROFILE_FONT_FILES } from './publicProfileFontFiles';
+
+export { PUBLIC_PROFILE_FONT_FILES } from './publicProfileFontFiles';
 export type PublicProfileFontFace = keyof typeof PUBLIC_PROFILE_FONT_FILES;
 
 export function publicProfileFontFaceForFilename(filename: string): PublicProfileFontFace | undefined {
-    return (Object.keys(PUBLIC_PROFILE_FONT_FILES) as PublicProfileFontFace[]).find(face => PUBLIC_PROFILE_FONT_FILES[face] === filename);
+    const publicFaces = { ...INTER_FONT_FILES, ...PROFILE_FALLBACK_FONT_FILES };
+    return (Object.keys(publicFaces) as (keyof typeof publicFaces)[]).find(face => publicFaces[face] === filename);
 }
 
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
 
 /** Split text into the shipped faces that can draw it, so no renderer asks the computer for a font. */
 export function publicProfileFontRuns(text: string, primary: 'regular' | 'medium' | 'semiBold'): readonly Readonly<{ face: PublicProfileFontFace; text: string }>[] {
-    const order: readonly PublicProfileFontFace[] = [primary, 'cjk', 'arabic', 'emoji'];
+    return splitFontRuns(text, primary, [primary, 'cjk', 'arabic', 'emoji']);
+}
+
+export const REPORT_FONT_SCRIPT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Thai}\p{Script=Devanagari}]/u;
+export const REPORT_RTL_SCRIPT = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
+
+export function reportFontRuns(text: string, primary: 'regular' | 'semiBold') {
+    const scriptFaces: readonly PublicProfileFontFace[] = primary === 'semiBold'
+        ? ['arabicSemiBold', 'hebrewSemiBold', 'thaiSemiBold', 'devanagariSemiBold', 'arabic']
+        : ['arabic', 'hebrew', 'thai', 'devanagari'];
+    return splitFontRuns(text, primary, [primary, 'cjk', 'arabic', 'emoji'], scriptFaces);
+}
+
+function splitFontRuns(text: string, primary: PublicProfileFontFace, order: readonly PublicProfileFontFace[], scriptFaces?: readonly PublicProfileFontFace[]) {
     const runs: { face: PublicProfileFontFace; text: string }[] = [];
     for (const { segment } of graphemes.segment(text)) {
         const points = [...segment].filter(char => !/\p{Default_Ignorable_Code_Point}/u.test(char)).map(char => char.codePointAt(0)!);
-        const selected = order.find(face => points.every(point => PUBLIC_PROFILE_FONT_COVERAGE[face]
-            .some(([first, last]) => point >= first && point <= last))) ?? primary;
+        const candidates = scriptFaces && REPORT_FONT_SCRIPT.test(segment) ? scriptFaces : order;
+        const covers = (face: PublicProfileFontFace) => points.every(point => PUBLIC_PROFILE_FONT_COVERAGE[face]
+            .some(([first, last]) => point >= first && point <= last));
+        const selected = candidates.find(covers) ?? (candidates === order ? primary : order.find(covers) ?? primary);
         const last = runs.at(-1);
         if (last?.face === selected) last.text += segment;
         else runs.push({ face: selected, text: segment });
@@ -30,7 +47,7 @@ export function publicProfileFontRuns(text: string, primary: 'regular' | 'medium
 
 /** Source servers and bundled servers use the same shipped faces, never a system-font lookup. */
 export async function readPublicProfileFont(face: PublicProfileFontFace): Promise<{ path: string; bytes: Buffer }> {
-    return readBundledFace(PUBLIC_PROFILE_FONT_FILES[face], face === 'cjk' || face === 'arabic' || face === 'emoji');
+    return readBundledFace(PUBLIC_PROFILE_FONT_FILES[face], !Object.hasOwn(INTER_FONT_FILES, face));
 }
 
 export function readPublicProfilePlanetFont(): Promise<{ path: string; bytes: Buffer }> {

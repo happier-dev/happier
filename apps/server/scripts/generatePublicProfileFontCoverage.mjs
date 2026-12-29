@@ -2,17 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { INTER_FONT_FILES, PUBLIC_PROFILE_FONT_FILES } from '../sources/app/account/profile/render/publicProfileFontFiles.ts';
 
 // Authoring-time Fontconfig metadata only. Builds and server runtime consume the
 // checked-in table and never spawn fc-query or inspect host font directories.
-const faces = {
-    regular: '../../ui/sources/assets/fonts/Inter-Regular.ttf',
-    medium: '../../ui/sources/assets/fonts/Inter-Medium.ttf',
-    semiBold: '../../ui/sources/assets/fonts/Inter-SemiBold.ttf',
-    cjk: '../assets/public-profile/NotoSansCJKsc-Regular.otf',
-    arabic: '../assets/public-profile/NotoSansArabic-Regular.ttf',
-    emoji: '../assets/public-profile/NotoEmoji[wght].ttf',
-};
+const faces = Object.fromEntries(Object.entries(PUBLIC_PROFILE_FONT_FILES).map(([face, filename]) => [
+    face, `${Object.hasOwn(INTER_FONT_FILES, face) ? '../../ui/sources/assets/fonts' : '../assets/public-profile'}/${filename}`,
+]));
 const coverage = Object.fromEntries(Object.entries(faces).map(([face, relative]) => {
     const path = fileURLToPath(new URL(relative, import.meta.url));
     const charset = execFileSync('fc-query', ['--format', '%{charset}\n', path], { encoding: 'utf8' });
