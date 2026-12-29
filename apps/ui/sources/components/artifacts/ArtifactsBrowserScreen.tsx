@@ -238,16 +238,16 @@ export function ArtifactsBrowser(props: Readonly<{
     }), [newDocument]);
     // A main screen's search waits behind its magnifier (nothing to search in an empty library).
     const searchPlaceholder = t('artifacts.browser.searchPlaceholder');
-    const firstVisitForSearch = loaded && total === 0 && !loadFailed;
-    const search = React.useMemo<MainScreenSearch | null>(() => firstVisitForSearch ? null
+    const hasFolders = Boolean(props.folders?.folders.length);
+    const firstVisit = loaded && total === 0 && !hasFolders && !loadFailed;
+    const search = React.useMemo<MainScreenSearch | null>(() => firstVisit ? null
         : { value: query, onChangeText: setQuery, placeholder: searchPlaceholder, testID: 'artifacts:search' },
-    [firstVisitForSearch, query, searchPlaceholder]);
+    [firstVisit, query, searchPlaceholder]);
 
     const viewSwitch = React.useMemo(
         () => <CollectionViewSwitch artifactPresentation={presentation} onChange={setPresentation} testIDPrefix="artifacts:view" />,
         [presentation, setPresentation],
     );
-    const firstVisit = loaded && total === 0 && !loadFailed;
     // Rows another surface already admitted (Context's Prompt kinds) are a part of the library, not all of it.
     const partial = !loaded && !loadFailed && total > 0;
     const header = (
@@ -284,7 +284,7 @@ export function ArtifactsBrowser(props: Readonly<{
                 )}
             />
             {/* On the grid's edges, like the quota notice above: the column's padding is not the page's edge. */}
-            {loadFailed && total > 0 ? <View style={stylesheet.freshness}><SurfaceFreshnessLine
+            {loadFailed && (total > 0 || (presentation === 'folders' && hasFolders)) ? <View style={stylesheet.freshness}><SurfaceFreshnessLine
                 testID="artifacts:stale"
                 tone="warning"
                 reason={t('artifacts.browser.retainedBody')}
@@ -340,8 +340,7 @@ export function ArtifactsBrowser(props: Readonly<{
     const selection = React.useMemo(() => ({ store: model.selectionStore!, retainedSelectionKeys: eligibleKeys }), [model.selectionStore, eligibleKeys]);
     const collectionSelection = React.useMemo(() => ({ multiple: selection }), [selection]);
     const selectionClearance = model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
-    // An empty or unread library keeps the Collection's own first-visit, failure and loading states.
-    const main = presentation === 'folders' && total > 0 ? (
+    const main = presentation === 'folders' && (total > 0 || hasFolders) ? (
         <CoreCollectionScope>
             <ItemList pageColumn="wide">
                 <PageContentColumn>
