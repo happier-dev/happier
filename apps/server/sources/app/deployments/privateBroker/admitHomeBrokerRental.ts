@@ -96,7 +96,8 @@ export async function routeHomeBrokerRentalHold(
             if (maxSeconds <= 0) throw new SandboxCreditError('lease_unavailable');
             const start = await requireHomeComputerStartInTx(tx, { ...home, providers: candidates,
                 order: candidates.map(({ entry }) => entry.id) }, { ...funding, maxSeconds, encryptedStart: true,
-                accountId, mode: 'privateBroker', now });
+                accountId, mode: 'privateBroker', now,
+                presetLaunchDigests: new Map(entries.flatMap(pin => pin.presetLaunchDigest === undefined ? [] : [[pin.providerId, pin.presetLaunchDigest]])) });
             const selected = offered.findIndex(row => row?.entry.id === start.provider.id);
             const managedId = managedIds[selected]!;
             await callbacks.admitInTx(tx, managedId);

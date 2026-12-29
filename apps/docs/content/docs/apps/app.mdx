@@ -228,7 +228,7 @@ Then turn it on:
 1. While the server is online, choose **Set up**. Check the address and the port, which is 22 unless you changed it. Your Home must be able to reach this address.
 2. Approve it on the server once. Happier asks for the administrator password if the server needs one.
 
-Your Home gets its own SSH key for this server. The key can start Happier's service again and reboot the server, nothing else: it can't open a terminal, run other commands or read files. A Home that keeps its keys in a separate key service can't do this.
+With direct Home repair, your Home gets its own SSH key for this server. The key is limited to starting Happier's service again and rebooting the server.
 
 While the row says **On**, choose **Restart Happier** or **Reboot server** at any time. A reboot asks you first, because everything that runs on the server stops until it is back. The row then says what happened and how long your Home waits for the server to come back. If it misses that deadline, the row shows the missed return until a newer repair starts, you set up the access again, or Happier confirms the server returned. If the server's identity changed, for example because you reinstalled it, your Home no longer connects until you choose **Set up again**. Setting it up again ends the old access at once, so finish it.
 
@@ -239,6 +239,10 @@ sudo happier machine repair-access remove
 ```
 
 After an automatic SSH repair, Inbox Updates tells you when Happier comes back or misses the return deadline.
+
+On a Home using the private Broker in the 0.3 development build, **Restart Happier** uses the Broker's SSH access. A compatible new cloud computer gets that access at first boot. If the repair row says the computer was made before the private service was turned on, make a new computer to get repair. You can keep using or delete the older computer.
+
+For a personally enrolled Linux server, choose **Set up** or **Set up again**, enter its address and port, then choose **Get install command**. Run the verified command on the server. For a first installation, follow the prompt to append the PID of the Happier systemd user service. Paste the SSH host key printed by the command. Check the address and fingerprint shown in the App, then choose **Restart Happier**. If the first connection is interrupted, you can retry setup. Existing Home repair access is kept until the Broker has connected successfully.
 
 **Settings → Notifications → Types → Machines** controls phone push for machine vitals, Memory Guard and service health. The Inbox and each machine's alert rules and offline enrollment are managed separately. An authorized agent can change this push topic without an open app.
 

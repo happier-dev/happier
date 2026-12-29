@@ -502,7 +502,8 @@ async function saveBrokerComputeProvider<Scope extends ComputeScope>(input: Brok
         return refuse('invalid_home_input');
     }
     const id = entry.entryId;
-    if (terms.data.provider.allowedSizes?.some(size => !supportedSizes(provider).includes(size) && !previous?.allowedSizes?.includes(size))) {
+    if (terms.data.provider.allowedSizes?.some(size => !supportedSizes(provider).includes(size)
+        && !terms.data.presetLaunches?.some(launch => launch.size === size) && !previous?.allowedSizes?.includes(size))) {
         return refuse('home_compute_provider_options_invalid');
     }
     const before = await inReadSnapshot(async tx => {

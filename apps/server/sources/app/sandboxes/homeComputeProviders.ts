@@ -1,5 +1,5 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
-import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { allowsBrokerRentalPresetLaunchV1, BrokerHomeComputeTermsV1Schema, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
@@ -90,6 +90,15 @@ export function readAllowedNewHomeComputerSize(entry: HomeComputeProviderV1, siz
     return choices;
 }
 
+export function supportsBrokerPresetLaunch(entry: HomeComputeProviderV1, size: HomeComputeSizeV1, accountId: string, digest?: string): boolean {
+    if (!entry.broker || entry.broker.withdrawn) return false;
+    const signed = entry.broker.signedEntry.entry;
+    const terms = BrokerHomeComputeTermsV1Schema.safeParse(signed.settings.rental);
+    return terms.success && allowsBrokerRentalPresetLaunchV1(terms.data, size, {
+        ownsEntry: signed.accountId === accountId, digest,
+    });
+}
+
 export function isComputePolicyRefusal(code: string): code is 'home_compute_policy_excluded' | 'team_compute_policy_excluded' {
     return code === 'home_compute_policy_excluded' || code === 'team_compute_policy_excluded';
 }
@@ -122,6 +131,7 @@ type ProviderFallbackRefusal = Readonly<{ refusal: ManagedMachineError['code'] }
 async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     size: HomeComputeSizeV1; now: Date; after?: string; recordInvalid?: boolean; encryptedStart?: boolean;
     mode?: 'placement' | 'privateBroker';
+    accountId?: string; presetLaunchDigests?: ReadonlyMap<string, string>;
 }>): Promise<
     | { kind: 'ready'; provider: HomeComputerProvider }
     | { kind: 'refused'; error: ManagedMachineError | SandboxCreditError }
@@ -144,6 +154,15 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
     }
     let policyExcluded = false;
     const offers = behind.flatMap(provider => {
+        const pin = input.mode === 'privateBroker' ? input.presetLaunchDigests?.get(provider.entry.id) : undefined;
+        if (pin !== undefined) {
+            if (!input.accountId || !supportsBrokerPresetLaunch(provider.entry, input.size, input.accountId, pin)) {
+                policyExcluded = true;
+                return [];
+            }
+            // The funding reservation needs the provider identity. Only the Broker opens its launch choices.
+            return [{ ...provider, launch: { provider: { ...provider.entry.provider }, schemaVersion: provider.schemaVersion, choices: {} } }];
+        }
         if (input.encryptedStart && !provider.encryptedStartReady) return [];
         const launch = readHomeComputerLaunch(provider, input.size);
         if (launch === 'policy_excluded') {
@@ -187,7 +206,7 @@ export function homeComputerContent(preset: ManagedMachinePresetContentV1, launc
 export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     accountId: string; teamId?: string; size: HomeComputeSizeV1; now: Date; maxSeconds?: number; env?: NodeJS.ProcessEnv;
     mode?: 'placement' | 'privateBroker';
-    retryTeamProvider?: string; encryptedStart?: boolean;
+    retryTeamProvider?: string; encryptedStart?: boolean; presetLaunchDigests?: ReadonlyMap<string, string>;
 }>) {
     const { accountId, now, maxSeconds, mode, retryTeamProvider } = input;
     const teamId = input.teamId ?? null;

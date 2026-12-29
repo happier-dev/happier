@@ -44,6 +44,13 @@ export const MachineRepairEffectResultV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export const MachineRepairStateV1Schema = lazyZodSchema(() => z.strictObject({
     state: z.enum(['off', 'pending', 'ready', 'host_key_changed', 'authentication_failed']),
+    broker: z.optional(z.strictObject({
+        installationId: identifier(),
+        target: z.optional(z.strictObject({
+            address: identifier(), port: z.int().check(z.minimum(1), z.maximum(65535)),
+            hostKey: ManagedRepairHostKeyV1Schema, publicKey: ManagedRepairPublicKeyV1Schema,
+        })),
+    })),
     awaiting: z.optional(z.enum(['service', 'reboot'])),
     serviceFailureConfirmed: z.optional(z.literal(true)),
     // With no pending repair, this is the deadline of the last explicit repair that missed its return.

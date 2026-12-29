@@ -37,6 +37,7 @@ import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerA
 import { createPrivateDeploymentPress } from './privateDeploymentJobs';
 import { BrokerRentalAccountCloseV1Schema } from './privateBrokerRentalWire';
 import { createBrokerRentalAdministration } from './privateBrokerRentalAdministration';
+import { registerBrokerMachineRepair } from './privateBrokerMachineRepair';
 import { registerBrokerRentalClosePreview } from './privateBrokerRentalControl';
 import { createPrivateBrokerSavedSecretWithdrawal } from './privateBrokerSavedSecretWithdrawal';
 import { createPrivateBrokerRentalPress } from './privateBrokerRentals';
@@ -190,6 +191,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
         let entriesOfHomeChanged: ((homeId: string) => Promise<void>) | undefined;
         if (proofLifetimeMs !== undefined && rentals) {
             rentals.register(app);
+            registerBrokerMachineRepair(app, store, { ...settings, proofLifetimeMs, authenticatedHome });
             const deployments = createPrivateDeploymentPress(store, { ...settings, proofLifetimeMs, authenticatedHome });
             app.addHook('preValidation', async request => {
                 if (request.method === 'POST' && request.routeOptions.url === BROKER_JOBS_PATH_V1) deployments.unwrapStop(request);

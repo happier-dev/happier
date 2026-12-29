@@ -31,6 +31,7 @@ type OtherRefusal = 'invalid_repair_public_key' | 'unsupported_repair_service'
   | 'sudo_unavailable' | 'repair_access_conflict' | 'repair_access_apply_failed';
 type NativeRepairContext = Readonly<{
   readEffectiveSshPolicy: () => Promise<EffectiveRepairSshPolicy>;
+  manualBrokerInstall?: Readonly<{ daemonPid?: number }>;
   readHostFile?: (path: string) => Promise<string>;
   signal?: AbortSignal;
 }>;
@@ -140,10 +141,12 @@ export async function applyManagedSshRepairAccess(
       return refused(missing(error) ? 'sudo_unavailable' : 'repair_access_apply_failed');
     }
     try {
-      const service = await readRepairService(process.pid, context.readHostFile ?? (path => readFile(path, 'utf8')),
-        uid => getEntry('passwd', uid));
-      if (!service) return refused('unsupported_repair_service');
-      command = renderRepairCommand(service);
+      if (!context.manualBrokerInstall || context.manualBrokerInstall.daemonPid !== undefined) {
+        const service = await readRepairService(context.manualBrokerInstall?.daemonPid ?? process.pid,
+          context.readHostFile ?? (path => readFile(path, 'utf8')), uid => getEntry('passwd', uid));
+        if (!service) return refused('unsupported_repair_service');
+        command = renderRepairCommand(service);
+      }
     } catch { return refused('unsupported_repair_service'); }
     try {
       const policy = await context.readEffectiveSshPolicy();
@@ -165,10 +168,11 @@ export async function applyManagedSshRepairAccess(
     const oldKey = hadSshDirectory ? await readOwnedFile(REPAIR_KEY_PATH, 0o644) : null;
     const account = await getEntry('passwd', MANAGED_SSH_REPAIR_USERNAME);
     const group = await getEntry('group', MANAGED_SSH_REPAIR_USERNAME);
-    const managedKey = oldKey?.startsWith(keyPrefix) && oldKey.endsWith('\n')
-      ? readRepairPublicKey(oldKey.slice(keyPrefix.length, -1)) : null;
+    const managedKeys = oldKey?.endsWith('\n') ? oldKey.slice(0, -1).split('\n').map(line =>
+      line.startsWith(keyPrefix) ? readRepairPublicKey(line.slice(keyPrefix.length)) : null) : [];
+    const checkedKeys = managedKeys.filter((key): key is string => key !== null);
     if ((oldCommand !== null && !oldCommand.startsWith(REPAIR_COMMAND_HEADER))
-      || (oldSudoers !== null && !isManagedSudoers(oldSudoers)) || (oldKey !== null && !managedKey)
+      || (oldSudoers !== null && !isManagedSudoers(oldSudoers)) || (oldKey !== null && (checkedKeys.length === 0 || checkedKeys.length !== managedKeys.length))
       || (hadSshDirectory && await nativeStat(`${REPAIR_HOME}/.ssh/authorized_keys2`))) throw new AccessConflict();
     if (account) {
       const [name, , uid, gid, , home, shell] = account;
@@ -207,6 +211,7 @@ export async function applyManagedSshRepairAccess(
     }
 
     // Publish the key only after the fixed shell, locked UID, and exact sudo rule exist.
+    if (!command && context?.manualBrokerInstall) command = oldCommand;
     if (!command || !hostPublicKey || !publicKey) return refused('unsupported_repair_service');
     if (!hadCommandDirectory) await mkdir(dirname(REPAIR_COMMAND_PATH), { mode: 0o755 });
     if (!oldCommand || oldCommand !== command) await writeAtomically(REPAIR_COMMAND_PATH, command, 0o755);
@@ -221,7 +226,9 @@ export async function applyManagedSshRepairAccess(
       await run(sudoPath, ['-n', '-l', '-U', MANAGED_SSH_REPAIR_USERNAME, '-u', 'root', '--', REPAIR_COMMAND_PATH, operation]);
     }
     context?.signal?.throwIfAborted();
-    if (managedKey !== publicKey) await writeAtomically(REPAIR_KEY_PATH, `${keyPrefix}${publicKey}\n`, 0o644);
+    const keys = context?.manualBrokerInstall ? new Set([...checkedKeys, publicKey]) : new Set([publicKey]);
+    const authorizedKeys = Array.from(keys, key => `${keyPrefix}${key}\n`).join('');
+    if (oldKey !== authorizedKeys) await writeAtomically(REPAIR_KEY_PATH, authorizedKeys, 0o644);
     return { status: 'installed', hostPublicKey };
   } catch (error) {
     return refused(error instanceof AccessConflict ? 'repair_access_conflict' : 'repair_access_apply_failed');

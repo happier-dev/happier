@@ -80,6 +80,7 @@ import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/bro
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createHostedMachineMaterializer, readDeclaredHostedRetentionForProvider, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { retireHostedBootstrapLogin } from './hostedBootstrapLogin';
+import { BROKER_SSH_CUSTODY_UNVERIFIED } from './hostedServerSshKeys';
 import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
 import { openHostedServerGuest, readHostedHomeAddress, readHostedHomeConnectionDescriptor } from './hostedServerGuest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -373,7 +374,8 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
 function readHostedCreationRefusalCode(error: unknown): string | undefined {
     const code = readActionErrorCodeV1(error);
     // `home_not_guest_reachable`: the guest already spent its enrollment time trying to reach this Home.
-    return code === 'broker_operation_unavailable' || code === 'home_not_guest_reachable' || code === 'auth_request_expired' ? code
+    return code === 'broker_operation_unavailable' || code === BROKER_SSH_CUSTODY_UNVERIFIED
+        || code === 'home_not_guest_reachable' || code === 'auth_request_expired' ? code
         : error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
         : error instanceof SandboxCreditError ? error.code
         : error instanceof ManagedMachineNativeRefusal
@@ -448,27 +450,30 @@ async function reapHostedPresetOrphans(input: Readonly<{
         if (rows.length === 0) return nextTryAt;
         const erasing = await readErasingAccounts(db, rows.map(row => row.custodianAccountId));
         const eligible = rows.filter(row => !erasing.has(row.custodianAccountId) && !isGivenUp(row));
-        const runs: Array<{ id: string; accountId: string; state: string }> = [];
+        const runs: Array<{ id: string; accountId: string; state: string; errorCode: string | null }> = [];
         for (const chunk of portableQueryChunks({ values: eligible.map(row => row.admittedActionRequestId), bindingsPerValue: 1 })) {
             runs.push(...await db.automationRun.findMany({
                 where: { id: { in: [...chunk] } },
-                select: { id: true, accountId: true, state: true },
+                select: { id: true, accountId: true, state: true, errorCode: true },
             }));
         }
         // A terminal hint also arrives for failed starts, whose failure handler already reaps the orphan.
         const ended = new Map(runs.filter(run => input.cancelledRunOnly ? run.state === 'cancelled'
-            : isTerminalAutomationRunState(run.state)).map(run => [run.id, run.accountId]));
-        if (!input.cancelledRunOnly) for (const row of eligible) {
-            const { homeCreation } = readManagedAdmissionState(row.admittedInput);
-            if (homeCreation && (homeCreation.errorCode || row.creationState === 'canceled' || row.desired === 'delete')
-                || row.allocation === 'confirmed-absent' && (row.desired === 'delete' || row.archivedAt !== null)) {
-                ended.set(row.admittedActionRequestId, row.custodianAccountId);
-            }
-        }
+            : isTerminalAutomationRunState(run.state)).map(run => [run.id, run]));
         await Promise.all(eligible.map(async row => {
-            if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
-            if (readManagedAdmissionState(row.admittedInput).workflowRunId
-                && row.creationState !== 'canceled' && row.desired !== 'delete') return;
+            if (input.signal.aborted) return;
+            const admitted = readManagedAdmissionState(row.admittedInput);
+            const run = ended.get(row.admittedActionRequestId);
+            const ownedRun = run?.accountId === row.custodianAccountId ? run : undefined;
+            const homeCreation = input.cancelledRunOnly ? undefined : admitted.homeCreation;
+            const removalRequested = row.desired === 'delete' || row.creationState === 'canceled';
+            if (admitted.workflowRunId && !removalRequested) return;
+            const removed = !input.cancelledRunOnly && row.allocation === 'confirmed-absent'
+                && (row.desired === 'delete' || row.archivedAt !== null);
+            if (!ownedRun && !removed && !(homeCreation && (homeCreation.errorCode || removalRequested))) return;
+            // A custody refusal leaves a working legacy login. An explicit removal still proceeds.
+            if (!removalRequested && row.allocation !== 'confirmed-absent'
+                && (homeCreation?.errorCode === BROKER_SSH_CUSTODY_UNVERIFIED || ownedRun?.errorCode === BROKER_SSH_CUSTODY_UNVERIFIED)) return;
             if (row.allocation === 'may-exist' && input.activeRunIds?.has(row.admittedActionRequestId)) {
                 // Its create call may still be under way, so "not found" doesn't mean yet that there is no computer.
                 const tryAt = endedAt().getTime() + input.retryDelayMs;
@@ -487,7 +492,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
                     await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: hold.id, fenceToken: hold.fenceToken, endedAt: endedAt(), status: 'settled' }));
                     return;
                 }
-                reaped = row.allocation === 'may-exist' && !readManagedAdmissionState(row.admittedInput).privateProvisionBroker
+                reaped = row.allocation === 'may-exist' && !admitted.privateProvisionBroker
                     ? await reconcileMayExistHostedPresetOrphan(row, input)
                     : await destroyMachine(row, input);
                 if (reaped) {

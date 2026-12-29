@@ -1,3 +1,5 @@
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/homeConnectionDescriptorV1';
 import { BrokerRentalStartV1Schema, brokerRentalOperandContext, deriveHomeBrokerRentalManagedIdV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
@@ -45,7 +47,10 @@ function app(id: string, seed: number, signInId?: string) {
             secret: encodeBase64(new Uint8Array(32).fill(seed), 'base64url') } };
 }
 
-async function start() {
+const sshPreset = { provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' },
+    schemaVersion: 1, choices: { image: 'chosen-image', region: 'fsn1', size: 'cx23' } };
+
+async function start(presetLaunch?: typeof sshPreset, approval: 'exact' | 'different' | 'own' = 'exact') {
     const { prepareInstalledUiBrokerRentalStart } = await import('./brokerRentalAccountStart');
     const recipient = await createXWingDraft11Recipient(installationXWingSeed);
     const wrappingKey = { keyId: 'broker-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') };
@@ -56,12 +61,16 @@ async function start() {
         v: 1, revision: 1, homeServerIdentityId: homeId, canonicalServerUrl: homeOrigin, endpoints: [{ kind: 'https', url: homeOrigin }],
     });
     const entries = await Promise.all(['boat', 'rail'].map(async (providerId, index) => {
-        const enrollment = await prepareInstalledBrokerEntry(app('operator', 38), {
+        const enrollment = await prepareInstalledBrokerEntry(approval === 'own' ? app(accountId, 17) : app('operator', 38), {
             brokerId, wrappingKey,
             entry: { entryId: `d2a3d8e1-f208-4c7a-b32b-d924d08f8e9${index}`, entryVersion: 1,
                 ref: { service: { pluginId: 'happier.machine.boat', localId: 'boat-account' }, accountId: 'operator-boat' },
                 authenticationModeId: 'token', destination: null, settings: { rental: { authority: 'operator',
-                    provider: { id: providerId, state: 'active', provider: { pluginId: 'happier.machine.boat', localId: 'boat' },
+                    ...(presetLaunch && approval !== 'own' ? { presetLaunches: [{ size: 'small',
+                        digest: computeCanonicalDomainSeparatedDigest('happier:broker:rental-preset-launch:v1', [
+                            createCanonicalJsonSigningInput(approval === 'different' ? { ...presetLaunch, choices: { ...presetLaunch.choices, image: 'owner-image' } } : presetLaunch),
+                        ]) }] } : {}),
+                    provider: { id: providerId, state: 'active', provider: presetLaunch?.provider ?? { pluginId: 'happier.machine.boat', localId: 'boat' },
                         allowedSizes: ['small'] }, maxStorageMs: 300_000 } } },
             secret: { credentialValues: { token: 'operator-token' }, configurationValues: {} },
         });
@@ -69,7 +78,7 @@ async function start() {
         return { providerId, sizes: ['small' as const], entryDigest: enrollment.entryDigest, signedTerms: enrollment.signedEntry };
     }));
     const first = app(accountId, 17);
-    const job = await prepareInstalledUiBrokerRentalStart(first, { pin, home, providers: [...entries, { providerId: 'direct', sizes: ['small'] }],
+    const job = await prepareInstalledUiBrokerRentalStart(first, { pin, home, providers: [...entries, { providerId: 'direct', sizes: ['small'] }], presetLaunch,
         operationId, renterEncryptionPublicKey: wrappingKey.publicKey, funding: { kind: 'home', size: 'small' } });
     if (!job) throw new Error('Rental Start was not signed');
     const body = BrokerRentalStartV1Schema.parse(job.input);
@@ -92,10 +101,27 @@ async function start() {
         return sealBrokerAnswerV1(decodeBase64(operand.answerKey, 'base64url'), operationId, 'rental-start',
             { receipt: value, signature }, randomBytes);
     };
-    return { job, pin, body, entries, receipt, answer, receiptSeed, managedId };
+    return { job, pin, body, entries, receipt, answer, receiptSeed, managedId, operand };
 }
 
 describe('person-pressed Broker rental', () => {
+    it('sends the owner-approved preset choices only in the sealed operand of the signed rental', async () => {
+        const { job, body, operand } = await start(sshPreset);
+        expect(body.entries.every(entry => entry.presetLaunchDigest?.length === 43)).toBe(true);
+        expect(operand.presetLaunch).toEqual(sshPreset);
+        expect(JSON.stringify(job)).not.toContain('chosen-image');
+    });
+
+    it('uses the renter’s signature to authorize preset choices on their own Account entry', async () => {
+        const { body, operand } = await start(sshPreset, 'own');
+        expect(body.entries.every(entry => entry.presetLaunchDigest?.length === 43)).toBe(true);
+        expect(operand.presetLaunch).toEqual(sshPreset);
+    });
+
+    it('refuses a shared entry when the chosen image differs from the signed terms', async () => {
+        await expect(start(sshPreset, 'different')).rejects.toThrow('Rental Start was not signed');
+    });
+
     it('signs the provider prefix in Home order and resumes from a different App of the renter', async () => {
         const { openInstalledUiBrokerRentalReceipt } = await import('./brokerRentalAccountStart');
         const { job, pin, body, entries, receipt, answer, receiptSeed, managedId } = await start();

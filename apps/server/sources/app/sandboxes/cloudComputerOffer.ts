@@ -8,16 +8,17 @@ import type { Tx } from '@/storage/inTx';
 import { readPaidComputeTeamGuestTeamsInTx, readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { isHomeComputeStartAllowedInTx, resolveHomeComputerPlans } from './homeComputeSettings';
-import { isComputeProviderPaused, readAllowedNewHomeComputerSize, readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
+import { isComputeProviderPaused, readAllowedNewHomeComputerSize, readHomeComputerProvisioners, supportsBrokerPresetLaunch, withinComputeProviderLimits } from './homeComputeProviders';
 import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier, sandboxAwakeSecondsForCredits } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
-    allowed: (id: string, entry: NonNullable<(typeof providers)[number]['entry']>) => boolean) {
+    allowed: (id: string, entry: NonNullable<(typeof providers)[number]['entry']>) => boolean, brokerPresetAccountId?: string) {
     const entries = providers.flatMap(({ id, entry, hasKey }) =>
-        entry?.state === 'active' && hasKey && allowed(id, entry) ? [entry] : []);
-    return HomeComputeSizeV1Schema.options.filter(size => entries.some(entry => {
-        const choices = readAllowedNewHomeComputerSize(entry, size);
-        return choices !== undefined && choices !== 'policy_excluded';
+        entry?.state === 'active' && hasKey ? [{ id, entry }] : []);
+    return HomeComputeSizeV1Schema.options.filter(size => entries.some(({ id, entry }) => {
+        if (brokerPresetAccountId && supportsBrokerPresetLaunch(entry, size, brokerPresetAccountId)) return true;
+        const choices = allowed(id, entry) && readAllowedNewHomeComputerSize(entry, size);
+        return Boolean(choices && choices !== 'policy_excluded');
     }));
 }
 
@@ -86,7 +87,7 @@ async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
 /** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
 export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct',
     existing?: Readonly<{ managedId: string; reportStartRefusal: boolean }>, encryptedProvisioners?: Awaited<ReturnType<typeof readHomeComputerProvisioners>>,
-    reportBrokerRentalOffer?: true, reportSizePolicyRefusals = false, reportTeamFundingRefusals = false): Promise<CloudComputerOfferV1> {
+    reportBrokerRentalOffer?: true, reportSizePolicyRefusals = false, reportTeamFundingRefusals = false, reportBrokerPresets = false): Promise<CloudComputerOfferV1> {
     const env = await readHomeEffectiveEnv({ tx });
     const supportsStart = ({ provider }: NonNullable<Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>[number]['entry']>) => {
         if (!encryptedProvisioners) return true;
@@ -94,7 +95,8 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
         return key !== null && encryptedProvisioners.get(key)?.encryptedStartReady === true;
     };
     const homeSlots = await readComputeProviderSlotsInTx(tx, { kind: 'home', env });
-    const offeredHomeSizes = offeredSizes(homeSlots, (_id, entry) => supportsStart(entry));
+    const brokerPresetAccountId = reportBrokerPresets ? accountId : undefined;
+    const offeredHomeSizes = offeredSizes(homeSlots, (_id, entry) => supportsStart(entry), brokerPresetAccountId);
     if (offeredHomeSizes.length === 0 && !funding) return { sizes: [], sources: [] };
     const plans = resolveHomeComputerPlans(env, now);
     const seated = funding === 'direct' ? await readSeatedComputeTeamsInTx(tx, accountId, now, plans.plansDecide) : undefined;
@@ -159,11 +161,15 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const existingOffer = existing && seated
         ? await readExistingComputerOfferInTx(tx, { managedMachineId: existing.managedId, reportStartRefusal: existing.reportStartRefusal,
             accountId, now, env, seated, memberHours, homeStartAllowed, homeSources: sizes.length ? sources : undefined }) : undefined;
-    const providers = reportBrokerRentalOffer && sizes.length && sources.length ? homeSlots.flatMap(slot => {
-        const providerSizes = offeredSizes([slot], (_id, entry) => supportsStart(entry));
-        if (!providerSizes.length) return [];
-        const broker = slot.entry?.broker;
-        return [{ providerId: slot.id, sizes: providerSizes, ...(broker ? { entryDigest: broker.entryDigest, signedTerms: broker.signedEntry } : {}) }];
+    const providers = reportBrokerRentalOffer && homeStartAllowed && (sizes.length && sources.length || brokerPresetAccountId) ? homeSlots.flatMap(slot => {
+        const providerSizes = offeredSizes([slot], (_id, entry) => supportsStart(entry), brokerPresetAccountId);
+        const entry = slot.entry;
+        const broker = entry?.broker;
+        const presetSizes = brokerPresetAccountId && entry?.state === 'active' && broker && !broker.withdrawn && slot.hasKey
+            ? HomeComputeSizeV1Schema.options.filter(size => readAllowedNewHomeComputerSize(entry, size) === undefined) : [];
+        if (!providerSizes.length && !presetSizes.length) return [];
+        return [{ providerId: slot.id, sizes: providerSizes, ...(presetSizes.length ? { presetSizes } : {}),
+            ...(broker ? { entryDigest: broker.entryDigest, signedTerms: broker.signedEntry } : {}) }];
     }) : undefined;
     const teamFundingRefusals = reportTeamFundingRefusals
         ? (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now)).map(team => ({ team, code: 'team_seat_required' as const }))
@@ -176,7 +182,7 @@ export function registerCloudComputerOfferRoute(app: Fastify): void {
     app.get(CLOUD_COMPUTER_OFFER_PATH_V1, { preHandler: app.authenticate, schema: { response: { 200: CloudComputerOfferV1Schema } } },
         async request => {
             const query = request.query as { funding?: unknown; existingManagedId?: unknown; existingStartRefusal?: unknown;
-                encryptedStartReadiness?: unknown; brokerRentalOffer?: unknown; sizePolicyRefusals?: unknown; teamFundingRefusals?: unknown } | undefined;
+                encryptedStartReadiness?: unknown; brokerRentalOffer?: unknown; brokerPresetLaunches?: unknown; sizePolicyRefusals?: unknown; teamFundingRefusals?: unknown } | undefined;
             const funding = query?.funding === 'direct' ? 'direct' : undefined;
             // Earlier readers parse a strict response, so only include the reason when requested.
             const existing = typeof query?.existingManagedId === 'string'
@@ -188,7 +194,8 @@ export function registerCloudComputerOfferRoute(app: Fastify): void {
                 const encryptedProvisioners = account?.encryptionMode === 'e2ee' ? provisioners : undefined;
                 const offer = await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existing, encryptedProvisioners,
                     query?.brokerRentalOffer === '1' ? true : undefined, funding === 'direct' && query?.sizePolicyRefusals === '1',
-                    funding === 'direct' && query?.teamFundingRefusals === '1');
+                    funding === 'direct' && query?.teamFundingRefusals === '1',
+                    Boolean(encryptedProvisioners && query?.brokerRentalOffer === '1' && query?.brokerPresetLaunches === '1'));
                 return encryptedProvisioners
                     ? { ...offer, encryptedStartReady: offer.sizes.length > 0 || offer.sources.some(source => source.directTeamProviderSizes?.length) }
                     : offer;

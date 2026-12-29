@@ -7,7 +7,8 @@ import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/a
 import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
-import { managedRepairHasPrivateBroker, readManagedRepairCredentialsForMachines, runAdmittedManagedRepairSsh,
+import { isHomeProvidedMachine } from './managedMachineProjection';
+import { BROKER_REPAIR_CUSTODY, readPersonalBrokerRepairEnrolmentInTx, managedRepairHasPrivateBroker, readManagedRepairCredentialsForMachines, runAdmittedManagedRepairSsh,
     type RepairOwner } from './managedRepairCustody';
 
 const ids = MACHINE_REPAIR_ACTION_IDS_V1;
@@ -17,14 +18,17 @@ const succeed = <T>(value: T) => ({ ok: true as const, value });
 async function readTargetInTx(tx: Tx, input: RepairOwner) {
     const machine = await tx.machine.findFirst({
         where: { id: input.machineId, kind: 'persistent', revokedAt: null, replacedByMachineId: null },
-        select: { accountId: true, installationId: true, repairCredential: {
-            select: { installationId: true, setupId: true, hostKey: true, trustFailure: true },
+        select: { accountId: true, installationId: true,
+            managedResource: { select: { launch: true, admittedInput: true, controllerMachineId: true } },
+            repairCredential: {
+            select: { installationId: true, setupId: true, hostKey: true, trustFailure: true,
+                sealedKey: true, address: true, port: true, repairPublicKey: true },
         } },
     });
     if (!machine?.installationId) return refuse('machine_unavailable');
     if (await resolveEffectiveMachineRoleInTx(tx, input) !== 'manage') return refuse('machine_access_denied');
     const source = { accountId: machine.accountId, machineId: input.machineId, installationId: machine.installationId };
-    return succeed({ source, repair: machine.repairCredential?.installationId === machine.installationId
+    return succeed({ source, managed: machine.managedResource, repair: machine.repairCredential?.installationId === machine.installationId
         ? machine.repairCredential : null });
 }
 
@@ -46,10 +50,26 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
         return disabled;
     }, { isolationLevel: 'Serializable', signal: input.signal });
 
-    const admitted = await inReadSnapshot(tx => readTargetInTx(tx, input));
+    const privateBroker = managedRepairHasPrivateBroker();
+    const admitted = await inReadSnapshot(async tx => {
+        const target = await readTargetInTx(tx, input);
+        if (!target.ok || !privateBroker) return target;
+        const { source, repair, managed } = target.value;
+        if (managed?.controllerMachineId === null && isHomeProvidedMachine(managed)) return refuse('broker_ssh_custody_unverified');
+        if (input.actorAccountId !== source.accountId) return refuse('machine_access_denied');
+        if (actionId !== ids.get) return refuse('broker_unavailable');
+        const installationId = await readPersonalBrokerRepairEnrolmentInTx(tx, source);
+        if (!installationId) return refuse('management_off');
+        const brokerTarget = repair?.sealedKey === BROKER_REPAIR_CUSTODY && repair.hostKey
+            ? { address: repair.address, port: repair.port, hostKey: repair.hostKey, publicKey: repair.repairPublicKey } : undefined;
+        return succeed({ ...target.value, broker: { installationId, ...(brokerTarget ? { target: brokerTarget } : {}) } });
+    });
     if (!admitted.ok) return admitted;
-    if (managedRepairHasPrivateBroker()) return refuse('broker_unavailable');
     const { source, repair } = admitted.value;
+    if ('broker' in admitted.value && admitted.value.broker) {
+        const { broker } = admitted.value;
+        return succeed({ state: broker.target ? 'ready' as const : 'off' as const, broker });
+    }
     if (actionId === ids.get) {
         if (!repair) return succeed({ state: 'off' as const });
         if (repair.trustFailure === 'host_key_changed' || repair.trustFailure === 'authentication_failed') {

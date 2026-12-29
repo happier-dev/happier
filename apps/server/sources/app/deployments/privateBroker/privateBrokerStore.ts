@@ -531,7 +531,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             if (isDeploymentBrokerGrantResourceIdV1(resourceId)) return undefined;
             const { rows } = await pool.query<BindingRow>(`SELECT scope, target, signing_public_key, proof_lifetime_ms
                 FROM broker_credential_binding WHERE resource_id = $1 AND entry_digest IS NULL
-                    AND target->>'kind' IS DISTINCT FROM 'permission'`, [resourceId]);
+                    AND target->>'kind' IS DISTINCT FROM 'permission' AND target->>'kind' IS DISTINCT FROM 'machine-repair'`, [resourceId]);
             return rows[0];
         },
         async readActiveCredentialEnvelope(binding: PrivateBrokerCredentialBindingV1, pin: BrokerTargetPin) {

@@ -266,18 +266,19 @@ export async function openHostedProvider(
 
 /** What the Home knows when it makes a computer from a preset by itself. */
 type HostedGuest = Readonly<{
-    preset: ManagedMachinePresetContentV1 & Readonly<{ launch: NonNullable<ManagedMachinePresetContentV1['launch']> }>;
+    preset: ManagedMachinePresetContentV1;
     guestCli: GuestCliIdentityV1;
     readHomeUrl(): Promise<string>;
     /** Happier answered on this computer before, so it isn't installed again. */
     installed?: true;
-    /** Present for a rented server, which the Home reaches over SSH with the keys it was made with. */
+    /** Present when the caller reaches this server over SSH with its provisioned identity. */
     server?: Readonly<{
         keys: HostedServerSshKeys;
         credentialRef: Extract<ManagedBootstrapCarrierV1, { kind: 'ssh' }>['credentialRef'];
         correlation: ManagedEnrollmentCorrelationV1;
         enrolledMachineId?: string;
         homeTarget: ResolvedHomeTarget;
+        reportHostKeyCondition?(phase: 'open' | 'recovered'): Promise<unknown>;
     }>;
 }>;
 
@@ -333,7 +334,7 @@ async function selectPreparedExecution(input: SandboxProvisionInput, guest: Host
     Promise<ManagedMachinePresetPreparationExecutionV1 | undefined> {
     const { provisioner: { id, schemaVersion, launchSchema, preparation } } = opened;
     const { launch, prepared } = guest.preset;
-    if (!prepared || !preparation || !launchSchema || schemaVersion === undefined) return undefined;
+    if (!launch || !prepared || !preparation || !launchSchema || schemaVersion === undefined) return undefined;
     const decision = await resolveManagedMachinePresetPreparationV1({ content: guest.preset, preparationDefaults: preparation,
         // The Home spends its own saved key, so it has no device key revision to compare.
         credentialConfigurations: prepared.binding.credentialConfigurations,
@@ -481,13 +482,15 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     try {
         const ssh = await openHostedServerSsh({ ...input, resource, credentialRef, keys, channel });
         close = ssh.close;
-        await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'ssh_host_key_changed', phase: 'recovered' });
+        await server.reportHostKeyCondition?.('recovered');
         if (guest.installed) {
             const binaryPath = execution && !execution.updateCli ? execution.binaryPath
                 : resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: guestCli.channel,
                     remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME });
             return { nativeExecutor: ssh.createExecutor({ enrollmentIdentity, installedBinaryPath: binaryPath }), close };
         }
+        const { launch } = guest.preset;
+        if (!launch) throw new ManagedMachineNativeRefusal('provider_unavailable');
         const { binaryPath } = await installRemoteCli({ channel, transport: ssh.transport, signal, bootstrap: {
             parsed: { relay: { relayUrl: homeTarget.applicationUrl }, homeTarget, managedEnrollment: correlation, enrollmentIdentity, guestCli },
             enrolledMachineId,
@@ -496,7 +499,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
                 prompt: async () => { throw new SystemTaskExecutionError('admission_unavailable', 'Nobody is there to answer.'); } },
             createPromptId: randomUUID,
             prepareManagedBootstrap: async ({ exec, binaryPath, context, channel }) => {
-                await prepareDedicatedDaemonBootstrap({ row: { launch: guest.preset.launch, enrollmentIdentity, enrolledMachineId }, correlation,
+                await prepareDedicatedDaemonBootstrap({ row: { launch, enrollmentIdentity, enrolledMachineId }, correlation,
                     binaryPath, channel, exec, emit: context.emit, prompt: context.prompt, signal, createPromptId: randomUUID });
             },
         } });
@@ -506,7 +509,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
         signal.throwIfAborted();
         if (error instanceof SystemTaskExecutionError && TERMINAL_SERVER_SETUP_CODES.includes(error.code)) {
             if (error.code === 'ssh_host_key_changed') {
-                await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'ssh_host_key_changed', phase: 'open' });
+                await server.reportHostKeyCondition?.('open');
             }
             throw new ManagedMachineNativeRefusal(error.code, undefined, undefined, undefined, error);
         }

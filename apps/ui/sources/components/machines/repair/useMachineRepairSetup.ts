@@ -1,7 +1,10 @@
 import * as React from 'react';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { buildMachineRepairSetupApplyInputV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
+import { beginBrokerMachineRepairSetup, restartBrokerMachine } from '@/sync/api/machines/brokerMachineRepairSetup';
+import type { BrokerMachineRepairTargetV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import type { MachineRepairAccessV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 
 import { useScopedActionRun } from '@/components/machines/security/useScopedActionRun';
@@ -18,6 +21,7 @@ const execute = createFrontDoorActionExecute();
 export type MachineRepairSetupPhase =
     | Readonly<{ kind: 'form'; refusal: string | null }>
     | Readonly<{ kind: 'running'; approvalPending: boolean; operation: QualifiedActionOperation | null }>
+    | Readonly<{ kind: 'broker-command'; command: string; publicKey: string; refusal: string | null; pending: boolean }>
     /** The Home's key is gone, but what was set up on the server is still there. */
     | Readonly<{ kind: 'leftover'; refusal: string | null }>;
 
@@ -25,11 +29,13 @@ export type MachineRepairSetupPhase =
  * Setting repair up on the server, or taking it off again: the Machine Setup Action the administrator approves there,
  * followed until it ends. Turning off erases the Home's key first, so it holds also when the server can't be reached.
  */
-export function useMachineRepairSetup(input: Readonly<{ serverId: string; machineId: string; online: boolean; onChanged: () => void; onDone: () => void }>) {
-    const { serverId, machineId, online, onChanged, onDone } = input;
-    const { lifetime, run, inFlight } = useScopedActionRun(serverId);
+export function useMachineRepairSetup(input: Readonly<{ serverId: string; machineId: string; online: boolean; brokerInstallationId?: string; onChanged: () => void; onDone: () => void }>) {
+    const { serverId, machineId, online, brokerInstallationId, onChanged, onDone } = input;
+    const { lifetime, run, runBatch, inFlight, abort } = useScopedActionRun(serverId);
+    React.useEffect(() => abort, [abort]);
     const [phase, setPhase] = React.useState<Readonly<{ kind: 'form' | 'leftover'; refusal: string | null }>
-        | Readonly<{ kind: 'running'; approvalPending: boolean }>>({ kind: 'form', refusal: null });
+        | Readonly<{ kind: 'running'; approvalPending: boolean }>
+        | Extract<MachineRepairSetupPhase, { kind: 'broker-command' }>>({ kind: 'form', refusal: null });
     const [accepted, setAccepted] = React.useState<Readonly<{ operationId: string; removing: boolean }> | null>(null);
     const operation = useActionOperation(accepted ? { serverId, operationId: accepted.operationId } : null,
         { machineId, actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, lifetime });
@@ -70,8 +76,32 @@ export function useMachineRepairSetup(input: Readonly<{ serverId: string; machin
     const install = React.useCallback(async (address: string, port: number) => {
         if (inFlight()) return;
         setPhase({ kind: 'running', approvalPending: false });
-        await apply({ kind: 'install', address, port });
-    }, [apply, inFlight]);
+        if (!brokerInstallationId) return await apply({ kind: 'install', address, port });
+        try {
+            const result = await runBatch((controller, bound) => beginBrokerMachineRepairSetup(bound.scope, machineId, controller.signal));
+            if (!result?.ok) return stop(false, result?.error ?? 'broker_unavailable');
+            setPhase({ ...result, kind: 'broker-command', pending: false, refusal: null });
+        } catch (error) {
+            stop(false, normalizeActionExecutorThrownError(error, MACHINE_REPAIR_ACTION_IDS_V1.get).errorCode);
+        }
+    }, [apply, brokerInstallationId, inFlight, machineId, runBatch, stop]);
+
+    const activate = React.useCallback(async (target: BrokerMachineRepairTargetV1) => {
+        if (!brokerInstallationId || phase.kind !== 'broker-command' || inFlight()) return;
+        setPhase({ ...phase, pending: true, refusal: null });
+        try {
+            const result = await runBatch((controller, bound) => restartBrokerMachine(bound.scope,
+                { machineId, installationId: brokerInstallationId, target }, controller.signal));
+            if (!result || !['service_active', 'service_failed', 'service_inactive'].includes(result.outcome) || result.cleanupWarning) {
+                setPhase({ ...phase, pending: false, refusal: result?.cleanupWarning ? 'outcome_unknown' : result?.outcome ?? 'broker_unavailable' });
+                return;
+            }
+            onChanged();
+            onDone();
+        } catch (error) {
+            setPhase({ ...phase, pending: false, refusal: normalizeActionExecutorThrownError(error, MACHINE_REPAIR_ACTION_IDS_V1.restart).errorCode });
+        }
+    }, [brokerInstallationId, inFlight, machineId, onChanged, onDone, phase, runBatch]);
 
     const remove = React.useCallback(async () => {
         if (inFlight()) return;
@@ -82,10 +112,10 @@ export function useMachineRepairSetup(input: Readonly<{ serverId: string; machin
         if (!result) return;
         if (!result.ok) return stop(false, readMachineRepairFailureCode(result));
         onChanged();
-        if (online) return await apply({ kind: 'remove' });
+        if (online && !brokerInstallationId) return await apply({ kind: 'remove' });
         setPhase({ kind: 'leftover', refusal: null });
-    }, [apply, inFlight, machineId, onChanged, online, run, stop]);
+    }, [apply, brokerInstallationId, inFlight, machineId, onChanged, online, run, stop]);
 
     const visible: MachineRepairSetupPhase = phase.kind === 'running' ? { ...phase, operation } : phase;
-    return { phase: visible, install, remove };
+    return { phase: visible, install, activate, remove };
 }

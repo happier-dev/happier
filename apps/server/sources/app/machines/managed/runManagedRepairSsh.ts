@@ -58,6 +58,7 @@ export async function runManagedRepairSsh(input: Readonly<{
     hostKey: string;
     privateKey: string;
     command: ManagedRepairCommand;
+    publicAddressRequired?: true;
     signal: AbortSignal;
 }>): Promise<ManagedRepairSshResult> {
     const address = normalizeManagedRepairAddress(input.address);
@@ -66,7 +67,7 @@ export async function runManagedRepairSsh(input: Readonly<{
     let peer = address;
     let folder: string;
     try {
-        if (await managedRepairRequiresPublicAddress()) peer = await resolvePublicMonitorAddress(address, input.signal);
+        if (input.publicAddressRequired || await managedRepairRequiresPublicAddress()) peer = await resolvePublicMonitorAddress(address, input.signal);
         folder = await mkdtemp('/dev/shm/happier-repair-');
     } catch {
         return { outcome: 'ssh_unavailable' };

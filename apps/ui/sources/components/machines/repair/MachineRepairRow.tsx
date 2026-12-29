@@ -31,6 +31,7 @@ export function MachineRepairRow(props: Readonly<{ serverId: string; machineId: 
     if (!enabled || (read.kind === 'refused' && (read.code === 'unsupported_action' || read.code === 'machine_access_denied'))) return null;
     const openSheet = (mode: MachineRepairSheetMode) => {
         showMachineRepairSheet({ mode, serverId, machineId, machineName, homeName, online,
+            broker: read.kind === 'state' ? read.state.broker : undefined,
             replacesAccess: read.kind === 'state' && read.state.state === 'ready', onChanged: () => { void reload(); } });
     };
     const reboot = async () => {
@@ -67,13 +68,13 @@ export function MachineRepairRowView(props: Readonly<{
     const [menuOpen, setMenuOpen] = React.useState(false);
     if (read.kind === 'loading') return <MachineResponseRow testID={TEST_ID} title={title} line={does} state={null} />;
     if (read.kind === 'refused') {
-        const permanent = read.code === 'broker_unavailable' || read.code === 'machine_unavailable';
+        const permanent = read.code === 'broker_ssh_custody_unverified' || read.code === 'broker_unavailable' || read.code === 'machine_unavailable';
         return <MachineResponseRow testID={TEST_ID} title={title} line={machineRepairRefusalLine(read.code, names)}
             state={permanent ? t('common.unavailable') : null}
             open={permanent ? null : { label: t('common.retry'), onPress: props.onRetry }} />;
     }
     const { state } = read;
-    if (state.state === 'off') return online
+    if (state.state === 'off') return online || state.broker
         ? <MachineResponseRow testID={TEST_ID} title={title} line={does} state={t('common.off')}
             open={{ label: t('alwaysOnLookAfter.repair.setUp'), onPress: props.onSetUp }} />
         : <MachineResponseRow testID={TEST_ID} title={title} state={t('common.off')}
@@ -109,8 +110,8 @@ export function MachineRepairRowView(props: Readonly<{
             <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} matchTriggerWidth={false} placement="bottom" popoverAnchorAlign="end"
                 popoverAccessibilityLabel={title}
                 items={[
-                    { id: 'setUpAgain', title: t('alwaysOnLookAfter.repair.setUpAgain'), disabled: !online || running !== null,
-                        ...(online ? {} : { subtitle: t('alwaysOnLookAfter.repair.setUpWhileOnline', { machine: props.machineName }) }) },
+                    { id: 'setUpAgain', title: t('alwaysOnLookAfter.repair.setUpAgain'), disabled: (!online && !state.broker) || running !== null,
+                        ...(online || state.broker ? {} : { subtitle: t('alwaysOnLookAfter.repair.setUpWhileOnline', { machine: props.machineName }) }) },
                     { id: 'turnOff', title: t('alwaysOnLookAfter.repair.turnOff'), disabled: running !== null },
                 ]}
                 onSelect={id => { if (id === 'turnOff') props.onTurnOff(); else props.onSetUp(); }}
@@ -120,8 +121,8 @@ export function MachineRepairRowView(props: Readonly<{
             <View style={styles.actions}>
                 <RoundButton testID={`${TEST_ID}.restart`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.restart')}
                     loading={running === 'restart'} disabled={running !== null} onPress={props.onRestart} />
-                <RoundButton testID={`${TEST_ID}.reboot`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.reboot')}
-                    loading={running === 'reboot'} disabled={running !== null} onPress={props.onReboot} />
+                {state.broker ? null : <RoundButton testID={`${TEST_ID}.reboot`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.reboot')}
+                    loading={running === 'reboot'} disabled={running !== null} onPress={props.onReboot} />}
             </View>
         </MachineResponseRow>
     );

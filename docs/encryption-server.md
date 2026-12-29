@@ -149,6 +149,20 @@ signed requests using a submission token. The broker executes enrolled Vercel
 inspections, deployments and rollbacks, as well as scheduled SQL and native
 analytics Data Views.
 
+For SSH repair, the Broker derives the login key with the existing rental
+receipt seed. The derivation is scoped to the Broker, Home, owner Account, and
+rental or personal enrolment ID. Personal login, rental login, and rental host
+keys each use a distinct purpose. Keep that seed with the Broker's retained
+state so the keys remain available after recovery.
+
+For personal setup, the App seals a fresh reply key to the installed Broker
+pin. The Broker seals back the Home, owner Account, enrolment ID and login
+public key. The App verifies the scope and builds the install command locally.
+The signed Restart binds the installation, address, port, host fingerprint and
+login public key. The Broker applies the existing outgoing-address rule and
+pins the host before authenticating. A legacy personal enrolment keeps its
+Home key until the first verified Broker connection succeeds.
+
 #### Provision and enroll
 
 1. Provision the broker database on the isolation host. Give the worker its own

@@ -16,6 +16,7 @@ export type MachineRepairNames = Readonly<{ home: string; machine: string }>;
  */
 export function machineRepairSetupRefusalLine(code: string, { home, machine }: MachineRepairNames): string | null {
     switch (code) {
+        case 'broker_ssh_custody_unverified': return t('alwaysOnLookAfter.repair.refusals.oldRental');
         case 'broker_unavailable': return t('alwaysOnLookAfter.repair.refusals.privateBroker', { home });
         case 'ssh_unavailable': return t('alwaysOnLookAfter.repair.refusals.noConnection', { home });
         case 'target_invalid': return t('alwaysOnLookAfter.repair.refusals.address', { home });

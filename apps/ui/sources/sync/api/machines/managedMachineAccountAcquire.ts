@@ -381,6 +381,7 @@ async function requireUiPrivateCreationSetup(params: UiManagedAcquireParams, inp
             account.assertCurrent();
             if (!secrets.ok) throw new ManagedMachineControllerError(secrets.errorCode, undefined, undefined, undefined, secrets);
         }
+        return base.launch;
     } finally {
         custody.dispose();
     }
@@ -411,9 +412,9 @@ async function admitUiHomeCreation(params: UiManagedAcquireParams): Promise<Read
             }
             throw error;
         }
-        await requireUiPrivateCreationSetup(params, input);
+        const launch = await requireUiPrivateCreationSetup(params, input);
         if (!input.brokerRental && context.surface === 'ui' && isPresentUserHostInvocation(context)) {
-            const job = await prepareUiBrokerRentalStart({ account, funding: input.homeFunding, operationId: params.requestId, renterEncryptionPublicKey, signal });
+            const job = await prepareUiBrokerRentalStart({ account, funding: input.homeFunding, operationId: params.requestId, renterEncryptionPublicKey, signal, launch });
             if (job) pressedInput = { ...input, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) };
         }
         signal?.throwIfAborted();

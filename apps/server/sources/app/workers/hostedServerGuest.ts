@@ -2,6 +2,7 @@ import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/home
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { reportManagedComputerCondition } from '@/app/activity/managedComputerNoticeEpisodes';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { HomeConnectionDescriptorPublicationUnavailableError, readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
@@ -39,6 +40,8 @@ export async function openHostedServerGuest(input: Readonly<{ env: NodeJS.Proces
     if (ref?.kind !== 'saved_secret') throw new ManagedMachineError('provider_unavailable');
     return { keys: deriveHostedServerSshKeys(input.env, input.managedId),
         credentialRef: { kind: 'shared_resource' as const, resourceId: ref.resourceId, resourceRevision: ref.resourceRevision },
+        reportHostKeyCondition: (phase: 'open' | 'recovered') =>
+            reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'ssh_host_key_changed', phase }),
         correlation: input.correlation, ...(enrolledMachineId ? { enrolledMachineId } : {}),
         homeTarget: { ...resolveHomeTargetFromDescriptor({ descriptor: home.descriptor, authority: 'trusted_enrollment' as const }),
             applicationUrl: home.applicationUrl } };

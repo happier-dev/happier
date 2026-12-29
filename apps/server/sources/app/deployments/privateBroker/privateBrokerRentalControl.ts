@@ -1,6 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
 
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
+import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { BROKER_SSH_CUSTODY_UNVERIFIED } from '@/app/workers/hostedServerSshKeys';
+import { restartBrokerRentalGuest } from './privateBrokerRentalGuest';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { BrokerJobSuccessV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -45,7 +49,7 @@ type HomeControl = Pick<ReturnType<typeof BrokerRentalHomeControlV1Schema.parse>
 type Command = SignedControl | HomeControl;
 const actionByCommand = {
     inspect: MANAGED_INSPECT_ACTION_ID_V1, lookup: MANAGED_INSPECT_ACTION_ID_V1, delete: MANAGED_DELETE_ACTION_ID_V1,
-    close: ACCOUNT_DELETE_ACTION_ID_V1, wake: MANAGED_POWER_SET_ACTION_ID_V1, extend: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
+    repair: MACHINE_REPAIR_ACTION_IDS_V1.restart, close: ACCOUNT_DELETE_ACTION_ID_V1, wake: MANAGED_POWER_SET_ACTION_ID_V1, extend: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } as const;
 
 function readRentalCloseDeadline(rental: Pick<BrokerRentalRow, 'retention' | 'paused_at' | 'ends_at'>): number {
@@ -223,7 +227,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 if (!result.ok && rentals.length === 1) return result;
                 results.push({ managedId: rental.managed_id, ...('result' in result ? result.result : result) });
             } catch (error) {
-                const failure = (error instanceof ManagedMachineNativeRefusal || isPluginError(error)) && error.code !== 'outcome_unknown'
+                const failure = (error instanceof ManagedMachineNativeRefusal || error instanceof SystemTaskExecutionError || isPluginError(error)) && error.code !== 'outcome_unknown'
                     ? brokerFailure(error.code) : brokerUncertain();
                 if (rentals.length === 1) return failure;
                 results.push({ managedId: rental.managed_id, ...failure });
@@ -252,7 +256,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             const [current] = await readBrokerRentals(store.pool, rental.home_id, [rental.managed_id]);
             if (!current) return brokerUnavailable();
             const [entry] = await store.readEntries([current.entry_digest], { standingRental: true });
-            if ((input.command === 'wake' || input.command === 'extend') && (entry?.withdrawn
+            if ((input.command === 'wake' || input.command === 'extend' || input.command === 'repair') && (entry?.withdrawn
                 || current.renter_signing_public_key !== rental.renter_signing_public_key)) return brokerFailure('broker_credential_withdrawn');
             return await effect(current, entry, input, signal);
         }) ?? brokerFailure('broker_rental_busy');
@@ -261,6 +265,18 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
     async function effect(rental: BrokerRentalRow, entry: BrokerEntryRow | undefined, input: Command, signal: AbortSignal) {
         const success = (result: Record<string, unknown>) => ({ ok: true as const, result });
         const { command } = input;
+        if (command === 'repair') {
+            if (!rental.installation || !rental.home_descriptor || !rental.press_operation_id || rental.native_result?.kind !== 'bound') {
+                return brokerFailure(BROKER_SSH_CUSTODY_UNVERIFIED);
+            }
+            if (rental.gone || rental.abandoned || rental.paused_at !== null || Date.now() >= Number(rental.ends_at)) {
+                return brokerFailure('target_unavailable');
+            }
+            if (!entry?.envelope || entry.withdrawn) return brokerFailure('credential_unavailable');
+            const provider = await open(settings, entry, rental.provider);
+            if (!provider) return brokerFailure('credential_unavailable');
+            return success(await restartBrokerRentalGuest(settings, provider, rental, signal));
+        }
         if (rental.gone) return success({ availability: 'absent' });
         if (rental.abandoned || !entry?.envelope) return brokerFailure('credential_unavailable');
         const pausedAt = rental.paused_at === null ? null : Number(rental.paused_at);

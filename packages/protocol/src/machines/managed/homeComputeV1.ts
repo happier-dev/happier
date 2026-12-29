@@ -50,10 +50,26 @@ export const BrokerHomeComputeCredentialV1Schema = lazyDefinition(() => z.strict
 export const BrokerHomeComputeTermsV1Schema = lazyDefinition(() => z.strictObject({
   authority: z.enum(['operator', 'team']),
   provider: providerPolicy().check(spendNeedsRate()),
+  presetLaunches: z.optional(z.array(z.strictObject({
+    size: HomeComputeSizeV1Schema,
+    digest: BrokerEntrySuccessV1Schema.shape.entryDigest,
+  }))),
   allowedRegions: z.optional(z.array(z.string().check(z.minLength(1)))),
   maxRunMs: z.optional(count()),
   maxStorageMs: z.optional(count()),
 }));
+
+/** An owner can price exact preset choices without a bundled provider size mapping. */
+export function allowsBrokerRentalPresetLaunchV1(
+  terms: z.output<typeof BrokerHomeComputeTermsV1Schema>,
+  size: HomeComputeSizeV1,
+  input: Readonly<{ ownsEntry: boolean; digest?: string }>,
+): boolean {
+  return (!terms.provider.allowedSizes?.length || terms.provider.allowedSizes.includes(size))
+    && ((input.ownsEntry && terms.authority !== 'team')
+      || terms.presetLaunches?.some(launch => launch.size === size
+        && (input.digest === undefined || launch.digest === input.digest)) === true);
+}
 
 export const BrokerHomeComputeSaveV1Schema = lazyDefinition(() => z.strictObject({
   kind: z.literal('rental-entry-save'),
@@ -123,6 +139,8 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
     providerId: providerEntry().shape.id,
     /** Sizes this entry can start, when projected by the Home. */
     sizes: z.optional(z.array(HomeComputeSizeV1Schema)),
+    /** Sizes that use an explicit preset instead of a bundled launch mapping. */
+    presetSizes: z.optional(z.array(HomeComputeSizeV1Schema)),
     entryDigest: z.optional(BrokerEntrySuccessV1Schema.shape.entryDigest),
     signedTerms: z.optional(SignedBrokerEntryV1Schema),
   }))),

@@ -1,8 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
 import { deriveEd25519SigningSeed } from '@/app/crypto/derivedEd25519SigningKey';
+import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from '@/modules/serverKeyring';
+
+export function createHostedSshKeyPairFromSeed(seed: Uint8Array) {
+    return createManagedBootstrapSshKeyPair({ randomBytes: size => size === seed.length ? seed : randomBytes(size) });
+}
+
+export const BROKER_SSH_CUSTODY_UNVERIFIED = 'broker_ssh_custody_unverified';
 
 const SERVER_LOGIN_PURPOSE = 'happier.managed-server.ssh-login.v1';
 const SERVER_HOST_PURPOSE = 'happier.managed-server.ssh-host.v1';
@@ -15,13 +22,14 @@ const SERVER_HOST_PURPOSE = 'happier.managed-server.ssh-host.v1';
  * it as long as that key is still among its previous ones, or is its master secret.
  */
 export function deriveHostedServerSshKeys(env: NodeJS.ProcessEnv, managedId: string) {
+    if (isPrivateDeploymentBrokerConfigured(env)) throw new ManagedMachineError(BROKER_SSH_CUSTODY_UNVERIFIED);
     const master = readLegacyServerMasterSecret(env);
     const derive = (purpose: string) => {
         const domain = `${purpose}:${managedId}`;
         const ring = createServerAuthPurposeKeyReader(domain)(env);
         const seeds = [...(ring ? [ring.active, ...ring.previous] : []), ...(master ? [deriveEd25519SigningSeed(master, domain)] : [])];
         // The key pair owner asks for its 32-byte seed first and clears it; its other bytes are not secret.
-        return seeds.map(seed => createManagedBootstrapSshKeyPair({ randomBytes: size => size === seed.length ? seed : randomBytes(size) }));
+        return seeds.map(createHostedSshKeyPairFromSeed);
     };
     const hosts = derive(SERVER_HOST_PURPOSE);
     const [active, ...previous] = derive(SERVER_LOGIN_PURPOSE).map((login, index) => ({ login, host: hosts[index]! }));

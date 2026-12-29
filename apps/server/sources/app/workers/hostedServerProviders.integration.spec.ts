@@ -1962,6 +1962,49 @@ it('goes on with the same computer when the Home restarts in between, and a comp
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
 
+it('keeps an existing SSH server without delivering sign-in when Broker custody cannot be verified', async () => {
+    const { web, ssh, startWorker, account, press, computers, shown } = await openPress();
+    let interrupted = false;
+    let release = () => {};
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    ssh.state.onCommand = async step => {
+        if (step === 'installation-public-key') {
+            interrupted = true;
+            await blocked;
+        }
+    };
+    let worker = startWorker();
+    try {
+        expect((await press({ start: false })).status).toBe(200);
+        await vi.waitFor(() => { expect(interrupted).toBe(true); }, { timeout: 20_000 });
+        await worker.stop();
+        const [computer] = await computers();
+        expect(web.servers.size).toBe(1);
+        expect(ssh.steps).not.toContain('enroll-remote');
+        const priorSshSteps = [...ssh.steps];
+
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://broker.example.test');
+        ssh.state.onCommand = undefined;
+        worker = startWorker();
+        worker.wake();
+        await vi.waitFor(async () => {
+            expect((await shown(computer!.id)).machine.homeCreation).toEqual({ errorCode: 'broker_ssh_custody_unverified' });
+        }, { timeout: 15_000 });
+        await worker.settled();
+        expect(ssh.steps).toEqual(priorSshSteps);
+        expect(web.calls.filter(call => call.startsWith('DELETE '))).toEqual([]);
+        expect(web.servers.size).toBe(1);
+        expect(web.creates()).toBe(1);
+
+        const [retained] = await computers();
+        await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+            action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: retained!.id, intent: 'delete', when: 'now', expectedRevision: retained!.intentRevision, reviewedDependencies: true },
+        } });
+        await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+    } finally { release(); await worker.stop(); await ssh.close(); vi.unstubAllEnvs(); }
+}, 90_000);
+
 it.each(['cancel', 'delete'] as const)('removes the server and never hands out the Start after the person asked for %s', async action => {
     const { web, ssh, startWorker, account, person, post, press, computers } = await openPress();
     let reached = () => {};

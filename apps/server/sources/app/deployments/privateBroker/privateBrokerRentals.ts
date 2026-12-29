@@ -3,12 +3,15 @@ import { randomBytes } from 'node:crypto';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { compareVersions } from '@happier-dev/cli-common/update';
+import { readBrokerOwnerV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { BrokerJobSuccessV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { createBrokerRentalReceiptSigningInputV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
-import { deriveHomeBrokerRentalManagedIdV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import { BrokerRentalPresetLaunchV1Schema, deriveHomeBrokerRentalManagedIdV1, digestBrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { allowsBrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -24,6 +27,7 @@ import {
 } from '@/app/workers/hostedMachineProvisionerTargets';
 
 import { brokerEntrySecret, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
+import { describeBrokerRentalGuest } from './privateBrokerRentalGuest';
 import { createBrokerRentalControl } from './privateBrokerRentalControl';
 import { admitBrokerPress } from './privateBrokerJobs';
 import { registerManualRentalCompletion } from './privateBrokerManualRental';
@@ -44,7 +48,7 @@ export type BrokerRentalSettings = BrokerEntryKeyring & Readonly<{
     authenticatedHome(request: FastifyRequest): string | undefined;
 }>;
 
-const operandSchema = z.strictObject({ answerKey: z.string() });
+const operandSchema = z.strictObject({ answerKey: z.string(), presetLaunch: z.optional(BrokerRentalPresetLaunchV1Schema) });
 
 export async function openRentalProvider(settings: BrokerRentalSettings, entry: BrokerEntryRow, provider: { pluginId: string; localId: string }) {
     const { pluginId, localId } = provider;
@@ -61,7 +65,10 @@ export async function openRentalProvider(settings: BrokerRentalSettings, entry: 
     if (!material) return null;
     const account = { resourceId: entry.scope.entryId, resourceRevision: entry.scope.entryVersion };
     return {
-        ...readHostedMachineNetworkPolicy(target, loaded.PLUGIN), plugin: loaded.PLUGIN, pluginId, localId,
+        ...readHostedMachineNetworkPolicy(target, loaded.PLUGIN), plugin: loaded.PLUGIN, pluginId, localId: target.localId,
+        transport: target.transport,
+        schemaVersion: loaded.PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === target.localId)?.schemaVersion,
+        credentialRef: { kind: 'shared_resource' as const, ...account },
         bindMaterializer: (context: Parameters<typeof createHostedMachineMaterializer>[3]) => createHostedMachineMaterializer(
             target, loaded, material, context, account,
         ),
@@ -157,19 +164,24 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             if (!recovering && entry.withdrawn) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
             const terms = BrokerRentalTermsV1Schema.safeParse(entry.scope.settings.rental);
             if (!terms.success) return reply.code(403).send(brokerUnavailable());
-            const ownsEntry = entry.scope.accountId === accountId && entry.scope.ownerSigningPublicKey === body.renterSigningPublicKey;
+            const owner = readBrokerOwnerV1(entry.scope);
+            const ownsEntry = owner.kind === 'account' && owner.accountId === accountId
+                && entry.scope.ownerSigningPublicKey === body.renterSigningPublicKey;
             if (!recovering && !ownsEntry && (terms.data.authority !== 'operator' || entry.scope.ownerSigningPublicKey !== settings.rentalOperatorSigningPublicKey)) {
                 return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
             }
             const { provider } = terms.data;
-            const sizeChoices = readAllowedNewHomeComputerSize(provider, body.funding.size);
-            if (provider.id !== body.entries[entryIndex]!.providerId || provider.state !== 'active' || !sizeChoices || sizeChoices === 'policy_excluded'
+            const { providerId, presetLaunchDigest } = body.entries[entryIndex]!;
+            const { size } = body.funding;
+            const sizeChoices = readAllowedNewHomeComputerSize(provider, size);
+            const allowedLaunch = presetLaunchDigest === undefined ? Boolean(sizeChoices && sizeChoices !== 'policy_excluded')
+                : allowsBrokerRentalPresetLaunchV1(terms.data, size, { ownsEntry, digest: presetLaunchDigest });
+            if (provider.id !== providerId || provider.state !== 'active' || !allowedLaunch
                 || (body.region !== undefined && !terms.data.allowedRegions?.includes(body.region))
                 || (retention.kind === 'run' && terms.data.maxRunMs !== undefined && retention.endsAt - startsAt > terms.data.maxRunMs)
                 || (retention.kind === 'computer' && terms.data.maxStorageMs !== undefined && retention.storageMs > terms.data.maxStorageMs)) {
                 return reply.code(403).send(brokerFailure('home_compute_policy_excluded'));
             }
-            const choices = body.region === undefined ? sizeChoices : { ...sizeChoices, region: body.region };
             const attemptId = deriveBrokerRentalAttemptId(homeId, accountId, operationId, entryIndex);
             const wrapping = readBrokerEntryWrappingKey(settings, body.sealedOperand.keyId);
             if (!wrapping) return reply.code(403).send(brokerUnavailable());
@@ -182,6 +194,20 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             if (!authorization) return reply.code(403).send(rentalScope ? brokerFailure('broker_signer_unavailable') : brokerUnavailable());
             const signal = createRequestAbortSignal(reply);
             try {
+                const presetLaunch = authorization.kind === 'manual' ? authorization.presetLaunch : undefined;
+                const currentProvider = readHostedMachineProvisionerTargetKey(provider.provider.pluginId, provider.provider.localId);
+                if (presetLaunchDigest !== undefined && (!presetLaunch
+                    || digestBrokerRentalPresetLaunchV1(presetLaunch) !== presetLaunchDigest
+                    || !currentProvider || hostedMachineProvisionerTargets[currentProvider] !==
+                        hostedMachineProvisionerTargets[readHostedMachineProvisionerTargetKey(presetLaunch.provider.pluginId, presetLaunch.provider.localId) ?? '']
+                    || (body.region !== undefined && body.region !== presetLaunch.choices.region)
+                    || (terms.data.allowedRegions && (typeof presetLaunch.choices.region !== 'string'
+                        || !terms.data.allowedRegions.includes(presetLaunch.choices.region))))) {
+                    return reply.code(403).send(brokerFailure('home_compute_policy_excluded'));
+                }
+                const values = presetLaunchDigest !== undefined ? presetLaunch?.choices : sizeChoices;
+                const choices = StrictJsonValueSchema.parse(body.region === undefined ? values : { ...values, region: body.region });
+                if (!isJsonObject(choices)) return reply.code(403).send(brokerUnavailable());
                 const guestCli = readServerGuestCliIdentity();
                 // The chosen artifact's release line can establish that it predates the sealed registration arm.
                 if (authorization.kind === 'manual' && compareVersions(`${guestCli.line}.0`, '0.3.0') < 0) {
@@ -202,18 +228,28 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                     run: async consumed => {
                         const opened = await openRentalProvider(settings, consumed, provider.provider);
                         if (!opened) return brokerFailure('credential_unavailable');
+                        if (presetLaunchDigest !== undefined && presetLaunch?.schemaVersion !== opened.schemaVersion) {
+                            return brokerFailure('provider_unavailable');
+                        }
+                        const selectedChoices = StrictJsonValueSchema.parse(retained?.choices ?? choices);
+                        if (!isJsonObject(selectedChoices)) return brokerFailure('provider_unavailable');
                         const provisioned = await runManagedMachineProviderSandboxProvision({
-                            ...opened, choices: retained?.choices ?? choices, managedId, requestId: attemptId,
+                            ...opened, choices: selectedChoices, managedId, requestId: attemptId,
                             ...(retained?.native_result ? { retainedResult: retained.native_result } : {}),
                             ...(retained ? { recoverUnreportedSubmission: 'lookup-only' as const } : {}),
                             retention: retention.kind === 'run' ? { kind: 'deadline', at: retention.endsAt, effect: 'stop' } : { kind: 'until-delete' },
                             brokerDeadlineAt: lease.endsAt,
                             fetch: fetchProvider, signal,
                             homeCompute: { homeId, connectionId: provider.id },
-                            guest: {
-                                preset: { v: 1, name: provider.provider.localId, funding: body.funding },
-                                guestCli, readHomeUrl: async () => homeUrl,
-                            },
+                            guest: describeBrokerRentalGuest(settings, opened, {
+                                preset: { v: 1, name: opened.localId, funding: body.funding,
+                                    ...(opened.schemaVersion !== undefined ? { launch: {
+                                        name: opened.localId, provider: { pluginId: opened.pluginId, localId: opened.localId },
+                                        schemaVersion: opened.schemaVersion, choices: selectedChoices,
+                                    } } : {}) },
+                                descriptor: body.home, applicationUrl: homeUrl, accountId,
+                                correlation: { homeId, managedId, expectedIntentRevision: 1, requestId: operationId },
+                            }),
                             reportResult: result => recordBrokerRentalNative(store.pool, managedId, result),
                         }).catch(async (error: unknown) => {
                             if (error instanceof ManagedMachineNativeRefusal || isPluginError(error)) {
@@ -222,27 +258,32 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                                     await confirmBrokerRentalGone(store.pool, rental);
                                     return { ...brokerFailure(error.code), details: { canTryNextEntry: true } };
                                 }
+                                if (error.code === 'ssh_host_key_changed') return brokerFailure(error.code);
                                 return retained || error.code === 'outcome_unknown' ? brokerUncertain() : brokerFailure(error.code);
                             }
                             throw error;
                         });
                         if ('ok' in provisioned) return provisioned;
-                        if (authorization.kind === 'scheduled') {
-                            const delivery = await sealPrivateProvisionWorkflowDelivery({
-                                ...authorization, accountSigningPublicKey: body.renterSigningPublicKey, scheduled: true,
-                                installation: provisioned.installation, managedId,
-                            });
-                            if (!delivery || retention.kind !== 'run') return brokerUncertain();
-                            return { ok: true, result: { managedId, endsAt: retention.endsAt, ...delivery } };
+                        try {
+                            if (authorization.kind === 'scheduled') {
+                                const delivery = await sealPrivateProvisionWorkflowDelivery({
+                                    ...authorization, accountSigningPublicKey: body.renterSigningPublicKey, scheduled: true,
+                                    installation: provisioned.installation, managedId,
+                                });
+                                if (!delivery || retention.kind !== 'run') return brokerUncertain();
+                                return { ok: true, result: { managedId, endsAt: retention.endsAt, ...delivery } };
+                            }
+                            if (!await recordManualBrokerRentalInstallation(store.pool, managedId, attemptId, provisioned.installation)) return brokerUncertain();
+                            const receipt = { v: 1 as const, brokerId: settings.brokerId, homeId, operationId,
+                                entryDigest: entry.entry_digest, managedId, size: body.funding.size, retention,
+                                installation: provisioned.installation };
+                            const signature = await signBrokerReceipt(createBrokerRentalReceiptSigningInputV1(receipt), Uint8Array.from(authorization.receiptSeed));
+                            return { ok: true, result: { managedId, endsAt: retention.kind === 'run' ? retention.endsAt : null,
+                                sealedAnswer: sealBrokerAnswerV1(authorization.answerKey, operationId, body.kind,
+                                    { receipt, signature }, randomBytes) } };
+                        } finally {
+                            await provisioned.close?.().catch(() => request.log.warn('Broker rental SSH cleanup failed'));
                         }
-                        if (!await recordManualBrokerRentalInstallation(store.pool, managedId, attemptId, provisioned.installation)) return brokerUncertain();
-                        const receipt = { v: 1 as const, brokerId: settings.brokerId, homeId, operationId,
-                            entryDigest: entry.entry_digest, managedId, size: body.funding.size, retention,
-                            installation: provisioned.installation };
-                        const signature = await signBrokerReceipt(createBrokerRentalReceiptSigningInputV1(receipt), Uint8Array.from(authorization.receiptSeed));
-                        return { ok: true, result: { managedId, endsAt: retention.kind === 'run' ? retention.endsAt : null,
-                            sealedAnswer: sealBrokerAnswerV1(authorization.answerKey, operationId, body.kind,
-                                { receipt, signature }, randomBytes) } };
                     },
                 });
                 if (recovering || (!result.ok && result.errorCode === 'broker_operation_unavailable')) {
@@ -260,7 +301,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
         async function openManualRentalAnswer(wrapping: NonNullable<ReturnType<typeof readBrokerEntryWrappingKey>>, context: Uint8Array, receiptSeed: Uint8Array) {
             const operand = await openBrokerEntrySecret(wrapping, context, body.sealedOperand, operandSchema);
             const answerKey = operand && decodeCanonicalBase64UrlFixedLength(operand.answerKey, 32);
-            return answerKey ? { kind: 'manual' as const, answerKey, receiptSeed } : null;
+            return answerKey ? { kind: 'manual' as const, answerKey, receiptSeed, presetLaunch: operand?.presetLaunch } : null;
         }
     }
 }

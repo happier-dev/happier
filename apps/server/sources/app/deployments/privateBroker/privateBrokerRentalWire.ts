@@ -30,6 +30,8 @@ export const BrokerRentalControlV1Schema = z.discriminatedUnion('command', [
         authority: z.optional(z.literal('rental-withdrawal')) }).check(z.refine(input => !input.authority || input.managedIds.length === 1)),
     z.strictObject({ kind: z.literal('rental-control'), command: z.literal('wake'), managedIds, lease: BrokerRentalLeaseV1Schema }),
     z.strictObject({ kind: z.literal('rental-control'), command: z.literal('extend'), managedIds, storageMs: positiveDate }),
+    z.strictObject({ kind: z.literal('rental-control'), command: z.literal('repair'), managedIds })
+        .check(z.refine(input => input.managedIds.length === 1)),
 ]);
 
 export { BrokerRentalCloseInputV1Schema } from '@happier-dev/protocol/broker/brokerRentalCloseV1';

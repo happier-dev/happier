@@ -17,7 +17,6 @@ import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import type { FastifyInstance } from 'fastify';
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
-import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import { runHostedGuestBootstrap } from '@/app/workers/hostedMachineProviderEffectHost';
 
 import { openBrokerEntrySecret, type BrokerEntryWrappingKey } from './privateBrokerEntrySecret';
@@ -25,6 +24,7 @@ import { readPinnedBrokerReceiptSeed } from './privateBrokerReceiptSigning';
 import { readBrokerRentals } from './privateBrokerRentalStore';
 import type { BrokerRentalSettings, openRentalProvider } from './privateBrokerRentals';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
+import { describeBrokerRentalGuest } from './privateBrokerRentalGuest';
 import { openPrivateProvisionBoundGuest } from './privateProvisionBrokerEffect';
 import { brokerFailure, brokerUnavailable, brokerUncertain } from './runPrivateBrokerOperation';
 
@@ -88,23 +88,30 @@ export function registerScheduledRentalCompletion(app: FastifyInstance, store: S
                 ...provider, choices: rental.choices, managedId, requestId: rental.start_operation_id,
                 retention: { kind: 'deadline', at: retention.endsAt, effect: 'stop' },
                 fetch: settings.fetchProvider ?? globalThis.fetch, signal, retainedResult: rental.native_result,
-                guest: { preset: { v: 1, name: rental.provider.localId, funding: rental.funding },
-                    guestCli: readServerGuestCliIdentity(), readHomeUrl: async () => homeUrl, installed: true },
+                guest: describeBrokerRentalGuest(settings, provider, {
+                    preset: { v: 1, name: rental.provider.localId, funding: rental.funding },
+                    descriptor, applicationUrl: homeUrl, accountId: rental.account_id, installed: true,
+                    correlation: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: hostedRunDelivery.runId },
+                }),
                 installation: { installationId, installationEd25519Pk, installationXWingPk },
             });
             if (!provisioned) return reply.code(409).send(brokerFailure('resource_mismatch'));
-            await runHostedGuestBootstrap({
-                executor: provisioned.nativeExecutor, service: provisioned.service,
-                homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
-                managedEnrollment: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: hostedRunDelivery.runId },
-                registration: { kind: 'hosted', installationBinding,
-                    privateProvisionTrust: { accountMlDsa65Pk: rental.renter_signing_public_key }, token },
-                assertCurrent: async () => {
-                    if (Date.now() >= deadlineAt) throw new ManagedMachineNativeRefusal('target_unavailable');
-                },
-                signal,
-            });
-            return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse({ state: 'completed' });
+            try {
+                await runHostedGuestBootstrap({
+                    executor: provisioned.nativeExecutor, service: provisioned.service,
+                    homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+                    managedEnrollment: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: hostedRunDelivery.runId },
+                    registration: { kind: 'hosted', installationBinding,
+                        privateProvisionTrust: { accountMlDsa65Pk: rental.renter_signing_public_key }, token },
+                    assertCurrent: async () => {
+                        if (Date.now() >= deadlineAt) throw new ManagedMachineNativeRefusal('target_unavailable');
+                    },
+                    signal,
+                });
+                return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse({ state: 'completed' });
+            } finally {
+                await provisioned.close?.();
+            }
         } catch (error) {
             return error instanceof ManagedMachineNativeRefusal || error instanceof SystemTaskExecutionError || isPluginError(error)
                 ? reply.code(409).send(brokerFailure(error.code)) : reply.code(503).send(brokerUncertain());

@@ -2,6 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierField, HappierFieldRow, HappierTextField } from '@happier-dev/plugin-ui/presentation';
+import { computeSshHostKeyFingerprint } from '@happier-dev/protocol/ssh/hostTrust';
+import { ManagedRepairHostKeyV1Schema, type MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+import type { BrokerMachineRepairTargetV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import { parseSshTarget, splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
 
 import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
@@ -32,6 +35,7 @@ type SheetFacts = Readonly<{
     online: boolean;
     /** Repair works now, and starting this ends that. */
     replacesAccess: boolean;
+    broker?: ReturnType<typeof MachineRepairStateV1Schema.parse>['broker'];
 }>;
 type Props = SheetFacts & Readonly<{ serverId: string; machineId: string; onChanged: () => void }>;
 
@@ -65,10 +69,12 @@ function MachineRepairSheet(props: Props & CustomModalInjectedProps) {
     const known = useKnownSshAddress(serverId, machineId);
     const [address, setAddress] = React.useState<string | null>(null);
     const [port, setPort] = React.useState<string | null>(null);
-    const { phase, install, remove } = useMachineRepairSetup({ serverId, machineId, online: props.online, onChanged, onDone: onClose });
+    const { phase, install, activate, remove } = useMachineRepairSetup({
+        serverId, machineId, online: props.online, brokerInstallationId: props.broker?.installationId, onChanged, onDone: onClose,
+    });
     return (
         <MachineRepairSheetView {...props} phase={phase} address={address ?? known.address} port={port ?? known.port}
-            onAddress={setAddress} onPort={setPort} onInstall={install} onRemove={remove}
+            onAddress={setAddress} onPort={setPort} onInstall={install} onActivate={activate} onRemove={remove}
             onAdminAccess={() => openMachineAdminAccess({ serverId, machineId, machineName: props.machineName, onClosed: () => undefined })} />
     );
 }
@@ -91,6 +97,7 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
     onAddress: (address: string) => void;
     onPort: (port: string) => void;
     onInstall: (address: string, port: number) => void;
+    onActivate?: (target: BrokerMachineRepairTargetV1) => void;
     onRemove: () => void;
     /** Opens the server's administrator access, for a setup that was refused because it is off. */
     onAdminAccess: () => void;
@@ -100,6 +107,11 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
     const fieldTheme = usePluginUiTheme(theme);
     const gutter = useFlowSheetGutterPx();
     const running = phase.kind === 'running';
+    const brokerCommand = phase.kind === 'broker-command' ? phase : null;
+    const pending = running || brokerCommand?.pending === true;
+    const [hostKeyInput, setHostKeyInput] = React.useState('');
+    const hostKey = ManagedRepairHostKeyV1Schema.safeParse(hostKeyInput.trim());
+    const fingerprint = hostKey.success ? computeSshHostKeyFingerprint(hostKey.data.split(' ')[1]!) : null;
     const leftover = phase.kind === 'leftover';
     const operation = running ? phase.operation : null;
     const question = operation ? readActionOperationSudoPrompt(operation.snapshot) : null;
@@ -110,14 +122,20 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
     const refusal = running || phase.refusal === null ? null : machineRepairRefusalLine(phase.refusal, names);
     const title = sheetTitle(props, phase);
     const subtitle = leftover ? t('alwaysOnLookAfter.repair.leftoverBody', names)
+        : props.broker && mode === 'install' ? undefined
         : mode === 'install' ? t('alwaysOnLookAfter.repair.setupBody', names)
         : t(online ? 'alwaysOnLookAfter.repair.turnOffBody' : 'alwaysOnLookAfter.repair.turnOffBodyOffline', names);
     const primary = mode === 'remove' ? t('alwaysOnLookAfter.repair.turnOff')
+        : brokerCommand ? t('alwaysOnLookAfter.repair.restart')
+        : props.broker ? t('alwaysOnLookAfter.repair.brokerFetch')
         : t(props.replacesAccess ? 'alwaysOnLookAfter.repair.setUpAgain' : 'alwaysOnLookAfter.repair.setUp');
-    const canSubmit = mode === 'remove' || (address.trim() !== '' && port !== null);
+    const canSubmit = mode === 'remove' || (address.trim() !== '' && port !== null && (!brokerCommand || !!fingerprint));
     const submit = () => {
         if (mode === 'remove') props.onRemove();
-        else if (canSubmit && port !== null) props.onInstall(address.trim(), port);
+        else if (brokerCommand && canSubmit && port !== null && hostKey.success && fingerprint) {
+            props.onActivate?.({ address: address.trim().toLowerCase(), port, hostKey: hostKey.data,
+                fingerprint, publicKey: brokerCommand.publicKey });
+        } else if (!brokerCommand && canSubmit && port !== null) props.onInstall(address.trim(), port);
     };
     const submitRef = React.useRef(submit);
     submitRef.current = submit;
@@ -128,11 +146,11 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
             </ModalCardFooterActions>
         ) : (
             <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${TEST_ID}.cancel`, ...(running ? { title: t('common.close') } : {}) }}>
-                {asking ? null : <RoundButton testID={`${TEST_ID}.submit`} title={primary} disabled={!canSubmit || running} loading={running}
+                {asking ? null : <RoundButton testID={`${TEST_ID}.submit`} title={primary} disabled={!canSubmit || pending} loading={pending}
                     onPress={() => submitRef.current()} />}
             </ModalCardFooterActions>
         ) });
-    }, [asking, canSubmit, leftover, onClose, primary, running, setChrome, subtitle, title]);
+    }, [asking, canSubmit, leftover, onClose, pending, primary, running, setChrome, subtitle, title]);
     return (
         <CorePluginUiPresentationScope>
             <View style={[styles.body, { paddingHorizontal: gutter }]}>
@@ -148,19 +166,33 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
                         <HappierFieldRow testID={`${TEST_ID}.target`}>
                             <HappierField label={t('alwaysOnLookAfter.repair.address')} theme={fieldTheme}>
                                 <HappierTextField testID={`${TEST_ID}.address`} label={t('alwaysOnLookAfter.repair.address')} value={address}
-                                    placeholder="server.example.com" keyboardType="url" autoCapitalize="none" disabled={running} theme={fieldTheme}
+                                    placeholder="server.example.com" keyboardType="url" autoCapitalize="none" disabled={pending || !!brokerCommand} theme={fieldTheme}
                                     onChangeText={props.onAddress} />
                             </HappierField>
                             <HappierField label={t('alwaysOnLookAfter.repair.port')} theme={fieldTheme}
                                 issue={props.port.trim() !== '' && port === null ? t('alwaysOnLookAfter.repair.portInvalid') : undefined}>
                                 <HappierTextField testID={`${TEST_ID}.port`} label={t('alwaysOnLookAfter.repair.port')} value={props.port}
-                                    keyboardType="numeric" disabled={running} theme={fieldTheme} onChangeText={props.onPort} />
+                                    keyboardType="numeric" disabled={pending || !!brokerCommand} theme={fieldTheme} onChangeText={props.onPort} />
                             </HappierField>
                         </HappierFieldRow>
-                        {props.replacesAccess && !running ? <Text variant="body">{t('alwaysOnLookAfter.repair.replacesAccess')}</Text> : null}
-                        {running ? null : <Text variant="meta" style={styles.quiet}>
+                        {props.replacesAccess && !running && !props.broker ? <Text variant="body">{t('alwaysOnLookAfter.repair.replacesAccess')}</Text> : null}
+                        {running || props.broker ? null : <Text variant="meta" style={styles.quiet}>
                             {`${t('alwaysOnLookAfter.repair.addressHint', names)} ${t('alwaysOnLookAfter.repair.approvalNote', names)}`}</Text>}
                     </>
+                ) : null}
+                {brokerCommand ? (
+                    <View style={styles.command}>
+                        <Text variant="body">{t('alwaysOnLookAfter.repair.brokerInstall')}</Text>
+                        <CodeBlockView code={brokerCommand.command} language="bash" wrap showHeaderRow={false} showCopyButton
+                            scrollTestID={`${TEST_ID}.command`} />
+                        <HappierField label={t('alwaysOnLookAfter.repair.brokerHostKey')} theme={fieldTheme}>
+                            <HappierTextField testID={`${TEST_ID}.hostKey`} label={t('alwaysOnLookAfter.repair.brokerHostKey')}
+                                value={hostKeyInput} autoCapitalize="none" disabled={pending} theme={fieldTheme} onChangeText={setHostKeyInput} />
+                        </HappierField>
+                        {fingerprint ? <Text variant="body">{t('alwaysOnLookAfter.repair.brokerConfirm', {
+                            address: address.trim().toLowerCase(), port: String(port), fingerprint,
+                        })}</Text> : null}
+                    </View>
                 ) : null}
                 {running && !question ? (
                     <Text testID={`${TEST_ID}.running`} variant="meta" style={styles.quiet} accessibilityLiveRegion="polite">

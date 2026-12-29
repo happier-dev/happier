@@ -1,9 +1,13 @@
 import * as React from 'react';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { computeSshHostKeyFingerprint } from '@happier-dev/protocol/ssh/hostTrust';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { MachineRepairEffectResultV1Schema, MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 
+import { Modal } from '@/modal';
+import { t } from '@/text';
+import { restartBrokerMachine } from '@/sync/api/machines/brokerMachineRepairSetup';
 import { useScopedActionRun } from '@/components/machines/security/useScopedActionRun';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -98,11 +102,26 @@ export function useMachineRepair(input: Readonly<{ serverId: string; machineId: 
     const start = React.useCallback(async (command: MachineRepairCommand) => {
         if (inFlight()) return;
         const actionId = MACHINE_REPAIR_ACTION_IDS_V1[command];
+        const broker = read.kind === 'state' ? read.state.broker : undefined;
+        const target = broker?.target;
+        const fingerprint = target ? computeSshHostKeyFingerprint(target.hostKey.split(' ')[1]!) : null;
+        if (broker && (!target || !fingerprint || command !== 'restart' ||
+            !await Modal.confirm(t('alwaysOnLookAfter.repair.restart'), t('alwaysOnLookAfter.repair.brokerConfirm', {
+                address: target.address, port: String(target.port), fingerprint,
+            }), { confirmText: t('alwaysOnLookAfter.repair.restart'), cancelText: t('common.cancel') }))) return;
+        if (inFlight()) return;
         setPress({ command, kind: 'running', approvalPending: false });
         const result = await run(actionId, { machineId },
             // The reboot's own dialog was its confirmation.
-            (signal, bound) => executeMachineRepairAction(bound.scope, actionId, machineId,
-                { signal, ...(command === 'reboot' ? { confirmed: true as const } : {}) }),
+            async (signal, bound) => {
+                if (broker && target && fingerprint) {
+                    const result = await restartBrokerMachine(bound.scope, { machineId, installationId: broker.installationId,
+                        target: { ...target, fingerprint } }, signal);
+                    return result ? { ok: true, result } : { ok: false, error: 'broker_unavailable', errorCode: 'broker_unavailable' };
+                }
+                return executeMachineRepairAction(bound.scope, actionId, machineId,
+                    { signal, ...(command === 'reboot' ? { confirmed: true as const } : {}) });
+            },
             () => setPress({ command, kind: 'running', approvalPending: true }));
         if (!result) return setPress(null);
         const effect = result.ok ? MachineRepairEffectResultV1Schema.safeParse(result.result) : null;
@@ -111,12 +130,12 @@ export function useMachineRepair(input: Readonly<{ serverId: string; machineId: 
         if (effect?.success) return setPress({ command, kind: 'settled', effect: effect.data });
         const code = result.ok ? 'invalid_action_output' : readMachineRepairFailureCode(result);
         setPress(code === 'approval_canceled' || code === 'approval_declined' ? null : { command, kind: 'refused', code });
-    }, [inFlight, machineId, reload, run]);
+    }, [inFlight, machineId, read, reload, run]);
 
     return { read, press, start, reload, setupOperation: setupRunning ? setup : null };
 }
 
 /** An answer about repair itself, as opposed to a Home that couldn't be reached. */
 function isRepairRefusal(code: string): boolean {
-    return code === 'broker_unavailable' || code === 'machine_access_denied' || code === 'machine_unavailable' || code === 'unsupported_action';
+    return code === 'broker_ssh_custody_unverified' || code === 'broker_unavailable' || code === 'machine_access_denied' || code === 'machine_unavailable' || code === 'unsupported_action';
 }

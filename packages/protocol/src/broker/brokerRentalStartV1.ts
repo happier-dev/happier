@@ -5,16 +5,14 @@ import { AutomationTriggerReferenceV1Schema } from '../automations/automationTri
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { HomeConnectionDescriptorV1Schema } from '../auth/homeConnectionDescriptorV1.js';
 import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollment.js';
-import { encodeBase64 } from '../crypto/base64.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { sealXWingBoxV1 } from '../crypto/xWingBoxV1.js';
-import { loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { derivePrivateBrokerOccurrenceIdV1 } from '../deployments/privateBrokerOccurrenceIdV1.js';
 import { HomeComputerFundingV1Schema } from '../machines/managed/homeComputeV1.js';
-import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { BrokerPressV1Schema, BrokerEntrySuccessV1Schema, BrokerSealedSecretV1Schema } from './brokerJobV1.js';
+import { sealBrokerOperandV1 } from './brokerOperandV1.js';
 import { BrokerPermissionPublicKeyV1Schema } from './brokerPermissionV1.js';
 
 const positiveDate = z.int().check(z.positive(), z.lte(8_640_000_000_000_000));
@@ -42,11 +40,23 @@ export const BrokerRentalWorkflowRunV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type BrokerRentalWorkflowRunV1 = z.output<typeof BrokerRentalWorkflowRunV1Schema>;
 
+export const BrokerRentalPresetLaunchV1Schema = z.strictObject({
+    provider: z.strictObject({ pluginId: z.string().check(z.minLength(1)), localId: z.string().check(z.minLength(1)) }),
+    schemaVersion: z.int().check(z.positive()),
+    choices: z.record(z.string(), StrictJsonValueSchema),
+});
+export type BrokerRentalPresetLaunchV1 = z.output<typeof BrokerRentalPresetLaunchV1Schema>;
+
+export function digestBrokerRentalPresetLaunchV1(launch: BrokerRentalPresetLaunchV1): string {
+    return computeCanonicalDomainSeparatedDigest('happier:broker:rental-preset-launch:v1', [createCanonicalJsonSigningInput(launch)]);
+}
+
 export const BrokerRentalStartV1Schema = z.strictObject({
     kind: z.literal('rental-start'),
     entries: z.array(z.strictObject({
         entryDigest: BrokerEntrySuccessV1Schema.shape.entryDigest,
         providerId: z.string().check(z.minLength(1)),
+        presetLaunchDigest: z.optional(BrokerEntrySuccessV1Schema.shape.entryDigest),
     })).check(z.minLength(1), z.refine(entries => new Set(entries.map(entry => entry.entryDigest)).size === entries.length)),
     renterSigningPublicKey: z.string(),
     /** When present, only an encrypted account-machine registration can satisfy this Start. */
@@ -58,7 +68,11 @@ export const BrokerRentalStartV1Schema = z.strictObject({
     home: HomeConnectionDescriptorV1Schema,
     sealedOperand: BrokerSealedSecretV1Schema,
     workflow: z.optional(BrokerRentalWorkflowStartV1Schema),
-}).check(z.refine(start => start.workflow === undefined || start.retention.kind === 'run'));
+}).check(
+    z.refine(start => start.workflow === undefined || start.retention.kind === 'run'),
+    z.refine(start => !start.entries.some(entry => entry.presetLaunchDigest !== undefined)
+        || (start.retention.kind !== 'scheduled-run' && start.region === undefined)),
+);
 export type BrokerRentalStartV1 = z.output<typeof BrokerRentalStartV1Schema>;
 
 export function brokerRentalOperandContext(operationId: string, keyId: string): Uint8Array {
@@ -73,18 +87,7 @@ export async function sealBrokerRentalOperandV1(input: Readonly<{
     value: unknown;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<z.output<typeof BrokerSealedSecretV1Schema> | null> {
-    const { keyId, publicKey } = input.wrappingKey;
-    const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-    if (!recipientPublicKey) return null;
-    const kem = await loadXWingDraft11();
-    const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput(input.value));
-    try {
-        return { keyId, ciphertext: encodeBase64(sealXWingBoxV1({ plaintext, recipientPublicKey, kem,
-            purpose: 'private-deployment-broker', context: brokerRentalOperandContext(input.operandId, keyId),
-            randomBytes: input.randomBytes }), 'base64url') };
-    } finally {
-        plaintext.fill(0);
-    }
+    return sealBrokerOperandV1({ ...input, context: keyId => brokerRentalOperandContext(input.operandId, keyId) });
 }
 
 export function deriveHomeBrokerRentalManagedIdV1(homeId: string, accountId: string, operationId: string, candidateIndex: number): string {

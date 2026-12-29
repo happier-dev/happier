@@ -43,10 +43,14 @@ export function readPrivateDeploymentBrokerOrigin(env: NodeJS.ProcessEnv = proce
     return env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim() || undefined;
 }
 
-export function readDeploymentCredentialCustody(): DeploymentCredentialCustodyV1 {
-    return isHappierCloudCredentialDeployment()
+export function readDeploymentCredentialCustody(env: NodeJS.ProcessEnv = process.env): DeploymentCredentialCustodyV1 {
+    return isHappierCloudCredentialDeployment(env)
         ? 'broker'
-        : readServerConfig(process.env, SERVER_CONFIG.HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY);
+        : readServerConfig(env, SERVER_CONFIG.HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY);
+}
+
+export function isPrivateDeploymentBrokerConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+    return readDeploymentCredentialCustody(env) === 'broker' || Boolean(readPrivateDeploymentBrokerOrigin(env));
 }
 
 const unavailable = { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } as const;
@@ -135,6 +139,8 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
     | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH
     | typeof BROKER_PERMISSIONS_PATH_V1 | typeof BROKER_WITHDRAW_PERMISSION_PATH_V1
+    | typeof import('@happier-dev/protocol/broker/brokerMachineRepairV1').BROKER_MACHINE_REPAIR_SETUP_PATH_V1
+    | typeof import('@happier-dev/protocol/broker/brokerMachineRepairV1').BROKER_MACHINE_REPAIR_RESTART_PATH_V1
     | typeof BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerRentalManualCompletionV1').BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1
     | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1

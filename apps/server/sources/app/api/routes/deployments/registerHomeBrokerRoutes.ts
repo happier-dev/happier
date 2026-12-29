@@ -1,3 +1,11 @@
+import {
+    BROKER_MACHINE_REPAIR_SETUP_PATH_V1, HOME_BROKER_MACHINE_REPAIR_SETUP_PATH_V1,
+    BROKER_MACHINE_REPAIR_RESTART_PATH_V1, HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1,
+    BrokerMachineRepairSetupV1Schema, BrokerMachineRepairSetupReplyV1Schema,
+    BrokerMachineRepairRestartV1Schema, BrokerMachineRepairRestartSuccessV1Schema,
+    type BrokerMachineRepairScopeV1,
+} from '@happier-dev/protocol/broker/brokerMachineRepairV1';
+import { projectPersonalBrokerRepairRestart, readPersonalBrokerRepairEnrolmentInTx } from '@/app/machines/managed/managedRepairCustody';
 import { Readable } from 'node:stream';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -108,11 +116,37 @@ async function admitScopedBrokerOwner(
             ...authentication, actorAccountId: request.userId, teamId: scope.owner.kind === 'team' ? scope.owner.teamId : null,
         });
         if (!authority.ok || !authority.canMutate) return brokerFailure('broker_signer_unavailable');
-        if (initialKey === undefined) return;
-        const account = await tx.account.findUnique({ where: { id: request.userId }, select: { encryptionMode: true } });
-        if (account?.encryptionMode === 'plain') return;
-        const key = account?.encryptionMode === 'e2ee' ? await readCurrentAccountPqBindingInTx(tx, request.userId) : null;
-        if (key?.binding.mlDsa65Pk !== initialKey) return brokerFailure('broker_signer_unavailable');
+        return admitInitialBrokerSignerInTx(tx, request.userId, initialKey);
+    });
+}
+
+async function admitInitialBrokerSignerInTx(
+    tx: Parameters<typeof readCurrentAccountPqBindingInTx>[0],
+    accountId: string,
+    initialKey?: string,
+) {
+    if (initialKey === undefined) return;
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
+    if (account?.encryptionMode === 'plain') return;
+    const key = account?.encryptionMode === 'e2ee' ? await readCurrentAccountPqBindingInTx(tx, accountId) : null;
+    if (key?.binding.mlDsa65Pk !== initialKey) return brokerFailure('broker_signer_unavailable');
+}
+
+async function admitPersonalBrokerRepair(
+    body: BrokerMachineRepairScopeV1 & { signingPublicKey?: string; installationId?: string },
+    request: FastifyRequest,
+) {
+    if (request.authAuthority !== 'present_user') return { status: 403 as const, body: brokerFailure('broker_signer_unavailable') };
+    return inTx(async tx => {
+        if (body.homeId !== await readCurrentServerIdentityId(process.env, tx)) {
+            return { status: 403 as const, body: brokerUnavailable() };
+        }
+        const failure = await admitInitialBrokerSignerInTx(tx, request.userId, body.signingPublicKey);
+        if (failure) return { status: 403 as const, body: failure };
+        const installationId = await readPersonalBrokerRepairEnrolmentInTx(tx, body);
+        if (!installationId || (body.installationId !== undefined && body.installationId !== installationId)) {
+            return { status: 403 as const, body: brokerFailure('setup_stale') };
+        }
     });
 }
 
@@ -141,6 +175,23 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             if (answer.cacheControl) reply.header('Cache-Control', answer.cacheControl);
             return reply.code(answer.status).send(answer.body);
         });
+    });
+    registerHomeBrokerRoute(app, {
+        homePath: HOME_BROKER_MACHINE_REPAIR_SETUP_PATH_V1,
+        privatePath: BROKER_MACHINE_REPAIR_SETUP_PATH_V1,
+        body: BrokerMachineRepairSetupV1Schema,
+        answer: BrokerMachineRepairSetupReplyV1Schema,
+        accountId: body => body.accountId,
+        admit: admitPersonalBrokerRepair,
+    });
+    registerHomeBrokerRoute(app, {
+        homePath: HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1,
+        privatePath: BROKER_MACHINE_REPAIR_RESTART_PATH_V1,
+        body: BrokerMachineRepairRestartV1Schema,
+        answer: BrokerMachineRepairRestartSuccessV1Schema,
+        accountId: body => body.accountId,
+        admit: admitPersonalBrokerRepair,
+        project: projectPersonalBrokerRepairRestart,
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_ENTRIES_PATH_V1,
