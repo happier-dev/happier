@@ -3290,15 +3290,16 @@ describe('own-server target at the Action host boundary', () => {
                                     [DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1]: ['ui'],
                                 },
                             } });
-                            const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
-                                snapshot: { source: 'network', settings: accountSettings, settingsVersion: 1, loadedAtMs: 1,
-                                    scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                            const localHome = { serverId: profile.id, serverApiUrl: serverHttpBaseUrl };
+                            const savedSecretOperationContext = runWithServerHttpBaseUrl(localHome, () => createInvocationSavedSecretOperationContextV1({
+                                credentials, serverHttpBaseUrl, snapshot: { source: 'network', settings: accountSettings, settingsVersion: 1, loadedAtMs: 1,
+                                    scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true }));
                             const deps = createDaemonDeploymentActionDeps({ ...host, resolveRequesterIdentity, savedSecretOperationContext,
                                 async acquirePluginRuntimeRegistryLease() { return mounted.controller.tryAcquireRuntimeRegistry()!; },
                                 readBackupOperations: (input, context) => operations.readDeploymentBackupOperations({ target: input, context }),
                                 runActionOperation: runCopyOperation });
-                            const previewExecutorHost = { credentials, serverId: 'home',
-                                serverIdentityId: host.serverId, serverApiUrl: serverHttpBaseUrl, machineId: 'machine-a',
+                            const previewExecutorHost = { credentials, ...localHome,
+                                serverIdentityId: host.serverId, machineId: 'machine-a',
                                 ...deps, savedSecretOperationContext, runActionOperation: runCopyOperation,
                                 actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
                                     const snapshot = savedSecretOperationContext.readSnapshot();

@@ -17,6 +17,7 @@ import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/scm-github/src/
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE as service, GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { GITHUB_TRIAGE_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
 import { githubNativeReadActionId } from '../../../../../packages/plugins/scm-github/src/triage/readActions';
+import { configuration as cliConfiguration } from '@/configuration';
 import { encodeGithubTriageConfiguration } from '../../../../../packages/plugins/scm-github/src/triage/configuration';
 import { PLUGIN_MANIFEST as BITBUCKET_MANIFEST, BITBUCKET_TRIAGE_CONTRIBUTION_ID } from '../../../../../packages/plugins/scm-bitbucket/src/manifest';
 import { BITBUCKET_PLUGIN_ID } from '../../../../../packages/plugins/scm-bitbucket/src/bitbucketContracts';
@@ -139,7 +140,7 @@ async function createFixture() {
             currentAccount = account;
             const executor = (machineId?: string) => createCliActionExecutor({ ...account.credentials, credentials: account.credentials,
                 happyHomeDir: home, sessionId: 'cli-global', mode: 'plain', ctx: null,
-                serverId: 'account-child-purpose-home', serverHttpBaseUrl, resolveServerFeaturesSnapshot: purposeFeatures,
+                serverId: cliConfiguration.activeServerId, serverHttpBaseUrl, resolveServerFeaturesSnapshot: purposeFeatures,
                 ...(machineId ? { runtimeActionMachineId: machineId } : {}) });
             const invoke = (binding: unknown, machineId?: string) => executor(machineId).execute('action.invoke', {
                 action: { pluginId: authored.pluginId, localId: 'read' }, input: sourceInput(binding, scenario),

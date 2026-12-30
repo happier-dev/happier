@@ -125,20 +125,23 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('Expected a loopback listener');
   const origin = `http://127.0.0.1:${address.port}`;
-  const scopeKey = resolveAccountSettingsScopeKey(credentials);
+  const home = { serverId: 'home-fixture', serverApiUrl: origin };
+  const scopeKey = runWithServerHttpBaseUrl(home, () => resolveAccountSettingsScopeKey(credentials));
   const settings = accountSettingsParse(rawSettings);
   const snapshot = { source: 'network' as const, settings, rawSettings, settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
   setActiveAccountSettingsSnapshot(snapshot);
-  const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: origin, isCurrent: async () => true });
+  const operation = runWithServerHttpBaseUrl(home, () => createInvocationSavedSecretOperationContextV1({
+    credentials, snapshot, serverHttpBaseUrl: origin, isCurrent: async () => true,
+  }));
   const deps: Partial<ActionCliExecutionDeps> = {
     readCredentialsFn: async () => credentials, readCredentialsForServerIdFn: async () => credentials,
-    getServerProfileFn: async () => ({ id: 'home-fixture', name: 'Fixture', serverUrl: 'https://saved-secret-fixture.example',
+    getServerProfileFn: async () => ({ id: home.serverId, name: 'Fixture', serverUrl: 'https://saved-secret-fixture.example',
       webappUrl: origin, localServerUrl: origin, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
       verifiedHomeIdentityId: options.serverIdentityId ?? 'srv_fixture', homeConnectionDescriptorAuthority: 'exact',
       homeConnectionDescriptor: { v: 1, homeServerIdentityId: options.serverIdentityId ?? 'srv_fixture',
         canonicalServerUrl: 'https://saved-secret-fixture.example', revision: 1,
         endpoints: [{ kind: 'https', url: 'https://saved-secret-fixture.example' }] } }),
-    createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params, serverIdentityId: options.serverIdentityId ?? 'srv_fixture',
+    createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params, ...home, serverIdentityId: options.serverIdentityId ?? 'srv_fixture',
       actionsSettingsProvider: createActionSettingsProvider({ scopeKey, accountSettings: settings }), savedSecretOperationContext: operation }),
   };
   const opened = (input: Readonly<Record<string, unknown>>) => {
@@ -148,7 +151,7 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
       storedContent: resource.storedContent });
   };
   return { deps, writes, registryWrites, resources, origin,
-    inHome: <T>(run: () => T) => runWithServerHttpBaseUrl(origin, run),
+    inHome: <T>(run: () => T) => runWithServerHttpBaseUrl(home, run),
     opened,
     /** The inline value a write stored; fails when the write saved a source reference instead. */
     openedValue: (input: Readonly<Record<string, unknown>>) => {

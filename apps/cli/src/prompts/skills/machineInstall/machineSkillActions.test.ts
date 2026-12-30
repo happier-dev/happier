@@ -115,7 +115,8 @@ async function fixture(run: (fixture: Readonly<{
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'fixture-account' })).toString('base64url')}.signature`,
     encryption: null, credentialProvenance: 'stored_session' as const };
   try {
-    await runWithServerHttpBaseUrl(base, async () => {
+    const localHome = { serverId: configuration.activeServerId, serverApiUrl: base };
+    await runWithServerHttpBaseUrl(localHome, async () => {
       setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
       const store = createCliApprovalsArtifactStore({ credentials, serverId: 'srv_home', getAccountEncryptionMode: async () => 'plain' });
@@ -250,7 +251,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
         .toMatchObject({ ok: false, errorCode: 'scope-retired' });
       expect(readLinks().value.links).toHaveLength(1);
       const effect = machine.createMachineSkillActionExecutor({ credentials });
-      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'srv_home', serverApiUrl: base,
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: base,
         skillMachineActionExecute: effect, machineId: 'machine', readCredentials: async () => credentials,
         pluginActionExecutionOwner: 'current_process' });
       const result = await executor.execute('skills.machine.install', { skillId: 'skill', machineId: 'machine', agents: [agentId] },
@@ -274,7 +275,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
       const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
         serverHttpBaseUrl: base, isCurrent: async () => true });
       const scopedEffect = machine.createMachineSkillActionExecutor({ credentials, operationContext });
-      const scopedExecutor = createCliActionExecutorFromCredentials({ credentials, serverId: 'srv_home', serverApiUrl: base,
+      const scopedExecutor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: base,
         savedSecretOperationContext: operationContext, skillMachineActionExecute: scopedEffect, machineId: 'machine',
         readCredentials: async () => credentials, pluginActionExecutionOwner: 'current_process' });
       const removed = await scopedExecutor.execute(request.actionId, request.input, { ...request.context,
@@ -377,7 +378,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
   it('reports an unavailable native install for explicit and automatic selections with no user roots', async () => fixture(async ({ service, credentials, base, home, readLinks }) => {
     const machineId = 'machine';
     const executor = createCliActionExecutorFromCredentials({
-      credentials, serverId: 'srv_home', serverApiUrl: base, machineId, readCredentials: async () => credentials,
+      credentials, serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: base, machineId, readCredentials: async () => credentials,
       skillMachineActionExecute: createMachineSkillActionExecutor({ machineId, service }),
       pluginActionExecutionOwner: 'current_process',
     });
