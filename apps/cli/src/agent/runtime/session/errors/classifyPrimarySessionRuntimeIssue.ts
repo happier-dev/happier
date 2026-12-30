@@ -11,6 +11,7 @@ import type {
 } from '@happier-dev/protocol';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissionFailureCodeV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -787,6 +788,8 @@ export function classifyPrimarySessionRuntimeIssue(
     : catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE
     : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
     : reLinkRequired ? PAIRING_CONTENT_RELINK_REQUIRED
+    : teamCredential?.reasonCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+    ? teamCredential.reasonCode
     : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? requesterRefusalCode ?? providerFailure?.code ?? (temporaryThrottle && !runtimeAuthClassification ? 'provider_temporary_throttle'
       : source === 'agent_session_error' || source === 'agent_status_error'
         || (source === 'auth_error' && diagnosticAuthenticationFailure)

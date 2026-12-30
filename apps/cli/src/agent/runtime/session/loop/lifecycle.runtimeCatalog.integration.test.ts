@@ -1,4 +1,9 @@
 import axios from 'axios';
+import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { doesUsageLimitWaitHoldMessagesV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
@@ -4398,6 +4403,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 429 },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'own', structuredStatus: 401 },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 401, directShare: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, nativeSignIn: { agent: 'claude', shared: true } },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, nativeSignIn: { agent: 'codex', shared: true } },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, nativeSignIn: { agent: 'claude', shared: false } },
     // The refused account sits behind the model source, so the Agent can't name it.
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
@@ -4410,11 +4418,12 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     ...(['claude', 'codex'] as const).flatMap(singleAccount => (['plain', 'e2ee'] as const).map(encryptionMode =>
       ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, encryptionMode }))),
   ] as const)('reports valid quota evidence only after the host accepts its failed turn (%j)', async (scenario) => {
-    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, singleAccount, encryptionMode } =
+    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, nativeSignIn, singleAccount, encryptionMode } =
       { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, foreground: false, deferredRestart: false, signInRefusal: undefined,
-        structuredStatus: undefined, directShare: false, singleAccount: undefined, encryptionMode: 'plain' as const, ...scenario };
-    const serviceId = singleAccount === 'claude' ? 'happier.agent.claude/claude-subscription'
-      : singleAccount === 'codex' ? 'happier.agent.codex/openai-codex' : 'happier.agent.antigravity/antigravity-account';
+        structuredStatus: undefined, directShare: false, nativeSignIn: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, ...scenario };
+    const nativeAgent = nativeSignIn?.agent ?? singleAccount;
+    const serviceId = nativeAgent === 'claude' ? 'happier.agent.claude/claude-subscription'
+      : nativeAgent === 'codex' ? 'happier.agent.codex/openai-codex' : 'happier.agent.antigravity/antigravity-account';
     const sessionId = singleAccount ? 'c123456789012345678901234' : 'session-1';
     let nowMs = Date.now();
     const resetAtMs = nowMs + 120_000;
@@ -4436,7 +4445,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       try {
         const base = createLifecycleParams({
           sessionId,
-          policyAgentId: singleAccount ?? 'happier.agent.antigravity/antigravity',
+          policyAgentId: nativeAgent ?? 'happier.agent.antigravity/antigravity',
           runPermissionModePromptLoopFn: runPermissionModePromptLoop,
         });
         Object.assign(base.session, { getProjectKey: () => null });
@@ -4560,7 +4569,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             failedTurnAccepted = true;
             rawSession.latestTurnId = mutation.turnId;
             rawSession.latestTurnStatus = 'failed';
-            rawSession.lastRuntimeIssue = mutation.issue;
+            rawSession.lastRuntimeIssue = nativeSignIn ? projectRuntimeIssueForServer(mutation.issue) : mutation.issue;
             nowMs = Math.max(nowMs, mutation.issue.occurredAt);
           }
         });
@@ -4593,7 +4602,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   code: 'unclassified_provider_error', phase: 'turn', failureReason: 'unclassified_provider_error',
                   httpStatus: 400, providerErrorCode: 'invalid_request_error',
                 } },
-              } : directShare ? {
+              } : directShare || nativeSignIn ? {
                 code: 'provider_endpoint_auth_required', severity: 'error',
                 details: { v: 1, source: 'auth_error', failureCause: {
                   phase: 'turn', failureReason: 'authentication_required', httpStatus: 401,
@@ -4657,12 +4666,15 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
         const catalogTemplate = readAgentCatalogSnapshot().catalogEntriesById.codex;
         if (structuredStatus && !catalogTemplate) throw new Error('Missing fixture Agent catalog entry');
-        const run = runSessionLoopLifecycle({
+        const runLifecycle = () => runSessionLoopLifecycle({
           ...base, runtime, hookRuntime: directShare ? Object.assign(runtime, { readAppliedTeamCredentialModel: () => ({
             kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'shared-resource', expectedResourceRevision: 1,
             deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.antigravity/antigravity', modelId: 'fixture-model',
           }) }) : runtime,
           ...(foreground ? { opts: { ...base.opts, startedBy: 'terminal' as const } } : {}),
+          ...(nativeSignIn ? { readActiveModelSelection: () => ({
+            source: 'native', agentTargetKey: 'backend:' + nativeSignIn.agent, modelId: 'default',
+          }) } : {}),
           // An installed ACP Agent may declare a single direct model account.
           ...(structuredStatus && catalogTemplate ? { agentCatalogEntry: {
             ...catalogTemplate,
@@ -4684,6 +4696,34 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             return handlers;
           } },
         });
+        let launchEnvironment: NodeJS.ProcessEnv | undefined;
+        if (nativeSignIn) {
+          const service = nativeSignIn.agent === 'claude'
+            ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+            : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+          const launch = await resolveSpawnChildEnvironment({
+            options: {
+              directory: outboxRoot,
+              connectedServices: { v: 2, bindingsByServiceId: {
+                [serviceId]: nativeSignIn.shared ? {
+                  source: 'team_resource', resourceId: 'shared-resource', deliveryMode: 'direct',
+                  disclosedMember: { service, accountId: 'lender-account' },
+                } : { source: 'connected', selection: 'profile', profileId: 'own-account' },
+              } },
+            },
+            profileEnvironmentVariables: {},
+            daemonSpawnHooks: null,
+            processEnv: {},
+            logDebug: () => {},
+            logInfo: () => {},
+            logWarn: () => {},
+          });
+          if (!launch.ok) throw new Error(launch.errorMessage);
+          launchEnvironment = launch.extraEnvForChild;
+        }
+        const run = launchEnvironment
+          ? runInHostedSessionScope({ environment: launchEnvironment }, runLifecycle)
+          : runLifecycle();
         try {
           if (!waiting) {
             await run;
@@ -4741,6 +4781,23 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         }
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
+        if (nativeSignIn) {
+          const issue = sanitizeSessionRuntimeIssueV1(JSON.parse(JSON.stringify(rawSession.lastRuntimeIssue)));
+          expect(issue).toMatchObject({ source: 'auth_error', code: 'provider_endpoint_auth_required' });
+          const sharedReaderIssue = projectSessionRuntimeIssueForRecipientV1(issue, false);
+          if (nativeSignIn.shared) {
+            expect(sharedReaderIssue?.teamCredential).toEqual({
+              v: 1, resourceId: 'shared-resource', reasonCode: 'connected_service_credential_reconnect_required',
+            });
+            expect(JSON.stringify(sharedReaderIssue)).not.toContain('lender-account');
+            expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
+              type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+            });
+          } else {
+            expect(sharedReaderIssue?.teamCredential).toBeUndefined();
+          }
+          return;
+        }
         if (directShare) {
           expect(rawSession.lastRuntimeIssue).toMatchObject({ source: 'auth_error', teamCredential: {
             resourceId: 'shared-resource', reasonCode: 'connected_service_credential_reconnect_required',

@@ -905,6 +905,19 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         { allowScopedSignInRefusal: params.scopedRequester === true && !connectedModel && !brokeredModel },
       );
       const signInFailure = isSessionRuntimeIssueSignInFailure(initialIssue);
+      const nativeSignInRefused = !brokeredModel && !connectedModel && signInFailure;
+      const nativeModel = !activeModel || ('source' in activeModel
+        ? activeModel.source === 'native' : activeModel.providerConnectionId === null);
+      const savedBindings = brokeredModel || (nativeSignInRefused && nativeModel && !teamModel)
+        ? parseSessionConnectedServicesBindingsJson(environment[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null)
+        : null;
+      // A Direct account picked for the Agent's sign-in is carried by the launch binding.
+      const directResourceIds = !teamModel && savedBindings ? new Set(declaredServiceIds.flatMap(serviceId => {
+        const binding = savedBindings.bindingsByServiceId[serviceId];
+        return binding?.source === 'team_resource' && binding.deliveryMode === 'direct' ? [binding.resourceId] : [];
+      })) : undefined;
+      const sharedSignInResourceId = teamModel?.resourceId
+        ?? (directResourceIds?.size === 1 ? directResourceIds.values().next().value : undefined);
       const usageLimit = initialIssue.usageLimit;
       const limitFailure = initialIssue.source === 'usage_limit' && usageLimit != null;
       let issue = initialIssue;
@@ -912,10 +925,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const admitted = params.readAppliedConnectedAccount?.();
         // Native Agents can provide identity captured when they sent the request.
         // A pool may already be on a different member by the time the Turn fails.
-        const nativeModel = !activeModel || ('source' in activeModel
-          ? activeModel.source === 'native' : activeModel.providerConnectionId === null);
         const reported = nativeModel ? readConnectedServiceRuntimeFailureFromDiagnostic(event.diagnostic) : null;
-        const eligible = !signInFailure || (!params.scopedRequester && !teamModel
+        const eligible = !signInFailure || (!params.scopedRequester && !sharedSignInResourceId
           && !environment[HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]);
         let connectedService: NonNullable<SessionRuntimeIssueV1['usageLimit']>['connectedService'];
         if (eligible && reported?.profileId && declaredServiceIds.includes(reported.serviceId)
@@ -954,10 +965,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           || (cause?.phase === 'turn' && cause.failureReason === 'unknown')
           || cause?.failureReason === 'rate_limit' || cause?.httpStatus === 402;
       };
-      const savedBindings = brokeredModel
-        ? parseSessionConnectedServicesBindingsJson(environment[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null)
-        : null;
-      const brokeredPool = Object.values(savedBindings?.bindingsByServiceId ?? {}).some(binding =>
+      const brokeredPool = brokeredModel && Object.values(savedBindings?.bindingsByServiceId ?? {}).some(binding =>
         binding.source === 'connected' && binding.selection === 'group');
       const failedAccount = issue.usageLimit?.connectedService;
       const reportsScopedAccountLimit = params.scopedRequester === true && issue.source === 'usage_limit'
@@ -1080,10 +1088,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         }
         return deferredRestart;
       };
-      const nativeSignInRefused = !brokeredModel && !connectedModel && signInFailure;
-      // Only its lender can sign a directly shared account in again.
-      if (nativeSignInRefused && teamModel) {
-        issue = { ...issue, teamCredential: { v: 1, resourceId: teamModel.resourceId,
+      if (nativeSignInRefused && sharedSignInResourceId) {
+        issue = { ...issue, teamCredential: { v: 1, resourceId: sharedSignInResourceId,
           reasonCode: 'connected_service_credential_reconnect_required' } };
       }
       return {

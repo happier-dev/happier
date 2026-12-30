@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -21,12 +24,16 @@ import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/in
 import type { SessionModelTransitionProviderTargetAuthorizer } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { providerBrokerApplicationFailureBody } from '@/providers/broker/providerBrokerApplicationFailure';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { runHostSessionRuntime } from './runHostSessionRuntime';
 
 let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
 beforeAll(async () => { home = await createProtectedFirstInputHomeHarness(); }, 120_000);
 afterAll(async () => { await home?.close(); });
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const sharedReconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
 
 it.each([
     { attached: false, blank: false },
@@ -35,6 +42,7 @@ it.each([
     { attached: true, blank: true },
     // The person has to change something first, so the message is refused for that reason.
     { attached: true, blank: false, code: 'agent_tool_list_unsupported' },
+    { attached: true, blank: false, code: sharedReconnect },
     { attached: true, blank: false, code: 'provider_endpoint_unreachable', observeFreshOpen: true },
     { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'first-send' },
     { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'already-pending' },
@@ -57,6 +65,12 @@ it.each([
         code, severity: 'error', message: 'The native Agent could not start',
     } });
     const agentId = 'acme-startup-original';
+    const backendTarget = { kind: 'backend', backendId: agentId } as const;
+    const model = { agentTargetKey: `backend:${agentId}`, modelId: 'shared-model' } as const;
+    const modelSelection = { v: 1, updatedAt: 1, ref: { ...model, providerConnectionId: null } } as const;
+    const binding = { v: 1, slot: { kind: 'provider_model' }, teamId: 'lender-team', resourceId: 'borrowed-model-resource',
+        expectedResourceRevision: 7, deliveryMode: 'brokered', providerModelSelection: model } as const;
+    const shared = code === sharedReconnect;
     const providerSessionId = 'missing-opencode-session';
     const providerRequests: string[] = [];
     const pendingAtRefusal: Awaited<ReturnType<typeof fixture.readPending>> = [];
@@ -64,11 +78,23 @@ it.each([
     const plan = await createNativeAgentRuntimeSessionPlan({
         ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
         sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path,
-            ...(openCode ? { resume: providerSessionId } : {}) }),
+            ...(openCode ? { resume: providerSessionId } : {}),
+            ...(shared ? { backendTarget, modelSelection, teamCredentialBindings: [binding] } : {}) }),
+        ...(shared ? { prepareTeamCredentialProviderBinding: async ({ resourceId }) => {
+            // Supply the runner's trusted daemon API refusal. The runtime and Home own the startup and Pending writes.
+            expect(resourceId).toBe(binding.resourceId);
+            openEntered.resolve();
+            await rejectOpen.promise;
+            const refusal = new SessionTeamCredentialLaunchUnavailableError(sharedReconnect, 'binding');
+            throw Object.assign(refusal, createProviderErrorV1(sharedReconnect, { connectionId: resourceId }), {
+                details: { ...refusal.details, ...providerBrokerApplicationFailureBody({ ok: false, reasonCode: sharedReconnect }, resourceId) },
+            });
+        } } : {}),
         ...(openCode || observeFreshOpen ? { attestSessionOpen: async ({ phase }) => {
             if (phase === 'refused') pendingAtRefusal.push(...await fixture.readPending());
         } } : {}),
         runtime: { sessions: { open: async (request, context) => {
+            if (shared) throw new Error('The model refused before native open');
             if (!openCode) {
                 openEntered.resolve();
                 await rejectOpen.promise;
@@ -101,6 +127,7 @@ it.each([
     let stop: (() => Promise<void>) | undefined;
     const running = runHostSessionRuntime({ credentials, directory: fixture.metadata.path,
         startedBy: 'daemon', existingSessionId: fixture.sessionId,
+        ...(shared ? { backendTarget, modelSelection } : {}),
         accountSettingsContext: { ...snapshot, whenRefreshed: null } }, {
         ...plan.config, flavor: 'qwen', policyAgentId: 'qwen', backendDisplayName: 'Test Agent',
         providerName: 'Test Agent', uiLogPrefix: '[startup first input]', waitingForCommandLabel: 'Test Agent', agentMessageType: 'qwen',
@@ -134,6 +161,17 @@ it.each([
                 expect.objectContaining({ localId: fixture.localId,
                     deliveryResolution: { notDelivered: { reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } } }),
             ]));
+            return;
+        }
+        if (shared) {
+            expect(await outcome).toMatchObject({ code: sharedReconnect });
+            const pending = await fixture.readPending();
+            expect(pending).toMatchObject([{ localId: fixture.localId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'provider_rejected_before_acceptance',
+                deliveryFailure: { code: teamCredentialRefusalCodeV1(sharedReconnect) },
+            }]);
+            expect(pending[0]?.deliveryFailure).not.toHaveProperty('teamCredential');
+            expect(JSON.stringify(pending[0]?.deliveryFailure)).not.toContain(binding.resourceId);
             return;
         }
         expect(await outcome).toMatchObject({ diagnostic: { code, severity: 'error' } });

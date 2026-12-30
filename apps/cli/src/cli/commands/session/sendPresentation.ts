@@ -2,6 +2,7 @@ import { ok } from '@happier-dev/cli-common/output';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -72,9 +73,11 @@ function describeStartFailure(value: unknown): string | null {
   if (!detail) return null;
   if (detail.kind === 'provider_error') return describeProviderRefusalV1(detail.providerError, undefined, { cliOwnComputer: true }).replace(/\.$/u, '');
   const code = readSpawnSessionRefusalCode(detail) ?? detail.kind;
+  const message = 'message' in detail ? readString(detail.message) : null;
   const reason = code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing'
-    : 'message' in detail ? readString(detail.message)?.replace(/\.$/u, '') : null;
-  return reason ? `${reason} (${code})` : code;
+    : message && message !== code ? message
+    : readSessionStartupFailurePreview(code, null, detail.kind === 'launch_error' ? detail.failureCause : undefined) ?? message;
+  return reason ? `${reason.replace(/\.$/u, '')} (${code})` : code;
 }
 
 function replyReceiptFields(result: Readonly<Record<string, unknown>>, context: ActionCliPresentationContext) {

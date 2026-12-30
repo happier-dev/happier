@@ -30,7 +30,12 @@ import { createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/
 import { classifyWorkflowSessionInputResult, enqueueWorkflowSessionInput, observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { handleSessionCommand } from '@/cli/commands/session/handleSessionCommand';
-import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { classifyActionCliResult, loadActionCliPresentation } from '@/cli/actions/commandPresentation';
+import { findCompiledActionCliCommandAsync } from '@/cli/actions/compiledCommands';
+import { buildConnectedServiceCredentialRefreshSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
+import { ConnectedServiceSpawnCredentialRefreshError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1367,6 +1372,13 @@ it.each([
   { entry: 'service', description: 'retained input through the service' },
   { entry: 'action', description: 'retained input through the Action' },
   { entry: 'continuity-action', description: 'continuity refusal through the Action' },
+  { entry: 'action', description: 'signed-out Connected Account through the Action', connectedAccountFailure: 'reconnect_required',
+    startupText: /signed out.*Sign it in again or choose another account \(connected_service_credential_reconnect_required\)\. Use Re-queue/u },
+  { entry: 'action', description: 'signed-out Connected Account with delivery settlement unavailable',
+    connectedAccountFailure: 'reconnect_required', settlementReply: { status: 503, error: 'service-unavailable' }, unsettled: true,
+    acceptedStartupText: /Its Session could not start: .*signed out.*Sign it in again or choose another account \(connected_service_credential_reconnect_required\)\./u },
+  { entry: 'action', description: 'temporary Connected Account refresh failure through the Action', connectedAccountFailure: 'transient_refresh_failed',
+    startupText: /could not start: connected_service_credential_refresh_unavailable\. Use Re-queue/u },
   { entry: 'action', description: 'runner-owned input through the Action', settlementReply: { status: 409, error: 'delivery-settlement-conflict' } },
   { entry: 'action', description: 'input already removed from Pending through the Action', settlementReply: { status: 404, error: 'not-found' } },
   { entry: 'service', description: 'unrecognized settlement failure through the service', settlementReply: { status: 409, error: 'pending-mutation-conflict' }, unsettled: true },
@@ -1379,7 +1391,15 @@ it.each([
   const settlementFailure = 'settlementReply' in row && row.settlementReply ? pendingHttpRefusal(row.settlementReply) : null;
   const localId = 'failed-start-later-send';
   receiverMetadata = { lifecycleState: 'failed' };
-  const errorDetail = entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
+  const connectedAccountRefusal = 'connectedAccountFailure' in row
+    ? buildConnectedServiceCredentialRefreshSpawnErrorResult({
+      agentId: 'claude',
+      error: new ConnectedServiceSpawnCredentialRefreshError({
+        kind: row.connectedAccountFailure, serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work',
+      }),
+    })
+    : null;
+  const errorDetail = connectedAccountRefusal?.errorDetail ?? (entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     continuityErrorCode: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', agentId: 'gemini',
     reason: 'gemini_resume_unreachable', uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume',
       failurePhase: 'continuity', source: 'spawn_resume', agentId: 'gemini', retryable: false,
@@ -1389,9 +1409,10 @@ it.each([
     message: 'Review the selected model.', failureCause: { code: 'agent_startup_model_reconciliation_failed',
       phase: 'client_start', failureReason: 'model_selection_required', retryable: false },
     childExit: { code: 1, signal: null, stderrHead: 'Error: cannot open /home/alice/private-repo/.env' },
-    spawnFailure: { reason: 'too_many_open_files', errno: 'EMFILE', cwd: '/home/alice/private-repo' } } as const;
+    spawnFailure: { reason: 'too_many_open_files', errno: 'EMFILE', cwd: '/home/alice/private-repo' } } as const);
   // Pending settlement is plaintext on the server: only the typed cause leaves this CLI.
-  const settledCause = entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
+  const settledCause = connectedAccountRefusal ? projectPendingDeliveryFailureCauseV1(errorDetail)
+    : entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity',
       source: 'spawn_resume', retryable: false,
       suggestedActions: ['start_fresh_under_selected_account', 'resume_current_account', 'open_connected_accounts'] } }
@@ -1430,6 +1451,7 @@ it.each([
   let admittedSpawnNonce: string | undefined;
   const machineResumeTransport = vi.fn(async (method: string, request: unknown) => {
     if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+      if (connectedAccountRefusal) return connectedAccountRefusal;
       // The Action admits first and observes the reply separately. Only the service asks Spawn to await readiness.
       if (entry !== 'service') return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Resume refused', errorDetail };
       const nonce = request && typeof request === 'object' ? Reflect.get(request, 'spawnNonce') : undefined;
@@ -1471,6 +1493,23 @@ it.each([
     expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(
       unsettled ? { status: 'accepted', localId, startFailure: errorDetail } : expectedFailure,
     );
+    if ('startupText' in row) {
+      expect(await classifyActionCliResult(SESSION_MESSAGE_SEND_ACTION_ID_V1, outcome.result)).toMatchObject({
+        errorCode: 'resume_failed',
+        errorMessage: expect.stringMatching(row.startupText),
+        details: { errorDetail },
+      });
+    }
+    if ('acceptedStartupText' in row) {
+      const command = await findCompiledActionCliCommandAsync(['session', 'send']);
+      const presentation = await loadActionCliPresentation(SESSION_MESSAGE_SEND_ACTION_ID_V1);
+      if (!command || !presentation?.presentSuccess) throw new Error('Session Send presentation unavailable');
+      const output = captureConsoleText();
+      try {
+        expect(await presentation.presentSuccess(outcome.result, { command, json: false, input: { sessionId }, callerInput: {} })).toBe(true);
+        expect(output.text()).toMatch(row.acceptedStartupText);
+      } finally { output.restore(); }
+    }
   }
   expect(handledSettlementRequest).toBe(true);
   expect(retainedInput).toMatchObject({ localId, content: { t: 'plain', v: {

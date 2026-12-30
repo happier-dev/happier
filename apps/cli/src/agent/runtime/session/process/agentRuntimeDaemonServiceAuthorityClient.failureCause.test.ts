@@ -6,10 +6,12 @@ import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from './agentRuntimeDaemonServiceAuthority.testkit';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -48,8 +50,10 @@ afterEach(async () => {
   );
 });
 
+const reconnectRequired = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+
 describe('daemon service refusal cause', () => {
-  it.each(['turn admission 400', 'unparsed 500', 'typed daemon result', 'connect refused', 'Team effort refusal', 'lent key gone', 'runner service preparation 500'] as const)(
+  it.each(['turn admission 400', 'unparsed 500', 'typed daemon result', 'connect refused', 'Team effort refusal', 'shared sign-in ended', 'lent key gone', 'runner service preparation 500'] as const)(
     'keeps the typed cause across the daemon boundary (%s)',
     async (scenario) => {
       const happyHomeDir = await mkdtemp(
@@ -98,6 +102,8 @@ describe('daemon service refusal cause', () => {
           response.end(JSON.stringify({ ok: false, error: {
             code: 'reasoning_effort_not_allowed', message: 'Team effort refused', failureCause: effortCause,
           } }));
+        } else if (scenario === 'shared sign-in ended') {
+          response.end(JSON.stringify({ ok: false, error: { code: reconnectRequired, message: reconnectRequired } }));
         } else if (scenario === 'lent key gone') {
           response.end(JSON.stringify({ ok: false, error: {
             code: 'lent_accounts_session_restart_required', message: 'Happier restarted on this computer.',
@@ -211,6 +217,15 @@ describe('daemon service refusal cause', () => {
         expect(publishedIssue.code).toBe('reasoning_effort_not_allowed');
         expect(publishedIssue.failureCause?.actionCause?.errorCode).toBe('reasoning_effort_not_allowed');
         expect(JSON.stringify(publishedIssue)).not.toContain('minimal');
+        return;
+      }
+      if (scenario === 'shared sign-in ended') {
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'client_start' });
+        expect(projectRuntimeIssueForServer(issue)).toMatchObject({
+          code: reconnectRequired,
+          source: 'team_credential',
+          teamCredential: { v: 1, resourceId: 'resource-1', reasonCode: reconnectRequired },
+        });
         return;
       }
       if (scenario === 'lent key gone') {

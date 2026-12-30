@@ -8,6 +8,8 @@ import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMe
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
 import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent, type SessionModelRef, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
 import { resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import { randomUUID } from 'node:crypto';
@@ -5551,7 +5553,12 @@ async function runHostedSessionRuntime(
             const retryable = retireAfterInput && !nativeStartupFailure?.afterPending && !isAgentSessionContinuationUnreachableError(error)
               && !isPersonMustActStartRefusal(startupInputRefusal.code)
               && (!providerRefusal.success || createProviderErrorV1(providerRefusal.data).retryable);
-            const serving = serveRefusedStartupInputs(startupInputRefusal, retireAfterInput, retryable,
+            // Clear Pending diagnostics keep the existing Team refusal code without the share details.
+            const teamReason = startupIssue?.teamCredential?.reasonCode;
+            const pendingDiagnostic = teamReason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+              ? { ...startupInputRefusal, code: teamCredentialRefusalCodeV1(teamReason) }
+              : startupInputRefusal;
+            const serving = serveRefusedStartupInputs(pendingDiagnostic, retireAfterInput, retryable,
               retireAfterInput ? reportRefusal : undefined).then(async served => {
               waitingInputsHeld = served === 'held';
               if (served === 'refused') {

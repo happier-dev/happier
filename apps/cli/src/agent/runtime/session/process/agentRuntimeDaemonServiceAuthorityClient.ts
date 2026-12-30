@@ -1,6 +1,8 @@
 import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { providerBrokerApplicationFailureBody } from '@/providers/broker/providerBrokerApplicationFailure';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { randomUUID } from 'node:crypto';
 import { on } from 'node:events';
 import { watch } from 'node:fs';
@@ -456,13 +458,16 @@ export async function openCurrentRunnerTeamCredentialProviderBinding(
     const brokerCode = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(response.error.code);
     const providerCode = ProviderErrorCodeV1Schema.safeParse(response.error.code);
     if (providerCode.success) {
-      const error = brokerCode.success
-        ? new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error)
-        : new Error(providerCode.data);
-      throw Object.assign(error, createProviderErrorV1(providerCode.data, {
+      const providerError = createProviderErrorV1(providerCode.data, {
         connectionId: input.operation.resourceId,
         failureCause: readDaemonServiceRefusalActionCause(response.error),
-      }));
+      });
+      if (!brokerCode.success) throw Object.assign(new Error(providerCode.data), providerError);
+      const error = new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error);
+      const details = brokerCode.data === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        ? { details: { ...error.details, ...providerBrokerApplicationFailureBody({ ok: false, reasonCode: brokerCode.data }, input.operation.resourceId) } }
+        : {};
+      throw Object.assign(error, providerError, details);
     }
     if (brokerCode.success) {
       throw new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error);
