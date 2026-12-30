@@ -507,8 +507,8 @@ export type ExecutionRunControlActionResultById = {
                 attemptCount: number;
                 issueFingerprint: string;
                 armedAtMs: number;
-                nextCheckAtMs: null | number;
                 maxAttempts: number;
+                nextCheckAtMs: null | number;
                 lastProbeError: null | string;
             };
             usageLimitResetAtMs?: null | number | undefined;
