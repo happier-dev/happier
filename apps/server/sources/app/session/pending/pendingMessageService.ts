@@ -1,10 +1,11 @@
-import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { randomUUID } from 'node:crypto';
 
 import { HOME_PICTURE_CUSTODY_LOCAL_ID_META_KEY, HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
-import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals/approvalRequestV1";
+import { isApprovalResultLocalIdV1 } from "@happier-dev/protocol/approvals/approvalRequestV1";
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/spawnSession';
 import { restoreRestrictedSessionSignInInTx } from '@/app/auth/accountSignIns';
 import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -517,8 +518,8 @@ function readVerifiedPendingSender(
         | { verifiedSignedSenderAccountId?: string; sessionOwnerAccountId: string })>,
 ): Readonly<{ verifiedPresentUser: true; actorAccountId?: string; sessionRelationship?: "owner" | "nonOwner" }> | undefined {
     if (sender.automatedInput || sender.followDeliveryV1 || sender.admissionMode !== undefined
-        || sender.localId.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX)
-        || sender.replacementLocalId?.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX)) return undefined;
+        || isApprovalResultLocalIdV1(sender.localId)
+        || isApprovalResultLocalIdV1(sender.replacementLocalId)) return undefined;
     if ("authentication" in sender) {
         return sender.authentication.verifiedPresentAccountCredential === true ? { verifiedPresentUser: true } : undefined;
     }
@@ -1359,10 +1360,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             } as const;
             // One read of each retained row for this localId serves reply, suppression and idempotency checks:
             // nothing below writes either row before the idempotency decision.
+            const isApprovalAnswer = targetExecutionRunId === null && isApprovalResultLocalIdV1(localId);
             const retainedPending = await tx.sessionPendingMessage.findUnique({
                 where: { sessionId_localId: { sessionId, localId } },
                 select: {
                     id: true,
+                    deliveryFailure: isApprovalAnswer,
                     localId: true,
                     targetExecutionRunId: true,
                     messageRole: true,
@@ -2009,6 +2012,25 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     return identityConflict;
                 }
                 if (alreadyDelivered) return alreadyDelivered;
+                // The exact receipt and authored answer matched. A refused start settled as
+                // resume_failed or a proven sign-in block can return to Pending under that identity.
+                if (isApprovalAnswer && existing.replyProgress === null && existing.providerAction === null) {
+                    const previous = normalizePendingDeliveryStatusV1(existing);
+                    if ((previous.status === 'discarded' && previous.reason === 'resume_failed')
+                        || isPendingApprovalAnswerBlockedOnSignIn(previous)) {
+                        const position = previous.status === 'discarded' ? await peekNextPendingQueuePosition(tx, sessionId) : undefined;
+                        const pending = await tx.sessionPendingMessage.update({
+                            where: { sessionId_localId: { sessionId, localId } },
+                            data: { ...pendingRequeuedDeliveryData(), ...(position === undefined ? {} : { position }) },
+                        });
+                        const state = await applyPendingSessionStateChange({
+                            tx, sessionId,
+                            ...pendingQueueCountChange(targetExecutionRunId, previous, { status: 'queued' }),
+                            ...(position === undefined ? {} : { pendingQueueSeq: position }),
+                        });
+                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!, ...state } as const;
+                    }
+                }
                 if (existing.status === "discarded") {
                     const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(existing.discardedReason);
                     if (!rejection.success) return { ok: false, error: "invalid-params" } as const;
@@ -5095,6 +5117,23 @@ function readPendingDeliveryStatus(fields: PendingDeliveryPersistedFieldsInput):
     });
 }
 
+function isPendingApprovalAnswerBlockedOnSignIn(status: PendingDeliveryStatusV1): boolean {
+    const { AGENT_SIGNED_OUT } = SPAWN_SESSION_ERROR_CODES;
+    if (status.status !== 'blocked' || status.reason !== 'runtime_config_blocked') return false;
+    const issue = status.runtimeIssueV1;
+    return issue?.code === AGENT_SIGNED_OUT
+        && issue.failureCause?.actionCause?.phase === DIRECT_SIGN_IN_RESTART_FAILURE_PHASE;
+}
+
+function pendingRequeuedDeliveryData() {
+    return {
+        ...pendingDeliveryStatusToPersistence({ status: 'queued' }),
+        discardedAt: null,
+        providerAction: null,
+        deliveryFailure: getActivePrismaRuntime().DbNull,
+    };
+}
+
 function canTransitionPendingDeliveryStatus(
     fields: PendingDeliveryPersistedFieldsInput,
     target: PendingDeliveryStatusTransitionTargetV1,
@@ -6362,7 +6401,6 @@ export async function restorePendingMessage(params: {
             if (canTransitionPendingDeliveryStatus(existing, target) && readPendingDeliveryStatus(existing).status === "discarded") {
                 const position = await peekNextPendingQueuePosition(tx, sessionId);
                 reservedPosition = position;
-                const persisted = pendingDeliveryStatusToPersistence(target);
                 const sentAgain = isRefusedInputSentAgainByPerson(existing, params.authentication);
                 const requestedAction = sentAgain || wasRefusedInputSentAgain(existing.requestedAction)
                     ? PendingRequestedActionV1StoredSchema.parse(existing.requestedAction ?? { v: 1, kind: "enqueue" }) : null;
@@ -6370,12 +6408,8 @@ export async function restorePendingMessage(params: {
                 await tx.sessionPendingMessage.update({
                     where: { sessionId_localId: { sessionId, localId } },
                     data: {
-                        ...persisted,
+                        ...pendingRequeuedDeliveryData(),
                         ...(requestedAction ? { requestedAction: storedRequestedAction(requestedAction, sentAgain) } : {}),
-                        discardedAt: null,
-                        // A computer may have claimed it before; only an unclaimed message is handed out.
-                        providerAction: null,
-                        deliveryFailure: getActivePrismaRuntime().DbNull,
                         position,
                     },
                 });

@@ -1,3 +1,5 @@
+import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -310,6 +312,131 @@ describe("pendingMessageService (shared sessions)", () => {
         // The sender was already told that it failed; the later delivery doesn't rewrite that.
         if (observeReply) expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } })).replyProgress)
             .toMatchObject({ outcome: { kind: 'failed' } });
+    });
+
+    it.each([
+        'signed-out discard', 'generic launch refusal', 'discard without detail',
+        'removed', 'blocked', 'blocked for another cause', 'archived uncertainty', 'claimed',
+    ] as const)('replays the exact approval answer after %s', async previous => {
+        const owner = await createAccount('approval-answer-after-sign-in');
+        const session = await createSession(owner.id);
+        const installationId = randomUUID();
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id, installationId });
+        const localId = `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${randomUUID()}`;
+        const key = { sessionId: session.id, localId };
+        const actor = { actorUserId: owner.id, ...key };
+        const admission = {
+            accountId: owner.id,
+            sourceMachineId: publisherAuthority.machineId,
+            sourceInstallationId: installationId,
+            targetMachineId: publisherAuthority.machineId,
+            ...key,
+            content: { t: 'encrypted', c: 'original-approval-answer' },
+            requestedAction: { v: 1, kind: 'enqueue' },
+            requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+        } as const;
+        const readPending = () => db.sessionPendingMessage.findUnique({ where: { sessionId_localId: key } });
+        await expect(enqueuePendingMessageByAuthenticatedMachine(admission)).resolves.toEqual({ status: 'accepted', localId });
+
+        const publisher = { actorUserId: owner.id, sessionId: session.id, publisherAuthority };
+        if (previous === 'archived uncertainty' || previous === 'blocked for another cause' || previous === 'claimed') {
+            if (previous === 'claimed') {
+                await expect(materializeNextPendingMessage(publisher)).resolves.toMatchObject({
+                    ok: true, didMaterialize: true, message: { localId },
+                });
+            } else {
+                await expect(blockPendingDelivery({ ...actor, reason: 'delivery_outcome_uncertain' }))
+                    .resolves.toMatchObject({ ok: true, didUpdate: true });
+                if (previous === 'archived uncertainty') {
+                    await expect(dismissPendingDelivery(actor)).resolves.toMatchObject({ ok: true, didDismiss: true });
+                }
+            }
+
+            const retained = await readPending();
+            if (previous === 'archived uncertainty') {
+                expect(retained).toMatchObject({ status: 'discarded', discardedReason: 'dismissed_uncertain' });
+                await expect(enqueuePendingMessageByAuthenticatedMachine(admission)).resolves.toEqual({
+                    status: 'rejected', code: 'session_input_invalid',
+                });
+            } else {
+                expect(retained).toMatchObject({ status: 'queued',
+                    deliveryState: previous === 'claimed' ? 'delivering' : 'blocked' });
+                await expect(enqueuePendingMessageByAuthenticatedMachine(admission)).resolves.toEqual({
+                    status: 'alreadyAccepted', localId,
+                });
+            }
+            await expect(readPending()).resolves.toEqual(retained);
+            if (previous !== 'claimed') {
+                await expect(materializeNextPendingMessage(publisher)).resolves.toMatchObject({ ok: true, didMaterialize: false });
+            }
+            return;
+        }
+
+        const errorDetail = previous === 'discard without detail' ? undefined : {
+            kind: 'launch_error', code: previous === 'generic launch refusal' ? 'SPAWN_FAILED' : 'agent_signed_out',
+        } as const;
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const url = `/v2/sessions/${session.id}/pending/${localId}`;
+            const headers = { 'x-test-user-id': owner.id };
+            if (previous === 'blocked') {
+                const blocked = await app.inject({ method: 'POST', url: `${url}/delivery/block`, headers, payload: {
+                    reason: BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG,
+                    runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                        code: 'agent_signed_out', occurredAt: 2,
+                        failureCause: { phase: 'client_start', failureReason: 'unknown',
+                            actionCause: { phase: DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, errorClass: 'Error',
+                                errorCode: 'agent_signed_out', httpStatus: null } } },
+                } });
+                expect(blocked.statusCode, blocked.body).toBe(200);
+                expect(await readPending()).toMatchObject({ status: 'queued', deliveryState: 'blocked',
+                    deliveryFailure: { code: 'agent_signed_out' } });
+            } else {
+                const discarded = await app.inject({ method: 'POST', url: `${url}/discard`, headers, payload: {
+                    reason: 'resume_failed', errorDetail,
+                } });
+                expect(discarded.statusCode, discarded.body).toBe(200);
+                expect(await readPending()).toMatchObject({ status: 'discarded', discardedReason: 'resume_failed',
+                    deliveryFailure: { code: 'resume_failed', ...(errorDetail ? { errorDetail } : {}) } });
+            }
+        });
+
+        if (previous === 'removed') {
+            await expect(deletePendingMessage(actor)).resolves.toMatchObject({ ok: true });
+            expect(await readPending()).toBeNull();
+        } else {
+            await expect(enqueuePendingMessageByAuthenticatedMachine({
+                ...admission,
+                content: { t: 'encrypted', c: 'different-approval-answer' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'Q'.repeat(43) },
+            })).resolves.toEqual({ status: 'rejected', code: 'session_input_idempotency_conflict' });
+        }
+
+        if (previous === 'generic launch refusal') {
+            const ordinary = { ...admission, localId: randomUUID() };
+            await expect(enqueuePendingMessageByAuthenticatedMachine(ordinary)).resolves.toMatchObject({ status: 'accepted' });
+            await expect(discardPendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: ordinary.localId,
+                reason: 'resume_failed', errorDetail })).resolves.toMatchObject({ ok: true });
+            await expect(enqueuePendingMessageByAuthenticatedMachine(ordinary)).resolves.toMatchObject({ status: 'rejected' });
+        }
+
+        await expect(enqueuePendingMessageByAuthenticatedMachine(admission)).resolves.toEqual({
+            status: expect.stringMatching(/^(accepted|alreadyAccepted)$/), localId,
+        });
+        expect(await readPending()).toMatchObject({ status: 'queued', deliveryState: null, deliveryFailure: null,
+            content: admission.content });
+        await expect(enqueuePendingMessageByAuthenticatedMachine(admission)).resolves.toEqual({
+            status: 'alreadyAccepted', localId,
+        });
+
+        await expect(materializeNextPendingMessage(publisher)).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId },
+        });
+        await expect(settlePendingInputAdmission({ ...publisher, localId, decision: { kind: 'admit',
+            finalContent: admission.content } })).resolves.toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+        await expect(resolveAcceptedPendingDelivery({ ...publisher, localId })).resolves.toMatchObject({ ok: true, didResolve: true });
+        await expect(enqueuePendingMessageByAuthenticatedMachine(admission)).resolves.toEqual({ status: 'alreadyAccepted', localId });
+        await expect(materializeNextPendingMessage(publisher)).resolves.toMatchObject({ ok: true, didMaterialize: false });
+        expect(await db.sessionMessage.count({ where: key })).toBe(1);
     });
 
     it('takes a refused Resume input into a new Session even while its failed reply is retained', async () => {

@@ -564,6 +564,20 @@ describe('approval result delivery is a receipt beside the run record', () => {
     expect(flow.effects).toEqual(['origin-session']);
   });
 
+  it('keeps the typed Agent refusal thrown as a public Action failure', async () => {
+    const flow = await askAndDecide({ deliver: async () => {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: 'resume_failed', error: 'Could not start the Session',
+        effectAttempted: false,
+        details: { errorDetail: { kind: 'launch_error', code: 'agent_signed_out', message: 'Sign in' } },
+      });
+    } });
+    const delivery = { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { errorCode: 'agent_signed_out' } };
+    expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery } });
+    expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: { status: 'executed', delivery } } });
+  });
+
   it('keeps an unknown Session-sender code as a refused receipt with its cause, and a lost acknowledgement as unknown', async () => {
     const unreachable = await askAndDecide({
       deliver: async () => ({

@@ -31,6 +31,7 @@ import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machi
 import { readLocalServiceDeclarationName } from '../actions/specs/localServices.js';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '../local/services/launcher/v1.js';
 import { projectSessionBoardUpsertReceiptBindingV1 } from '../sessions/board/actions.js';
+import { SPAWN_SESSION_ERROR_CODES } from '../sessions/creation/spawnSessionErrorCode.js';
 import { matchesAdmittedApprovalFailureReceiptV1 } from './approvalExecutionFailure.js';
 export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertApprovalRequestCreationBinding, ApprovalRequestConflict } from './creation.js';
 
@@ -82,9 +83,14 @@ export function isApprovalResultRouteAwayV1(code: string | null | undefined): bo
   return isApprovalResultRouteUnavailableV1(code) || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE;
 }
 
+export function isApprovalResultAgentSignedOutV1(delivery: SessionInputAdmissionResultV1 | undefined): boolean {
+  return (delivery?.status === 'held' || delivery?.status === 'rejected')
+    && delivery.failureCause?.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+}
+
 /** A result not known to have arrived may be sent again by a person; the recorded run never changes with it. */
 export function canSendApprovalResultAgainV1(delivery: SessionInputAdmissionResultV1 | undefined): boolean {
-  return delivery?.status === 'rejected' || delivery?.status === 'outcomeUnknown';
+  return delivery?.status === 'rejected' || delivery?.status === 'outcomeUnknown' || isApprovalResultAgentSignedOutV1(delivery);
 }
 
 /** This attempt says nothing new about an earlier one, which may have arrived. */

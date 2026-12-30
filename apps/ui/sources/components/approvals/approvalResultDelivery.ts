@@ -1,5 +1,6 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isApprovalResultAgentSignedOutV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -61,6 +62,14 @@ export function presentApprovalResultDelivery(
         ...delivery, ok: false, errorCode: delivery.code,
       })!)
     : null;
+  if (isApprovalResultAgentSignedOutV1(delivery)) {
+    return {
+      kind: 'not_sent',
+      detail: t('session.askRecord.notSent'),
+      subtitle: options?.computerGone ?? t('approvals.deliveryAgentSignedOut'),
+      failure,
+    };
+  }
   if (delivery?.status === 'rejected') {
     const cause = delivery.failureCause;
     const causeCode = cause && 'errorCode' in cause ? cause.errorCode : undefined;
@@ -74,8 +83,6 @@ export function presentApprovalResultDelivery(
         subtitle = t('approvals.deliveryRequesterAccountUnavailable');
       } else if (causeCode === 'machine_offline') {
         subtitle = t('session.machineOfflineNoticeTitle');
-      } else if (causeCode === 'agent_signed_out') {
-        subtitle = t('approvals.deliveryAgentSignedOut');
       } else if (
         (causeCode === 'session_input_target_unavailable'
           && (cause?.phase === 'session.message.target_lookup' || delivery.effectAttempted === false))

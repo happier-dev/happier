@@ -1,6 +1,7 @@
 import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
+import '../../../../ui/sources/dev/vitestSetup';
 
 import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 import { projectDaemonSpawnUnavailable, projectSpawnValidationFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -19,6 +20,9 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -1262,6 +1266,95 @@ it('retains the typed Machine refusal through ordinary Send after accepting Pend
     spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeFailureReason: 'runner_authority_unavailable', errorDetail,
     admissionResult: { status: 'accepted', localId: 'typed-resume-refusal' },
   });
+});
+
+it.each(['settled', 'retained'] as const)('shows a known signed-out approval answer with %s Pending custody', async custody => {
+  const { presentApprovalResultDelivery } = await import('../../../../ui/sources/components/approvals/approvalResultDelivery');
+  const { t } = await import('../../../../ui/sources/text');
+  const artifactId = 'title-approval';
+  const localId = 'approval-result:title-approval';
+  let request: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
+  let title = '';
+  let effects = 0;
+  let pending = false;
+  let signedIn = false;
+  let deliveries = 0;
+  const credentials = { token: 'account-token', encryption: null };
+  const errorDetail = { kind: 'launch_error', code: 'agent_signed_out', message: 'The Agent needs sign-in' } as const;
+  const send = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'daemon-global', mode: 'plain', ctx: null,
+    machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => {
+      if (!signedIn) return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: errorDetail.message, errorDetail };
+      expect(pending).toBe(true);
+      deliveries++;
+      pending = false;
+      receiverActive = true;
+      return { type: 'success', sessionId };
+    } },
+    machineAdmissionTransport: async input => {
+      expect(input.localId).toBe(localId);
+      pending = true;
+      return { status: 'accepted', localId };
+    } });
+  const post = http.post.getMockImplementation();
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (!url.endsWith(`/pending/${encodeURIComponent(localId)}/discard`)) return post?.(url, body);
+    expect(body).toEqual({ reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: 'agent_signed_out' } });
+    if (custody === 'retained') throw pendingHttpRefusal({ status: 503, error: 'service-unavailable' });
+    pending = false;
+    return { status: 200, data: { ok: true } };
+  });
+  const executor = createActionExecutor({
+    sessionSendMessage: send.sessionSendMessage,
+    approvalsCreate: async ({ request: next }) => {
+      request = ApprovalRequestV2Schema.parse(next);
+      return { artifactId };
+    },
+    approvalsGet: async () => request,
+    approvalsUpdate: async ({ request: value, expectedStatus }) => {
+      const next = ApprovalRequestV2Schema.parse(value);
+      const transition = decideApprovalRequestTransition(request!, next, { expectedStatus });
+      if (!transition.ok) return transition;
+      request = next;
+      return { ok: true };
+    },
+    isApprovalExecutionOriginCurrent: async () => true,
+    sessionStateFieldSet: async ({ value }) => {
+      title = String(value);
+      effects++;
+      return { ok: true };
+    },
+  });
+  const home = { runtimeAccountId: 'account', serverId: 'home', serverIdentityId: 'home' };
+  const reviewer = { ...home, surface: 'ui', authority: 'present_user' } as const;
+  expect(await executor.execute('session.title.set', { title: 'Reviewed title' }, {
+    ...home, surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
+    defaultSessionMachineId: 'machine-1',
+    actionRequestAttributionV1: materializeActionRequestAttributionV1({
+      requestRef: 'title-ask', requester: { serverId: 'home', accountId: 'account' },
+      persona: { serverId: 'home', sessionId }, origin: null,
+    }),
+    actionRequestId: 'title-ask', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'session.title.set': { approvalRequiredSurfaces: ['agent'] },
+    } }),
+  })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, reviewer);
+  const delivery = { status: custody === 'retained' ? 'held' : 'rejected', code: 'session_input_target_unavailable',
+    failureCause: { errorCode: 'agent_signed_out' } };
+  expect({ title, effects, pending }).toEqual({ title: 'Reviewed title', effects: 1, pending: custody === 'retained' });
+  expect(decision).toMatchObject({ ok: true, result: { status: 'executed', delivery } });
+  const reopened = await executor.execute('approval.request.get', { artifactId }, reviewer);
+  expect(reopened).toMatchObject({ ok: true, result: { request: { delivery } } });
+  expect(presentApprovalResultDelivery(request!['delivery'])).toMatchObject({
+    kind: 'not_sent', detail: t('session.askRecord.notSent'), subtitle: t('approvals.deliveryAgentSignedOut'),
+  });
+
+  signedIn = true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, reviewer))
+      .toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted', localId } } });
+  }
+  expect({ effects, deliveries, pending }).toEqual({ effects: 1, deliveries: 1, pending: false });
 });
 
 function pendingHttpRefusal(reply: { status: number; error: string }) {
