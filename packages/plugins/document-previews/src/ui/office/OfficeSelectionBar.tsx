@@ -1,12 +1,17 @@
 import { useEffect, useState, type ComponentProps } from 'react';
 import {
-    HappierSelectionActionBar, HappierText, Menu, usePluginTheme, type HappierSelectionActionBarAction, type HappierSelectionActionBarHost,
+    HappierSelectionActionBar, HappierText, Menu, usePluginTheme, useSurfaceContext, type HappierSelectionActionBarAction, type HappierSelectionActionBarHost,
 } from '@happier-dev/plugin-ui';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 
+const placeTestID = 'office-selection-place';
+
 const host: HappierSelectionActionBarHost = {
-    Text: ({ children, style: { fontWeight, ...style }, ...props }) => <HappierText {...props} style={style} variant="meta"
+    // The place is said quietly beside what can be done with it.
+    Text: ({ children, style: { fontWeight, ...style }, ...props }) => props.testID === placeTestID
+        ? <HappierText {...props} style={{ fontSize: style.fontSize, lineHeight: style.lineHeight }} variant="meta" tone="secondary">{children}</HappierText>
+        : <HappierText {...props} style={style} variant="meta"
         emphasis={fontWeight === '600' ? 'semiBold' : fontWeight === '500' ? 'medium' : 'regular'}>{children}</HappierText>,
     renderGlyph: (glyph, color, size) => glyph === 'dismiss' ? <OfficeGlyph name="close" color={color} size={size} />
         : glyph === 'more' ? <OfficeGlyph name="more" color={color} size={size} /> : null,
@@ -38,6 +43,7 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
 }>) {
     const copy = useDocumentPreviewCopy();
     const { colors } = usePluginTheme();
+    const { colorScheme } = useSurfaceContext();
     const narrow = useNarrowOfficePage();
     // The bar at the place has no ✕: pressing elsewhere or Escape ends the selection. On a phone the ✕ stands under the thumb.
     const leaving = place !== null && !narrow;
@@ -58,9 +64,9 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
     // A phone's bar has no room for the place and a word about it; the frame in the file still shows the place.
     const said = narrow && status ? status : null;
     return <div className="office-selection-seat">
-        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? 'office-selection-status' : undefined}
+        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? 'office-selection-status' : narrow ? undefined : placeTestID}
             status={said ? null : status} statusTestID="office-selection-status" host={host} accessibilityLabel={copy('officePage.selection')}
-            colors={{ foreground: colors.text, background: colors.elevatedSurface, primary: { background: colors.text, foreground: colors.canvas } }}
+            colors={{ foreground: colors.text, background: colorScheme === 'dark' ? colors.elevatedSurface : colors.surface, primary: { background: colors.text, foreground: colors.canvas } }}
             actions={narrow ? [...copies, ...actions, ...adds] : [...adds, ...actions, ...copies]}
             dismiss={narrow ? { label: copy('officePage.clearSelection'), onPress: onDismiss } : undefined} />
     </div>;

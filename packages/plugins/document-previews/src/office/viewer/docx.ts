@@ -9,6 +9,7 @@ import { docxParagraphAt, docxParagraphIndex } from '../docxAddress.js';
 import { docxTyping } from '../typing/docx.js';
 import type { CreateOfficeAdapter, OfficeMark, OfficeParagraphName, OfficeRect, OfficeSelection, OfficeTextLook } from './adapter.js';
 import { wordParagraphName } from './wordNames.js';
+import { wordScreenPage } from './wordScreenPage.js';
 
 type DocxPlace = Extract<OfficePlace, { format: 'docx' }>;
 type DocxMark = OfficeMark & { place: DocxPlace };
@@ -30,6 +31,11 @@ const defaultPageMarginTwips = 1440;
 const defaultPageWidthTwips = 12240;
 const defaultColumnSpaceTwips = 720;
 const beforeGap = 6;
+/** The width below which the page around it is a phone's as well: there the paper is the whole screen. */
+const phoneWidth = 480;
+/** What the viewer keeps free on each side of a paper it fits to the screen. */
+const viewerSide = 20;
+const paneSide = 35;
 
 function storyParagraph(paragraph: number) {
     const { story, paraId } = docxParagraphAt(paragraph);
@@ -94,6 +100,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let edition: AbortController | undefined;
     let disposed = false;
     let selection: OfficeSelection | null = null;
+    let screenPage: ReturnType<typeof wordScreenPage> = null;
     let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook> } = {
         sessionId: null, place: null, marks: [],
     };
@@ -199,7 +206,13 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         }), ...marks.flatMap(mark => {
             const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
             if (!located.ok) return [];
-            return located.rects.map(({ x, y, width, height }, index) => createElement('div', {
+            // One mark for the lines of a page, so the bar beside them has no gaps.
+            const pages = [...new Set(located.rects.map(line => line.pageIndex))].map(pageIndex => {
+                const lines = located.rects.filter(line => line.pageIndex === pageIndex);
+                const x = Math.min(...lines.map(line => line.x)), y = Math.min(...lines.map(line => line.y));
+                return { x, y, width: Math.max(...lines.map(line => line.x + line.width)) - x, height: Math.max(...lines.map(line => line.y + line.height)) - y };
+            });
+            return pages.map(({ x, y, width, height }, index) => createElement('div', {
                 key: `${mark.place.paragraph}:${mark.kind}:${index}`, className: 'office-docx-mark', 'aria-hidden': true,
                 'data-kind': mark.kind, 'data-paragraph': mark.place.paragraph, 'data-current': mark.current,
                 style: { position: 'absolute', pointerEvents: 'none', left: x, top: y, width, height },
@@ -246,16 +259,24 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 import('@betteroffice/docx-react/styles.css'),
             ]);
             opening.throwIfAborted();
+            const phone = container.clientWidth <= phoneWidth;
+            const page = wordScreenPage(bytes, phone ? { width: container.clientWidth, margin: 24 }
+                : { width: container.clientWidth - 2 * paneSide, margin: 48 });
+            // Drawn for white like a sheet (office.css); a letter with a picture stays light.
+            container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('word/media/'));
             fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
             // Both the file prop and the vendor's buffer reload replace the visible editor with a loader.
             const element = container.ownerDocument.createElement('div');
-            Object.assign(element.style, { position: 'absolute', inset: '0' });
+            Object.assign(element.style, { position: 'absolute', inset: phone ? `0 -${viewerSide}px` : '0' });
             if (active) {
                 element.style.visibility = 'hidden';
                 element.inert = true;
             }
             const mount = { element, root: createRoot(container.appendChild(element)) };
             let latestRead = 0;
+            // The viewer puts its cursor into the first paragraph by itself; only a person points at one.
+            let pointed = false;
+            for (const type of ['pointerdown', 'keydown']) element.addEventListener(type, () => { pointed = true; }, { capture: true, once: true });
             let formatting: Promise<WordFormatting> | undefined;
             const readOwnFormatting = (instance: DocxEditorRef) => formatting ??= Promise.all([
                 instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
@@ -295,7 +316,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 overlay: props => createElement(Overlay, { ...props, mount }),
                 async onEvent(_context, event) {
                     if (event.type === 'document-change') formatting = undefined;
-                    if (event.type === 'selection-change' || event.type === 'document-change') await select();
+                    if (pointed && (event.type === 'selection-change' || event.type === 'document-change')) await select();
                 },
             })];
             try {
@@ -308,7 +329,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     const abort = () => finish(opening.reason);
                     opening.addEventListener('abort', abort, { once: true });
                     mount.root.render(createElement<DocxEditorProps>(DocxEditor, {
-                        file: new Uint8Array(bytes), plugins, showToolbar: false, showFileOpen: false, showZoomControl: false,
+                        file: page?.bytes ?? new Uint8Array(bytes), plugins, showToolbar: false, showFileOpen: false, showZoomControl: false,
                         showOutlineButton: false, downloadOnSave: false, onSaveRequest: () => false,
                         onReady(instance) {
                             if (opening.aborted) return;
@@ -327,6 +348,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                                     scroll.scrollLeft = priorScroll.scrollLeft;
                                 }
                                 active = mount;
+                                screenPage = page;
                                 api = instance;
                                 readFormatting = () => readOwnFormatting(instance);
                                 element.style.removeProperty('visibility');
@@ -384,7 +406,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         async save() {
             const bytes = await editor().save();
             if (!bytes) throw new PluginError({ code: 'office_save_unavailable' });
-            return new Uint8Array(bytes);
+            return screenPage?.restore(new Uint8Array(bytes)) ?? new Uint8Array(bytes);
         },
         dispose,
     };

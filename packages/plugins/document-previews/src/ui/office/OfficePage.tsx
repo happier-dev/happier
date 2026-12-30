@@ -29,7 +29,9 @@ function selectionSeat(selection: OfficeSelection, container: HTMLElement): CSSP
     if (!rect) return undefined;
     const gap = 10, bar = 44;
     const under = rect.y + rect.height + gap;
-    const top = under + bar < container.clientHeight ? under : Math.max(gap, rect.y - bar - gap);
+    const above = rect.y - bar - gap;
+    // Over a paragraph, whose further lines stand below; under cells, whose names stand above.
+    const top = selection.kind === 'paragraph' && above >= 0 || under + bar >= container.clientHeight ? Math.max(gap, above) : under;
     return { top, left: Math.min(Math.max(gap, rect.x), Math.max(gap, container.clientWidth - 340)), right: 'auto', bottom: 'auto' };
 }
 

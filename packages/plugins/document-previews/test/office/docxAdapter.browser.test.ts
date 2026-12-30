@@ -100,6 +100,32 @@ async function withWordBrowser(
     }
 }
 
+test('a phone shows the letter in its own size, opens it without pointing at anything, and saves the file\'s own paper', async () => {
+    const letter = await wordFixture('<w:p><w:r><w:t>Dear shop owners, our spring collection is out of the kiln. There are six new pieces, and you find them on the next page.</w:t></w:r></w:p><w:p><w:r><w:t>Orders must be received by 27 March.</w:t></w:r></w:p>');
+    const papers = (bytes: Uint8Array) => new TextDecoder().decode(unzipSync(bytes)['word/document.xml']).match(/<w:(?:pgSz|pgMar)[^>]*>/gu);
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+        });
+        const paragraphs = await page.evaluate(() => window.word.adapter.paragraphs?.());
+        const place = { format: 'docx', paragraph: 1, text: paragraphs![1] } as const;
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'change' }]), place);
+        const mark = page.locator('.office-docx-mark').first();
+        await expect.poll(async () => !!await mark.boundingBox()).toBe(true);
+        // The paper fills the screen: a word of the file keeps its size, so the long paragraph wraps.
+        const drawn = (await mark.boundingBox())!;
+        expect(drawn.height).toBeGreaterThan(13);
+        expect(await page.evaluate(() => window.word.selection)).toBeNull();
+        await page.mouse.click(drawn.x + 5, drawn.y + drawn.height / 2);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toEqual(place);
+        await page.evaluate(place => window.word.adapter.edit({ kind: 'replaceText', place, text: 'Send us your order by 27 March.' }), place);
+        const saved = Uint8Array.from(await page.evaluate(async () => [...await window.word.adapter.save()]));
+        expect(papers(saved)).toEqual(papers(letter));
+        expect(new TextDecoder().decode(unzipSync(saved)['word/document.xml'])).toContain('27 March');
+    });
+}, 60_000);
+
 async function wordFixture(paragraphs: string, extraStyle = '') {
     const original = unzipSync(await readFile(new URL('./fixtures/word-section-marks.docx', import.meta.url)));
     const path = 'word/document.xml';
@@ -169,12 +195,15 @@ test('Word marks and selects all the fragments of the second equal paragraph and
         expect(reported).not.toContain('Happier Unused Asia Face');
         expect(reported).not.toContain('Happier Unused Style Face');
         const marks = page.locator('.office-docx-mark[data-paragraph="1"]');
-        await expect.poll(() => marks.count()).toBeGreaterThan(1);
+        await expect.poll(() => marks.count()).toBeGreaterThan(0);
         const second = await marks.first().boundingBox();
         if (!second) throw new Error('The mark has no visible rectangle');
         await page.mouse.click(second.x + 12, second.y + second.height / 2);
         await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toEqual(place);
-        expect(await page.evaluate(() => window.word.selection?.rects.length)).toBe(await marks.count());
+        // One mark covers every line the person's selection covers.
+        const lines = await page.evaluate(() => window.word.selection!.rects);
+        expect(lines.length).toBeGreaterThan(1);
+        expect(second.height).toBeCloseTo(Math.max(...lines.map(line => line.y + line.height)) - Math.min(...lines.map(line => line.y)), 0);
         expect(await page.evaluate(() => window.word.selection?.look)).toMatchObject({
             fontFamily: expect.stringMatching(/Times New Roman|Liberation Serif/iu),
             fontSize: 24, fontWeight: 700, color: expect.stringMatching(/^#8d2f56$|^rgb\(141, 47, 86\)$/iu), align: 'center',
