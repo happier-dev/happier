@@ -741,6 +741,60 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await runs(five.id)).toBe(1);
     });
 
+    it("uses the edited amount for the same cost trigger without resetting first-match consumption", async () => {
+        const current = await createSourceSession();
+        const recurring = await createCostAlert(current, 5);
+        const firstMatch = await createLifecycleTrigger({
+            ...current, events: ["costThresholdReached"], policy: { kind: "firstMatch" },
+            filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 5 }] },
+        });
+        const runs = (triggerId: string) => db.automationRun.count({ where: { triggerId } });
+        const spend = async (externalKey: string) => {
+            expect((await ingestUsageEvent(current.accountId, costUsage(current, externalKey))).status).toBe(200);
+        };
+        const edit = async (
+            trigger: Pick<typeof recurring, "automationId" | "id" | "revision">,
+            policy: AutomationSessionLifecycleTrigger["policy"],
+            op: "gt" | "gte",
+        ) => {
+            const edited = await updateAutomationTrigger({
+                accountId: current.accountId, automationId: trigger.automationId, triggerId: trigger.id,
+                expectedRevision: trigger.revision,
+                trigger: {
+                    kind: "sessionLifecycle", enabled: true,
+                    subject: { kind: "session", serverId, sessionId: current.sessionId },
+                    events: ["costThresholdReached"], policy,
+                    filter: { v: 1, all: [{ field: "/costUsd", op, value: 10 }] },
+                },
+            });
+            expect(edited?.triggers[0]).toMatchObject({ id: trigger.id, revision: trigger.revision + 1 });
+            return { ...trigger, revision: trigger.revision + 1 };
+        };
+
+        await spend("before-edit");
+        await vi.waitFor(async () => {
+            expect(await runs(recurring.id)).toBe(1);
+            expect(await runs(firstMatch.id)).toBe(1);
+        }, { timeout: 10_000 });
+        await db.automationRun.updateMany({
+            where: { triggerId: { in: [recurring.id, firstMatch.id] } },
+            data: { state: "succeeded", workflowCustodyState: "settled" },
+        });
+
+        const recurringAtTen = await edit(recurring, { kind: "everyMatch" }, "gte");
+        await edit(firstMatch, { kind: "firstMatch" }, "gte");
+        await spend("raised-amount");
+        await vi.waitFor(async () => expect(await runs(recurring.id)).toBe(2), { timeout: 10_000 });
+        expect(await runs(firstMatch.id)).toBe(1);
+
+        await edit(recurringAtTen, { kind: "everyMatch" }, "gt");
+        const fresh = await createCostAlert(current, 10);
+        await spend("same-amount-already-above");
+        await vi.waitFor(async () => expect(await runs(fresh.id)).toBe(1), { timeout: 10_000 });
+        expect(await runs(recurring.id)).toBe(2);
+        expect(await runs(firstMatch.id)).toBe(1);
+    });
+
     it("does not start a newly enabled cost alert when recorded usage is replayed", async () => {
         const current = await createSourceSession();
         const control = await createCostAlert(current, 5);

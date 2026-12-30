@@ -157,7 +157,7 @@ function sameOccurrenceCause(left: AutomationRunCause, right: AutomationRunCause
             return immutableAction;
         }
         if (cause.triggerKind === "sessionLifecycle" && cause.evidence.event === "costThresholdReached") {
-            // Further spend can rediscover the same once-per-Session occurrence.
+            // Further spend can rediscover the same configured amount for this Session.
             // Keep the first Run's time and turn; neither identifies this occurrence.
             const { triggerRevision: _revision, occurredAt: _timestamp, evidence, ...occurrence } = cause;
             const { sourceTurnId: _turnId, ...sessionEvidence } = evidence;
