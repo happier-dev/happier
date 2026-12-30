@@ -89,6 +89,7 @@ import {
     scheduleSessionActivityRemoteAlerts,
     type SubmitSessionActivityRemoteAlertsParams,
 } from "@/app/activity/remoteAlerts/submitSessionActivityRemoteAlerts";
+import { scheduleSessionTurnFollowAlertInTx } from '@/app/activity/remoteAlerts/scheduleSessionTurnFollowAlert';
 import { parseSessionMessageSidechainId } from "./parseSessionMessageSidechainId";
 import {
     type SessionReadCursorOperation,
@@ -3927,20 +3928,11 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
         });
         if (acceptedOnceAccountIds.length === 0) continue;
         const turn = params.completedTurn?.sessionId === session.id && params.completedTurn.turnId === turnId
-            ? params.completedTurn
-            : await tx.sessionTurn.findUnique({
-                where: { sessionId_turnId: { sessionId: session.id, turnId } },
-                select: { transcriptAnchorsJson: true },
-            });
-        const finalSeq = parseStoredSessionTurnTranscriptAnchors(turn?.transcriptAnchorsJson)?.finalAssistantMessageSeq;
-        const committedSeq = finalSeq ?? onceOccurrence.transcriptSeq;
-        afterTx(tx, () => scheduleSessionActivityRemoteAlerts({
-            sessionId: session.id, event: "ready", committedTurnId: turnId,
-            onceOnly: true, onceOccurrence, acceptedOnceAccountIds,
-            ...(committedSeq > 0 ? { committedMessage: { domain: "session_transcript", seq: committedSeq } } : {}),
-            ...(finalSeq == null && committedSeq > 0 ? { previewCeiling: "status_only" } : {}),
+            ? params.completedTurn : undefined;
+        await scheduleSessionTurnFollowAlertInTx(tx, {
+            sessionId: session.id, onceOccurrence, turn, acceptedOnceAccountIds,
             ...(session.id === sessionId && params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
-        }));
+        });
     }
 }
 

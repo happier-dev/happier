@@ -50,6 +50,8 @@ import { parsePersistedPersonalRunFollowOnceV1, projectPersonalRunFollowCustodyV
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { scheduleSessionTurnFollowAlertInTx } from '@/app/activity/remoteAlerts/scheduleSessionTurnFollowAlert';
+import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from '@/app/session/awareness/sessionManagerProjection';
 
 export type CurrentAccountVoiceExecutionRunAuthority = Readonly<{
     executionRunId: string;
@@ -603,19 +605,30 @@ export async function setAccountSessionFollow(input: Readonly<{
             if (preferences.once === null) notifyOnce = null;
             else {
                 const source = await tx.session.findUniqueOrThrow({
-                    where: { id: input.sessionId }, select: SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+                    where: { id: input.sessionId }, select: { ...SESSION_FINISHED_TURN_SELECT, ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT },
                 });
-                if (preferences.once.kind === 'turn_finished'
-                    && (!hasSessionTranscriptPublicationLiveFacts(source)
-                        || source.latestTurnId !== preferences.once.sourceTurnId || source.latestTurnStatus !== 'in_progress')) {
-                    return { ok: false, error: 'invalid_parameters' };
-                }
                 const armed: PersistedPersonalFollowOnceV1 = { v: 1, state: 'armed', once: preferences.once,
                     baseline: readCurrentSourceSessionFollowFrontier(source) };
-                // Retrying an unchanged intent does not move its needs-you baseline.
                 const previous = parsePersistedPersonalFollowOnceV1(existing?.notifyOnce);
-                notifyOnce = previous?.state === 'armed' && JSON.stringify(previous.once) === JSON.stringify(preferences.once)
-                    ? existing!.notifyOnce : JSON.stringify(armed);
+                const sameWish = previous !== null && isDeepStrictEqual(previous.once, preferences.once);
+                // Retrying an unchanged intent does not move its needs-you baseline.
+                notifyOnce = sameWish && previous.state === 'armed' ? existing!.notifyOnce : JSON.stringify(armed);
+                if (preferences.once.kind === 'turn_finished') {
+                    const { sourceTurnId } = preferences.once;
+                    const status = source.latestTurnStatus;
+                    const event = status === 'completed' ? 'ready' : status === 'failed' || status === 'cancelled' ? status : null;
+                    if (!hasSessionTranscriptPublicationLiveFacts(source) || source.latestTurnId !== sourceTurnId
+                        || (status !== 'in_progress' && event === null)) {
+                        return { ok: false, error: 'invalid_parameters' };
+                    }
+                    if (sameWish && previous.state === 'fulfilled') notifyOnce = existing!.notifyOnce;
+                    else if (event !== null && (event !== 'ready' || await readSessionFinishedTurnInTx(tx, source, Date.now()) === sourceTurnId)) {
+                        await scheduleSessionTurnFollowAlertInTx(tx, {
+                            sessionId: input.sessionId, targetAccountIds: [input.accountId],
+                            onceOccurrence: { event, turnId: sourceTurnId, agentStateVersion: source.agentStateVersion, transcriptSeq: source.seq },
+                        });
+                    }
+                }
             }
         }
         const includeInVoice = persistentMutation ? false : existing?.includeInVoice ?? false;

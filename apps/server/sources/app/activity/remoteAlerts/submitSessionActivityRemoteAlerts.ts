@@ -174,6 +174,7 @@ export async function submitSessionActivityRemoteAlerts(
         ? { ...disposition.event, stalledOccurrence: params.stalledOccurrence } : disposition.event : null;
 
     const acceptedOnceAccountIds = new Set(params.acceptedOnceAccountIds ?? []);
+    const targets = new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds]);
 
     const readDevices = async (accountIds: readonly string[]) => {
         const uniqueIds = [...new Set(accountIds)];
@@ -197,8 +198,10 @@ export async function submitSessionActivityRemoteAlerts(
         onceOccurrence: params.onceOccurrence,
         followEvent: params.followEvent,
         settledFinished: params.settledFinished,
-        targetAccountIds: [...new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds])],
-    }, alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
+        targetAccountIds: [...targets],
+    }, params.onceOnly && params.targetAccountIds ? {
+        narrowCandidates: async accountIds => accountIds.filter(accountId => targets.has(accountId)),
+    } : alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
         narrowCandidates: async accountIds => {
             const eligibleAccountIds = params.sourceAccountId !== undefined || excluded.size > 0
                 ? accountIds.filter(accountId => accountId !== params.sourceAccountId && !excluded.has(accountId))

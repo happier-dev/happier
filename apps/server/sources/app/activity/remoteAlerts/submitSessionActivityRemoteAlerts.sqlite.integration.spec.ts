@@ -238,6 +238,57 @@ describe("Home remote alert submission (SQLite)", () => {
         });
     });
 
+    it.each(['same', 'different'] as const)('handles a %s-turn one-time Follow after the current turn has finished', async requestedTurn => {
+        const { owner, session } = await fixture();
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode: 'plain' } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const key = { accountId: owner.id, sessionId: session.id, authentication };
+        await removeAccountSessionFollow(key);
+        const token = await enrollRemoteAlerts(owner.id, accountSettingsWithRemoteAlerts());
+        const turnId = 'once-ready-turn';
+        const writer = { actorUserId: owner.id, authentication };
+        const turn = { v: 1 as const, turnId, sessionId: session.id };
+        await expect(applySessionTurnMutation({ ...writer, mutation: {
+            ...turn, action: 'begin', mutationId: 'begin', observedAt: 100,
+        } })).resolves.toMatchObject({ ok: true, didApply: true, latestTurnId: turnId, latestTurnStatus: 'in_progress' });
+        const answer = await createSessionMessage({
+            ...writer, inputAdmission: 'authenticatedAccount', sessionId: session.id, localId: 'answer',
+            messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Answer' } } },
+        });
+        if (!answer.ok || !answer.didWrite) throw new Error('Expected committed answer');
+        const messageSeq = answer.message.seq;
+        await expect(applySessionTurnMutation({ ...writer, mutation: {
+            ...turn, action: 'complete', mutationId: 'complete', observedAt: 200,
+            transcriptAnchors: { startSeqInclusive: messageSeq, endSeqInclusive: messageSeq, finalAssistantMessageSeq: messageSeq },
+        } })).resolves.toMatchObject({ ok: true, didApply: true, latestTurnStatus: 'completed' });
+
+        const preferences = { once: { kind: 'turn_finished' as const, sourceTurnId: requestedTurn === 'same' ? turnId : 'other-turn' } };
+        const saved = await setAccountSessionFollow({ ...key, preferences });
+        const alerts = () => submittedAlertPayloads().filter(payload => payload.to === token);
+        if (requestedTurn === 'different') {
+            expect(saved).toEqual({ ok: false, error: 'invalid_parameters' });
+            expect(alerts()).toEqual([]);
+            return;
+        }
+        expect(saved).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(alerts()).toEqual([expect.objectContaining({
+            data: expect.objectContaining({
+                sessionId: session.id, event: { type: 'ready', sequenceDomain: 'session_transcript', messageSeq },
+            }),
+        })]));
+        const follow = await db.accountSessionFollow.findUniqueOrThrow({
+            where: { accountId_sessionId: { accountId: owner.id, sessionId: session.id } },
+        });
+        expect(parsePersistedPersonalFollowOnceV1(follow.notifyOnce)).toMatchObject({
+            state: 'fulfilled', occurrence: { event: 'ready', turnId },
+        });
+        await expect(setAccountSessionFollow({ ...key, preferences })).resolves.toMatchObject({
+            ok: true, value: { changed: false },
+        });
+        expect(alerts()).toHaveLength(1);
+    });
+
     it('applies HTTP receiver mute and Undo to personal eligibility and remote alerts without changing Follow', async () => {
         const { owner, follower, session } = await fixture();
         const other = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
