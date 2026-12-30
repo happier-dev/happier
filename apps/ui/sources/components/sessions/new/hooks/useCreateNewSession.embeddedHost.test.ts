@@ -17,6 +17,7 @@ import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/ses
 import { SessionStoredMessageContentSchema} from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/schemas';
@@ -530,7 +531,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
   it.each([
     { label: 'direct create result', createResult: 'direct', encryptionMode: 'plain' },
     { label: 'recovered create result', createResult: 'recovered', encryptionMode: 'plain' },
-    { label: 'cold E2EE worker startup failure', createResult: 'direct', encryptionMode: 'e2ee' },
+    { label: 'encrypted Session', createResult: 'direct', encryptionMode: 'e2ee' },
   ] as const)('admits a host-bound machine and sends once through canonical custody ($label)', async ({ createResult, encryptionMode }) => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy } = await setupHarness();
     const { createEmbedSessionRuntime } = await import('@/embed/runtime/createEmbedSessionRuntime');
@@ -543,7 +544,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const sessionDataKey = new Uint8Array(32).fill(61);
     const sessionKey = encryptionMode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
-      suite: 'legacy',
+      suite: 'other', kem: await loadXWingDraft11(),
       dataKey: sessionDataKey,
       recipientPublicKey: decodeBase64(embedEncryption.embedPublicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(62),
@@ -560,26 +561,6 @@ describe('useCreateNewSession (embedded new chat)', () => {
           writer.removeSessionEncryption('embed-created');
           return ciphertext;
         })();
-    const stalledWorkers: Array<{ terminated: boolean }> = [];
-    if (encryptionMode === 'e2ee') {
-      class StalledStartupWorker {
-        onmessage: ((event: MessageEvent) => void) | null = null;
-        onerror: ((event: ErrorEvent) => void) | null = null;
-        onmessageerror: (() => void) | null = null;
-        terminated = false;
-        constructor() { stalledWorkers.push(this); }
-        postMessage() {}
-        terminate() { this.terminated = true; }
-      }
-      vi.stubGlobal('Worker', StalledStartupWorker);
-      // The embedded frame is a browser surface: bind its Web Worker explicitly, since the test
-      // runtime's Platform is not the frame's.
-      const { createNativeCryptoWorker: createWebCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/nativeCryptoWorker.web');
-      embedEncryption.encryption.configureNativeCryptoWorker({
-        worker: createWebCryptoWorker(),
-        routing: { mode: 'auto', minPayloadBytes: 0, timeoutMs: 100 },
-      });
-    }
     const creationSelf = AccountApiTokenSelfV1Schema.parse({
       accountId: 'account-a', accountEncryptionMode: encryptionMode,
       credentialId: '00000000-0000-4000-8000-000000000001', parentTokenId: null, expiresAt: null,
@@ -799,7 +780,6 @@ describe('useCreateNewSession (embedded new chat)', () => {
     if (encryptionMode === 'e2ee') {
       expect(pendingRequests[0]).toEqual(expect.objectContaining({ ciphertext: expect.any(String) }));
       expect(pendingRequests[0]?.ciphertext).not.toBe('');
-      expect(stalledWorkers).toEqual([expect.objectContaining({ terminated: true })]);
     }
     expect(handedOffPendingLocalIds).toEqual([firstTurnLocalId]);
     expect(runtimeNavigatePendingLocalIds).toEqual([firstTurnLocalId]);

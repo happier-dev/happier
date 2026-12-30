@@ -10,6 +10,7 @@ import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
@@ -581,7 +582,7 @@ describe('inactive Session in the admitted frame realm', () => {
             const dataKey = new Uint8Array(32).fill(19);
             const owner = await createEmbedEncryption();
             await owner.encryption.initializeSessions(new Map([['s1', dataKey]]));
-            sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
+            sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'other', kem: await loadXWingDraft11(), dataKey,
                 recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'), randomBytes: n => new Uint8Array(n).fill(5) }), 'base64');
             encryptedDetail = { id: 's1', createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 100, encryptionMode: 'e2ee', dataEncryptionKey: null,
                 metadataLayoutVersion: 1, metadataVersion: 1, metadata: await owner.encryption.getSessionEncryption('s1')!.encryptRaw({ v: 1 }),
