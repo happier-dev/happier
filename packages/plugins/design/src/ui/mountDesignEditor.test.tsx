@@ -7994,3 +7994,154 @@ describe('Studio editing commands', () => {
     });
 
 });
+
+describe('Studio Inspector token saves', () => {
+    it.each(['queued colours', 'recovered draft'] as const)('preserves the rest of the mode after %s', async scenario => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const { mkdtemp, rm } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { openLocalWorktreeCheckout } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout');
+        const { OS_USER_FILESYSTEM_ACCESS_POLICY } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy');
+        const { copyDesignWorkToRepo } = await import('../actions/designRepoWork.js');
+        const { DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
+        const { readRepoDesignEditor } = await import('./repoDesignEditor.js');
+        const design = await import('../manifest.js');
+        const directory = await mkdtemp(resolve(tmpdir(), 'happier-design-studio-tokens-'));
+        const host = document.createElement('main');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const releaseFirstSave = Promise.withResolvers<void>();
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            releaseFirstSave.resolve();
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+            await rm(directory, { recursive: true, force: true });
+        });
+
+        const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!disk) throw new Error('Temporary checkout could not be opened.');
+        const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+            return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+        } };
+        const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/pricing/work.json' } as const;
+        const frameId = 'pricing-page';
+        const work = createPricingWork();
+        work.frames[frameId]!.layerTree = importDesignHtml(
+            '<h1 data-node-id="headline">Pricing</h1><p data-node-id="badge" style="color: #654321">Team</p>',
+            { repo: { issue: () => {}, frameStyles: () => {} } },
+        );
+        await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work });
+
+        const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+                admitCheckout: async ({ machineId, workspaceId }) =>
+                    machineId === ref.machineId && workspaceId === ref.workspaceId ? checkout : undefined },
+        } });
+        const openAccount = async (accountId: string) => {
+            const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+                actions: { async execute(id: string | { localId: string }, value: JsonValue) {
+                    if (typeof id === 'string') throw new Error(id);
+                    return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId } });
+                } } as PluginAccountActionContext['services']['actions'],
+                storage: { account: { kv: { async get() { return null; } } } } as PluginAccountActionContext['services']['storage'],
+            } });
+            onTestFinished(() => account.dispose());
+            return (id: string, value: JsonValue) => account.invokeAction(
+                id, value, { surface: 'ui', accountScope: { serverId: 'home', accountId } },
+            );
+        };
+        onTestFinished(() => daemon.dispose());
+        const invoke = await openAccount('designer');
+        const read = async (execute = invoke) => DesignRepoWorkReadResultSchema.parse(
+            await execute(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
+        );
+        const tokenWrites: ReturnType<typeof invoke>[] = [];
+        const executeAction = async (id: string, value: JsonValue) => {
+            if (id.startsWith('discussion.')) return emptyDiscussions;
+            const write = invoke(id, value);
+            if (id !== DESIGN_ACTION_IDS.setTokens) return write;
+            tokenWrites.push(write);
+            if (scenario === 'queued colours' && tokenWrites.length === 1) {
+                const result = await write;
+                await releaseFirstSave.promise;
+                return result;
+            }
+            return write;
+        };
+        const opened = await readRepoDesignEditor(executeAction, ref, lifetime.signal);
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio', appearance: 'light',
+            opened, onStatus() {}, editorOptions: { initialSelection: null },
+        }); });
+        const layer = (id: string) => host.querySelector(`[data-dce-placement^="${frameId}:"]`)
+            ?.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`);
+        const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(node => (node.getAttribute('aria-label') ?? node.textContent?.trim()) === label);
+        const press = async (label: string) => {
+            const control = button(label);
+            expect(control, label).toBeDefined();
+            await act(async () => control!.click());
+        };
+        const changeColour = async (name: string, value: string) => {
+            const row = [...host.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
+                .find(node => node.querySelector('.n')?.textContent === name);
+            expect(row, name).toBeDefined();
+            await act(async () => row!.click());
+            const well = host.querySelector<HTMLInputElement>(`input[type="color"][aria-label="${name} colour"]`);
+            expect(well, name).not.toBeNull();
+            await act(async () => {
+                well!.value = value;
+                well!.dispatchEvent(new Event('input', { bubbles: true }));
+                well!.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        };
+        const lightTokens = (current: typeof work) => current.themeModes.find(mode => mode.id === 'light')?.tokens;
+
+        if (scenario === 'queued colours') {
+            await changeColour('--primary', '#112233');
+            await vi.waitFor(() => expect(tokenWrites).toHaveLength(1));
+            await tokenWrites[0];
+            await changeColour('--accent', '#445566');
+            expect(tokenWrites).toHaveLength(1);
+            await act(async () => releaseFirstSave.resolve());
+        } else {
+            const editAsPeer = await openAccount('teammate');
+            const peer = await read(editAsPeer);
+            await editAsPeer(DESIGN_ACTION_IDS.edit, {
+                ref, repoSaveBasis: peer.repoSaveBasis, frameId, expectedFrameRevision: peer.work.frames[frameId]!.frameRevision,
+                mutationId: 'bind-peer-colour',
+                operations: [{ op: 'make_token', nodeId: 'badge', modeId: 'light', token: '--sc-team', value: '#654321' }],
+            });
+            const headline = layer('headline')!;
+            await act(async () => {
+                headline.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+                expect(headline.getAttribute('contenteditable')).toBe('plaintext-only');
+                headline.textContent = 'Local draft headline';
+                headline.dispatchEvent(new FocusEvent('blur'));
+            });
+            await vi.waitFor(() => expect(button('Refresh')).toBeDefined());
+            await press('Refresh');
+            await vi.waitFor(() => expect(layer('headline')?.textContent).toBe('Pricing'));
+            await press('Undo');
+            expect(layer('headline')?.textContent).toBe('Local draft headline');
+            await press('Tokens');
+            await changeColour('--primary', '#112233');
+        }
+
+        await act(async () => {
+            await vi.waitFor(() => expect(tokenWrites).toHaveLength(scenario === 'queued colours' ? 2 : 1));
+            await Promise.allSettled(tokenWrites);
+        });
+        const saved = (await read()).work;
+        expect(lightTokens(saved)).toMatchObject(scenario === 'queued colours'
+            ? { '--sc-primary': '#112233', '--sc-accent': '#445566' }
+            : { '--sc-primary': '#112233', '--sc-team': '#654321' });
+        if (scenario === 'recovered draft') {
+            expect(saved.frames[frameId]?.layerTree.nodes.badge).toMatchObject({ styles: { color: 'var(--sc-team)' } });
+            expect(layer('headline')?.textContent).toBe('Local draft headline');
+        }
+    });
+});

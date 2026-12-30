@@ -3209,8 +3209,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onCreatePage: addPage,
               onCreateFrame: createFrame,
               onAddViewport: addViewport,
-              onSetTokens: (modeId: string, tokens: Readonly<Record<string, string>>) => enqueue(async (_snapshot, refuse) => {
-                const result = await input.executeAction(DESIGN_ACTION_IDS.setTokens, { ...mutationBasis(), modeId, tokens: { ...tokens } }, options);
+              onSetToken: (modeId: string, token: string, value: string) => enqueue(async (snapshot, refuse) => {
+                const { themeModes } = designWorkWithEffectiveTokens(snapshot, repoTokenModes);
+                const mode = themeModes.find(candidate => candidate.id === modeId);
+                const result = await input.executeAction(DESIGN_ACTION_IDS.setTokens, {
+                  ...mutationBasis(), modeId, tokens: { ...mode?.tokens, [token]: value },
+                }, options);
                 await adoptMutation(result, 'token', undefined, refuse);
               }),
             } : {}),

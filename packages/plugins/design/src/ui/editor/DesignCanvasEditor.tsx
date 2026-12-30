@@ -265,7 +265,7 @@ export type DesignCanvasEditorProps = Readonly<{
     capture: (scene: SavedMarkupScene) => Promise<DesignMarkupImage>) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
-  onSetTokens?: (modeId: string, tokens: Readonly<Record<string, string>>) => void;
+  onSetToken?: (modeId: string, token: string, value: string) => void;
   /** The app's appearance: the work opens in its matching mode when it has one. */
   appearance?: 'light' | 'dark';
   /**
@@ -1665,7 +1665,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       selectedToken={selectedToken}
       onSelectToken={setSelectedToken}
       onMakeToken={modeId === null || !editable ? null : makeToken}
-      onSetTokens={live && props.onSetTokens && modeId !== null ? (tokens) => props.onSetTokens?.(modeId, tokens) : undefined}
+      onSetToken={live && props.onSetToken && modeId !== null ? (token, value) => props.onSetToken?.(modeId, token, value) : undefined}
       onPreviewToken={previewToken}
       work={work}
       frameId={inspectorTab === 'export' ? exportPlacement?.frameId ?? null : activeFrameId}
@@ -4443,7 +4443,7 @@ type InspectorProps = {
   removeBackground?: DesignCanvasEditorProps['removeBackground'];
   /** Null on a read-only canvas: every value reads, nothing commits. */
   onEdit: ((frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void) | null;
-  onSetTokens: ((tokens: Readonly<Record<string, string>>) => void) | undefined;
+  onSetToken: ((token: string, value: string) => void) | undefined;
   onPreviewToken: (token: string, value: string) => void;
   readCode: DesignCanvasEditorProps['readCode'] | undefined;
   presentExportFailure?: DesignCanvasEditorProps['presentExportFailure'];
@@ -4568,7 +4568,7 @@ function InspectorBody(props: InspectorProps) {
             phone={props.phone}
             canEdit={props.onEdit !== null}
             {...(props.onAddDarkMode ? { onAddDarkMode: props.onAddDarkMode } : {})}
-            {...(props.onSetTokens ? { onSetTokens: props.onSetTokens, onPreviewToken: props.onPreviewToken } : {})}
+            {...(props.onSetToken ? { onSetToken: props.onSetToken, onPreviewToken: props.onPreviewToken } : {})}
           />
         ) : !frameId || !layerId || !layer ? (
           <p className="dce-empty">{say('plugins.design.ui.selectALayer', 'Select a layer')}</p>

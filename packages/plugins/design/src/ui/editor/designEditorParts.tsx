@@ -438,10 +438,10 @@ export function DesignTokensBody(props: {
   /** Gives every colour token a Dark value; offered where the Dark side of the Theme would be. */
   onAddDarkMode?: () => void;
   /**
-   * Write this mode's tokens. Colours get a well (hex) or lightness, chroma and hue sliders (OKLCH); lengths and type
+   * Write one token in this mode. Colours get a well (hex) or lightness, chroma and hue sliders (OKLCH); lengths and type
    * values get a slider; spacing keeps its stepper. Each writes once, when its gesture ends.
    */
-  onSetTokens?: (tokens: Readonly<Record<string, string>>) => void;
+  onSetToken?: (token: string, value: string) => void;
   /** Paint a token's in-gesture value on the frames directly (no React commit, no write) while a control moves. */
   onPreviewToken?: (token: string, value: string) => void;
 }) {
@@ -468,8 +468,8 @@ export function DesignTokensBody(props: {
   const dark = props.work.themeModes.find(
     (candidate) => candidate.kind === 'dark',
   );
-  const write = mode && props.onSetTokens;
-  const commit = (token: string, next: string) => write?.({ ...mode?.tokens, [token]: next });
+  const write = mode && props.onSetToken;
+  const commit = (token: string, next: string) => write?.(token, next);
   const preview = (token: string) => (next: string) => props.onPreviewToken?.(token, next);
   const editor = selected ? (
     <DesignColorTokenEditor

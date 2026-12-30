@@ -1553,8 +1553,8 @@ mix-blend-mode: ;`);
 
   it('Phone tokens: the radius token is a slider that writes once, when the drag ends', async () => {
     const work = createPricingWork();
-    const onSetTokens = vi.fn();
-    const editor = await mount({ work, chrome: 'touch', initialSelection: null, onSetTokens });
+    const onSetToken = vi.fn();
+    const editor = await mount({ work, chrome: 'touch', initialSelection: null, onSetToken });
     await act(async () => editor.button('Tokens')!.click());
     await act(async () => editor.button('Grid')!.click());
     const slider = editor.container.querySelector<HTMLInputElement>('.dce-sheet input[type=range]')!;
@@ -1565,18 +1565,18 @@ mix-blend-mode: ;`);
       setter.call(slider, '16');
       slider.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(onSetTokens).not.toHaveBeenCalled();
+    expect(onSetToken).not.toHaveBeenCalled();
     await act(async () => slider.dispatchEvent(new Event('change', { bubbles: true })));
-    expect(onSetTokens).toHaveBeenCalledTimes(1);
-    expect(onSetTokens).toHaveBeenCalledWith('light', expect.objectContaining({ '--sc-radius': '16px' }));
+    expect(onSetToken).toHaveBeenCalledTimes(1);
+    expect(onSetToken).toHaveBeenCalledWith('light', '--sc-radius', '16px');
     await editor.unmount();
   });
 
   it('Tokens: colour, radius and type tokens preview live on every frame with no React commit, and write once on release', async () => {
     const work = createPricingWork();
     work.themeModes[0]!.tokens = { ...work.themeModes[0]!.tokens, '--sc-font-weight': '500', '--sc-text-size': '1rem' };
-    const onSetTokens = vi.fn();
-    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens });
+    const onSetToken = vi.fn();
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetToken });
     const roots = () => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
       .map(host => host.shadowRoot!.querySelector<HTMLElement>('[data-sc-frame]')!);
     const scrub = async (input: HTMLInputElement, value: string) => {
@@ -1595,16 +1595,16 @@ mix-blend-mode: ;`);
       expect(well.value).toBe('#2d4a3e');
       await scrub(well, '#112233');
       for (const root of roots()) expect(root.style.getPropertyValue('--sc-primary')).toBe('#112233');
-      expect(onSetTokens).not.toHaveBeenCalled();
+      expect(onSetToken).not.toHaveBeenCalled();
       await act(async () => well.dispatchEvent(new Event('change', { bubbles: true })));
-      expect(onSetTokens).toHaveBeenCalledTimes(1);
-      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-primary': '#112233' }));
+      expect(onSetToken).toHaveBeenCalledTimes(1);
+      expect(onSetToken).toHaveBeenLastCalledWith('light', '--sc-primary', '#112233');
 
       const slider = (token: string) => editor.container.querySelector<HTMLInputElement>(`input[type="range"][aria-label="${token}"]`)!;
       await scrub(slider('--radius'), '20');
       for (const root of roots()) expect(root.style.getPropertyValue('--sc-radius')).toBe('20px');
       await act(async () => slider('--radius').dispatchEvent(new Event('change', { bubbles: true })));
-      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-radius': '20px' }));
+      expect(onSetToken).toHaveBeenLastCalledWith('light', '--sc-radius', '20px');
 
       expect(slider('--font-weight').step).toBe('100');
       await scrub(slider('--font-weight'), '700');
@@ -1612,8 +1612,8 @@ mix-blend-mode: ;`);
       await scrub(slider('--text-size'), '1.25');
       for (const root of roots()) expect(root.style.getPropertyValue('--sc-text-size')).toBe('1.25rem');
       await act(async () => slider('--text-size').dispatchEvent(new Event('change', { bubbles: true })));
-      expect(onSetTokens).toHaveBeenCalledTimes(3);
-      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-text-size': '1.25rem' }));
+      expect(onSetToken).toHaveBeenCalledTimes(3);
+      expect(onSetToken).toHaveBeenLastCalledWith('light', '--sc-text-size', '1.25rem');
     } finally {
       await editor.unmount();
     }
@@ -1622,8 +1622,8 @@ mix-blend-mode: ;`);
   it('Tokens: an OKLCH colour scrubs its lightness, chroma and hue live and writes the whole colour once', async () => {
     const work = createPricingWork();
     work.themeModes[0]!.tokens = { ...work.themeModes[0]!.tokens, '--sc-primary': 'oklch(0.62 0.14 152)' };
-    const onSetTokens = vi.fn();
-    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens });
+    const onSetToken = vi.fn();
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetToken });
     try {
       await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
         .find(row => row.querySelector('.n')?.textContent === '--primary')!.click());
@@ -1634,9 +1634,9 @@ mix-blend-mode: ;`);
       });
       const root = editor.container.querySelector<HTMLElement>('[data-dce-placement]')!.shadowRoot!.querySelector<HTMLElement>('[data-sc-frame]')!;
       expect(root.style.getPropertyValue('--sc-primary')).toBe('oklch(0.5 0.14 152)');
-      expect(onSetTokens).not.toHaveBeenCalled();
+      expect(onSetToken).not.toHaveBeenCalled();
       await act(async () => lightness.dispatchEvent(new Event('change', { bubbles: true })));
-      expect(onSetTokens).toHaveBeenCalledWith('light', expect.objectContaining({ '--sc-primary': 'oklch(0.5 0.14 152)' }));
+      expect(onSetToken).toHaveBeenCalledWith('light', '--sc-primary', 'oklch(0.5 0.14 152)');
     } finally {
       await editor.unmount();
     }
@@ -3174,9 +3174,9 @@ describe('Studio visible controls', () => {
   it('Tokens: names the design, adds a colour token to the shown theme and offers the Dark side it lacks', async () => {
     const work = createPricingWork();
     work.themeModes = work.themeModes.filter(mode => mode.kind === 'light');
-    const onSetTokens = vi.fn();
+    const onSetToken = vi.fn();
     const onAddDarkMode = vi.fn();
-    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens,
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetToken,
       place: { listProjects: async () => ({ projects: [], complete: true }), onRename: vi.fn(), onPlace: vi.fn(), onAddDarkMode } });
     try {
       const head = editor.container.querySelector('.dce-rail.r .dce-ih .x')!;
@@ -3195,7 +3195,7 @@ describe('Studio visible controls', () => {
       expect(editor.button('Add token')?.disabled).toBe(true);
       await type('brand glow');
       await act(async () => editor.button('Add token')!.click());
-      expect(onSetTokens).toHaveBeenCalledExactlyOnceWith('light', { ...work.themeModes[0]!.tokens, '--sc-brand-glow': '#808080' });
+      expect(onSetToken).toHaveBeenCalledExactlyOnceWith('light', '--sc-brand-glow', '#808080');
     } finally { await editor.unmount(); }
   });
 
