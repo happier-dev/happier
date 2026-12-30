@@ -688,7 +688,10 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       executionAuthority,
       consumer,
       listCurrentGroups: async () => [group({ generation: 8 })],
-      resolveCredentialRevision: () => 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+      resolveCredentialBoundary: () => ({
+        ...revisionedCredentialBoundary(),
+        credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+      }),
       listRuntimeTargets: () => [groupTarget()],
     });
 
