@@ -136,7 +136,8 @@ function inspectArtifactHtmlDocumentV1(
   const generatedImageOrigins = generatedNonce !== undefined && !egressCeiling && options.networkOff !== true
     ? normalizeUiSurfaceCapabilityRequestV1(options.requestedCapabilities)?.networkOrigins ?? []
     : [];
-  const generatedImageSources = ['data:', ...generatedImageOrigins].join(' ');
+  // Hosted renderers create blob URLs for images decoded from their open file.
+  const generatedImageSources = egressCeiling ? 'data:' : ['data:', 'blob:', ...generatedImageOrigins].join(' ');
   // Local resource data URLs represent the verified archive. Script permission
   // is narrower: only the host bootstrap/import map and resolved archive srcs.
   const contentCsp = !egressCeiling && generatedNonce === undefined ? "worker-src 'none'" : generatedNonce === undefined

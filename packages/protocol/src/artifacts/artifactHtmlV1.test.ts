@@ -230,7 +230,7 @@ describe('Artifact HTML bundle V1', () => {
     expect(policies(other)[0]).toContain("script-src 'nonce-mount-nonce';");
     for (const policy of policies(other)) expect(policy).not.toContain('wasm-unsafe-eval');
   });
-  it('permits declared image origins in both trusted generated policies and keeps offline documents offline', () => {
+  it('allows local blob images and declared image origins in both trusted generated policies', () => {
     const bundle = artifactHtmlBundleFromBodyV1('<p>Photo editor</p>');
     const origin = 'https://images.unsplash.com';
     const options = { generatedArtifactNonce: 'mount-nonce', requestedCapabilities: { networkOrigins: [origin] } };
@@ -238,13 +238,16 @@ describe('Artifact HTML bundle V1', () => {
     const online = policies(buildArtifactHtmlDocumentV1(bundle, { ...options, pluginAuthored: true }));
     expect(online).toHaveLength(2);
     for (const policy of online) {
-      expect(policy).toContain(`img-src data: ${origin};`);
+      expect(policy).toContain(`img-src data: blob: ${origin};`);
       expect(policy).toContain('connect-src data:;');
     }
     for (const policy of policies(buildArtifactHtmlDocumentV1(bundle, { ...options, pluginAuthored: true, networkOff: true }))) {
-      expect(policy).toContain('img-src data:;');
+      expect(policy).toContain('img-src data: blob:;');
+      expect(policy).toContain('connect-src data:;');
+      expect(policy).not.toMatch(/script-src [^;]*blob:/u);
     }
     for (const policy of policies(buildArtifactHtmlDocumentV1(bundle, options))) expect(policy).toContain('img-src data:;');
+    for (const policy of policies(buildArtifactHtmlDocumentV1(bundle))) expect(policy).toContain('img-src data:;');
   });
   it('reads retained bundle annotations without relaxing executable authoring or known paths', () => {
     const saved = { ...bundle, requestedCapabilities: { network: 'open' } };

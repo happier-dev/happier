@@ -8716,7 +8716,7 @@ describe('PluginSurfacePlacementHost', () => {
                     'https://server-a',
                 ];
                 expect(policy.match(/(?:^|; )img-src ([^;]+);/u)?.[1]?.split(' ').sort())
-                    .toEqual(['data:', ...origins].sort());
+                    .toEqual(['data:', 'blob:', ...origins].sort());
                 expect(policy).toContain('connect-src data:;');
             }
         } finally { await screen.unmount(); }
