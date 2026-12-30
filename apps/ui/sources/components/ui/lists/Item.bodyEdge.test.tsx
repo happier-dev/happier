@@ -26,13 +26,13 @@ afterEach(() => {
   vi.resetModules();
 });
 
-type Scope = 'page' | 'widgetBody' | 'popoverFromWidgetBody';
+type Scope = 'page' | 'widgetBody' | 'phoneBody' | 'popoverFromWidgetBody';
 
-/** Where the row's leading glyph starts: the horizontal inset of the row box that holds its title. */
-async function rowInset(scope: Scope): Promise<number> {
+/** The row box that holds the title: its horizontal inset is where the leading glyph starts. */
+async function rowBox(scope: Scope): Promise<Readonly<{ paddingHorizontal: number; minHeight: number }>> {
   const { Item } = await import('./Item');
   const { Text } = await import('@/components/ui/text/Text');
-  const { ListPresentationProvider } = await import('./listPresentation');
+  const { ListPresentationProvider, PhoneBodyRowsProvider } = await import('./listPresentation');
   const { HappierBodyEdgeContext } =
     await import('@happier-dev/plugin-ui/presentation');
   const { StyleSheet } = await import('react-native');
@@ -53,6 +53,12 @@ async function rowInset(scope: Scope): Promise<number> {
       <HappierBodyEdgeContext.Provider value>
         {row}
       </HappierBodyEdgeContext.Provider>
+    ) : scope === 'phoneBody' ? (
+      <PhoneBodyRowsProvider active>
+        <HappierBodyEdgeContext.Provider value>
+          {row}
+        </HappierBodyEdgeContext.Provider>
+      </PhoneBodyRowsProvider>
     ) : (
       // A menu opened from a row inside a widget body (React context crosses portals) draws its own rows.
       <HappierBodyEdgeContext.Provider value>
@@ -71,14 +77,26 @@ async function rowInset(scope: Scope): Promise<number> {
         .length > 0
     );
   });
-  return StyleSheet.flatten(boxes.at(-1)!.props.style)
-    .paddingHorizontal as number;
+  return StyleSheet.flatten(boxes.at(-1)!.props.style) as {
+    paddingHorizontal: number;
+    minHeight: number;
+  };
 }
+
+const rowInset = async (scope: Scope) => (await rowBox(scope)).paddingHorizontal;
 
 describe('Item on a widget body edge', () => {
   it('a list row in a widget body stands its glyph on the body edge, beside the frame mark', async () => {
     expect(await rowInset('page')).toBeGreaterThan(0);
     expect(await rowInset('widgetBody')).toBe(0);
+  });
+
+  it('on a phone page the row of a widget body is as tall as a page list row', async () => {
+    const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+    const phone = await rowBox('phoneBody');
+    expect(phone.minHeight).toBe(HAPPIER_PAGE_METRICS.compactRowMinHeightPx);
+    expect(phone.minHeight).toBeGreaterThan((await rowBox('widgetBody')).minHeight);
+    expect(phone.paddingHorizontal).toBe(0);
   });
 
   it('a floating surface opened from the body keeps its own row inset', async () => {

@@ -76,6 +76,19 @@ export function useWidgetBodyRowEdge(): boolean {
     return React.useContext(HappierBodyEdgeContext);
 }
 
+const PhoneBodyRowsContext = React.createContext(false);
+
+/** A widget column that is a phone's whole page (a Session's Overview): its compact body rows take a page list's floor. */
+export function PhoneBodyRowsProvider(props: Readonly<{ active: boolean; children: React.ReactNode }>) {
+    return <PhoneBodyRowsContext.Provider value={props.active}>{props.children}</PhoneBodyRowsContext.Provider>;
+}
+
+/** Whether a widget body's compact row here stands on a phone's own page, not in a card or a side column. */
+export function usePhoneBodyRow(): boolean {
+    const phonePage = React.useContext(PhoneBodyRowsContext);
+    return useWidgetBodyRowEdge() && phonePage;
+}
+
 /**
  * A side pane is a column: its page rows take the column's glyph box and gap (the sidebar's 16 px glyph 8 px from
  * its label), the box on the pane's text edge, so a pane's headings, row glyphs and row titles stand on the

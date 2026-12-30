@@ -35,7 +35,7 @@ import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ItemCompactAccessoryContext, type ItemCompactAccessory } from './itemCompactAccessory';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, resolveHappierTreeConnector, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, HAPPIER_PAGE_METRICS, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, resolveHappierTreeConnector, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import {
@@ -58,13 +58,13 @@ import {
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
 import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
-import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, usePhoneBodyRow, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics';
 import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
@@ -579,6 +579,15 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         // Keep iOS slightly taller for touch affordance, but reduce desktop web density.
         // The dense row of the spacing rhythm on pointer platforms (`HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight`).
         minHeight: ITEM_COMPACT_MIN_HEIGHT_PX,
+    },
+    // The one-line list row of a phone's page (lab crows B on a phone): a page list's floor, its words a step larger.
+    containerPhoneBody: {
+        minHeight: HAPPIER_PAGE_METRICS.compactRowMinHeightPx,
+    },
+    iconContainerPhoneBody: {
+        marginRight: theme.space.s10,
+        width: ICON_SIZE.sm,
+        height: ICON_SIZE.sm,
     },
     containerCozy: {
         paddingHorizontal: ITEM_ROW_PADDING_HORIZONTAL.cozy,
@@ -1367,6 +1376,7 @@ function ItemRow(props: ItemProps & Readonly<{
         : authoredDataSet;
     const bodyEdgeRow = useWidgetBodyRowEdge() && !isPageRow && !isMenuRow && !isCatalogRow;
     const paneRow = sidePaneTextEdge && !bodyEdgeRow && isCompact && !isPageRow && !isMenuRow && !isCatalogRow;
+    const phoneBodyRow = usePhoneBodyRow() && bodyEdgeRow && isCompact;
     // A page row is drawn at the user's density; a section's `compact` asks for its list shape.
     const pageRowMetrics = isPageRow
         ? resolvePageRowMetrics({
@@ -1666,7 +1676,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const containerBase = isTight
         ? [styles.container, styles.containerTight, rowEdgeStyle, isMenuRow ? MENU_ROW_HEIGHT_STYLE : null, pageContainerStyle, stackedContainerStyle]
         : isCompact
-            ? [styles.container, styles.containerCompact, rowEdgeStyle, isMenuRow ? MENU_ROW_HEIGHT_STYLE : null, pageContainerStyle, stackedContainerStyle]
+            ? [styles.container, styles.containerCompact, rowEdgeStyle, phoneBodyRow ? styles.containerPhoneBody : null, isMenuRow ? MENU_ROW_HEIGHT_STYLE : null, pageContainerStyle, stackedContainerStyle]
             : isCozy
                 ? [styles.container, styles.containerCozy, rowEdgeStyle, isMenuRow ? MENU_ROW_HEIGHT_STYLE : null, pageContainerStyle, stackedContainerStyle]
             : [styles.container, rowEdgeStyle, isMenuRow ? MENU_ROW_HEIGHT_STYLE : null, pageContainerStyle, stackedContainerStyle];
@@ -1698,11 +1708,11 @@ function ItemRow(props: ItemProps & Readonly<{
             // every sidebar row glyph 14 on one icon column), whatever list or group draws it.
             : inCollectionColumn && resolvedIconDensity === 'compact'
                 ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyph
-                : ITEM_ICON_GLYPH_SIZE[resolvedIconDensity];
+                : phoneBodyRow ? ICON_SIZE.sm : ITEM_ICON_GLYPH_SIZE[resolvedIconDensity];
     // The container must not clip a glyph that is now taller than the nominal box.
     const resolvedIconBoxSize = isMenuRow
         ? MENU_ROW_METRICS.iconBoxSizePx
-        : Math.max(ITEM_ICON_BOX_SIZE[resolvedIconDensity], resolvedIconGlyphSize);
+        : phoneBodyRow ? ICON_SIZE.sm : Math.max(ITEM_ICON_BOX_SIZE[resolvedIconDensity], resolvedIconGlyphSize);
     const menuIconBoxStyle = isMenuRow
         ? {
             width: MENU_ROW_METRICS.iconBoxSizePx,
@@ -1745,7 +1755,7 @@ function ItemRow(props: ItemProps & Readonly<{
         : pageRowStyles
         ? pageRowStyles.title
         : catalogGeometry ? styles.titleCatalog
-        : isTight ? styles.titleTight : isCompact ? styles.titleCompact : isCozy ? styles.titleCozy : null;
+        : isTight ? styles.titleTight : phoneBodyRow ? styles.titleCozy : isCompact ? styles.titleCompact : isCozy ? styles.titleCozy : null;
     // Top-aligned content gives the leading mark and the trailing accessory the title's first line as their
     // box, so each centres on that line (the mark may overhang the box; only its centre matters).
     const titleLineHeightPx = alignsToFirstLine
@@ -1768,7 +1778,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const iconContainerBaseStyle = isTight
         ? [styles.iconContainer, styles.iconContainerTight, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
         : isCompact
-            ? [styles.iconContainer, styles.iconContainerCompact, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
+            ? [styles.iconContainer, styles.iconContainerCompact, phoneBodyRow ? styles.iconContainerPhoneBody : null, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
             : isCozy
                 ? [styles.iconContainer, styles.iconContainerCozy, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null]
             : [styles.iconContainer, menuIconBoxStyle, pageLeadingColumnStyle, catalogLeadingColumnStyle, leadingMarkFitStyle, iconBoxSizeOverride, firstLineLeadingStyle, directoryEdges ? DIRECTORY_ROW_LEADING_STYLE : null];
@@ -1786,7 +1796,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const resolvedIconMarginRight = isMenuRow
         ? MENU_ROW_METRICS.iconMarginRightPx
         : catalogGeometry ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap
-        : ITEM_ICON_MARGIN_RIGHT[resolvedIconDensity];
+        : phoneBodyRow ? theme.space.s10 : ITEM_ICON_MARGIN_RIGHT[resolvedIconDensity];
     const treeStep = resolvedIconBoxSize + resolvedIconMarginRight;
     const treeConnector = resolveHappierTreeConnector(theme.colors.border.default);
     const treeStartPx = treeGuide ? (treeGuide.continues.length + 1) * treeStep : treeIndentPx ?? 0;

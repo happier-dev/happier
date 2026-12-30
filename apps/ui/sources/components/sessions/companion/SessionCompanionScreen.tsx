@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { useMountedSessionBoardController } from '@/components/sessions/board/SessionBoardControllerProvider';
+import { PhoneBodyRowsProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -147,7 +148,7 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
 
     return (
         <View style={styles.root} testID="session-companion-screen">
-            <SessionCompanionContent
+            <PhoneBodyRowsProvider active={!wide}><SessionCompanionContent
                 session={session}
                 serverId={props.address.serverId}
                 controller={controller}
@@ -165,7 +166,7 @@ export const SessionCompanionScreen = React.memo(function SessionCompanionScreen
                 addBinding={addBoard}
                 addPlacement="external"
                 presentation="full"
-            />
+            /></PhoneBodyRowsProvider>
         </View>
     );
 });
