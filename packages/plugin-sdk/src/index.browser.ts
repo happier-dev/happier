@@ -1,5 +1,6 @@
 export type { ActionConfirmationWhen } from './definePlugin.js';
 export type { ActionOperationDeclarationV1 } from './definePlugin.js';
+export type { ArtifactDesignBuildsService } from './services/artifactDesignBuilds.js';
 export type { BackupDestinationContributionV1 } from './backupDestinations.js';
 export { BackupDestinationCredentialBindingV1ProtocolSchema } from './backupDestinations.js';
 export type { BackupDestinationOpenInputV1 } from './backupDestinations.js';

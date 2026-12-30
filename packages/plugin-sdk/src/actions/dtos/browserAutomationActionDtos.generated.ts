@@ -14,12 +14,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -30,12 +30,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -46,12 +46,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -62,12 +62,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -78,12 +78,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -94,12 +94,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -110,12 +110,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -127,12 +127,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -143,12 +143,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -159,12 +159,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -175,12 +175,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -191,12 +191,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -207,12 +207,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -223,12 +223,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -239,12 +239,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -255,12 +255,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -271,12 +271,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -287,12 +287,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -303,12 +303,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -319,12 +319,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -359,12 +359,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -375,12 +375,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -391,12 +391,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -407,12 +407,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -423,12 +423,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -439,12 +439,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };
@@ -455,12 +455,12 @@ export type BrowserAutomationActionInputById = {
         automationRequestId: string;
         browserSessionId: string;
         viewId: string;
-        navigationGeneration: number;
         requestedBy: 'agent' | 'plugin' | 'system' | 'user';
         requesterRef: {
             kind: string;
             id: string;
         };
+        navigationGeneration?: number | undefined;
         dialogResponse?: ActionDtoShape_c25c657ef481bd17;
         timeoutMs?: number | undefined;
     };

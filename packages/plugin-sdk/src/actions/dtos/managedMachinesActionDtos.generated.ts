@@ -474,6 +474,13 @@ export type ManagedMachinesActionResultById = {
             status: 'unavailable';
             reason: 'recipe_unavailable';
             errorCode: 'machine_recipe_unavailable';
+        } | {
+            homeId: string;
+            machineId: string;
+            status: 'unavailable';
+            reason: 'refused';
+            errorCode: string;
+            failure: ActionDtoShape_2aaf97781d2cdb34;
         })[];
         review: ActionDtoShape_2196a074e68a62ef;
     };

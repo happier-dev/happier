@@ -105,6 +105,11 @@ export type SessionControlActionInputById = {
             kind: 'bot';
         };
         pausedAt?: null | number | undefined;
+        settings?: undefined | {
+            coordinationHelperQuietReport: null | {
+                afterMinutes: null | number;
+            };
+        };
     };
     readonly "session.bot.face.set": {
         sessionId: string;
