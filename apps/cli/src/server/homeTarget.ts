@@ -60,10 +60,15 @@ type CliHomeTargetWithProfile = CliHomeEnrollmentSelection & Readonly<{
   applicationUrl: string;
 }>;
 
-export async function resolveCliHomeEnrollmentSelection(input: HomeTargetInput): Promise<CliHomeEnrollmentSelection> {
+export async function resolveCliHomeEnrollmentSelection(
+  input: HomeTargetInput,
+  retainedDescriptor: HomeConnectionDescriptorV1 | null = null,
+): Promise<CliHomeEnrollmentSelection> {
   if (input.kind === 'saved_profile') {
     const profile = await readSavedCliHomeProfile(input.profileRef);
-    if (profile) return await resolveCliHomeTargetWithProfile(profile, null);
+    if (profile) return await resolveCliHomeTargetWithProfile(
+      profile, profile.homeConnectionDescriptor ? null : retainedDescriptor,
+    );
   }
   return { target: await resolveCliHomeTarget(input), keptEnrollment: null };
 }

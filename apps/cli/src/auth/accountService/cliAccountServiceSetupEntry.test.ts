@@ -349,6 +349,7 @@ async function configureProductionJourney(options: Readonly<{
   accountContentRoot?: Uint8Array;
   directoryLabel?: AccountDirectoryHomeEntryV1['label'];
   linkedHome?: AccountDirectoryHomeEntryV1;
+  liveHome?: AccountDirectoryHomeEntryV1;
   sameServiceProvision?: boolean;
   directorySignIn?: (path: string, init?: RequestInit) => Response | undefined;
   selection?: 'explicit' | 'preferred' | 'sole' | 'chooser' | 'other_only';
@@ -399,6 +400,7 @@ async function configureProductionJourney(options: Readonly<{
   });
 
   const linkedHome = options.linkedHome ?? home;
+  const liveHome = options.liveHome ?? linkedHome;
   const signInService = options.recommendService
     ? { v: 1 as const, mode: 'external' as const, endpoint: service.endpoint, expectedServerIdentityId: service.serverIdentityId }
     : undefined;
@@ -435,7 +437,7 @@ async function configureProductionJourney(options: Readonly<{
         },
       };
     }
-    const observedHome = input.serverUrl === preferredOtherHome.canonicalServerUrl ? preferredOtherHome : linkedHome;
+    const observedHome = input.serverUrl === preferredOtherHome.canonicalServerUrl ? preferredOtherHome : liveHome;
     return {
       status: 'ready',
       provenance: input.token ? authenticatedObservationProvenance : 'public',
@@ -488,10 +490,11 @@ async function configureProductionJourney(options: Readonly<{
     const path = new URL(url).pathname;
     options.requests?.push(path);
     if (path === '/v1/features' && options.linkedHome) {
+      const observedHome = new URL(url).origin === preferredOtherHome.canonicalServerUrl ? preferredOtherHome : liveHome;
       return Response.json({
         features: {},
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: linkedHome.homeServerIdentityId } },
-        homeConnectionDescriptor: linkedHome.connectionDescriptor,
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: observedHome.homeServerIdentityId } },
+        homeConnectionDescriptor: observedHome.connectionDescriptor,
         ...(signInService ? { signInService } : {}),
       });
     }
@@ -1446,24 +1449,41 @@ describe('production CLI Account Service approval continuation', () => {
     });
   });
 
-  it.each(['no kept address', 'admitted kept address', 'public-only kept address'] as const)(
-    'sets up one Directory Home with %s',
-    async (route) => {
+  it.each([
+    { route: 'no kept address', urlOnly: false, admitted: false, publicOnly: false },
+    { route: 'admitted kept address', urlOnly: false, admitted: true, publicOnly: false },
+    { route: 'public-only kept address', urlOnly: false, admitted: false, publicOnly: true },
+    { route: 'URL-only admitted kept address', urlOnly: true, admitted: true, publicOnly: false },
+    { route: 'URL-only public-only kept address', urlOnly: true, admitted: false, publicOnly: true },
+    { route: 'Directory adds a kept address absent from the exact profile', urlOnly: false, admitted: true, publicOnly: true },
+    { route: 'Directory omits a kept address admitted by the exact profile', urlOnly: false, admitted: false, publicOnly: false, savedAdmitted: true },
+    { route: 'URL-only kept address also listed by the exact Home', urlOnly: true, admitted: true, publicOnly: false, hasExactOwner: true },
+  ])(
+    'sets up one Directory Home with $route',
+    async ({ urlOnly, admitted, publicOnly, savedAdmitted, hasExactOwner }) => {
       const gatewayUrl = home.canonicalServerUrl;
       const keptUrl = 'https://kept-home-a.example.test';
-      const hasKeptAddress = route !== 'no kept address';
+      const hasKeptAddress = admitted || publicOnly || savedAdmitted;
       const linkedHome: AccountDirectoryHomeEntryV1 = {
         ...home,
         connectionDescriptor: {
           ...home.connectionDescriptor,
           endpoints: [
             ...home.connectionDescriptor.endpoints,
-            ...(route === 'admitted kept address' ? [{ kind: 'https' as const, url: keptUrl }] : []),
+            ...(admitted ? [{ kind: 'https' as const, url: keptUrl }] : []),
           ],
         },
       };
+      const savedDescriptor = {
+        ...home.connectionDescriptor,
+        endpoints: [
+          ...home.connectionDescriptor.endpoints,
+          ...(savedAdmitted || (admitted && !publicOnly) ? [{ kind: 'https' as const, url: keptUrl }] : []),
+        ],
+      };
       const harness = await configureProductionJourney({
         linkedHome,
+        ...(savedAdmitted ? { liveHome: { ...linkedHome, connectionDescriptor: savedDescriptor } } : {}),
         recommendService: true,
         selection: 'sole',
         immediateRedemption: true,
@@ -1477,9 +1497,14 @@ describe('production CLI Account Service approval continuation', () => {
       const saved = await addServerProfile({
         name: homeLabel, serverUrl: savedUrl, webappUrl: savedUrl, keepServerUrl: hasKeptAddress,
       });
-      await adoptServerProfileHomeConnectionDescriptor({
-        descriptor: linkedHome.connectionDescriptor, expectedProfileId: saved.id, observation: 'exact',
-      });
+      const exactProfile = hasExactOwner ? await addServerProfile({
+        name: 'Existing Home A', serverUrl: gatewayUrl, webappUrl: gatewayUrl,
+      }) : saved;
+      if (!urlOnly || hasExactOwner) {
+        await adoptServerProfileHomeConnectionDescriptor({
+          descriptor: savedDescriptor, expectedProfileId: exactProfile.id, observation: 'exact',
+        });
+      }
 
       const { handleSetupCommand } = await import('@/cli/commands/setup');
       const serviceEntry = vi.fn(runCliAccountServiceSetupEntry);
@@ -1494,20 +1519,36 @@ describe('production CLI Account Service approval continuation', () => {
           runAccountServiceHomeEntryFn: serviceEntry,
           runHappyCliStepFn: async () => 19,
         });
-        if (route === 'public-only kept address') {
+        if (publicOnly) {
           await expect(setup).rejects.toMatchObject({
             code: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED',
             gatewayUrl,
           });
           expect(harness.redemptionUrls).toEqual([]);
           await expect(readStoredCredentialCustodyForServerId(saved.id)).resolves.toBeNull();
+          const profiles = await listServerProfiles();
+          expect(profiles).toMatchObject([{ id: saved.id, serverUrl: keptUrl }]);
+          if (urlOnly) expect(profiles[0]?.homeConnectionDescriptor).toBeUndefined();
           return;
         }
         await setup;
-        await expect(serviceEntry.mock.results[0]?.value).resolves.toMatchObject({
-          kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId, profileId: saved.id, selection: 'explicit',
-        });
+        if (savedAdmitted) {
+          await expect(serviceEntry.mock.results[0]?.value).resolves.toMatchObject({ kind: 'destination_mismatch' });
+          expect(harness.redemptionUrls).toEqual([]);
+          await expect(readStoredCredentialCustodyForServerId(saved.id)).resolves.toBeNull();
+          return;
+        }
         expect(harness.redemptionUrls).toEqual([`${savedUrl}/v1/auth/home-login`]);
+        await expect(serviceEntry.mock.results[0]?.value).resolves.toMatchObject({
+          kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId, profileId: exactProfile.id, selection: 'explicit',
+        });
+        expect((await listServerProfiles()).map(({ id }) => id).sort()).toEqual(
+          (hasExactOwner ? [saved.id, exactProfile.id] : [saved.id]).sort(),
+        );
+        if (hasExactOwner) {
+          await expect(readStoredCredentialCustodyForServerId(saved.id)).resolves.toBeNull();
+          await expect(readStoredCredentialCustodyForServerId(exactProfile.id)).resolves.toMatchObject({ token: 'home-token' });
+        }
         expect(harness.modeRequests.map(({ url }) => url)).toEqual([`${savedUrl}/v1/account/encryption`]);
         expect(process.exitCode).toBeUndefined();
       } finally {
@@ -1515,6 +1556,44 @@ describe('production CLI Account Service approval continuation', () => {
       }
     },
   );
+
+  it('adopts a different Directory Home apart from the selected URL-only profile', async () => {
+    const harness = await configureProductionJourney({
+      linkedHome: home, recommendService: true, selection: 'other_only', immediateRedemption: true,
+    });
+    const keptUrl = 'https://kept-home-a.example.test';
+    const saved = await addServerProfile({
+      name: homeLabel, serverUrl: keptUrl, webappUrl: keptUrl, keepServerUrl: true,
+    });
+    const { acquireTerminalAuthEnrollmentRuntime } = await vi.importActual<
+      typeof import('@/auth/terminalAuthEnrollmentRuntime')
+    >('@/auth/terminalAuthEnrollmentRuntime');
+    acquireTerminalAuthEnrollmentRuntimeMock.mockImplementation(acquireTerminalAuthEnrollmentRuntime);
+    promptMultipleChoiceMock.mockResolvedValueOnce('service');
+
+    const result = await runCliAccountServiceSetupEntry({
+      context: { kind: 'selected', target: { kind: 'saved_profile', profileRef: saved.id } },
+      intent: { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: preferredOtherHome.homeServerIdentityId } },
+      promptInputFn: async () => 'k',
+      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
+      timeoutMs: 10_000,
+      continueMachineAndService: harness.continueMachineAndService,
+    });
+
+    const profiles = await listServerProfiles();
+    const other = profiles.find(({ homeConnectionDescriptor }) =>
+      homeConnectionDescriptor?.homeServerIdentityId === preferredOtherHome.homeServerIdentityId);
+    expect(other).toBeDefined();
+    expect(result).toMatchObject({
+      kind: 'home_entered', homeServerIdentityId: preferredOtherHome.homeServerIdentityId, profileId: other?.id,
+    });
+    expect(harness.redemptionUrls).toEqual([`${preferredOtherHome.canonicalServerUrl}/v1/auth/home-login`]);
+    expect(profiles).toHaveLength(2);
+    const retained = profiles.find(({ id }) => id === saved.id);
+    expect(retained).toMatchObject({ serverUrl: keptUrl });
+    expect(retained?.homeConnectionDescriptor).toBeUndefined();
+    await expect(readStoredCredentialCustodyForServerId(saved.id)).resolves.toBeNull();
+  });
 
   it('enters an explicit linked Home instead of the different preferred Home', async () => {
     const harness = await configureProductionJourney({ selection: 'explicit' });

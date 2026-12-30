@@ -1106,7 +1106,9 @@ export async function runCliAccountServiceSetupEntry(
             openHomeTransport: async (home) => {
               const profileId = profileIds.get(home.homeServerIdentityId);
               const kept = profileId
-                ? (await resolveCliHomeEnrollmentSelection({ kind: 'saved_profile', profileRef: profileId })).keptEnrollment
+                ? (await resolveCliHomeEnrollmentSelection(
+                  { kind: 'saved_profile', profileRef: profileId }, home.connectionDescriptor,
+                )).keptEnrollment
                 : null;
               const acquired = await acquireDirectoryHomeTransport(home.connectionDescriptor, kept, operationSignal);
               if (!acquired.ok) throw acquired.error;
@@ -1202,6 +1204,7 @@ export async function runCliAccountServiceSetupEntry(
                 && reconciliation.outcome !== 'unchanged') {
                 throw new Error(`Authenticated Home reconciliation was not applied: ${reconciliation.outcome}`);
               }
+              profileIds.set(home.homeServerIdentityId, reconciliation.profile.id);
             },
             closeHomeTransport: async (transport) => await transport.close(),
           });
@@ -1341,10 +1344,13 @@ export async function runCliAccountServiceSetupEntry(
           return { kind: 'home_unavailable' };
         };
         const adoptDirectoryHome = async (home: OpenedAccountDirectoryHomeEntryV1) => {
-          const adopted = await adoptServerProfileHomeConnectionDescriptor({
+          // Keep the observed URL-only profile's route until authenticated reconciliation.
+          const selectedProfileId = contextTarget?.homeServerIdentityId === null
+            && observedContextHomeIdentity === home.homeServerIdentityId ? contextTarget.profileId : null;
+          const profileId = selectedProfileId ?? (await adoptServerProfileHomeConnectionDescriptor({
             descriptor: home.connectionDescriptor, suggestedName: home.label ?? undefined, observation: 'advisory',
-          });
-          profileIds.set(home.homeServerIdentityId, adopted.profile.id);
+          })).profile.id;
+          profileIds.set(home.homeServerIdentityId, profileId);
           homeLabels.set(home.homeServerIdentityId, home.label ?? home.canonicalServerUrl);
         };
         const mapJourney = async (
