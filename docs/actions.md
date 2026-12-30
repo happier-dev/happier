@@ -1540,9 +1540,10 @@ adapter's explicit `actionBindings` option. Their configured test executor owns
 test decisions; a successful fixture press does not establish runtime UI authority.
 Home may relay that
 exact Account UI press to its Machine with the same present-user default. A raw plugin
-`hostApi.executeAction` call retains plugin/automation authority, including when
-a plugin click handler starts it; declaring a direct UI policy does not upgrade
-that caller or its nested Actions. Action declarations retain their local confirmation
+`hostApi.executeAction` call counts as the person's press only from a plugin page
+in front that comes from the person's own computer or their Account's own plugin,
+as described under the 2026-12-24 ruling below; every other raw call retains
+plugin/automation authority. Action declarations retain their local confirmation
 metadata on UI as well as their separate automation defaults. Pressing
 **Install & Trust** on a plugin listing confirms the selected source and
 Machine for a person's first installation. A completed in-flow confirmation consumes the

@@ -14893,6 +14893,18 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['own_page', 'channels', 'connection/create-v1', 'refused', 'naming the person\'s other computer on another person\'s computer'],
         // A page whose mount doesn't say where it comes from counts as somebody else's.
         ['own_page', 'channels', 'connection/create-v1', 'asks', 'without a known computer'],
+        // On the Office page the person picked the picture or typed the value, and Undo stands beside the result.
+        ['own_page', 'document-previews', 'office/edit', 'runs', ''],
+        ['other_plugin_page', 'document-previews', 'office/edit', 'runs', ''],
+        // Also a button that the person's own Agent put on their Board: the press on it is the person's.
+        ['board_button', 'document-previews', 'office/edit', 'runs', ''],
+        ['own_page', 'document-previews', 'office/edit', 'asks', 'with a saved Ask'],
+        ['own_page', 'document-previews', 'office/edit', 'asks', 'on a page that is not in front'],
+        ['own_page', 'document-previews', 'office/edit', 'asks', 'on another person\'s computer'],
+        ['html', 'document-previews', 'office/edit', 'asks', ''],
+        // An Agent that calls by itself, without anybody's press.
+        ['board_button_agent_caller', 'document-previews', 'office/edit', 'asks', ''],
+        ['board_button_other_person', 'document-previews', 'office/edit', 'asks', ''],
         // An agent's document also retains its caller's confirmation policy.
         ['board_button_agent_caller', 'channels', 'binding/create-v1', 'asks', ''],
         ['html', 'channels', 'binding/create-v1', 'asks', ''],
@@ -14901,6 +14913,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             : plugin === 'database-workbench' ? await import('../../../../../../packages/plugins/database-workbench/src/manifest')
             : plugin === 'social' ? await import('../../../../../../packages/plugins/social/src/manifest')
             : plugin === 'seo' ? await import('../../../../../../packages/plugins/seo/src/manifest')
+            : plugin === 'document-previews' ? await import('../../../../../../packages/plugins/document-previews/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
@@ -14933,6 +14946,9 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 pullRequestUrl: 'https://github.com/example/repository/pull/1', target: { triggerKind: 'prComment' } }
             : localId === 'connection/pairing-finalize-v1' ? { generationId: 'generation-1', proposalId: 'proposal-1',
                 connectionId: 'connection-1', finalizeIdempotencyKey: 'finalize-1' }
+            : localId === 'office/edit' ? { address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-1', machineId, path: 'prices.xlsx' },
+                sha256: 'a'.repeat(64), place: { format: 'xlsx', sheet: 'Prices', range: 'B6' }, label: 'Prices, B6' },
+                operations: [{ kind: 'setCells', sheet: 'Prices', cells: [{ ref: 'B6', value: 19 }] }] }
             : localId === 'connections/read-personal-secret' ? { ownerAccountId: 'owner', connectionId: 'connection-1' } : { bindingId: 'binding-1' };
 
         // The Machine is the boundary: it answers the RPC, or the Home's confirmed-Action request.
@@ -15038,7 +15054,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 await vi.waitFor(() => { if (button!.busy) throw new Error('board_press_pending'); }, { timeout: 10_000 });
             };
         } else {
-            const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
+            const pagePluginId = from === 'other_plugin_page' ? 'example.other-plugin' : identity.pluginId;
+            const requestSurface = { ...COMPOSED_SURFACE, pluginId: pagePluginId, contributionId: 'channels-page' };
             if (variant === 'with a saved Ask') {
                 const previous = getStorage().getState();
                 onTestFinished(() => { getStorage().setState(previous); });
@@ -15059,7 +15076,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             }));
             const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
                 actionAccountLifetime: account.accountLifetime,
-                callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
+                callerBinding: mountedCallerBinding({ pluginId: pagePluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
                 resolveContributedAction: () => action,
                 ...(variant === 'without a known computer' ? {} : { callerPageOrigin: { kind: 'machine' as const, machineId } }),
                 contributedAction: { machineId, serverId: home.id },

@@ -52,7 +52,8 @@ export const officeActions = {
         tool: { name: 'office_edit' },
         cli: { path: ['office', 'edit'] },
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: { op: 'truthy', path: 'operations' } },
+        // On the Office page the person picked the picture or typed the value, and Undo stands beside the result.
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
             title: { key: 'plugins.documentPreviews.office.confirmEdit', fallback: 'Apply this workbook change?' },
             // What the person decides on: the file, the place and what will stand there. Ids and hashes stay in the details.

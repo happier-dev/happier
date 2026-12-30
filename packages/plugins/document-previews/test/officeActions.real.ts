@@ -239,7 +239,7 @@ test('pivot edits and locked, macro or password refusals preserve the file as re
     }
 });
 
-test('the hosted review press answers the default confirmation and the Session write still asks', () => {
+test('a press by the present person answers the default confirmation, and an Agent or a saved Ask still asks', () => {
     const action = manifest.contributes.actions?.find(item => item.id === OFFICE_ACTION_IDS.edit);
     if (!action) throw new Error('Missing Office edit Action');
     expect(pluginActionRequiresSessionContext(action.scopes)).toBe(false);
@@ -252,5 +252,7 @@ test('the hosted review press answers the default confirmation and the Session w
     }
     const edit = { operations: [{ kind: 'setCells', sheet: 'Prices', cells: [{ ref: 'B6', value: 19 }] }] };
     expect(pluginActionRequiresPresentUserIntent(action, 'agent', edit, 'account_automation')).toBe(true);
-    expect(pluginActionRequiresPresentUserIntent(action, 'ui', edit, 'present_user')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(action, 'ui', edit, 'present_user')).toBe(false);
+    expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: true },
+        'ui', edit, 'present_user')).toBe(true);
 });
