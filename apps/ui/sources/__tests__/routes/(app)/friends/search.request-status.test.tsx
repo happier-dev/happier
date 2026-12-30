@@ -140,4 +140,56 @@ describe('SearchFriendsScreen', () => {
             await homes.dispose();
         }
     });
+
+    it('continues the same search when the Home has another page, and drops a page of an earlier search', async () => {
+        const people = (prefix: string, from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => ({
+            ...hoisted.user, id: `${prefix}-${from + index}`, username: `${prefix}-${from + index}` }));
+        const late = createDeferred<void>();
+        let refusePage = true;
+        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://friends-pages.example',
+            accountId: 'viewer', settings: { experiments: true, featureToggles: { 'social.friends': true } } }],
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                    return Response.json(buildServerFeaturesResponse({ friendsEnabled: true }));
+                }
+                if (request.path !== '/v1/user/search') return undefined;
+                const query = request.url.searchParams.get('query')!;
+                const cursor = request.url.searchParams.get('cursor');
+                if (cursor === null) return Response.json({ users: people(query, 1, query === 'zoe' ? 1 : 10), nextCursor: query === 'zoe' ? null : `after-${query}` });
+                expect(cursor).toBe(`after-${query}`);
+                if (query === 'ann' && refusePage) { refusePage = false; return Response.json({ error: 'refused' }, { status: 400 }); }
+                if (query === 'bob') await late.promise;
+                return Response.json({ users: people(query, 11, 11), nextCursor: null });
+            } });
+        try {
+            getStorage().getState().applySettingsLocal({ experiments: true, featureToggles: { 'social.friends': true } });
+            const screen = await renderScreen(<SearchFriendsScreen />);
+            await vi.waitFor(() => expect(screen.findAllByType(CompactSearchField)).toHaveLength(1));
+            const found = () => screen.getTextContent().match(/(ann|bob|zoe)-\d+/g) ?? [];
+            const search = async (query: string) => act(async () => { screen.findAllByType(CompactSearchField)[0]!.props.onChangeText(query); });
+            await search('ann');
+            await vi.waitFor(() => expect(found()).toHaveLength(10));
+            await screen.pressByTestIdAsync('friends-search-more');
+            // A refused page keeps the people already found, and asks for the same page again.
+            await vi.waitFor(() => expect(screen.findByTestId('friends-search-more-failed')).not.toBeNull());
+            expect(found()).toHaveLength(10);
+            await screen.pressByTestIdAsync('friends-search-more-failed-retry');
+            await vi.waitFor(() => expect(found()).toEqual(Array.from({ length: 11 }, (_, index) => `ann-${index + 1}`)));
+            expect(screen.findByTestId('friends-search-more')).toBeNull();
+
+            await search('bob');
+            await vi.waitFor(() => expect(found()).toContain('bob-10'));
+            await screen.pressByTestIdAsync('friends-search-more');
+            await search('zoe');
+            // The people of the earlier search stay until the new ones arrive, with nothing more to ask of them.
+            expect(screen.findByTestId('friends-search-more')).toBeNull();
+            await vi.waitFor(() => expect(found()).toEqual(['zoe-1']));
+            await act(async () => { late.resolve(undefined); await late.promise; });
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect(found()).toEqual(['zoe-1']);
+        } finally {
+            late.resolve(undefined);
+            await homes.dispose();
+        }
+    });
 });

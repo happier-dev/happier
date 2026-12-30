@@ -26,19 +26,7 @@ type UserSearchOptions = FriendsListOptions & Readonly<{
     purpose?: 'collaboration';
 }>;
 
-/**
- * Search for users by username (returns multiple results)
- */
-export async function searchUsersByUsername(
-    credentials: AuthCredentials,
-    username: string,
-    options?: FriendsListOptions,
-): Promise<UserProfile[]> {
-    return [...(await searchUsersPageByUsername(credentials, username, options)).users];
-}
-
-/** Pages the canonical username directory while keeping the released array
- * helper above for callers that deliberately consume only the first page. */
+/** One page of the username directory; `nextCursor` continues the same query. */
 export async function searchUsersPageByUsername(
     credentials: AuthCredentials,
     username: string,
