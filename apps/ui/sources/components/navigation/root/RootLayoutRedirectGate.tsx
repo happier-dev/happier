@@ -284,7 +284,11 @@ function UnauthenticatedDestinationHome({ serverId, href }: Readonly<{ serverId:
     // Profile knowledge cannot override boot's credential-adoption decision, including first-key custody.
     return (
         <React.Suspense fallback={null}>
-            <LazyKnownHomeGate serverId={serverId} testIDPrefix="root-destination"><Redirect href={href as never} /></LazyKnownHomeGate>
+            <LazyKnownHomeGate serverId={serverId} testIDPrefix="root-destination" secondaryAction={{
+                label: t('common.back'), testID: 'root-destination.back',
+                // This document booted signed out for the named Home; a fresh one opens the Home in use.
+                onPress: () => { if (Platform.OS === 'web') window.location.assign('/'); else router.replace('/'); },
+            }}><Redirect href={href as never} /></LazyKnownHomeGate>
         </React.Suspense>
     );
 }

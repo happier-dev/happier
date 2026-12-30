@@ -122,7 +122,9 @@ export const TellLeadNote = React.memo(function TellLeadNote(props: Omit<TellLea
                 accessibilityLabel={t('tools.askUserQuestion.tellLeadNoteLabel')}
             />
             {offer.status === 'failed' && offer.failureReason ? (
-                <Text testID="ask-user-question.tell-lead.failed" accessibilityRole="alert" style={styles.failure}>{offer.failureReason}</Text>
+                <Text testID="ask-user-question.tell-lead.failed" accessibilityRole="alert" style={styles.failure}>
+                    {`${offer.leadName} · ${offer.failureReason}`}
+                </Text>
             ) : null}
             <View style={styles.actions}>
                 <RoundButton testID="ask-user-question.tell-lead.dismiss" size="small" display="inverted"
