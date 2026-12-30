@@ -13,6 +13,7 @@ export function versionEffectNote(result: DeploymentVersionEffectResult, environ
         case 'done': return null;
         case 'approval': return { tone: 'waits', text: t('visitorVersions.asksFirst'), approvalId: result.approvalId };
         case 'changedMeanwhile': return { tone: 'refused', text: changedMeanwhile };
+        case 'answerLost': return { tone: 'refused', text: t('visitorVersions.answerLost') };
         case 'failed': return { tone: 'refused', text: t('visitorVersions.failed') };
         case 'refused': return { tone: 'refused', text: result.reason === 'noRight'
             ? `${t('visitorVersions.noRight', { environment: environmentName })} ${t('visitorVersions.noRightNothing')}`

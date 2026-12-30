@@ -1,5 +1,5 @@
 import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { DeploymentVersionEffectResult } from './deploymentVersionViews';
 
@@ -29,6 +29,10 @@ export async function settleDeploymentVersionActionResult(result: ActionExecuteR
         case 'deployment_unavailable':
             return { status: 'refused', reason: 'unavailable', code, failure: result };
         default:
+            if (result.effectAttempted !== false && (result.effectAttempted === true || isActionOutcomeUnknownErrorCodeV1(code))) {
+                await refresh();
+                return { status: 'answerLost', code, failure: result };
+            }
             return { status: 'failed', code, retryable: readRecord(result.details).retryable === true, failure: result };
     }
 }

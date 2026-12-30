@@ -27,6 +27,8 @@ export type DeploymentVersionEffectResult =
     | Readonly<{ status: 'refused'; reason: 'noRight' | 'testRunning' | 'unavailable'; code: string; failure: ActionExecuteFailure }>
     /** The Changes page has settled its refresh. Its snapshot owns any read failure. */
     | Readonly<{ status: 'changedMeanwhile'; code: string; failure: ActionExecuteFailure }>
+    /** The Home may have done it, but its answer never arrived. The refresh has settled. */
+    | Readonly<{ status: 'answerLost'; code: string; failure: ActionExecuteFailure }>
     | Readonly<{ status: 'failed'; code: string; retryable: boolean; failure: ActionExecuteFailure }>;
 
 export type DeploymentVersionDraft = Readonly<{

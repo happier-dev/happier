@@ -38,7 +38,9 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
     const current = (environmentId: string, key: string) => controller()?.getChangesSnapshot()?.value?.items
         .find(change => change.key === key)?.environments.find(row => row.environmentId === environmentId);
     const refresh = async () => { await controller()?.refreshChanges(); };
-    const refusal = (code: string) => settleDeploymentVersionActionResult(failed(code), refresh);
+    const beforeWrite = (failure: ActionExecuteFailure) =>
+        settleDeploymentVersionActionResult({ ...failure, effectAttempted: false }, refresh);
+    const refusal = (code: string) => beforeWrite(failed(code));
 
     async function write(id: DeploymentVersionWriteActionIdV1,
         input: Record<string, unknown> & Readonly<{ environmentId: string; key: string }>) {
@@ -59,21 +61,19 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
         if (!parsed.success || !parsed.data.draft) return refusal('invalid_parameters');
         const { draft: copy, ...publication } = parsed.data;
         const source = await execute('projects.sources.read', { serverId: context.serverId, sourceId: projectSourceId }, context);
-        if (!source.ok) return settleDeploymentVersionActionResult(source, refresh);
+        if (!source.ok) return beforeWrite(source);
         const admitted = ProjectSourcesReadOutputV1Schema.safeParse(source.result);
         if (!admitted.success) return refusal('invalid_action_output');
-        if (!admitted.data.ok) return settleDeploymentVersionActionResult({
-            ...failed(admitted.data.error), details: admitted.data, effectAttempted: admitted.data.effectAttempted,
-        }, refresh);
+        if (!admitted.data.ok) return beforeWrite({ ...failed(admitted.data.error), details: admitted.data });
         try {
             const content = await prepareDeploymentVersionContent(lifetime, admitted.data.source.owner, fields.environmentId, copy);
             return write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { ...publication, ...content });
         } catch (error) {
             const cause = projectActionFailureCauseV1(error, 'deployment.artifact.prepare', { allowUnknownErrorCode: true });
-            return settleDeploymentVersionActionResult({
+            return beforeWrite({
                 ...failed(cause.errorCode ?? 'deployment_content_unavailable'), failureCause: cause,
-                ...(error instanceof HappyError ? { requestId: error.requestId, details: error.details, effectAttempted: error.effectAttempted } : {}),
-            }, refresh);
+                ...(error instanceof HappyError ? { requestId: error.requestId, details: error.details } : {}),
+            });
         }
     }
 

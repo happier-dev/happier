@@ -60,7 +60,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const update = (id: string, next: Partial<DeploymentVersionView>) => setChange((current) => ({ ...current, environments: current.environments.map((version) =>
         version.environmentId === id ? { ...version, ...next, revision: version.revision + 1, changedAtMs: VISITOR_VERSIONS_NOW } : version) }));
     return <DeploymentFlagView change={change} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} groups={[{ id: 'testers', name: 'Testers' }]}
-        {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, useExplanation: answerWhy }) })}
+        {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
         onTryWithVisitors={() => void openTestStart({ change, version: change.environments.at(-1)!, fromFlag: change.environments.slice(0, 1), counted: true, actions: { start: createVisitorVersionActions().start }, numbers: createVisitorStartNumbers(false) })}
         onOpenPage={NOOP} onOpenTest={NOOP} onOpenApproval={NOOP} actions={{
             setAudience: async (input) => {

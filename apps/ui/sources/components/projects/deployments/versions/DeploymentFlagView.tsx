@@ -247,7 +247,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                             <View style={[styles.foot, phone ? styles.footPhone : null]}>
                                 <Text testID="visitor-flag.sentence" variant="reading" style={styles.sentence}>
                                     {tested ? t('visitorVersions.offTestRuns') : testRuns ? t('visitorVersions.testDecides', { environment: version.environmentName })
-                                        : draft && effect ? effect.sentence : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t('visitorVersions.onlyChosen') : effect?.sentence ?? t('visitorVersions.everybodyNow')}
+                                        : draft && effect ? effect.sentence : position === 0 ? t('visitorVersions.offLine') : position <= 1 ? t('visitorVersions.onlyChosen') : share >= 100 ? t('visitorVersions.everybodyNow') : t('visitorVersions.pullShare', { count: share })}
                                 </Text>
                                 {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} onPress={onOpenTest} />
                                     : <View style={styles.buttons}>

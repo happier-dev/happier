@@ -40,8 +40,7 @@ export function projectDeploymentVersionAudienceRules(
                     return shareKind === 'everyone' ? [{ id: rule.id, versionId, off: false, kind: 'everyone' }]
                         : [{ id: rule.id, versionId, off: false, kind: 'share', percent: audience.share }];
                 }
-                return rule.off && audience.share > 0 && rule.versionId === versionId && rule.kind === shareKind
-                    ? [] : [rule];
+                return rule.off && audience.share > 0 && rule.versionId === versionId ? [] : [rule];
         }
     });
     const ids = new Set(retained.map(rule => rule.id));

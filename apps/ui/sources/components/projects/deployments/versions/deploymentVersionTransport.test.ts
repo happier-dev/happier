@@ -4,7 +4,8 @@ import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import {
     DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1,
-    DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, deploymentVersionWriteHttpPathV1,
+    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, deploymentVersionWriteHttpPathV1,
     type DeploymentVersionServingV1,
 } from '@happier-dev/protocol';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -296,5 +297,82 @@ describe('the Deployment Changes Home read', () => {
                     failure: { errorCode: 'deployment_access_denied' } }));
             expect(reopened.getCurrent().read.items[0]?.environments[0]).toMatchObject({ revision: 3, test: { state: 'stopped' } });
         } finally { await reopened.unmount(); }
+    });
+
+    it.each(['sent and lost', 'never sent'] as const)('settles an audience change when its answer was %s', async scenario => {
+        const accountId = 'audience-writer';
+        const projectSourceId = 'audience-project';
+        const serverUrl = 'https://deployment-audience.test';
+        const serverIdentityId = `srv_${'9'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Audience Home', serverUrl,
+            serverIdentityId, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const runtime = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const before = runtime.getAppliedActiveServerSnapshot();
+        const wasAvailable = runtime.isAppliedActiveServerRuntimeAvailable();
+        const { endpointStatus } = storage.getState();
+
+        const lifetime: ServerAccountScopeLifetime = {
+            scope: { serverId, accountId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+        };
+        const environmentId = 'audience-environment';
+        const key = 'offers';
+        const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, projectSourceId,
+            owner: { kind: 'account', accountId } });
+        homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, {
+            body: { ok: true, environment, targetLinks: [] },
+        });
+        const serving: DeploymentVersionServingV1 = { originalVersionId: 'original', versions: [
+            { id: 'original', value: { kind: 'text', text: 'unchanged' } },
+            { id: 'new', value: { kind: 'text', text: 'improved' } },
+        ], rules: [{ id: 'rollout', versionId: 'new', kind: 'everyone', off: false }], allowedOrigins: [], test: null };
+        let revision = 1;
+        const readPath = DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1;
+        const writePath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1)
+            .replace(':environmentId', environmentId);
+        homes.answer(serverId, readPath, {
+            select: () => ({ body: { items: [{ environmentId, environmentName: 'Preview', production: false, key, revision,
+                serving, content: null, changedAtMs: revision, lastAskedOnDay: null, mayChange: true }] } }),
+        });
+        homes.answer(serverId, writePath, {
+            select: () => {
+                revision++;
+                return { dispatchThenFail: true };
+            },
+        });
+        await homes.setActionPolicy(serverId, [DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1], 'ui', 'allowed');
+        runtime.publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), wasAvailable);
+        storage.setState({ endpointStatus: 'online' });
+        const demand = { mounted: true, visible: true, focused: true };
+        try {
+            const page = await renderHook(() => ({
+                read: useDeploymentChanges(lifetime, { projectSourceId }, demand),
+                actions: useDeploymentVersionActions(lifetime, projectSourceId),
+            }));
+            try {
+                await vi.waitFor(() => expect(page.getCurrent().read.items[0]?.environments[0]?.revision).toBe(1));
+                const readsBefore = homes.requestsFor(readPath).length;
+                await act(async () => {
+                    if (scenario === 'never sent') storage.setState({ endpointStatus: 'offline' });
+                    const result = await page.getCurrent().actions.setAudience({ environmentId, key, expectedRevision: 1,
+                        audience: { us: false, people: [], groups: [], share: 10 } });
+                    if (scenario === 'never sent') {
+                        expect(homes.requestsFor(writePath)).toHaveLength(0);
+                        expect(result).toMatchObject({ status: 'failed' });
+                        expect(homes.requestsFor(readPath)).toHaveLength(readsBefore);
+                    } else {
+                        expect(result).toMatchObject({ status: 'answerLost', code: 'outcome_unknown',
+                            failure: { errorCode: 'outcome_unknown' } });
+                        expect(homes.requestsFor(writePath)).toHaveLength(1);
+                        expect(homes.requestsFor(readPath)).toHaveLength(readsBefore + 1);
+                    }
+                });
+                expect(page.getCurrent().read.items[0]?.environments[0]?.revision).toBe(scenario === 'never sent' ? 1 : 2);
+            } finally { await page.unmount(); }
+        } finally {
+            storage.setState({ endpointStatus });
+            runtime.publishAppliedActiveServerSnapshot(before, wasAvailable);
+        }
     });
 });

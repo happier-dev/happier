@@ -74,7 +74,7 @@ const DraftRow = React.memo(function DraftRow({ draft, phone, onOpen }: Readonly
                 {sentence ? <Text variant="body" style={styles.sentence} numberOfLines={2}>{sentence}</Text> : null}
                 <Text variant="meta" style={styles.sentence}>{environmentName}</Text>
             </View></View>
-            <Icon name="caret-right" size={14} color={theme.colors.text.secondary} />
+            {phone ? null : <Icon name="caret-right" size={14} color={theme.colors.text.secondary} />}
         </Pressable>
     );
 });

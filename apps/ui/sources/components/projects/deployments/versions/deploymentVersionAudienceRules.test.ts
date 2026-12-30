@@ -82,4 +82,25 @@ describe('editing a partly disabled flag', () => {
             { id: 'rest', kind: 'everyone', versionId: 'original', off: false },
         ]);
     });
+
+    it('replaces both disabled broad rules for B when a share is chosen', () => {
+        const group: DeploymentVersionRuleV1 = { id: 'beta', kind: 'group', versionId: 'b', off: false, groupIds: ['beta'] };
+        const kept: DeploymentVersionRuleV1[] = [
+            { id: 'disabled-person', kind: 'person', versionId: 'b', off: true, personIds: ['ada'] },
+            { id: 'disabled-group', kind: 'group', versionId: 'b', off: true, groupIds: ['partners'] },
+            { id: 'other-everyone', kind: 'everyone', versionId: 'c', off: true },
+            { id: 'other-share', kind: 'share', versionId: 'c', off: true, percent: 5 },
+        ];
+        const edited = projectDeploymentVersionAudienceRules([
+            group, ...kept,
+            { id: 'b-everyone', kind: 'everyone', versionId: 'b', off: true },
+            { id: 'b-share', kind: 'share', versionId: 'b', off: true, percent: 20 },
+        ], 'b', { us: false, people: [], groups: [beta], share: 10 });
+
+        expect(edited).toHaveLength(6);
+        expect(edited).toEqual(expect.arrayContaining([
+            group, ...kept,
+            expect.objectContaining({ kind: 'share', versionId: 'b', off: false, percent: 10 }),
+        ]));
+    });
 });

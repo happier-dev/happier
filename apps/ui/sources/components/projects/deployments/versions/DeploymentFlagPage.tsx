@@ -31,11 +31,11 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, ...view }: Props
         void loadFlagCodeLines(lifetime, { projectSourceId, keys: [key] }).then((lines) => { if (current) setCode(lines?.[key] ?? null); }, () => { if (current) setCode(null); });
         return () => { current = false; };
     }, [key, lifetime, projectSourceId]);
-    const useExplanation = ({ personId, path }: VersionVisitor) => {
-        const { status, data, retry } = useDeploymentVersionExplanation(lifetime, { environmentId, key, path, ...(personId ? { personId } : {}) });
+    const useExplanation = ({ personId, groupIds, path }: VersionVisitor) => {
+        const { status, data, retry } = useDeploymentVersionExplanation(lifetime, { environmentId, key, path, ...(personId ? { personId } : {}), ...(groupIds.length > 0 ? { groupIds } : {}) });
         return { status: status === 'denied' ? 'unavailable' as const : status, value: data, retry };
     };
     return <DeploymentFlagView {...view} groups={choices.groups} history={history.items} code={code}
         {...(notRead(choices.status) ? { groupsAgain: choices.retry } : {})} {...(notRead(history.status) ? { historyAgain: history.retry } : {})}
-        onWhy={() => openFlagWhy({ change, version, nowMs, useExplanation })} />;
+        onWhy={() => openFlagWhy({ change, version, nowMs, groups: choices.groups, useExplanation })} />;
 }
