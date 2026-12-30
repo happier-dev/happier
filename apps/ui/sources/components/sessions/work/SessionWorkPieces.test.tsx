@@ -267,7 +267,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
-    it('says what a piece still waits for, and draws in Flow only pieces with something before or after them', async () => {
+    it('says what a piece still waits for, and in Flow what holds up the most, what a pressed piece waits for, and what waits for nothing', async () => {
         const { projectWork } = await import('./workProjection');
         const { WorkPieceSection } = await import('./WorkPieceRow');
         const { SessionWorkFlow } = await import('./SessionWorkFlow');
@@ -295,23 +295,31 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(waiting).toMatch(/Pictures (workStatus\.pieces\.can_start|Can start) Receipt/);
         await list.unmount();
 
+        // What everything else waits for is said first and stands first; what neither waits nor holds up stands apart.
         const flow = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={() => {}} />);
-        const drawn = flow.getTextContent();
-        for (const title of ['Prices', 'Basket', 'Checkout', 'Receipt']) expect(drawn).toContain(title);
-        expect(drawn).not.toContain('Pictures');
-        expect(drawn).toContain('sessionWork.pieces.waitForNothing');
+        const layout = (screen: typeof flow, width: number) => React.act(async () =>
+            screen.findHostByTestId('session-work-flow')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } } }));
+        await layout(flow, 900);
+        expect(flow.getTextContent(flow.findHostByTestId('session-work-flow-head')!)).toContain('stepIn.flow.holdsMost');
+        for (const title of ['Prices', 'Basket', 'Checkout', 'Receipt', 'Pictures']) expect(flow.getTextContent()).toContain(title);
+        expect(flow.getTextContent()).toContain('stepIn.flow.waitForNoOther');
+        expect(flow.findHostByTestId('session-work-flow-all')).toBeNull();
+        // A press tells what a piece waits for instead, and the way back.
+        const node = (key: string) => flow.root.findAll(({ props }) => typeof props.testID === 'string' && props.testID.includes('flow-node-') && props.testID.endsWith(key) && props.onPress !== undefined)[0]!;
+        await pressTestInstanceAsync(node(piece('Receipt').key));
+        expect(flow.getTextContent(flow.findHostByTestId('session-work-flow-head')!)).toContain('stepIn.flow.waitsFor');
+        await pressTestInstanceAsync(flow.findByTestId('session-work-flow-all')!);
+        expect(flow.getTextContent(flow.findHostByTestId('session-work-flow-head')!)).toContain('stepIn.flow.holdsMost');
         await flow.unmount();
 
-        // A phone draws the same without lines, so what waits stands after what it waits for.
-        const { Dimensions } = await import('react-native');
-        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        // A phone has no lines: what can go on now, then what comes after it.
         const phone = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={() => {}} />);
-        const order = ['Prices', 'Basket', 'Checkout', 'Receipt'].map(title => phone.getTextContent().indexOf(title));
+        await layout(phone, 390);
+        const text = phone.getTextContent();
+        const order = ['stepIn.flow.now', 'Pictures', 'stepIn.flow.afterThat', 'Receipt'].map(words => text.indexOf(words));
         expect(order.every(index => index >= 0)).toBe(true);
-        expect(order[2]).toBeGreaterThan(Math.max(order[0]!, order[1]!));
-        expect(order[3]).toBeGreaterThan(order[2]!);
+        expect(order).toEqual([...order].sort((left, right) => left - right));
         await phone.unmount();
-        window.mockRestore();
     }, 180_000);
 
     it('draws an agent’s pieces at it on the Map, also where the agents stand side by side', async () => {

@@ -10,6 +10,7 @@ import { SessionWorkOverview } from '@/components/sessions/work/SessionWorkOverv
 import { SessionWorkTimelineContent } from '@/components/sessions/work/SessionWorkTimeline';
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
 import { filterWorkProjection, type WorkPieceSource } from '@/components/sessions/work/workPieces';
+import { Text } from '@/components/ui/text/Text';
 import { WorkPieceSection } from '@/components/sessions/work/WorkPieceRow';
 import { SessionWorkMapView } from '@/components/sessions/work/SessionWorkMapView';
 import { projectSessionWorkMap } from '@/components/sessions/work/workMapProducer';
@@ -29,7 +30,7 @@ import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/
 const NOW = Date.now();
 const noop = () => {};
 
-type Fixture = readonly [title: string, agentId: string, status: AgentActivityEntry['status'], minutes: number, detail?: string];
+export type Fixture = readonly [title: string, agentId: string, status: AgentActivityEntry['status'], minutes: number, detail?: string];
 
 const FEW: readonly Fixture[] = [
     ['Page', 'claude', 'running', 26, 'Tries it on a small phone'],
@@ -52,7 +53,7 @@ const TURNS: Partial<Record<AgentActivityEntry['status'], 'in_progress' | 'compl
 /** A helper that one refused key stopped, with every other one of it. */
 const KEY_REFUSED = 'key-refused';
 
-function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead'): WorkProjection {
+export function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead'): WorkProjection {
     const rows = fixtures.map(([title, agentId, status, minutes, detail], index) => ({ id: `work-${index}`, title, agentId, status, at: NOW - minutes * 60_000, detail, managerSessionId: managerOf(index) }));
     return projectWork({
         sessionId: 'lead', pieceSources, workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
@@ -144,7 +145,8 @@ const styles = StyleSheet.create(theme => ({
     content: { gap: theme.space.s24, padding: theme.space.s24, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' },
     phone: { padding: 0 },
     pane: { gap: theme.space.s16, width: 390, maxWidth: '100%', backgroundColor: theme.colors.surface.base, paddingHorizontal: HAPPIER_WORK_PANE_METRICS.contentInsetPx, paddingVertical: theme.space.s16 },
-    row: { flexDirection: 'row', paddingBottom: theme.space.s12 },
+    count: { flex: 1, color: theme.colors.text.secondary },
+    row: { flexDirection: 'row', alignItems: 'center', paddingBottom: theme.space.s12 },
     pageInset: { paddingHorizontal: theme.space.s24 },
     page: { width: '100%', backgroundColor: theme.colors.surface.base, paddingVertical: theme.space.s16 },
 }));
@@ -178,7 +180,7 @@ const older = { serverId: null, onRetry: noop, history: { kind: 'older_home' } a
 /** The same job of Tasks as a Board, a List and a Map, for one choice of Show. */
 function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjection }>) {
     const { job = tasks } = props;
-    const { show, filter } = useWorkShow(job, null, 'lead');
+    const { show, filter, count } = useWorkShow(job, null, 'lead');
     const shown = filterWorkProjection(job, show);
     const map = projectSessionWorkMap({ managerSessionId: 'lead', leadTitle: lead.title, leadAgentId: lead.agentId, projection: shown });
     // Only the projection is read here.
@@ -188,7 +190,7 @@ function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjecti
         <SessionWorkSourcesProvider value={sources}><WorkSelectionProvider checksAtRest rowKeys={new Set(job.pieces.map(({ key }) => key))}>
             <ScrollView style={styles.root} contentContainerStyle={[styles.content, props.phone ? styles.phone : null]}>
                 {props.phone ? null : <View style={[styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View><SessionWorkOverview projection={job} size="page" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout="columns" onOpenItem={noop} /></View>}
-                <View style={styles.pane}>{props.phone ? <View style={styles.row}>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
+                <View style={styles.pane}>{props.phone ? <View style={styles.row}><Text variant="body" style={styles.count}>{count}</Text>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
                 <View style={styles.pane}><WorkPieceSection projection={job} onOpenItem={noop} /></View>
                 <View style={styles.pane}><SessionWorkMapView map={map} projection={shown} showFacts={false} testIDPrefix="specimen-map" onOpenItem={noop} /></View>
             </ScrollView>

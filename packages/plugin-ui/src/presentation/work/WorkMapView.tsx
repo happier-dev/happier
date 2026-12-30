@@ -51,6 +51,13 @@ export type HappierWorkMapNodePresentation = Readonly<{
   childLayout?: 'sequence' | 'lanes';
   /** The state treatment (INT I3): a soft ring and tint only for needs-you or failed work. */
   tone?: HappierWorkStatusTone;
+  /**
+   * In the graph: the one card a view is about, those next to it, and those that step back while the others are read.
+   * The lines follow: those of the strong card stand out, and beside cards that step back only the others' own.
+   */
+  emphasis?: 'strong' | 'near' | 'back';
+  /** In the graph: its name in softer ink, for what has not begun or is over. */
+  quiet?: boolean;
   /** A quieter card for something that does not happen (a refused hand-off): same anatomy, softer ink. */
   muted?: boolean;
   /** The Run went through this frame (a failure path, an end card): its edge is stronger. */
@@ -112,6 +119,8 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   /** Graph dependencies by declared node identity. Horizontal placement comes from the caller's columns. */
   edges?: readonly HappierWorkMapGraphEdge[];
   openGroupIds?: ReadonlySet<string>;
+  /** What stands over the loose cards when others have lines ("5 wait for no other"). */
+  renderLooseNote?: (count: number) => ReactNode;
   onToggleGroup?: (nodeId: string) => void;
   onConnect?: (from: string, to: string) => void;
   onDisconnect?: (from: string, to: string) => void;

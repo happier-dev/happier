@@ -24,19 +24,22 @@ export function describeWorkPieces(pieces: readonly WorkPiece[]): string {
 /** Show: everything, only the work, or only the agents. Offered where a job has both; every view keeps it. */
 export function useWorkShow(projection: WorkProjection | null, scope: ServerAccountScope | null, sessionId: string): Readonly<{
     show: WorkPieceFilter; filter: React.ReactNode;
+    /** What there is of both, for the line the filter stands on beside the chat. */
+    count: string | null;
 }> {
     const [chosen, choose] = useWorkShowPreference(scope, sessionId);
-    const offered = projection !== null && projection.pieces.length > 0 && selectWorkPieces(projection, 'agents').agentCount > 0;
-    if (!offered) return { show: 'everything', filter: null };
+    const agentCount = projection === null || projection.pieces.length === 0 ? 0 : selectWorkPieces(projection, 'agents').agentCount;
+    if (projection === null || agentCount === 0) return { show: 'everything', filter: null, count: null };
     return {
         show: chosen,
-        filter: <SelectionListFilterChip filter={{
+        count: `${t('stepIn.flow.pieces', { count: projection.pieces.length })}, ${t('sessionWork.board.agents', { count: agentCount })}`,
+        filter: <SelectionListFilterChip appearance="plain" filter={{
             id: 'show',
             label: t('sessionWork.show.label'),
             options: [
-                { id: 'everything', label: t('sessionWork.show.everything') },
-                { id: 'work', label: describeWorkPieces(projection.pieces) },
-                { id: 'agents', label: t('sessionWork.show.agents') },
+                { id: 'everything', label: t('sessionWork.show.everything'), subtitle: t('stepIn.show.everything') },
+                { id: 'work', label: describeWorkPieces(projection.pieces), subtitle: t('stepIn.show.work') },
+                { id: 'agents', label: t('sessionWork.show.agents'), subtitle: t('stepIn.show.agents', { count: agentCount }) },
             ],
             selectedId: chosen,
             onChange: id => choose(id as WorkPieceFilter),

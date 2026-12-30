@@ -4,7 +4,7 @@ import { parseHappierListMultiSelectionRowSnapshot } from '../presentation/colle
 import type { HappierCollectionSection } from '../presentation/collection/collectionModel.js';
 import type { HappierCollectionModel } from '../presentation/collection/useCollection.js';
 import type { HappierGestureResponderEvent } from '../presentation/portableTypes.js';
-import { HappierWorkMapView, type HappierWorkMapViewProps } from '../presentation/work/WorkMapView.js';
+import { HappierWorkMapView, type HappierWorkMapNodePresentation, type HappierWorkMapViewProps } from '../presentation/work/WorkMapView.js';
 import type { HappierWorkStatusTone } from '../presentation/work/workStatus.js';
 import { buildHappierWorkMap, type HappierWorkMapNode } from '../presentation/work/workMap.js';
 import { projectWorkMapGraph } from '../presentation/work/workMapGraphLayout.js';
@@ -12,13 +12,17 @@ import type { CollectionAnatomy, CollectionProps } from './Collection.js';
 import { activateListItem, type ListMultiSelectionStore } from './ListMultiSelection.js';
 
 type MapOptions = Pick<HappierWorkMapViewProps<HappierWorkMapNode>,
-  'edges' | 'openGroupIds' | 'onToggleGroup' | 'onConnect' | 'onDisconnect' | 'refuse' | 'removeLabel'>;
+  'edges' | 'openGroupIds' | 'renderLooseNote' | 'onToggleGroup' | 'onConnect' | 'onDisconnect' | 'refuse' | 'removeLabel'>;
 
 export type CollectionFlowOptions<Item> = MapOptions & Readonly<{
   /** Declare placement by Collection item key. Groups disclose their children in place. */
-  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'parentNodeId' | 'group' | 'foot'>>;
+  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'loose' | 'parentNodeId' | 'group' | 'foot'>>;
   /** The edge of an item that needs the reader or failed; everything else keeps the ordinary one. */
   toneOf?: (item: Item) => HappierWorkStatusTone;
+  /** The one item the view is about, those next to it, and those that step back meanwhile. */
+  emphasisOf?: (item: Item) => HappierWorkMapNodePresentation['emphasis'];
+  /** Names in softer ink, for what has not begun or is over. */
+  isQuiet?: (item: Item) => boolean;
   /** The quiet note below a phase header or a task's waiting reason at narrow widths. */
   renderSubtitle?: (item: Item) => ReactNode;
   /** The line under a closed group that declares a `foot`, such as what in it needs the reader. */
@@ -110,8 +114,9 @@ export function CollectionFlow<Item>(props: Readonly<{
   const isNodeDisabled = useCallback((node: FlowNode<Item>) => !props.navigationKeyIndexByKey.has(node.nodeId), [props.navigationKeyIndexByKey]);
   const renderLeading = useCallback((node: FlowNode<Item>) => glyph(node.item), [glyph]);
   const renderStatus = useCallback((node: FlowNode<Item>) => titleMeta?.(node.item) ?? signal?.(node.item), [signal, titleMeta]);
-  const { toneOf } = options ?? {};
-  const presentNode = useMemo(() => toneOf === undefined ? undefined : (node: FlowNode<Item>) => ({ tone: toneOf(node.item) }), [toneOf]);
+  const { emphasisOf, isQuiet, toneOf } = options ?? {};
+  const presentNode = useMemo(() => toneOf === undefined && emphasisOf === undefined && isQuiet === undefined ? undefined
+    : (node: FlowNode<Item>) => ({ tone: toneOf?.(node.item), emphasis: emphasisOf?.(node.item), quiet: isQuiet?.(node.item) }), [emphasisOf, isQuiet, toneOf]);
   const renderSubtitle = useCallback((node: FlowNode<Item>) => options?.renderSubtitle?.(node.item), [options?.renderSubtitle]);
   const renderDetail = useCallback((node: FlowNode<Item>) => options?.renderDetail?.(node.item), [options?.renderDetail]);
 
@@ -140,6 +145,7 @@ export function CollectionFlow<Item>(props: Readonly<{
       renderDetail={renderDetail}
       edges={options?.edges}
       openGroupIds={options?.openGroupIds}
+      renderLooseNote={options?.renderLooseNote}
       onToggleGroup={options?.onToggleGroup}
       onConnect={options?.onConnect}
       onDisconnect={options?.onDisconnect}

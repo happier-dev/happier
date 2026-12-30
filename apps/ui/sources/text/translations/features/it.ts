@@ -19838,7 +19838,6 @@ const it: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Aspetta ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => count === 1 ? `Aspetta ${name} e ${count} altra` : `Aspetta ${name} e altre ${count}`,
-        waitForNothing: ({ count }: { count: number }) => count === 1 ? 'L’altra non aspetta nulla.' : `Le altre ${count} non aspettano nulla.`,
     },
     show: {
         label: 'Mostra',

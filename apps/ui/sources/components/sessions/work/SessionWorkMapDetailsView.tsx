@@ -136,7 +136,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
                 activeTabId={view}
                 onSelectTab={setView}
             />
-            {view === 'flow' ? null : showFilter}
+            {showFilter}
             {actions.length > 0 ? <View style={styles.more}>
                 <ItemRowActions title={t('sessionWork.title')} actions={actions} overflowOnly overflowTriggerTestID="session-work-wide-more" />
             </View> : null}
@@ -170,7 +170,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
                 <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} paused={pause.paused} onOpenItem={openItem} />
                 <SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
             </>
-                : view === 'flow' ? <SessionWorkFlow projection={projection} onOpenItem={openItem} />
+                : view === 'flow' ? <SessionWorkFlow projection={projection} show={show} lead={lead} onOpenItem={openItem} />
                 : map ? <SessionWorkMapView map={map} projection={shownWork} showFacts agentsOnly={show === 'agents'} testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
                 : null}
         </ScrollView>,

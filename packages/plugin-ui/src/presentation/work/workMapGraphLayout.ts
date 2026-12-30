@@ -4,6 +4,7 @@ type GraphNode = Readonly<{
   nodeId: string;
   parentNodeId: string | null;
   column?: number;
+  loose?: boolean;
   group?: boolean;
   foot?: boolean;
 }>;
@@ -21,6 +22,9 @@ type GraphMetrics = Readonly<{
   groupHeaderHeight: number;
   /** Between an open group's header and what it holds. */
   groupBodyGap?: number;
+  /** Between the cards with lines and the loose ones under them, with room for a note over those. */
+  looseGap?: number;
+  looseColumnGap?: number;
   /** What the person sees at once: groups are centred in it, not in a canvas that scrolls away sideways. */
   visibleWidth?: number;
 }>;
@@ -39,8 +43,12 @@ export type WorkMapGraphLine = Readonly<{
 /** Where the lines to one later card go through a column between the cards, so none runs behind a card it has nothing to do with. */
 type LinePass = Readonly<{ to: string; x: number; y: number; width: number }>;
 
+/** Where the note over some loose cards stands, and how many they are. */
+type LooseNote = GraphPoint & Readonly<{ count: number }>;
+
 type WorkMapGraphLayout = Readonly<{
   cards: readonly WorkMapGraphCard[];
+  looseNotes: readonly LooseNote[];
   lines: readonly WorkMapGraphLine[];
   visibleIdByNodeId: ReadonlyMap<string, string>;
   spinePath: string;
@@ -83,10 +91,12 @@ export function projectWorkMapGraph(nodes: readonly GraphNode[], openGroupIds: R
 }
 
 function layoutColumns(
-  nodes: readonly GraphNode[],
+  members: readonly GraphNode[],
   predecessors: ReadonlyMap<string, readonly string[]>,
   metrics: GraphMetrics,
 ) {
+  const nodes = members.filter(({ loose }) => !loose);
+  const loose = members.filter((node) => node.loose);
   const columns = new Map<number, GraphNode[]>();
   const columnById = new Map<string, number>();
   for (const node of nodes) {
@@ -156,7 +166,19 @@ function layoutColumns(
     });
     width = x + metrics.cardWidth;
   }
-  return { cards, passes, width, height };
+
+  const gap = metrics.looseColumnGap ?? metrics.columnGap;
+  const perRow = Math.max(1, Math.floor((Math.max(width, metrics.visibleWidth ?? 0) + gap) / (metrics.cardWidth + gap)));
+  const looseNote = loose.length > 0 && height > 0 ? { x: 0, y: height, count: loose.length } : null;
+  const top = looseNote === null ? 0 : height + (metrics.looseGap ?? metrics.rowGap);
+  loose.forEach(({ nodeId }, index) => {
+    const x = (index % perRow) * (metrics.cardWidth + gap);
+    const y = top + Math.floor(index / perRow) * (metrics.cardHeight + metrics.rowGap);
+    cards.push({ nodeId, x, y, width: metrics.cardWidth, height: metrics.cardHeight });
+    width = Math.max(width, x + metrics.cardWidth);
+    height = y + metrics.cardHeight;
+  });
+  return { cards, looseNote, passes, width, height };
 }
 
 export function workMapGraphCurve(start: GraphPoint, end: GraphPoint, horizontal = true): string {
@@ -196,6 +218,7 @@ function lineBetween(from: WorkMapGraphCard, to: WorkMapGraphCard, horizontal: b
 
 type Section = Readonly<{
   cards: readonly WorkMapGraphCard[];
+  looseNote: LooseNote | null;
   passes: readonly LinePass[];
   groups: readonly Readonly<{ nodeId: string; top: number; bottom: number; headerHeight: number; body: Section | null }>[];
   width: number;
@@ -240,11 +263,12 @@ export function layoutWorkMapGraph(
       width = Math.max(width, metrics.groupWidth, body?.width ?? 0);
       return { nodeId, top, bottom: height, headerHeight, body };
     });
-    return { cards: columns.cards, passes: columns.passes, groups, width, height };
+    return { cards: columns.cards, looseNote: columns.looseNote, passes: columns.passes, groups, width, height };
   }
 
   const root = measureSection(null);
   const cards: WorkMapGraphCard[] = [];
+  const looseNotes: LooseNote[] = [];
   const cardsById = new Map<string, WorkMapGraphCard>();
   const passesByTarget = new Map<string, LinePass[]>();
   const spine: string[] = [];
@@ -259,6 +283,7 @@ export function layoutWorkMapGraph(
 
   function placeSection(section: Section, x: number, y: number) {
     for (const card of section.cards) placeCard({ ...card, x: x + card.x, y: y + card.y });
+    if (section.looseNote) looseNotes.push({ ...section.looseNote, x: x + section.looseNote.x, y: y + section.looseNote.y });
     for (const pass of section.passes) {
       const placed = passesByTarget.get(pass.to) ?? [];
       placed.push({ ...pass, x: x + pass.x, y: y + pass.y });
@@ -293,5 +318,5 @@ export function layoutWorkMapGraph(
     lines.push({ edge, from, to, ...lineBetween(source, target, horizontal, passesByTarget.get(to) ?? []) });
   }
 
-  return { cards, lines, visibleIdByNodeId, spinePath: spine.join(''), spineDots, width: root.width, height: root.height };
+  return { cards, looseNotes, lines, visibleIdByNodeId, spinePath: spine.join(''), spineDots, width: root.width, height: root.height };
 }

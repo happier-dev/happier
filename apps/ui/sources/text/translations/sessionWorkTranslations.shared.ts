@@ -105,7 +105,6 @@ export const en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Waits for ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Waits for ${name} and ${count} more`,
-        waitForNothing: ({ count }: { count: number }) => count === 1 ? 'The other one waits for nothing.' : `The other ${count} wait for nothing.`,
     },
     show: {
         label: 'Show',

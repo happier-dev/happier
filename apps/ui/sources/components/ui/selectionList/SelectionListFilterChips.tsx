@@ -33,6 +33,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     currentUiContextCommandScope?: string;
     /** Where the chip is drawn: the chip row beneath the field draws `rowValueLabel` when the filter has one. */
     placement?: 'inline' | 'row';
+    /** `plain`: quiet words and their caret without the pill, where the chip stands beside a view switch. */
+    appearance?: 'plain';
     /** A containing toolbar may measure and give up the qualifier and note as a single suffix. */
     /** The same chooser opened by a containing menu, using that menu's measurable trigger. */
     externalAnchor?: React.RefObject<unknown> | undefined;
@@ -44,6 +46,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     // A chip keeps its own width when a narrow row moves it beneath its label; only fields span the row.
     const stackedInRow = React.useContext(HappierPageRowFieldLayoutContext)?.stacked === true;
     const styles = stylesheet;
+    const plain = props.appearance === 'plain';
     const anchorRef = React.useRef<View>(null);
     const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
     const open = filter.open ?? uncontrolledOpen;
@@ -159,6 +162,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         filter.active ? { borderColor: theme.colors.text.link } : null,
                         state.pressed ? styles.chipPressed : null,
                         { backgroundColor: toggledOn ? theme.colors.text.primary : paintColor(state.pressed ? theme.colors.surface.pressed : theme.colors.surface.base) },
+                        plain ? [styles.chipPlain, state.hovered || state.pressed || open ? { backgroundColor: paintColor(theme.colors.surface.selected) } : null] : null,
                         toggledOn && state.pressed ? styles.chipToggledOnPressed : null,
                         toggledOn ? styles.chipToggledOn : null,
                         focusRingStyle({
@@ -170,7 +174,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     {toggledOn && leading !== null ? <GlassBackedInkContext.Provider value={slabInk}>{leading}</GlassBackedInkContext.Provider> : leading}
                     {iconOnly ? null : <>
                     {filter.showLabel ? <Text style={[styles.label, styles.labelMuted, styles.name, toggledOn ? styles.quietOnInk : null]} numberOfLines={1}>{filter.label}</Text> : null}
-                    <Text style={[styles.label, filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, toggledOn ? styles.labelOnInk : null]} numberOfLines={1}>{shownValueLabel}</Text>
+                    <Text style={[styles.label, plain || filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, toggledOn ? styles.labelOnInk : null]} numberOfLines={1}>{shownValueLabel}</Text>
                     {compactSuffix === undefined || suffix === null ? suffix : compactSuffix.compact ? null : (
                         <View ref={compactSuffix.suffixRef} collapsable={false} style={{
                             flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
@@ -372,6 +376,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     // An inherited or placeholder value (`muted`) reads quiet beside the chips that say a choice (WF-ACCEPT-1118B item 9).
     chipMuted: {
         borderColor: theme.colors.border.subtle,
+    },
+    chipPlain: {
+        borderColor: 'transparent',
+        backgroundColor: 'transparent',
     },
     chipToggledOn: {
         borderColor: 'transparent',

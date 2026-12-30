@@ -19861,7 +19861,6 @@ const pl: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Czeka na: ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Czeka na: ${name} i jeszcze ${count}`,
-        waitForNothing: ({ count }: { count: number }) => `Pozostałe, które na nic nie czekają: ${count}.`,
     },
     show: {
         label: 'Pokaż',

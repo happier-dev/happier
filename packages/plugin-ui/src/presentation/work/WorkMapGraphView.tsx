@@ -25,6 +25,9 @@ const CARD_WIDTH = 176;
 const CARD_HEIGHT = 44;
 const WINDOWED_CARD_COUNT = 60;
 const GRAPH_INSET = 8;
+const LOOSE_GAP = 46;
+const LOOSE_NOTE_TOP = 18;
+const LOOSE_COLUMN_GAP = 12;
 
 type GraphLayout = ReturnType<typeof layoutWorkMapGraph>;
 type CardGeometry = GraphLayout['cards'][number];
@@ -52,6 +55,8 @@ const GROUP_FOOT_STYLE = Object.freeze({
   position: 'absolute' as const, left: GROUP_INSET, right: GROUP_INSET, bottom: 0, height: GROUP_FOOT_HEIGHT,
   flexDirection: 'row' as const, alignItems: 'center' as const, borderTopWidth: 1,
 });
+
+const STEPPED_BACK = 0.35;
 
 const Card = memo(WorkMapGraphCard) as typeof WorkMapGraphCard;
 
@@ -94,7 +99,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
   const foot = expanded === false && node.foot === true ? slot(view.renderDetail?.(node)) : null;
   const note = group || narrow ? slot(view.renderSubtitle?.(node)) : null;
   return (
-    <View style={{ position: 'absolute', left: geometry.x, top: geometry.y, width: geometry.width, height: geometry.height }}>
+    <View style={{ position: 'absolute', left: geometry.x, top: geometry.y, width: geometry.width, height: geometry.height, ...(grammar?.emphasis === 'back' ? { opacity: STEPPED_BACK } : {}) }}>
       <WorkMapItem
         node={node}
         presentation={{ ...grammar, appearance: 'card', tone: status?.tone ?? grammar?.tone }}
@@ -121,6 +126,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
           ? <HappierDisclosureChevron expanded={expanded} color={theme.colors.secondaryText} size={12} /> : null)}
         rowDecoration={view.renderRowDecoration?.(node)}
         {...(group ? { labelRole: 'mapGroupHeading' as const, rowStyle: GROUP_ROW_STYLE } : {})}
+        {...(grammar?.quiet === true ? { labelColor: theme.colors.secondaryText } : {})}
         controls={null}
         controlsOnHover={false}
         detailBelow={false}
@@ -133,7 +139,8 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
           ...(foot == null ? {} : { footHeight: GROUP_FOOT_HEIGHT }),
           expanded,
           tabIndex: props.tabStop ? 0 : -1,
-          targetColor: props.targetColor,
+          ring: props.targetColor !== undefined ? `0 0 0 2px ${props.targetColor}` : grammar?.emphasis === 'strong' ? `0 0 0 2px ${theme.colors.text}`
+            : grammar?.emphasis === 'near' ? `0 0 0 1.5px ${theme.colors.secondaryText}` : undefined,
           onFocusChange: (focused) => interaction.focus(node.nodeId, focused),
           onHoverChange: (hovered) => interaction.hover(node.nodeId, hovered),
           controlRef: (target) => interaction.register(node.nodeId, target),
@@ -178,6 +185,8 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
       columnGap: 44,
       rowGap: narrow ? 6 : 8,
       groupGap: 34,
+      looseGap: LOOSE_GAP,
+      looseColumnGap: LOOSE_COLUMN_GAP,
       groupWidth: narrow ? cardWidth : 344,
       groupHeight: 68,
       groupFootHeight: GROUP_FOOT_HEIGHT,
@@ -247,7 +256,15 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
   }, [map.nodesById, accessibilityLabelForNode]);
   const hovered = nearestVisibleId(hoveredId);
   const focused = nearestVisibleId(focusedId);
-  const allLines = useMemo(() => taskLines.map((line) => line.path).join(' '), [taskLines]);
+  const { presentNode, renderLooseNote } = view;
+  const { allLines, strongLines, stepped } = useMemo(() => {
+    const emphasisOf = (id: string) => presentNode?.(map.nodesById.get(id)!).emphasis;
+    const stepped = layout.cards.some(({ nodeId }) => emphasisOf(nodeId) === 'back');
+    const stands = ({ from, to }: (typeof taskLines)[number]) => stepped
+      ? emphasisOf(from) !== 'back' && emphasisOf(to) !== 'back' : emphasisOf(from) === 'strong';
+    const paths = (lines: typeof taskLines) => lines.map((line) => line.path).join(' ');
+    return { stepped, strongLines: paths(taskLines.filter(stands)), allLines: paths(taskLines.filter(line => !stands(line))) };
+  }, [layout.cards, map.nodesById, presentNode, taskLines]);
   const activeLines = useMemo(() => hovered === null && focused === null ? '' : layout.lines
     .filter(({ from, to }) => from === hovered || from === focused || to === hovered || to === focused)
     .map((line) => line.path).join(' '), [focused, hovered, layout.lines]);
@@ -333,6 +350,10 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
     );
   });
 
+  const looseNotes = renderLooseNote === undefined ? null : layout.looseNotes.map(({ x, y, count }) => (
+    <View key={y} style={{ position: 'absolute', left: x, top: y + LOOSE_NOTE_TOP }}>{renderLooseNote(count)}</View>
+  ));
+
   return (
     <View testID={testIDPrefix} onLayout={onLayout} style={[styles.container, localStyles.frame]}
       accessibilityLabel={view.accessibilityLabel}
@@ -355,7 +376,8 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
               style={{ position: 'absolute', inset: 0, overflow: 'visible', pointerEvents: 'none' }}>
               <g aria-hidden="true" fill="none" stroke={theme.colors.border} strokeWidth={stroke}>
                 <path d={layout.spinePath} />
-                <path d={allLines} stroke={theme.colors.secondaryText} opacity={hovered === null && focused === null ? 0.4 : 0.2} />
+                <path d={allLines} stroke={theme.colors.secondaryText} opacity={stepped ? 0.12 : hovered === null && focused === null ? 0.4 : 0.2} />
+                {strongLines === '' ? null : <path d={strongLines} stroke={stepped ? theme.colors.text : theme.colors.secondaryText} strokeWidth={stepped ? 2 : 1.5} />}
                 {activeLines !== '' ? <path d={activeLines} stroke={theme.colors.secondaryText} /> : null}
                 {editor.selectedEdgePath === null ? null : <path d={editor.selectedEdgePath} stroke={theme.colors.text} />}
                 {editor.livePath}
@@ -366,6 +388,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
               {editor.edgeHitPaths}
             </svg>
             {renderCards}
+            {looseNotes}
             {editor.edgeRemoveControl}
           </div>
         </div>
@@ -385,6 +408,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
               </HappierDecorativeSvg>
             </View>
             {renderCards}
+            {looseNotes}
           </View>
         </ScrollView>
       )}

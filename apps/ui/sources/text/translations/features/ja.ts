@@ -19774,7 +19774,6 @@ const ja: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `${name}を待っています`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `${name}とほか${count}件を待っています`,
-        waitForNothing: ({ count }: { count: number }) => `ほかの${count}件は何も待っていません。`,
     },
     show: {
         label: '表示',

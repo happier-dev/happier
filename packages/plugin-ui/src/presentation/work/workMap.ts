@@ -34,6 +34,8 @@ export type HappierWorkMapNodeDeclaration = Readonly<{
   parentNodeId: string | null;
   /** Horizontal dependency depth supplied by the graph producer. */
   column?: number;
+  /** Nothing stands before or after it: in the graph it lies in rows under the cards that have lines. */
+  loose?: boolean;
   /** Discloses its children in the graph layout. */
   group?: boolean;
   /** A closed group that ends with a line of its own under a hairline (the view's `renderDetail`). */

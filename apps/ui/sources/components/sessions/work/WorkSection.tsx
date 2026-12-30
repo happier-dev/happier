@@ -48,6 +48,8 @@ export type WorkSectionProps = Readonly<{
      */
     count: number | string;
     countMode?: 'quiet' | 'attention' | 'none';
+    /** `quiet`: a small line over the rows, in a list with many groups. */
+    headingTone?: 'quiet';
     /** `list` (default): a group of the live work list. `page`: a configuration section of the pane. */
     anatomy?: 'list' | 'page';
     /** `page` only: what the section is and what it applies to, behind ⓘ. */
@@ -220,6 +222,7 @@ const WorkSectionOnPane = React.memo((props: WorkSectionProps) => {
             title={title}
             count={readCountText(props)}
             countTone={props.countMode === 'attention' ? 'attention' : 'quiet'}
+            headingTone={props.headingTone}
             countTestID={`session-agents-section-count:${props.testID}`}
             anatomy={anatomy}
             info={anatomy === 'page' && info ? (

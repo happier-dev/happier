@@ -19871,7 +19871,6 @@ const ru: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Ждёт «${name}»`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Ждёт «${name}» и ещё ${count}`,
-        waitForNothing: ({ count }: { count: number }) => `Остальные ничего не ждут: ${count}.`,
     },
     show: {
         label: 'Показать',

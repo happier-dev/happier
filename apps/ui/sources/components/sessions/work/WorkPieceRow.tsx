@@ -88,8 +88,10 @@ export function useOpenWorkPiece(onOpenItem: (item: WorkItem) => void) {
     }, [onOpenItem, router]);
 }
 
-const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
+export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     piece: WorkPiece; workers: readonly WorkItem[]; onOpen: (piece: WorkPiece, workers: readonly WorkItem[]) => void;
+    /** Parted from the row above by a fine line. */
+    ruled?: boolean;
 }>) {
     const { onOpen, piece, workers } = props;
     const theme = useWorkTheme();
@@ -107,6 +109,7 @@ const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     return (
         <WorkRowChoice itemKey={piece.key} name={piece.title} canChoose={canChooseWork(piece)} inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx}>{row => (
         <View style={[selection === null ? null : styles.besideCheck, row.chosen || row.hovered ? [styles.chosen, { backgroundColor: row.chosen ? theme.colors.selected : theme.colors.hover }] : null]}>
+        {props.ruled && !row.chosen && !row.hovered ? <View style={styles.rule} pointerEvents="none" /> : null}
         <WorkRowShell testID={`session-work-piece:${piece.key}`} accessibilityLabel={label}
             onPress={row.choose ?? (() => onOpen(piece, workers))}
             trailingAccessory={time === null && !working ? undefined : (
@@ -165,9 +168,9 @@ function WorkPieceGroup(props: Readonly<{
     const tally = agentCount === 0 ? pieces.length : pieces.length === 0 ? agents : `${pieces.length} ${t('sessionWork.board.andAgents', { agents })}`;
     return <>
         {props.before === null ? null : <View style={styles.before}>{props.before}</View>}
-        <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="quiet" action={props.action}
+        <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="quiet" headingTone="quiet" action={props.action}
             count={chosen === 0 ? tally : joinHappierFacts(String(tally), t('stepIn.chosen', { count: chosen }))}>
-            {pieces.slice(0, shown).map(piece => <WorkPieceRow key={piece.key} piece={piece} workers={readPieceWorkers(piece, itemByKey)} onOpen={props.onOpen} />)}
+            {pieces.slice(0, shown).map((piece, index) => <WorkPieceRow key={piece.key} piece={piece} ruled={index > 0} workers={readPieceWorkers(piece, itemByKey)} onOpen={props.onOpen} />)}
             {rest > 0 ? (
                 <HappierWorkDisclosureLine testID={`session-work-piece-section-more:${column}`} label={t('sessionWork.showMore', { count: Math.min(rest, MORE_ROWS) })}
                     onPress={() => setShown(count => count + MORE_ROWS)} theme={theme} host={WORK_HOST} />
@@ -187,6 +190,7 @@ const styles = StyleSheet.create((theme) => ({
     before: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx },
     /** The row and its time as one chosen thing. */
     chosen: { borderRadius: 10 },
+    rule: { position: 'absolute', top: 0, left: HAPPIER_WORK_PANE_METRICS.rowInsetPx, right: HAPPIER_WORK_PANE_METRICS.rowInsetPx, height: 1, backgroundColor: theme.colors.border.subtle },
     /** Where pieces can be chosen, the check has a column of its own before the mark. */
     besideCheck: { paddingLeft: 26 },
     standsBack: { opacity: 0.45 },

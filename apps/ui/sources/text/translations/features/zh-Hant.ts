@@ -19735,7 +19735,6 @@ const zhHant: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `等待 ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `等待 ${name} 和另外 ${count} 項`,
-        waitForNothing: ({ count }: { count: number }) => `其餘 ${count} 項無需等待。`,
     },
     show: {
         label: '顯示',

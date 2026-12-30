@@ -2,6 +2,7 @@ import { useLocalSearchParams } from 'expo-router';
 import * as React from 'react';
 
 import { GoalStatesSpecimen } from '@/components/dev/workSections/GoalStatesSpecimen';
+import { WorkFlowSpecimen } from '@/components/dev/workSections/WorkFlowSpecimen';
 import { WorkPieceVerbsSpecimen } from '@/components/dev/workSections/WorkPieceVerbsSpecimen';
 import { WorkSectionsSpecimen } from '@/components/dev/workSections/WorkSectionsSpecimen';
 import { WorkStatesSpecimen } from '@/components/dev/workSections/WorkStatesSpecimen';
@@ -14,11 +15,12 @@ import { WorkViewsSpecimen } from '@/components/dev/workSections/WorkViewsSpecim
  * `?scene=pieces` those of a job with Tasks, and `?scene=verbs` what can be done with several of its pieces.
  */
 export default function WorkSectionsDevScreen() {
-    const params = useLocalSearchParams<{ scene?: string; choice?: string }>();
+    const params = useLocalSearchParams<{ scene?: string; choice?: string; job?: string }>();
     if (params.scene === 'views') return <WorkViewsSpecimen />;
     if (params.scene === 'pieces') return <WorkViewsSpecimen pieces />;
     if (params.scene === 'job') return <WorkViewsSpecimen job />;
     if (params.scene === 'map') return <WorkViewsSpecimen map />;
+    if (params.scene === 'flow') return <WorkFlowSpecimen job={params.job} />;
     if (params.scene === 'timeline') return <WorkViewsSpecimen timeline />;
     if (params.scene === 'verbs') return <WorkPieceVerbsSpecimen choice={params.choice} />;
     if (params.scene === 'goal') return <GoalStatesSpecimen />;

@@ -79,7 +79,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
     footHeight?: number;
     expanded: boolean | undefined;
     tabIndex: -1 | 0;
-    targetColor: string | undefined;
+    /** Around the card, over its own edge. */
+    ring: string | undefined;
     onFocusChange: (focused: boolean) => void;
     onHoverChange: (hovered: boolean) => void;
     controlRef: (target: HappierFocusable | null) => void;
@@ -178,7 +179,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         graph === undefined ? null : {
           height: graph.height,
           ...(graph.footHeight === undefined ? {} : { paddingBottom: graph.footHeight }),
-          ...(graph.targetColor === undefined ? {} : { boxShadow: `0 0 0 2px ${graph.targetColor}` }),
+          ...(graph.ring === undefined ? {} : { boxShadow: graph.ring }),
         },
   ];
   const content = (

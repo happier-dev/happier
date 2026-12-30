@@ -43,6 +43,8 @@ export type HappierWorkSectionProps = Readonly<{
   count?: string | null;
   /** `attention` draws the count in the needs-you treatment (a count of rows waiting on the person). */
   countTone?: 'quiet' | 'attention';
+  /** `quiet`: a small line over a group of rows in a list of many groups, instead of the section heading. */
+  headingTone?: 'quiet';
   /** Defaults to `${testID}-count`. */
   countTestID?: string;
   /** `list` (default): a group of the live work list. `page`: a configuration section of the pane. */
@@ -71,6 +73,7 @@ const LOADING_SKELETON_ROWS = 2;
 
 const styles = StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, minWidth: 0 },
+  quietTitleRow: { gap: 5 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
 });
 
@@ -89,6 +92,7 @@ function WorkSectionHeading(props: HappierWorkSectionProps & Readonly<{ theme: H
   const { Text } = resolveHappierWorkHost(props.host);
   const count = readCount(props);
   const attention = props.countTone === 'attention';
+  const quiet = props.headingTone === 'quiet';
   const hasActions = Boolean(props.info) || Boolean(props.action);
   return (
     <HappierPageSectionHeader
@@ -97,12 +101,13 @@ function WorkSectionHeading(props: HappierWorkSectionProps & Readonly<{ theme: H
       // ⓘ and the one icon action stay on the title line at the pane's narrowest width.
       actionLayout="trailing"
       title={(
-        <View style={styles.titleRow}>
+        <View style={[styles.titleRow, quiet ? styles.quietTitleRow : null]}>
           <Text
-            role="pageSectionTitle"
+            role={quiet ? 'pageSectionCount' : 'pageSectionTitle'}
+            strong={quiet}
             accessibilityRole="header"
             numberOfLines={1}
-            style={{ color: theme.colors.text, flexShrink: 1 }}
+            style={{ color: quiet ? theme.colors.secondaryText : theme.colors.text, flexShrink: 1 }}
           >
             {props.title}
           </Text>

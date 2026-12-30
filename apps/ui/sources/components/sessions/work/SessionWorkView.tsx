@@ -153,7 +153,7 @@ import {
  * composer's.
  */
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
         minHeight: 0,
@@ -201,7 +201,8 @@ const stylesheet = StyleSheet.create(() => ({
         paddingBottom: 8,
         gap: 8,
     },
-    showFilter: { flexDirection: 'row' },
+    showFilter: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 2 },
+    showCount: { flex: 1, minWidth: 0, color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     headerActions: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -331,7 +332,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // Flow is there while something waits for something else.
     const hasFlow = (projection?.pieceDependencyEdges.length ?? 0) > 0;
     const preferredView = chosenView === 'flow' && !hasFlow ? 'board' : chosenView;
-    const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
+    const { show, filter: showFilter, count: shownCount } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
     const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
     const pane = useAppPaneScope(props.scopeId, selectSessionWorkDetailsStructure);
     const details = React.useMemo(
@@ -917,7 +918,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
             <SaveWorkAsTasksContext.Provider value={saveWorkAction?.onPress ?? null}>
             {/* The views stand on their own line above the work, and stay there while it scrolls: beside the title there is
                 no room for four of them and what is going on. */}
-            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter && !showsFlow ? <View style={styles.showFilter}>{showFilter}</View> : null}</View>}
+            {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}{showFilter ? <View style={styles.showFilter}><Text variant="body" numberOfLines={1} style={styles.showCount}>{shownCount}</Text>{showFilter}</View> : null}</View>}
             <PluginUiScrollActivityProvider tracker={nearViewport}>
             <WorkViewportContext.Provider value={workViewport.viewport}>
                 {showsTimeline && projection && !sources?.recordingPrivacyWithheld ? (
@@ -1055,7 +1056,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} />
                         <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
                     </>) : showsFlow && projection ? (
-                        <SessionWorkFlow projection={projection} onOpenItem={pressItem} />
+                        <SessionWorkFlow projection={projection} show={show} lead={timelineLead} onOpenItem={pressItem} />
                     ) : view === 'map' && workMap && projection ? (
                         <SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} agentsOnly={show === 'agents'} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (<>

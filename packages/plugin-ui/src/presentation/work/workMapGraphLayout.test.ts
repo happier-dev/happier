@@ -44,6 +44,20 @@ describe('layoutWorkMapGraph', () => {
     expect(graph.cards.find(card => card.nodeId === 'task-0')?.x).toBe(0);
   });
 
+  it('lays the cards without lines in rows under the others, beside each other as far as is visible', () => {
+    const nodes = [
+      { nodeId: 'blocker', parentNodeId: null, column: 0 },
+      { nodeId: 'waiting', parentNodeId: null, column: 1 },
+      ...['a', 'b', 'c', 'd'].map(nodeId => ({ nodeId, parentNodeId: null, loose: true })),
+    ];
+    const graph = layoutWorkMapGraph(nodes, [{ from: 'blocker', to: 'waiting' }], new Set(), { ...metrics, looseGap: 46, looseColumnGap: 12, visibleWidth: 560 });
+    const at = (id: string) => { const { x, y } = graph.cards.find(card => card.nodeId === id)!; return [x, y]; };
+    expect(['a', 'b', 'c', 'd'].map(at)).toEqual([[0, 90], [188, 90], [376, 90], [0, 140]]);
+    expect(graph.looseNotes).toEqual([{ x: 0, y: 44, count: 4 }]);
+    // Alone they are the whole picture, with nothing over them.
+    expect(layoutWorkMapGraph(nodes.slice(2), [], new Set(), metrics)).toMatchObject({ looseNotes: [], cards: [{ y: 0 }, {}, {}, {}] });
+  });
+
   it('stacks each column from the top and follows the preceding column while keeping equal orders stable', () => {
     const graph = layoutWorkMapGraph([
       { nodeId: 'first', parentNodeId: null, column: 0 },
