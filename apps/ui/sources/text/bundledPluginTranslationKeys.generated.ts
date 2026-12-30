@@ -3411,6 +3411,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.1Frame'
     | 'plugins.design.ui.1Image'
     | 'plugins.design.ui.1Item'
+    | 'plugins.design.ui.1Layer'
     | 'plugins.design.ui.1LayerChanged'
     | 'plugins.design.ui.1LocalChangeKept'
     | 'plugins.design.ui.1Mark'
@@ -3486,6 +3487,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.added'
     | 'plugins.design.ui.added2'
     | 'plugins.design.ui.added3'
+    | 'plugins.design.ui.addedDarkMode'
     | 'plugins.design.ui.addedToThisWork'
     | 'plugins.design.ui.adding'
     | 'plugins.design.ui.addsToPeopleAndAgents'
@@ -4413,7 +4415,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.noNotes'
     | 'plugins.design.ui.noPagesMatch'
     | 'plugins.design.ui.noPartsSelected'
-    | 'plugins.design.ui.noProject'
     | 'plugins.design.ui.noRegistrySourceListsDesign'
     | 'plugins.design.ui.noRendererWasAvailableOn'
     | 'plugins.design.ui.noRendererWasAvailableSo'
@@ -4788,6 +4789,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.saveToLibrary'
     | 'plugins.design.ui.saveToLibrary2'
     | 'plugins.design.ui.saveToYourLibrary'
+    | 'plugins.design.ui.saveToken'
     | 'plugins.design.ui.saved'
     | 'plugins.design.ui.savedAsRevision'
     | 'plugins.design.ui.savedImage'
@@ -4968,6 +4970,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.synthesizingDesignMdLivePreview'
     | 'plugins.design.ui.systemSpecimens'
     | 'plugins.design.ui.tablet'
+    | 'plugins.design.ui.team'
     | 'plugins.design.ui.technicalDetails'
     | 'plugins.design.ui.tellTheAgent'
     | 'plugins.design.ui.tellTheAgentWhatYou'
@@ -5203,6 +5206,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.token'
     | 'plugins.design.ui.token2'
     | 'plugins.design.ui.tokenName'
+    | 'plugins.design.ui.tokenUnused'
+    | 'plugins.design.ui.tokenUsedBy'
     | 'plugins.design.ui.tokenValue'
     | 'plugins.design.ui.tokens'
     | 'plugins.design.ui.tokens2'
@@ -5281,6 +5286,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.verticalStack'
     | 'plugins.design.ui.videoCover'
     | 'plugins.design.ui.viewOptions'
+    | 'plugins.design.ui.viewingVersion'
     | 'plugins.design.ui.viewportName'
     | 'plugins.design.ui.viewports'
     | 'plugins.design.ui.viewports2'
@@ -6341,7 +6347,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.commentEdited'
     | 'plugins.github.ui.commentNoText'
     | 'plugins.github.ui.commentsLabel'
-    | 'plugins.github.ui.commentsReadWithUnreadable'
     | 'plugins.github.ui.commentsShortened.description'
     | 'plugins.github.ui.commitStatuses'
     | 'plugins.github.ui.conversationUnavailable'
@@ -6356,6 +6361,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.event.demilestoned'
     | 'plugins.github.ui.event.forcePushed'
     | 'plugins.github.ui.event.labeled'
+    | 'plugins.github.ui.event.labeledNamed'
     | 'plugins.github.ui.event.merged'
     | 'plugins.github.ui.event.milestoned'
     | 'plugins.github.ui.event.referenced'
@@ -6366,7 +6372,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.event.reviewed'
     | 'plugins.github.ui.event.unassigned'
     | 'plugins.github.ui.event.unlabeled'
-    | 'plugins.github.ui.eventsReadWithUnreadable'
+    | 'plugins.github.ui.event.unlabeledNamed'
     | 'plugins.github.ui.factStatus'
     | 'plugins.github.ui.facts'
     | 'plugins.github.ui.feedbackChecksFailed'
@@ -6415,8 +6421,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.filesBand.test'
     | 'plugins.github.ui.filesBandLineCounts'
     | 'plugins.github.ui.filesLabel'
-    | 'plugins.github.ui.filesRead'
-    | 'plugins.github.ui.filesReadWithUnreadable'
     | 'plugins.github.ui.filesTotalsFirst'
     | 'plugins.github.ui.filesTotalsLoaded'
     | 'plugins.github.ui.filesTotalsPartial'
@@ -6718,6 +6722,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.reviewThread'
     | 'plugins.github.ui.reviewUnresolved'
     | 'plugins.github.ui.reviewedBy'
+    | 'plugins.github.ui.rowsUnreadable'
     | 'plugins.github.ui.sessionOpenFailed'
     | 'plugins.github.ui.sessionUnavailable'
     | 'plugins.github.ui.sessionsLabel'
@@ -6820,7 +6825,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.settings.involvement'
     | 'plugins.gitlab.settings.sources'
     | 'plugins.gitlab.settings.sources.subtitle'
-    | 'plugins.gitlab.ui.activity'
     | 'plugins.gitlab.ui.activityLabel'
     | 'plugins.gitlab.ui.activityUnavailable'
     | 'plugins.gitlab.ui.approvalRules'
@@ -6837,13 +6841,23 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.discussion.showEarlier'
     | 'plugins.gitlab.ui.discussion.thread'
     | 'plugins.gitlab.ui.discussionsLabel'
-    | 'plugins.gitlab.ui.discussionsRead'
     | 'plugins.gitlab.ui.discussionsUnavailable'
     | 'plugins.gitlab.ui.edited'
+    | 'plugins.gitlab.ui.event.closed'
+    | 'plugins.gitlab.ui.event.demilestoned'
+    | 'plugins.gitlab.ui.event.demilestonedNamed'
+    | 'plugins.gitlab.ui.event.labeled'
+    | 'plugins.gitlab.ui.event.labeledNamed'
+    | 'plugins.gitlab.ui.event.merged'
+    | 'plugins.gitlab.ui.event.milestoned'
+    | 'plugins.gitlab.ui.event.milestonedNamed'
+    | 'plugins.gitlab.ui.event.opened'
+    | 'plugins.gitlab.ui.event.reopened'
+    | 'plugins.gitlab.ui.event.unlabeled'
+    | 'plugins.gitlab.ui.event.unlabeledNamed'
     | 'plugins.gitlab.ui.eventSource.label'
     | 'plugins.gitlab.ui.eventSource.milestone'
     | 'plugins.gitlab.ui.eventSource.state'
-    | 'plugins.gitlab.ui.eventsRead'
     | 'plugins.gitlab.ui.facts'
     | 'plugins.gitlab.ui.field.approved'
     | 'plugins.gitlab.ui.field.author'
@@ -6859,7 +6873,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.files.renamed'
     | 'plugins.gitlab.ui.files.tooLarge'
     | 'plugins.gitlab.ui.filesLabel'
-    | 'plugins.gitlab.ui.filesRead'
     | 'plugins.gitlab.ui.filesUnavailable'
     | 'plugins.gitlab.ui.invalidInput'
     | 'plugins.gitlab.ui.invalidInput.description'
@@ -6929,7 +6942,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.noSessions'
     | 'plugins.gitlab.ui.noSessions.description'
     | 'plugins.gitlab.ui.notesLabel'
-    | 'plugins.gitlab.ui.notesRead'
     | 'plugins.gitlab.ui.notesUnavailable'
     | 'plugins.gitlab.ui.openOnGitlab'
     | 'plugins.gitlab.ui.openRawDiff'
@@ -6942,7 +6954,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.pendingPanels.description'
     | 'plugins.gitlab.ui.pipelineJobsUnavailable.description'
     | 'plugins.gitlab.ui.pipelinesLabel'
-    | 'plugins.gitlab.ui.pipelinesRead'
     | 'plugins.gitlab.ui.pipelinesUnavailable'
     | 'plugins.gitlab.ui.publication.changed'
     | 'plugins.gitlab.ui.publication.comments'
@@ -8728,7 +8739,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.activity.event.set_unresolved'
     | 'plugins.sentry.ui.activity.event.unassigned'
     | 'plugins.sentry.ui.activityLabel'
-    | 'plugins.sentry.ui.activityRecordsRead'
     | 'plugins.sentry.ui.activityUnavailable'
     | 'plugins.sentry.ui.activityUnreadable'
     | 'plugins.sentry.ui.activityUnreadable.description'
@@ -8819,8 +8829,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.releasesLabel'
     | 'plugins.sentry.ui.rereadOccurrence'
     | 'plugins.sentry.ui.retainedCount.description'
-    | 'plugins.sentry.ui.retainedEventsRead'
-    | 'plugins.sentry.ui.retainedEventsReadWithUnreadable'
     | 'plugins.sentry.ui.retentionDisclosure'
     | 'plugins.sentry.ui.selectedOccurrence'
     | 'plugins.sentry.ui.selection.recommended'
@@ -8866,7 +8874,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.tagsUnclassified.description'
     | 'plugins.sentry.ui.tagsUnreadable'
     | 'plugins.sentry.ui.unknownFile'
-    | 'plugins.sentry.ui.valuesRead'
     | 'plugins.sentry.ui.valuesRedacted'
     | 'plugins.sentry.ui.valuesRedacted.description'
     | 'plugins.sentry.ui.valuesWithheld'
@@ -11890,6 +11897,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.hold.working.other'
     | 'plugins.triage.tasks.initialStatus.default'
     | 'plugins.triage.tasks.invalidField'
+    | 'plugins.triage.tasks.job.accepted'
     | 'plugins.triage.tasks.job.add'
     | 'plugins.triage.tasks.job.addNeed'
     | 'plugins.triage.tasks.job.addNext'
@@ -11961,11 +11969,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.onlyPlace'
     | 'plugins.triage.tasks.job.orderStays'
     | 'plugins.triage.tasks.job.outsidePhases'
+    | 'plugins.triage.tasks.job.partOf'
     | 'plugins.triage.tasks.job.partSeen'
     | 'plugins.triage.tasks.job.path'
     | 'plugins.triage.tasks.job.phase'
     | 'plugins.triage.tasks.job.phaseDone'
     | 'plugins.triage.tasks.job.phaseEmpty'
+    | 'plugins.triage.tasks.job.phaseIn'
+    | 'plugins.triage.tasks.job.phaseIsDone'
     | 'plugins.triage.tasks.job.phaseName'
     | 'plugins.triage.tasks.job.phases'
     | 'plugins.triage.tasks.job.placed'
@@ -11977,6 +11988,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.startPhase'
     | 'plugins.triage.tasks.job.startTasks.one'
     | 'plugins.triage.tasks.job.startTasks.other'
+    | 'plugins.triage.tasks.job.startsNow'
+    | 'plugins.triage.tasks.job.startsNowIn'
+    | 'plugins.triage.tasks.job.staysDone'
     | 'plugins.triage.tasks.job.stepAfter'
     | 'plugins.triage.tasks.job.stepLater'
     | 'plugins.triage.tasks.job.stepNow'
@@ -11986,6 +12000,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.tally'
     | 'plugins.triage.tasks.job.task'
     | 'plugins.triage.tasks.job.taskName'
+    | 'plugins.triage.tasks.job.tasksOf.one'
+    | 'plugins.triage.tasks.job.tasksOf.other'
     | 'plugins.triage.tasks.job.tasksStay'
     | 'plugins.triage.tasks.job.then'
     | 'plugins.triage.tasks.job.thenNothing'
@@ -15832,6 +15848,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.1Frame",
   "plugins.design.ui.1Image",
   "plugins.design.ui.1Item",
+  "plugins.design.ui.1Layer",
   "plugins.design.ui.1LayerChanged",
   "plugins.design.ui.1LocalChangeKept",
   "plugins.design.ui.1Mark",
@@ -15907,6 +15924,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.added",
   "plugins.design.ui.added2",
   "plugins.design.ui.added3",
+  "plugins.design.ui.addedDarkMode",
   "plugins.design.ui.addedToThisWork",
   "plugins.design.ui.adding",
   "plugins.design.ui.addsToPeopleAndAgents",
@@ -16834,7 +16852,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.noNotes",
   "plugins.design.ui.noPagesMatch",
   "plugins.design.ui.noPartsSelected",
-  "plugins.design.ui.noProject",
   "plugins.design.ui.noRegistrySourceListsDesign",
   "plugins.design.ui.noRendererWasAvailableOn",
   "plugins.design.ui.noRendererWasAvailableSo",
@@ -17209,6 +17226,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.saveToLibrary",
   "plugins.design.ui.saveToLibrary2",
   "plugins.design.ui.saveToYourLibrary",
+  "plugins.design.ui.saveToken",
   "plugins.design.ui.saved",
   "plugins.design.ui.savedAsRevision",
   "plugins.design.ui.savedImage",
@@ -17389,6 +17407,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.synthesizingDesignMdLivePreview",
   "plugins.design.ui.systemSpecimens",
   "plugins.design.ui.tablet",
+  "plugins.design.ui.team",
   "plugins.design.ui.technicalDetails",
   "plugins.design.ui.tellTheAgent",
   "plugins.design.ui.tellTheAgentWhatYou",
@@ -17624,6 +17643,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.token",
   "plugins.design.ui.token2",
   "plugins.design.ui.tokenName",
+  "plugins.design.ui.tokenUnused",
+  "plugins.design.ui.tokenUsedBy",
   "plugins.design.ui.tokenValue",
   "plugins.design.ui.tokens",
   "plugins.design.ui.tokens2",
@@ -17702,6 +17723,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.verticalStack",
   "plugins.design.ui.videoCover",
   "plugins.design.ui.viewOptions",
+  "plugins.design.ui.viewingVersion",
   "plugins.design.ui.viewportName",
   "plugins.design.ui.viewports",
   "plugins.design.ui.viewports2",
@@ -18762,7 +18784,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.commentEdited",
   "plugins.github.ui.commentNoText",
   "plugins.github.ui.commentsLabel",
-  "plugins.github.ui.commentsReadWithUnreadable",
   "plugins.github.ui.commentsShortened.description",
   "plugins.github.ui.commitStatuses",
   "plugins.github.ui.conversationUnavailable",
@@ -18777,6 +18798,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.event.demilestoned",
   "plugins.github.ui.event.forcePushed",
   "plugins.github.ui.event.labeled",
+  "plugins.github.ui.event.labeledNamed",
   "plugins.github.ui.event.merged",
   "plugins.github.ui.event.milestoned",
   "plugins.github.ui.event.referenced",
@@ -18787,7 +18809,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.event.reviewed",
   "plugins.github.ui.event.unassigned",
   "plugins.github.ui.event.unlabeled",
-  "plugins.github.ui.eventsReadWithUnreadable",
+  "plugins.github.ui.event.unlabeledNamed",
   "plugins.github.ui.factStatus",
   "plugins.github.ui.facts",
   "plugins.github.ui.feedbackChecksFailed",
@@ -18836,8 +18858,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.filesBand.test",
   "plugins.github.ui.filesBandLineCounts",
   "plugins.github.ui.filesLabel",
-  "plugins.github.ui.filesRead",
-  "plugins.github.ui.filesReadWithUnreadable",
   "plugins.github.ui.filesTotalsFirst",
   "plugins.github.ui.filesTotalsLoaded",
   "plugins.github.ui.filesTotalsPartial",
@@ -19139,6 +19159,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.reviewThread",
   "plugins.github.ui.reviewUnresolved",
   "plugins.github.ui.reviewedBy",
+  "plugins.github.ui.rowsUnreadable",
   "plugins.github.ui.sessionOpenFailed",
   "plugins.github.ui.sessionUnavailable",
   "plugins.github.ui.sessionsLabel",
@@ -19241,7 +19262,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.settings.involvement",
   "plugins.gitlab.settings.sources",
   "plugins.gitlab.settings.sources.subtitle",
-  "plugins.gitlab.ui.activity",
   "plugins.gitlab.ui.activityLabel",
   "plugins.gitlab.ui.activityUnavailable",
   "plugins.gitlab.ui.approvalRules",
@@ -19258,13 +19278,23 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.discussion.showEarlier",
   "plugins.gitlab.ui.discussion.thread",
   "plugins.gitlab.ui.discussionsLabel",
-  "plugins.gitlab.ui.discussionsRead",
   "plugins.gitlab.ui.discussionsUnavailable",
   "plugins.gitlab.ui.edited",
+  "plugins.gitlab.ui.event.closed",
+  "plugins.gitlab.ui.event.demilestoned",
+  "plugins.gitlab.ui.event.demilestonedNamed",
+  "plugins.gitlab.ui.event.labeled",
+  "plugins.gitlab.ui.event.labeledNamed",
+  "plugins.gitlab.ui.event.merged",
+  "plugins.gitlab.ui.event.milestoned",
+  "plugins.gitlab.ui.event.milestonedNamed",
+  "plugins.gitlab.ui.event.opened",
+  "plugins.gitlab.ui.event.reopened",
+  "plugins.gitlab.ui.event.unlabeled",
+  "plugins.gitlab.ui.event.unlabeledNamed",
   "plugins.gitlab.ui.eventSource.label",
   "plugins.gitlab.ui.eventSource.milestone",
   "plugins.gitlab.ui.eventSource.state",
-  "plugins.gitlab.ui.eventsRead",
   "plugins.gitlab.ui.facts",
   "plugins.gitlab.ui.field.approved",
   "plugins.gitlab.ui.field.author",
@@ -19280,7 +19310,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.files.renamed",
   "plugins.gitlab.ui.files.tooLarge",
   "plugins.gitlab.ui.filesLabel",
-  "plugins.gitlab.ui.filesRead",
   "plugins.gitlab.ui.filesUnavailable",
   "plugins.gitlab.ui.invalidInput",
   "plugins.gitlab.ui.invalidInput.description",
@@ -19350,7 +19379,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.noSessions",
   "plugins.gitlab.ui.noSessions.description",
   "plugins.gitlab.ui.notesLabel",
-  "plugins.gitlab.ui.notesRead",
   "plugins.gitlab.ui.notesUnavailable",
   "plugins.gitlab.ui.openOnGitlab",
   "plugins.gitlab.ui.openRawDiff",
@@ -19363,7 +19391,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.pendingPanels.description",
   "plugins.gitlab.ui.pipelineJobsUnavailable.description",
   "plugins.gitlab.ui.pipelinesLabel",
-  "plugins.gitlab.ui.pipelinesRead",
   "plugins.gitlab.ui.pipelinesUnavailable",
   "plugins.gitlab.ui.publication.changed",
   "plugins.gitlab.ui.publication.comments",
@@ -21149,7 +21176,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.activity.event.set_unresolved",
   "plugins.sentry.ui.activity.event.unassigned",
   "plugins.sentry.ui.activityLabel",
-  "plugins.sentry.ui.activityRecordsRead",
   "plugins.sentry.ui.activityUnavailable",
   "plugins.sentry.ui.activityUnreadable",
   "plugins.sentry.ui.activityUnreadable.description",
@@ -21240,8 +21266,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.releasesLabel",
   "plugins.sentry.ui.rereadOccurrence",
   "plugins.sentry.ui.retainedCount.description",
-  "plugins.sentry.ui.retainedEventsRead",
-  "plugins.sentry.ui.retainedEventsReadWithUnreadable",
   "plugins.sentry.ui.retentionDisclosure",
   "plugins.sentry.ui.selectedOccurrence",
   "plugins.sentry.ui.selection.recommended",
@@ -21287,7 +21311,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.tagsUnclassified.description",
   "plugins.sentry.ui.tagsUnreadable",
   "plugins.sentry.ui.unknownFile",
-  "plugins.sentry.ui.valuesRead",
   "plugins.sentry.ui.valuesRedacted",
   "plugins.sentry.ui.valuesRedacted.description",
   "plugins.sentry.ui.valuesWithheld",
@@ -24311,6 +24334,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.hold.working.other",
   "plugins.triage.tasks.initialStatus.default",
   "plugins.triage.tasks.invalidField",
+  "plugins.triage.tasks.job.accepted",
   "plugins.triage.tasks.job.add",
   "plugins.triage.tasks.job.addNeed",
   "plugins.triage.tasks.job.addNext",
@@ -24382,11 +24406,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.onlyPlace",
   "plugins.triage.tasks.job.orderStays",
   "plugins.triage.tasks.job.outsidePhases",
+  "plugins.triage.tasks.job.partOf",
   "plugins.triage.tasks.job.partSeen",
   "plugins.triage.tasks.job.path",
   "plugins.triage.tasks.job.phase",
   "plugins.triage.tasks.job.phaseDone",
   "plugins.triage.tasks.job.phaseEmpty",
+  "plugins.triage.tasks.job.phaseIn",
+  "plugins.triage.tasks.job.phaseIsDone",
   "plugins.triage.tasks.job.phaseName",
   "plugins.triage.tasks.job.phases",
   "plugins.triage.tasks.job.placed",
@@ -24398,6 +24425,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.startPhase",
   "plugins.triage.tasks.job.startTasks.one",
   "plugins.triage.tasks.job.startTasks.other",
+  "plugins.triage.tasks.job.startsNow",
+  "plugins.triage.tasks.job.startsNowIn",
+  "plugins.triage.tasks.job.staysDone",
   "plugins.triage.tasks.job.stepAfter",
   "plugins.triage.tasks.job.stepLater",
   "plugins.triage.tasks.job.stepNow",
@@ -24407,6 +24437,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.tally",
   "plugins.triage.tasks.job.task",
   "plugins.triage.tasks.job.taskName",
+  "plugins.triage.tasks.job.tasksOf.one",
+  "plugins.triage.tasks.job.tasksOf.other",
   "plugins.triage.tasks.job.tasksStay",
   "plugins.triage.tasks.job.then",
   "plugins.triage.tasks.job.thenNothing",
