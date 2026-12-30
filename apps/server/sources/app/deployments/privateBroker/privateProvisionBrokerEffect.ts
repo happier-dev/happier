@@ -2,7 +2,10 @@ import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/home
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { randomBytes } from 'node:crypto';
 
-import { sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import {
+    deriveKeptWorkflowObservationKeyV1, sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1,
+    type ArmedWorkflowRunMaterialV1, type RestrictedWorkflowFirstStart,
+} from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -86,6 +89,7 @@ async function signReceipt(
 /** Sign the installation and seal the first Run using the arm's admitted material and the confirmed guest keys. */
 export async function sealPrivateProvisionWorkflowDelivery(input: Readonly<{
     material: ArmedWorkflowRunMaterialV1;
+    triggerId: PrivateProvisionBrokerArmV1['triggerId'];
     armingDelegation: RestrictedArmingDelegationV1;
     delegateSigningSeed: Uint8Array;
     accountSigningPublicKey: string;
@@ -104,11 +108,22 @@ export async function sealPrivateProvisionWorkflowDelivery(input: Readonly<{
     const signer = { scope, delegation: armingDelegation, delegateSigningSeed, randomBytes: random };
     const installationBinding = await signMachineInstallationBindingV2(signer);
     if (!installationBinding) return null;
+    const definition = material.workflowCopy?.target?.definition ?? material.definition.inlineDefinition;
+    let observationReservation: RestrictedWorkflowFirstStart['observationReservation'];
+    if (input.scheduled && definition?.observationFingerprint !== undefined) {
+        const { triggerId } = input;
+        const key = deriveKeptWorkflowObservationKeyV1(material.runKeySeed, { ...material.scope, triggerId });
+        try { observationReservation = { triggerId, key: encodeBase64(key) }; }
+        finally { key.fill(0); }
+    }
     // The computer compares the armed Account state with the Home's before starting.
     const hostedRunDelivery = await useArmedWorkflowRunClaimV1({
         material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, randomBytes: random,
         ...(input.scheduled ? { hostedScheduledReceiverMachineId: machineId } : {}),
-        use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: { ...claim, stepApprovalAccountMlDsa65Pk: accountSigningPublicKey } }),
+        use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: {
+            ...claim, stepApprovalAccountMlDsa65Pk: accountSigningPublicKey,
+            ...(observationReservation ? { observationReservation } : {}),
+        } }),
     });
     return hostedRunDelivery ? { installationBinding, hostedRunDelivery } : null;
 }
@@ -127,7 +142,7 @@ export async function createPrivateProvisionBrokerReceipt(input: Readonly<{
         const { arm, installation, operation: { scheduledFor, expiresAt } } = input;
         const { runId, managedId } = derivePrivateProvisionBrokerIdsV1(arm, scheduledFor);
         const delivery = await sealPrivateProvisionWorkflowDelivery({
-            material: input.material.material, armingDelegation: arm.armingDelegation, delegateSigningSeed,
+            material: input.material.material, triggerId: arm.triggerId, armingDelegation: arm.armingDelegation, delegateSigningSeed,
             accountSigningPublicKey: arm.accountSigningPublicKey, installation, runId, managedId, scheduled: input.scheduled,
         });
         if (!delivery) return null;

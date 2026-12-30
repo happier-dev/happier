@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   automationRunGrantXWingContextV1,
   DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
@@ -230,6 +231,9 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
   // Only the person's own arm brings a setup, and only the Preset it names.
   if (!parsed || (parsed.creationSetup && !hostedDelegation)) return unavailable;
   try {
+    const { observationReservation, ...firstStart } = parsed;
+    if (observationReservation && (!hostedDelegation || run.cause.kind !== 'trigger'
+      || run.cause.triggerId !== observationReservation.triggerId || run.triggerId !== observationReservation.triggerId)) return unavailable;
     return await withRunClaim(input, hold, run, async controls => {
       // Before anything looks at this computer: setup makes the folders and tools the steps expect. When this process
       // hasn't started the setup of a Run taken a second time, it was interrupted, and half a setup isn't continued.
@@ -247,13 +251,14 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
         definitionEnvelope: run.executionInputEnvelope ?? undefined, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
         ...(run.invokedByOwner ? { invokedByOwner: true as const } : {}),
         scopeSessionId: automation.scopeSessionId, workflowDefinitionId: automation.workflowDefinitionId,
+        ...(observationReservation ? { deriveObservationReservationKey: () => decodeBase64(observationReservation.key) } : {}),
         ...(creationSetupFailure === null ? {} : { creationSetupFailure }),
         // A Run whose start is already accepted goes on like any other claimed Run.
-        ...(run.workflowAcceptedSnapshotEnvelope === undefined ? { restrictedFirstStart: { ...parsed, grant } } : { restrictedRunGrant: grant,
+        ...(run.workflowAcceptedSnapshotEnvelope === undefined ? { restrictedFirstStart: { ...firstStart, grant } } : { restrictedRunGrant: grant,
           acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope, lastSucceededRun: run.lastSucceededRun,
           automationEvidenceEnvelope: run.automationEvidenceEnvelope, triggerDefinitionEnvelope: run.triggerDefinitionEnvelope,
           ...(run.workflowResumeRequestedRevision === undefined ? {} : { workflowResumeRequestedRevision: run.workflowResumeRequestedRevision }),
-        }), ...controls.claim }, parsed);
+        }), ...controls.claim }, firstStart);
     });
   } finally {
     parsed.runDataKey.fill(0);
@@ -331,8 +336,11 @@ export async function coordinateInstalledKeptWorkflowClaim(
     }
     if (!seed) return unavailable;
     const { material } = opened;
-    const keptClaim = workflow.automationCause?.kind === 'trigger'
-      ? { ...workflow, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material) }
+    const cause = workflow.automationCause;
+    const keptClaim = cause?.kind === 'trigger'
+      ? { ...workflow, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material.runKeySeed, {
+        ...material.scope, triggerId: cause.triggerId,
+      }) }
       : workflow;
     const makeRandomBytes = (length: number) => new Uint8Array(randomBytes(length));
     return await useArmedWorkflowRunClaimV1({ material, runId: run.id, accountCurrentness, randomBytes: makeRandomBytes,

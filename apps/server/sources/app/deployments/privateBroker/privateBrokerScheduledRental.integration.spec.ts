@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { deriveKeptWorkflowObservationKeyV1, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BrokerEntrySuccessV1Schema, computeBrokerSealedSecretDigestV1,
     createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, type BrokerEntryHeaderV1,
@@ -101,7 +101,7 @@ async function createRentalFixture() {
                 stranger.fill(0);
             }
         };
-        const prepare = async (wrongVersion: boolean, selectedDigest = entryDigest, otherRenterEncryptionKey?: string, wrongSigner = false) => {
+        const prepare = async (wrongVersion: boolean, selectedDigest = entryDigest, otherRenterEncryptionKey?: string, wrongSigner = false, checkFirst = false) => {
             const otherRecoverySecret = wrongSigner ? randomBytes(32) : null;
             const { arm, runId } = await createSignedArm({ ...key, brokerId, homeId, accountId,
                 recoverySecret: otherRecoverySecret ?? recoverySecret, scheduledAt: scheduledFor,
@@ -110,7 +110,12 @@ async function createRentalFixture() {
             const opened = await openPrivateProvisionBrokerArmV1(key, arm);
             if (!opened) throw new Error('Expected the test arm to contain its Workflow');
             const permissionId = arm.armId;
-            const material = wrongVersion ? { ...opened.material, scope: { ...opened.material.scope, templateVersion: arm.templateVersion + 1 } } : opened.material;
+            const { inlineDefinition } = opened.material.definition;
+            const definition = checkFirst && inlineDefinition ? { ...opened.material.definition,
+                inlineDefinition: { ...inlineDefinition, observationFingerprint: { kind: 'literal' as const, value: 'A' } },
+            } : opened.material.definition;
+            const material = { ...opened.material, definition,
+                scope: wrongVersion ? { ...opened.material.scope, templateVersion: arm.templateVersion + 1 } : opened.material.scope };
             const sealedOperand = await sealBrokerRentalOperandV1({
                 wrappingKey: { keyId: key.keyId, publicKey: encodeBase64(key.publicKey, 'base64url') }, operandId: permissionId,
                 value: { ...opened, material, armingDelegation: arm.armingDelegation }, randomBytes,
@@ -147,7 +152,7 @@ async function createRentalFixture() {
                 occurrence: { ...scope, kind: 'schedule', ownerAccountId: accountId, permission: ref, actionId, scheduledFor }, input,
                 rentalRouting: { entryDigest: selectedDigest, managedId, holdId: randomUUID(), lease: { id: randomUUID(), endsAt: scheduledFor + 120_000 } },
             };
-            return { job, managedId, runId, arm };
+            return { job, managedId, runId, arm, runKeySeed: material.runKeySeed, runScope: material.scope };
         };
 
         return { post, scope, scheduledFor, durationMs, prepare, enrollThirdParty, provider, guestSeed, cleanup };
@@ -163,11 +168,11 @@ beforeAll(async () => {
     return fixture.cleanup;
 });
 
-async function startAuthorizedRental() {
+async function startAuthorizedRental(checkFirst = false) {
     const { prepare, post, provider } = fixture;
-    const valid = await prepare(false);
+    const valid = await prepare(false, undefined, undefined, false, checkFirst);
     const start = await post(BROKER_JOBS_PATH_V1, valid.job);
-    expect(start.statusCode).toBe(200);
+    expect(start.statusCode, start.body).toBe(200);
     const sandbox = [...provider.sandboxes.values()].find(item => item.managedId === valid.managedId);
     if (!sandbox) throw new Error('Expected the Broker to provision the admitted allocation');
     return { valid, start, sandbox };
@@ -225,9 +230,9 @@ it('refuses a schedule signed by the renter for a validly signed third Account e
     expect(provider.state.created).toBe(before);
 });
 
-it('delivers the authorized Workflow Run to the installation the Broker provisioned', async () => {
+it.each([true, false])('delivers a saved schedule without another Save (Check First: %s)', async checkFirst => {
     const { scheduledFor, durationMs, guestSeed } = fixture;
-    const { valid, start, sandbox } = await startAuthorizedRental();
+    const { valid, start, sandbox } = await startAuthorizedRental(checkFirst);
     expect(start.json()).toMatchObject({ ok: true, result: { managedId: valid.managedId, endsAt: scheduledFor + durationMs,
         installationBinding: sandbox.guest.facts, hostedRunDelivery: {
             managedId: valid.managedId, runId: valid.runId, templateVersion: valid.arm.templateVersion,
@@ -243,9 +248,23 @@ it('delivers the authorized Workflow Run to the installation the Broker provisio
     expect(plaintext).not.toBeNull();
     if (!plaintext) throw new Error('The confirmed guest must be able to open the sealed Run');
     try {
-        expect(readRestrictedWorkflowRunClaimPlaintext(plaintext, runScope)).toMatchObject({
+        const claim = readRestrictedWorkflowRunClaimPlaintext(plaintext, runScope);
+        expect(claim).toMatchObject({
             accountId: valid.arm.accountId, runId: valid.runId, templateVersion: valid.arm.templateVersion,
         });
+        if (checkFirst) {
+            const { triggerId } = valid.arm;
+            const observationKey = deriveKeptWorkflowObservationKeyV1(valid.runKeySeed, { ...valid.runScope, triggerId });
+            try {
+                const key = encodeBase64(observationKey);
+                expect(claim?.observationReservation).toEqual({ triggerId, key });
+                expect(start.body).not.toContain(key);
+            } finally {
+                observationKey.fill(0);
+            }
+        } else {
+            expect(claim).not.toHaveProperty('observationReservation');
+        }
     } finally {
         plaintext.fill(0);
     }

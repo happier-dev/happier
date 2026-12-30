@@ -525,6 +525,11 @@ describe('private provision broker arm route', () => {
                 target: { ref: savedRef, metadata: { title: 'Nightly' }, ...version([{ kind: 'workflow', id: 'inside', workflowRef: insideRef, input: {} }]) },
                 children: { [insideRef]: version([{ kind: 'wait', id: 'inner', document: { text: 'Wait', references: [], attachments: [] } }]) },
             };
+            if (scenario === 'success') {
+                workflowCopy.target.definition = WorkflowDefinitionV1Schema.parse({ ...workflowCopy.target.definition,
+                    observationFingerprint: { kind: 'literal', value: 'A' },
+                });
+            }
             const { arm, reference, scheduledFor, runId, operationId, managedId } = await createSignedArm({ workflowCopy,
                 brokerId, homeId, accountId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey,
                 privateKey: brokerKey.secretKey, recoverySecret, scheduledAt: Date.now() - 1_000,
@@ -1130,6 +1135,7 @@ describe('private provision broker arm route', () => {
             expect(opened && readRestrictedWorkflowRunClaimPlaintext(opened, delivery)).toMatchObject({
                 accountId, runId, automationRunId: runId, definition: { inlineDefinition: { blocks: [{ id: 'wait' }] } }, workflowCopy,
                 recipientKeyEnvelopes: [{ recipientAccountId: accountId }],
+                observationReservation: { triggerId: arm.triggerId, key: expect.any(String) },
             });
             expect(receipt.expiresAt).toBeLessThan(request.leaseExpiresAt);
             const create = requests.find(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');

@@ -54,7 +54,7 @@ export async function readAuthorizedRentalWorkflow(input: Readonly<{
     const delegateSigningSeed = await readPinnedBrokerReceiptSeed(opened.delegateSigningSeed, armingDelegation.delegate.mlDsa65Pk);
     if (!delegateSigningSeed) return null;
     const { runId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId, armId: permissionId }, scheduledFor);
-    return { kind: 'scheduled' as const, material, armingDelegation, delegateSigningSeed, runId };
+    return { kind: 'scheduled' as const, material, armingDelegation, delegateSigningSeed, runId, triggerId: subject.triggerId };
 }
 
 /** The authenticated Home may complete only the live allocation whose own Broker delivery it retained. */

@@ -47,7 +47,7 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
   // The Session comes from the person's device; one that only the Home names is not theirs to write into.
   const material = openedArm && (openedArm.session?.id ?? null) === (claim.scopeSessionId ?? null) ? openedArm : null;
   const workflow = material && scheduled
-    ? { ...claim, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material) }
+    ? { ...claim, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material.runKeySeed, { ...material.scope, triggerId }) }
     : claim;
   if (resumesHeldRun) return await input.run(workflow, bindHeldRunKey(credentials, { runId, ...kept }));
   if (!material) return saveRequired;

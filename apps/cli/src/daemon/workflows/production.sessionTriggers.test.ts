@@ -69,11 +69,11 @@ import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { isOwnWorkflowStepV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AutomationKeptStartClaimV1Schema, automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { prepareAutomationKeptStartGrantV1, sealKeptWorkflowStartV1, sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { deriveKeptWorkflowObservationKeyV1, prepareAutomationKeptStartGrantV1, sealKeptWorkflowStartV1, sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/api/encryption';
@@ -501,13 +501,18 @@ describe('scoped workflow claim admission', () => {
     expect(seenKeys[0]).not.toBe(seenKeys[2]);
   });
 
-  it.each([
+  const restrictedRoutingCases = [
     { mode: 'controller', step: 'wait' }, { mode: 'hosted', step: 'wait' },
     { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'privatePreset' }, { mode: 'hosted', step: 'workflow' },
     { mode: 'hosted', step: 'savedWorkflow' }, { mode: 'hosted', step: 'savedElsewhere' }, { mode: 'hosted', step: 'workflowWithPrivatePreset' },
     { mode: 'controller', step: 'otherBranch' }, { mode: 'controller', step: 'missingEventDefinition' },
-  ] as const)('admits only content-free Restricted routing with its scoped key ($mode, $step)', async ({ mode, step }) => {
-    const refused = { wait: undefined, workflow: undefined, savedWorkflow: undefined,
+  ] as const;
+
+  async function restrictedRouting({ mode, step }: typeof restrictedRoutingCases[number] | { mode: 'hosted'; step: 'scheduledCheckFirst' },
+    observation?: { tick: number; key?: { triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>; key: string }; seen: string[]; recoverySecret: Uint8Array }) {
+    const runId = observation ? randomUUID() : '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const machineId = observation ? randomUUID() : 'machine-1';
+    const refused = { wait: undefined, scheduledCheckFirst: undefined, workflow: undefined, savedWorkflow: undefined,
       savedElsewhere: { reason: 'workflow_trigger_target_save_required' },
       // A push to a branch this trigger doesn't watch isn't a failure.
       otherBranch: { state: 'skipped' as const, reason: 'filtered' },
@@ -529,13 +534,13 @@ describe('scoped workflow claim admission', () => {
       ? ArmedWorkflowCopyV1Schema.parse({ target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} })
       : step === 'workflow' || step === 'workflowWithPrivatePreset' ? ArmedWorkflowCopyV1Schema.parse({ children: { [savedRef]: savedVersion } }) : undefined;
     const blocks = {
-      wait,
+      wait, scheduledCheckFirst: [{ kind: 'code', id: 'check', input: [], code: 'return { reading: "A" };' }],
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
         input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
       privatePreset, workflow: child, workflowWithPrivatePreset: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait, missingEventDefinition: wait,
     }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
-    const occurredAt = 1_800_000_000_000;
+    const occurredAt = 1_800_000_000_000 + (observation?.tick ?? 0) * 60_000;
     const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-attention');
     const evidence = { event: 'userActionRequired', sourceSessionId: 'origin-session', sourceTurnId: 'turn-one',
       requestId: 'question-one', requestKind: 'user_action' } as const;
@@ -546,7 +551,11 @@ describe('scoped workflow claim admission', () => {
     const push = pushed ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: pushed.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'), occurrenceId: pushed.occurrenceId,
       occurredAt: pushed.occurredAtMs, payload: PluginJsonValueV2Schema.parse(pushed.payload) } : undefined;
-    const cause = push ? AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+    const scheduledCheckFirst = step === 'scheduledCheckFirst';
+    const cause = scheduledCheckFirst ? AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt, evidence: { scheduledFor: occurredAt },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: occurredAt } }),
+    }) : push ? AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: push }), occurredAt: push.occurredAt,
       evidence: { eventRef: push.eventRef, sourceSelectorId: push.sourceSelectorId } }) : AutomationRunCauseSchema.parse({
       kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 1, occurredAt,
@@ -556,18 +565,20 @@ describe('scoped workflow claim admission', () => {
     });
     const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
       ...(savedWorkflow ? { workflowTarget: { workflowDefinitionId: savedRef, owner: { kind: 'account', accountId } } }
-        : { inlineDefinition: { version: 1, inputs: push ? [] : [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks } }),
+        : { inlineDefinition: { version: 1, inputs: push || scheduledCheckFirst ? [] : [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks,
+          ...(scheduledCheckFirst ? { observationFingerprint: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['reading'] } } : {}) } }),
       workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
       ...(step === 'otherBranch' ? { deploymentTriggers: [{ triggerId, branch: 'release' }] } : {}),
     });
-    const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
-      managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
+    const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId,
+      installationId: observation ? randomUUID() : '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
+      managedId: observation ? randomUUID() : 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
       templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
-    const recoverySecret = getRandomBytes(32);
+    const recoverySecret = observation?.recoverySecret.slice() ?? getRandomBytes(32);
     const runScope = { homeId: scope.homeId, accountId, automationId: scope.automationId };
     const runKeySeed = deriveArmedWorkflowRunKeySeedV1(deriveAccountContentRootV2(recoverySecret), runScope);
     const runDataKey = mode === 'hosted' ? deriveArmedWorkflowRunKeyV1(runKeySeed, { ...runScope, runId }) : new Uint8Array(32).fill(5);
-    const seed = new Uint8Array(32).fill(13);
+    const seed = observation ? getRandomBytes(32) : new Uint8Array(32).fill(13);
     const recipient = await createXWingDraft11Recipient(seed);
     const installationKeys = tweetnacl.sign.keyPair();
     installationKeys.secretKey.fill(0);
@@ -612,7 +623,9 @@ describe('scoped workflow claim admission', () => {
             launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
             runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: witness, ownerWriteRecipient } },
           runId, accountCurrentness: witness, randomBytes: getRandomBytes,
-          use: claim => sealRestrictedWorkflowRunDeliveryV1({ claim, scope: { ...scope, ...installationPublicFacts },
+          ...(scheduledCheckFirst ? { hostedScheduledReceiverMachineId: machineId } : {}),
+          use: claim => sealRestrictedWorkflowRunDeliveryV1({ claim: { ...claim,
+            ...(observation?.key ? { observationReservation: observation.key } : {}) }, scope: { ...scope, ...installationPublicFacts },
             delegation, delegateSigningSeed, randomBytes: getRandomBytes }),
         });
         if (!delivery) throw new Error('Expected the sealed start');
@@ -630,7 +643,20 @@ describe('scoped workflow claim admission', () => {
       launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } }) as HeldWorkflowRunEncryptionV1);
     const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed',
       origin: { kind: 'automation', automationId: scope.automationId } });
+    if (observation && hostedGrant) {
+      // Home retains the signed envelope, but its own installation key cannot open the payload.
+      const homeSeed = new Uint8Array(32).fill(91);
+      await expect(openMachineSecretGrantBoxV1({ sealedContent: hostedGrant.sealedContent,
+        recipientXWingSeed: homeSeed, context: automationRunGrantXWingContextV1(hostedGrant) })).resolves.toBeNull();
+      expect(hostedGrant).not.toHaveProperty('observationReservation');
+      if (observation.key) expect(JSON.stringify(hostedGrant)).not.toContain(observation.key.key);
+    }
     const execute: typeof storage.execute = async (operation, options) => {
+      if (operation.operation === 'observation.reserve' && observation) {
+        const reserved = !observation.seen.includes(operation.key);
+        observation.seen.push(operation.key);
+        return reserved ? { reserved, runId } : { reserved, runId: previousRunId };
+      }
       if (operation.operation === 'initialize') {
         expect(operation).toMatchObject({ runId, parentAttempt: 1, expectedRevision: 1,
           accountCurrentness: witness, restrictedRunGrant: grant, rootLifecycle: 'running' });
@@ -649,7 +675,7 @@ describe('scoped workflow claim admission', () => {
           ...(step === 'savedWorkflow' ? { definition: { blocks: [{ id: 'approval' }] }, source: { kind: 'automation', automationId: scope.automationId,
               definitionId: savedRef, revision: savedVersion.revision, savedBy: savedVersion.savedBy } }
             : { definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId } }),
-          ...(push ? {} : { inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId } }),
+          ...(push || scheduledCheckFirst ? {} : { inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId } }),
         } });
       }
       return await storage.execute(operation, options);
@@ -700,6 +726,9 @@ describe('scoped workflow claim admission', () => {
       leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation, installationPublicFacts } : { readGrant }),
       loadInstallationXWingSeed, claimRun, coordinate: (claim: Parameters<typeof coordinate>[0]) => coordinate(claim),
       heartbeatRun: async () => Date.now() + 30_000, failRun };
+    if (scheduledCheckFirst) {
+      return await runInstalledRestrictedWorkflowFirstStart(start);
+    }
     if (hostedGrant) {
       const signature = hostedGrant.originProof.delegateSignature;
       const delegateSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
@@ -764,6 +793,39 @@ describe('scoped workflow claim admission', () => {
       expect(storage.rows().map(({ index }) => index.lifecycle)).toContain('waiting_for_review');
     }
     if (refused) expect(resolveAccountEncryption).not.toHaveBeenCalled();
+  }
+
+  it.each(restrictedRoutingCases)('admits only content-free Restricted routing with its scoped key ($mode, $step)',
+    async input => { await restrictedRouting(input); });
+
+  it('reserves one managed scheduled Check first reading across two rented installations and refuses another or missing trigger key', async () => {
+    const recoverySecret = getRandomBytes(32);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const runScope = { homeId: `srv_${'r'.repeat(32)}`, accountId, automationId: 'automation-1' };
+    const seed = deriveArmedWorkflowRunKeySeedV1(contentRoot, runScope);
+    const runKeySeed = encodeBase64(seed);
+    seed.fill(0);
+    contentRoot.fill(0);
+    const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-attention');
+    const anotherTriggerId = AutomationTriggerIdSchema.parse('another-trigger');
+    const reservationFor = (id: typeof triggerId) => {
+      const key = deriveKeptWorkflowObservationKeyV1(runKeySeed, { ...runScope, triggerId: id });
+      try { return { triggerId: id, key: encodeBase64(key) }; }
+      finally { key.fill(0); }
+    };
+    const reservation = reservationFor(triggerId);
+    const anotherReservation = reservationFor(anotherTriggerId);
+    const seen: string[] = [];
+    const run = (tick: number, key?: typeof reservation) => restrictedRouting({ mode: 'hosted', step: 'scheduledCheckFirst' }, {
+      tick, seen, recoverySecret, key,
+    });
+    try {
+      await expect(run(0, reservation)).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(run(1, reservation)).resolves.toMatchObject({ state: 'skipped', reason: 'unchanged' });
+      await expect(run(2, anotherReservation)).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      await expect(run(3)).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      expect(seen).toEqual([expect.any(String), seen[0]]);
+    } finally { recoverySecret.fill(0); }
   });
 
   it('takes the Run back after a restart, as soon as the stopped process no longer holds it', async () => {

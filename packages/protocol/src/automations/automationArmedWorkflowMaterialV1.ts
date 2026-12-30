@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountConfigurationRevisionV4Schema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
@@ -848,6 +849,7 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
 const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
+  observationReservation: z.optional(z.strictObject({ triggerId: AutomationTriggerIdSchema, key: dataKeySchema })),
   accountId: z.string().check(z.minLength(1)),
   automationId: z.string().check(z.minLength(1)),
   templateVersion: z.number().check(z.int(), z.positive()),
@@ -898,11 +900,13 @@ export function readRestrictedWorkflowRunClaimPlaintext(
 
 type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>>;
 
-/** Derive a reusable observation key only from a Machine-bound kept arm opened by that installation. */
-export function deriveKeptWorkflowObservationKeyV1(material: RetainedArmedWorkflowV1): Uint8Array {
-  const { homeId, accountId, automationId } = material.scope;
-  const seed = decodeBase64(material.runKeySeed);
-  try { return deriveKey(seed, 'Happier Automation Kept Workflow Observation v1', [homeId, accountId, automationId]); }
+/** Derive a trigger's observation key from the seed of an opened arm. */
+export function deriveKeptWorkflowObservationKeyV1(
+  runKeySeed: string,
+  { homeId, accountId, automationId, triggerId }: Pick<RetainedArmedWorkflowHolderV1, 'homeId' | 'accountId' | 'automationId' | 'triggerId'>,
+): Uint8Array {
+  const seed = decodeBase64(runKeySeed);
+  try { return deriveKey(seed, 'Happier Automation Kept Workflow Observation v1', [homeId, accountId, automationId, triggerId]); }
   finally { seed.fill(0); }
 }
 
