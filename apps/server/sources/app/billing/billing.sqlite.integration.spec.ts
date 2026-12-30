@@ -207,13 +207,34 @@ describe("Polar billing end to end on a real database", () => {
         });
         const read = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
         try {
+            // An older App can still clear a pending interval change without the reviewed payer.
             expect((await change()).json()).toEqual({ status: "changed" });
             expect(writes.splice(0)).toEqual([{ pending_update: null }]);
+
+            sub.pending_update = { product_id: products[other] };
+            expect((await app.inject({ method: "POST", url: "/v1/billing/refresh", headers })).statusCode).toBe(200);
+            const originalPlan = (await read()).plan;
+            expect(originalPlan).toMatchObject({ subscriptionId: sub.id, nextInterval: other });
+            const originalSource = { subscriptionId: originalPlan?.subscriptionId, planId: originalPlan?.id,
+                interval, endsAt: originalPlan?.endsAt, renews: originalPlan?.renews };
+            sub.id = randomUUID();
+            const staleKeep = await change("keep", originalSource);
+            expect(staleKeep.statusCode, staleKeep.body).toBe(409);
+            expect(staleKeep.json()).toEqual({ error: "plan_changed" });
+            expect(writes).toEqual([]);
+            const replacementPlan = (await read()).plan;
+            expect(replacementPlan).toMatchObject({ subscriptionId: sub.id, nextInterval: other });
+            const freshSource = { ...originalSource, subscriptionId: replacementPlan?.subscriptionId };
+            expect((await change("keep", freshSource)).json()).toEqual({ status: "changed" });
+            expect(writes.splice(0)).toEqual([{ pending_update: null }]);
+            expect((await read()).plan?.nextInterval).toBeUndefined();
+
             Object.assign(sub, {
                 product_id: products[other], recurring_interval: other, amount: amounts[other], pending_update: null,
             });
             expect((await change()).json()).toEqual({ error: "plan_change_unavailable" });
             expect((await change("keep")).json()).toEqual({ status: "unchanged" });
+            expect((await change("keep", freshSource)).json()).toEqual({ status: "unchanged" });
             expect(writes).toEqual([]);
             const plan = (await read()).plan;
             expect(plan).toMatchObject({ id: "plus", source: "polar" });

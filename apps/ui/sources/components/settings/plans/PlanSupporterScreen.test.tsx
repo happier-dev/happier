@@ -1967,7 +1967,7 @@ describe('PlanSupporterScreen', () => {
         const changeRequests: unknown[] = [];
         const plan = {
             id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12),
-            renews: true, graceEndsAt: null, overdue: false, interval, nextInterval: next,
+            subscriptionId: 'sub-plus', renews: true, graceEndsAt: null, overdue: false, interval, nextInterval: next,
         } satisfies NonNullable<AccountPlanResponseV1['plan']>;
         let current: NonNullable<AccountPlanResponseV1['plan']> = plan;
         const cleanup = await bindPlanCheckout(() => ({ ...freeOnCloud([yearlyPlus]), plan: current }),
@@ -1984,7 +1984,8 @@ describe('PlanSupporterScreen', () => {
             const before = modal.show!.mock.calls.length;
             await screen.pressByTestIdAsync('plan-ladder-switch-interval');
             await vi.waitFor(() => expect(changeRequests).toEqual([
-                { offerId: 'plus', ...(interval === 'year' && { interval }), intervalChange: 'keep' },
+                { offerId: 'plus', ...(interval === 'year' && { interval }), intervalChange: 'keep',
+                    reviewedSource: { subscriptionId: plan.subscriptionId, planId: plan.id, interval, endsAt: plan.endsAt, renews: plan.renews } },
             ]));
             await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-switch-interval')).toBeNull());
             expect(modal.show!.mock.calls).toHaveLength(before);

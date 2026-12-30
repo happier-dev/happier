@@ -200,9 +200,11 @@ export async function changePolarAccountPlanSubscription(
     const alreadyPending = subscription.pending_update?.product_id === productId && effectiveAt !== 'now';
     const changesInterval = !holdsProduct && targetPlan?.id === current.planId && targetPrice?.interval !== current.interval;
     const { renews } = readPolarPlanSubscriptionState(subscription);
-    if (reviewedSource) {
+    if (reviewedSource && reviewedSource.subscriptionId !== subscription.id) return { status: 'plan_changed' };
+    // A reviewed Keep on the same subscription is unchanged once there is no switch left to clear.
+    if (reviewedSource && (intervalChange !== 'keep' || keepsInterval)) {
         const periodEnd = Date.parse(subscription.current_period_end ?? '');
-        if (reviewedSource.subscriptionId !== subscription.id || reviewedSource.planId !== current.planId
+        if (reviewedSource.planId !== current.planId
             || reviewedSource.interval !== current.interval
             || reviewedSource.endsAt !== (Number.isNaN(periodEnd) ? null : periodEnd) || reviewedSource.renews !== renews) {
             return { status: 'plan_changed' };

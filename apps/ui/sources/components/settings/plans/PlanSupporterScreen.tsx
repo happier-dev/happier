@@ -607,6 +607,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const yearlyOffered = ladder.some((column) => column.yearlyPrice);
     const billedInterval = data.plan?.interval ?? 'month';
     const interval = chosenInterval ?? billedInterval;
+    const reviewedSource = changeSubscription && data.plan
+        ? billingPlanChangeSourceV1({ ...data.plan, planId: data.plan.id })
+        : undefined;
     // The store sheet quotes the selected plan even if the Home offers no comparison column.
     const choosePlan = (chosenId: string, chosenPeriod: PlanInterval) => {
         const target = ladder.find((column) => column.id === chosenId);
@@ -618,9 +621,6 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         }
         const loadEstimate = props.loadSwitchEstimate;
         const checkoutScope = captureActiveServerAccountScopeLifetime();
-        const reviewedSource = changeSubscription && data.plan
-            ? billingPlanChangeSourceV1({ ...data.plan, planId: data.plan.id })
-            : undefined;
         upgradeSheet.current = showPlanUpgradeSheet({
             intent: changeSubscription ? 'change' : 'purchase',
             current: currentColumn,
@@ -652,8 +652,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const switchInterval = (period: PlanInterval) => {
         if (!planId) return;
         // Keeping the period they already pay only drops the change that was waiting: nothing to weigh up first.
-        if (period === billedInterval) void startCheckout(planId, period, undefined, true, undefined, undefined, 'keep').then(reportCheckout);
-        else choosePlan(planId, period);
+        if (period === billedInterval) {
+            void startCheckout(planId, period, undefined, true, undefined, undefined, 'keep', reviewedSource).then(reportCheckout);
+        } else {
+            choosePlan(planId, period);
+        }
     };
     const planBilling = {
         interval: billedInterval,

@@ -1200,8 +1200,10 @@ on personal subscriptions is additive.
 
 A changed payer or term returns `409 plan_changed`. When the approved payer is
 still ending, `renewalShown: true` is required to renew it. `intervalChange: keep` can clear a pending interval
-change for the currently billed offer. An older App can still clear a pending switch
-or receive an unchanged result. An older request without the payer binding cannot
+change for the currently billed offer. The App sends the reviewed payer for Keep.
+A replacement payer returns `409 plan_changed` even with the same pending interval.
+Keep returns unchanged when the same subscription's switch has already completed.
+An older App can still clear a pending switch or receive an unchanged result. An older request without the payer binding cannot
 change paid terms. An unmarked request that would switch periods receives
 `404 plan_change_unavailable`. During the yearly notice window, the daily Home
 sweep still verifies the pending switch with Polar before sending the notice.
