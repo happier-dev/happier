@@ -359,7 +359,7 @@ describe('ProductAnalyticsView', () => {
   it('refreshes an open Deploy Impact on a collector push and stops when closed', async () => {
     const liveAt = PRODUCT_ANALYTICS_NOW - 60_000;
     const fixture = createCaptureSqliteFixture();
-    await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+    for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
     const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
     const partition = 'deploy-impact';
     let compareFails = false;
@@ -966,7 +966,7 @@ describe('ProductAnalyticsView', () => {
   ])('distinguishes an empty filter or period from first use ($hasEvents, $filtered)', async ({ hasEvents, filtered }) => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product';
       if (hasEvents) {
@@ -1018,7 +1018,7 @@ describe('ProductAnalyticsView', () => {
   it.each([false, true])('shows the funnel rate only when someone started (started: %s)', async (started) => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product';
       const steps = [{ event: 'start' }, { event: 'buy' }];
@@ -1099,7 +1099,7 @@ describe('ProductAnalyticsView', () => {
     const refresh = createDeferred<void>();
     const refreshedAt = PRODUCT_ANALYTICS_NOW + 2_000;
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'entry-pages';
       const paths = Array.from({ length: 10 }, (_, index) => `/article-${index}`);
@@ -1167,7 +1167,7 @@ describe('ProductAnalyticsView', () => {
   it('selects a Page filter from an All drawer row beyond the initial Analytics page', async () => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product-pages';
       const lastPath = '/quarter-end-forecast';
@@ -1239,7 +1239,7 @@ describe('ProductAnalyticsView', () => {
     const fixture = createCaptureSqliteFixture();
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'release-catalog';
       const versions = Array.from({ length: 10 }, (_, index) => `1.2.${index}`);
@@ -1619,7 +1619,7 @@ describe('ProductAnalyticsView', () => {
 
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product-impact-intervals';
       const steps = [{ event: 'cart' }, { event: 'paid' }];
@@ -1854,7 +1854,7 @@ describe('ProductAnalyticsView', () => {
     const older = readAt - 4 * minute;
     const anonymous = older - minute;
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const publish = vi.fn();
       const analytics = createSqliteAnalyticsStore(fixture.db, publish);
       const partition = 'live-scrub';

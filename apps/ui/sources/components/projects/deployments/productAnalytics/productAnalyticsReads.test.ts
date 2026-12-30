@@ -69,7 +69,7 @@ describe('readProductRetention', () => {
   ])('counts the entire oldest D30 cohort for $placement at UTC hour $hour', async ({ placement, hour }) => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'retention';
       const day = 86_400_000;
@@ -115,7 +115,7 @@ describe('readProductAnalytics', () => {
   it('keeps anonymous page, source and device occurrences separate from visitors', async () => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'distinct-actor-projection';
       const at = NOW - 10_000;
