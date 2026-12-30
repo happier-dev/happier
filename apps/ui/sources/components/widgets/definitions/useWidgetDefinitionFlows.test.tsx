@@ -262,6 +262,7 @@ describe('widget definition flows', () => {
         const { CompanionWidgetAddPopover } = await import('../add/CompanionWidgetAddPopover');
         const { WidgetAddSurface } = await import('../add/WidgetAddSurface');
         const { useSessionCompanionController } = await import('@/components/sessions/companion/state/useSessionCompanionController');
+        const { normalizeSessionCompanionPreference } = await import('@/components/sessions/companion/state/sessionCompanionPreference');
         const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
         const { flushHookEffects } = await import('@/dev/testkit/hooks/flushHookEffects');
         const React = await import('react');
@@ -285,10 +286,11 @@ describe('widget definition flows', () => {
             try {
                 const sections = (): readonly WidgetAddSection[] => screen.tree.root.findByType(WidgetAddSurface).props.sections;
                 await vi.waitFor(() => { expect(sections().find(section => section.id === 'yours')?.entries[0]?.title).toBe(DRAFT.name); });
+                const defaultItems = normalizeSessionCompanionPreference(undefined, 'full').items;
                 const setup = sections().find(section => section.id === 'yours')!.entries[0]!.setup!();
                 await act(async () => { expect(await setup.submit({ bindings: { repo: { kind: 'value', value: 'main' } } })).toEqual({ ok: true }); });
                 await flushHookEffects({ cycles: 2 });
-                expect(observed.current?.preference.items).toMatchObject([{ kind: 'instance', instance: {
+                expect(observed.current?.preference.items).toMatchObject([...defaultItems, { kind: 'instance', instance: {
                     definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222232' }, bindings: { repo: { kind: 'value', value: 'main' } },
                 } }]);
             } finally { await screen.unmount(); }

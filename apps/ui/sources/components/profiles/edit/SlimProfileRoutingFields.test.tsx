@@ -70,18 +70,22 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 
 vi.mock('@/providers/hooks/useProviderModelProjection', async importOriginal => ({
     ...await importOriginal<typeof import('@/providers/hooks/useProviderModelProjection')>(),
-    useProviderModelProjection: () => ({
-        data: {
+    useProviderModelProjection: () => {
+        const data = {
             status: 'success',
             agentTargetKey: 'agent:happier.agent.claude/claude',
             groups: providerProjectionGroups,
             currentSelectionRecovery: providerCurrentSelectionRecovery,
-        },
-        error: null,
-        loading: false,
-        status: 'success',
-        refresh: providerProjectionRefresh,
-    }),
+        };
+        return {
+            data,
+            shownData: data,
+            error: null,
+            loading: false,
+            status: 'success',
+            refresh: providerProjectionRefresh,
+        };
+    },
 }));
 
 vi.mock('@/components/sessions/pickers/OptionPickerOverlay', () => ({
