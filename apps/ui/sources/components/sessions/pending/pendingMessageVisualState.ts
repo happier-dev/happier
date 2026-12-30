@@ -18,7 +18,7 @@ import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@h
 import { followInputNeedsYou, isAgentSentInput, isHostOnboardingInputMeta, isHostWrittenInput, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause, resolveRuntimeConfigBlockedLabelKey, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
@@ -369,6 +369,16 @@ function readOwnStartFailure(message: Pick<PendingMessage, 'id' | 'localId'>, se
         && activation.requestedAt > session.activeAt ? session.pendingActivationFailureDetails : null;
 }
 
+/** What to say about a start: the message's own issue, or the one the Session kept when that start's report names no cause. */
+function readStartIssue(message: Pick<PendingMessage, 'id' | 'localId' | 'pendingDeliveryRuntimeIssue'>, session: PendingMessageQueuedStateOptions['session']) {
+    if (message.pendingDeliveryRuntimeIssue) return message.pendingDeliveryRuntimeIssue;
+    const details = readOwnStartFailure(message, session);
+    const kept = session?.lastRuntimeIssue;
+    return details && kept && kept.occurredAt >= (session.pendingActivationAuthorization?.requestedAt ?? Infinity)
+        && !presentSessionStartupFailureCause(details.runtimeReason ?? details.spawnErrorCode)
+        && presentSessionStartupFailureCause(kept.code, kept) ? kept : undefined;
+}
+
 /** The transcript row that explains why an Agent start refused this message; null for every other message. */
 export function readPendingStartupDiagnosticLocalId(message: PendingMessage): string | null {
     return message.localId && !message.recipient && message.pendingDeliveryStatus === 'blocked'
@@ -450,7 +460,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const refusedStart = !cause && !message.recipient
         && (reason === 'session_input_target_unavailable' || reason === 'runtime_config_blocked')
         ? presentSessionActivationFailure(readOwnStartFailure(message, session),
-            reason === 'runtime_config_blocked' ? message.pendingDeliveryRuntimeIssue : undefined) : null;
+            reason === 'runtime_config_blocked' ? readStartIssue(message, session) : undefined) : null;
     // The Run this message waited for ended for a reason of its own; the message says it as that Run's row does.
     const endedRun = !cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue
         ? presentExecutionRunFailureSummary({ code: message.pendingDeliveryRuntimeIssue.code,
@@ -472,6 +482,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
             // The start it waited for failed and the Session runs again since: nothing to resume, the row's Send now sends it.
             : reason === 'session_input_target_unavailable' && session?.active === true && !message.recipient
                 ? 'session.pendingMessages.discarded.failedTitle'
+                : reason === 'runtime_config_blocked'
+                    ? resolveRuntimeConfigBlockedLabelKey(readOwnStartFailure(message, session), message.pendingDeliveryRuntimeIssue)
                 : blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
         // An Embed's visitor reads the kind of refusal only: its cause can name the owner's Provider or account, and its repair is theirs.
         ...(isEmbedWindowContext() ? pendingDeliveryWaitsForOwnerInEmbed(message)
@@ -514,7 +526,7 @@ export function resolveSessionDeliveryFailure(
         const recovery = getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session).recovery;
         if (!recovery) continue;
         const continuation = recovery === 'new_session' ? presentSessionContinuationFailure(session?.lastRuntimeIssue) : null;
-        return continuation ?? presentSessionActivationFailure(readOwnStartFailure(message, session), message.pendingDeliveryRuntimeIssue);
+        return continuation ?? presentSessionActivationFailure(readOwnStartFailure(message, session), readStartIssue(message, session));
     }
     return null;
 }

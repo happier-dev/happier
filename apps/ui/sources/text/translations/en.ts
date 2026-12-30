@@ -11992,6 +11992,7 @@ const enSession = {
       savedSecretUnavailable: 'Not sent: a saved secret this session uses changed or was deleted. Copy your message and start a new session.',
       authorMustResend: 'Not sent after an update. The person who wrote it can send it again, or the session owner can remove it.',
       runtimeConfigBlocked: 'Not sent: the session’s settings prevented delivery. Check the settings before trying again.',
+      sessionNotStarted: 'Not sent: the session couldn’t start. Try sending it again.',
       invalidPromptText: 'Not sent: the agent can’t take this text. Revise it before sending again.',
       manualUserHandled: 'Marked handled. Check the conversation if you’re unsure what happened.',
       attemptExpiredBeforeWrite: 'Not sent: the attempt expired before sending. Try sending again.',

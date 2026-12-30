@@ -554,7 +554,7 @@ describe('getPendingMessageVisualState', () => {
         }))).toMatchObject({
             kind: 'blocked',
             deliveryBlockedPresentation: {
-                labelKey: 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked',
+                labelKey: 'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted',
                 isUnknown: false,
             },
         });
@@ -598,7 +598,7 @@ describe('getPendingMessageVisualState', () => {
         expect(pendingMessageStatesBlockedReason(getPendingMessageVisualState(blocked))).toBe(false);
         const failure = resolveSessionDeliveryFailure([pendingMessage({ id: 'q', localId: 'q' }), blocked], null, false);
         expect(failure?.recovery).toBeNull();
-        expect(failure?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'));
+        expect(failure?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
         // Removed machine access has no account to choose; other blockers stay on their row.
         expect(resolveSessionDeliveryFailure([blocked], null, true)).toBeNull();
         expect(resolveSessionDeliveryFailure([{ ...blocked, pendingDeliveryBlockedReason: 'payload_too_large' }], null, false)).toBeNull();

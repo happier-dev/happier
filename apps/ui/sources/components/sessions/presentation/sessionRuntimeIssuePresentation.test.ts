@@ -1275,7 +1275,7 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(presentSessionActivationFailure({ reason: 'takeover-required' })).toEqual({
             message: t('session.pendingMessages.admissionRejected.takeoverRequired'), recovery: null });
         expect(presentSessionActivationFailure(null)).toEqual({
-            message: t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'), recovery: null });
+            message: t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'), recovery: null });
         expect(presentSessionActivationFailure({ reason: 'spawn-rejected', runtimeReason: 'transport_unavailable' }))
             .toMatchObject({ recovery: null });
     });
@@ -1357,8 +1357,12 @@ describe('a Session whose Agent account refused queued input: one message and on
         { details: { ...reconnect, runtimeReason: 'plugin_disabled' }, message: () => t('session.startFailure.cause.plugin_disabled') },
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'backend_disabled' },
             message: () => t('session.startFailure.cause.backend_disabled') },
-        // Without words of its own a cause keeps the general sentence.
+        // Without words of its own a cause says that the Session couldn't start; only a refused setting blames the settings.
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED' },
+            message: () => t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted') },
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'CHILD_EXITED_BEFORE_WEBHOOK' },
+            message: () => t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted') },
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'INVALID_ENVIRONMENT_VARIABLES' },
             message: () => t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked') },
     ] as const)('says why the stopped Session did not start ($details)', async ({ details, message }) => {
         await useLanguage('en');
@@ -1375,8 +1379,25 @@ describe('a Session whose Agent account refused queued input: one message and on
             messageRole: 'user' as const, source: 'server_pending' as const,
             pendingDeliveryStatus: 'blocked' as const, pendingDeliveryBlockedReason: 'runtime_config_blocked' as const };
         // The refusal is decided by the wake's own spawn result, which can refuse for many causes.
-        expect(resolveSessionDeliveryFailure([blocked], session, false)?.message)
-            .toBe(t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'));
+        expect(resolveSessionDeliveryFailure([blocked], session, false)?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
+        // A label drawn without the sentence says the same.
+        expect(getPendingDeliveryBlockedReasonPresentation(blocked, false, session).labelKey)
+            .toBe('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted');
+        // An Agent that refused the message for its settings sent its issue along.
+        expect(getPendingDeliveryBlockedReasonPresentation({ ...blocked, pendingDeliveryRuntimeIssue: issue({ code: 'runtime_config_blocked' }) },
+            false, { ...session, active: true }).labelKey).toBe('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
+    });
+
+    it('says the cause the Session kept from the same start when its report names none', async () => {
+        await useLanguage('en');
+        const kept = issue({ code: 'agent_cli_missing', occurredAt: failed.requestedAt + 1 });
+        const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
+            pendingActivationFailureDetails: { reason: 'spawn-rejected' as const, spawnErrorCode: 'SPAWN_VALIDATION_FAILED' as const },
+            lastRuntimeIssue: kept };
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)?.message)
+            .toBe(t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }));
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], { ...session,
+            lastRuntimeIssue: { ...kept, occurredAt: failed.requestedAt - 1 } }, false)?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
     });
 
     it('offers no Stop while nothing runs and the person must recover blocked input', () => {

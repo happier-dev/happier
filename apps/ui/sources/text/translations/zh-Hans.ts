@@ -10895,6 +10895,7 @@ export const zhHans: TranslationStructure = {
           savedSecretUnavailable: '未发送：此会话使用的已保存机密已更改或删除。请复制你的消息并开始新会话。',
           authorMustResend: '更新后未发送。作者可以重新发送，会话所有者也可以将其移除。',
           runtimeConfigBlocked: '未发送：会话设置阻止了送达。请检查设置后再试。',
+          sessionNotStarted: '未发送：会话无法启动。请重新发送。',
           invalidPromptText: '未发送：代理无法接收这段文本。请修改后再发送。',
           manualUserHandled: '已标记为已处理。如果不确定发生了什么，请查看对话。',
           attemptExpiredBeforeWrite: '未发送：发送前已超时。请重新发送。',

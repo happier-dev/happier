@@ -760,6 +760,27 @@ export function presentSessionContinuationFailure(
     return presentUnreachableConversation(issue?.code);
 }
 
+/** The start named one of the Session's own settings as what it can't run with. */
+const START_REFUSED_FOR_SETTINGS: ReadonlySet<string> = new Set([
+    SPAWN_SESSION_ERROR_CODES.INVALID_ENVIRONMENT_VARIABLES, SPAWN_SESSION_ERROR_CODES.AUTH_ENV_UNEXPANDED,
+    SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING, SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD,
+]);
+
+/**
+ * What `runtime_config_blocked` says when no cause has words of its own. An Agent that refuses a message for its
+ * settings always sends its issue along; without one, or with a start's own issue, the Session never started.
+ */
+export function resolveRuntimeConfigBlockedLabelKey(
+    details: PendingActivationFailureDetailsV1 | null | undefined,
+    runtimeIssue?: SessionRuntimeIssueV1,
+): 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked' | 'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted' {
+    const settingsRefused = runtimeIssue
+        ? runtimeIssue.failureCause?.phase !== 'client_start'
+        : START_REFUSED_FOR_SETTINGS.has(details?.spawnErrorCode ?? '');
+    return settingsRefused ? 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'
+        : 'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted';
+}
+
 type SessionRuntimeIssueSession = Parameters<typeof readSessionOwnerMetadataView>[0];
 
 function presentCloudModelUnavailable(code: string | null | undefined, session?: SessionRuntimeIssueSession | null): string | null {
@@ -818,7 +839,7 @@ export function presentSessionActivationFailure(
         return { message: t(`session.modelTransitionFailure.cause.${modelTransition}`),
             recovery: MODEL_TRANSITIONS_SETTLED_BY_RESTART.has(modelTransition) ? 'restart' : null };
     }
-    const fallback = t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
+    const fallback = t(resolveRuntimeConfigBlockedLabelKey(details, runtimeIssue));
     return {
         message: presentSessionStartupFailureCause(reason ?? details?.spawnErrorCode, runtimeIssue)
             ?? (runtimeIssue ? t('errors.errorWithCode', { message: fallback, code: runtimeIssue.code }) : fallback),

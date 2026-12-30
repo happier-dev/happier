@@ -32,7 +32,7 @@ describe('resolvePendingActivationBanner', () => {
             { ...session, activeAt: 200 },
             { ...session, pendingActivationAuthorization: { ...failed, requestId: 'another-input' } },
         ]) expect(resolveSessionDeliveryFailure([row], otherSession, false)).toEqual({
-            message: t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'), recovery: null });
+            message: t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'), recovery: null });
         expect(resolveSessionDeliveryFailure([{ ...row, pendingDeliveryBlockedReason: 'session_input_target_unavailable' }],
             session, false)).toBeNull();
     });
