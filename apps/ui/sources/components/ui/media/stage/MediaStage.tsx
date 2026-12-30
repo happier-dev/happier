@@ -589,7 +589,7 @@ function StageDocumentItem(props: Readonly<{
       <SessionPaneLazyLoader<MediaPlayerBodyProps>
         testID="media-stage-video"
         load={loadStageMediaPlayer}
-        props={{ kind: 'video', title: props.item.title, source: props.item.source, isActive: props.isActive,
+        props={{ kind: 'video', presentation: 'stage', title: props.item.title, source: props.item.source, isActive: props.isActive,
           onPreviewChange: props.onPreviewChange, onVideoControls: props.onVideoControls, initialTimeSeconds: props.item.startSeconds,
           onDownload: props.onDownload, onOpenInDefaultApp: props.onOpenInDefaultApp }}
       />

@@ -44,6 +44,8 @@ export type MediaPlayerBodyProps = Readonly<{
   onVideoControls?: (controls: MediaPlayerVideoControls | null) => void;
   /** Where a video opens when its host already stood at a moment; it needs `onVideoControls`. */
   initialTimeSeconds?: number;
+  /** `stage`: the full-screen viewer; the video takes the stage's own room on its page colour, without a frame. */
+  presentation?: 'page' | 'stage';
   testID?: string;
 }>;
 
@@ -209,6 +211,7 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
   // Cancel stops the transfer (its last consumer releases the shared fill) until the person loads again.
   const [stopped, setStopped] = React.useState(false);
   const phone = useDeviceType() === 'phone';
+  const stage = props.presentation === 'stage';
   const slot = React.useRef<Readonly<{ pause: () => void }> | null>(null);
   const pause = React.useCallback(() => slot.current?.pause(), []);
   const lifecycle = useMediaPlaybackLifecycle({
@@ -327,10 +330,11 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
   const failed = Boolean(playbackError) || preview.status === 'error';
   return (
     // A phone video runs the full width with no side insets (lab FV6 spec); its downloading line keeps the gutter.
-    <View testID={props.testID} style={[styles.page, phone && props.kind === 'video' && !failed ? styles.pagePhoneVideo : null]}>
+    <View testID={props.testID} style={[styles.page, phone && props.kind === 'video' && !failed ? styles.pagePhoneVideo : null,
+      stage ? styles.pageStage : null]}>
       {failed ? body : props.kind === 'video' ? (
-        <View style={styles.videoColumn}>
-          <View style={[styles.videoWell, phone ? styles.videoWellPhone : null]}>{body}</View>
+        <View style={[styles.videoColumn, stage ? styles.videoColumnStage : null]}>
+          <View style={[styles.videoWell, phone ? styles.videoWellPhone : null, stage ? styles.videoWellStage : null]}>{body}</View>
           {downloading ? <View style={phone ? styles.phoneGutter : null}>{downloading}</View> : null}
         </View>
       ) : (
@@ -361,6 +365,21 @@ const styles = StyleSheet.create((theme) => ({
   },
   pagePhoneVideo: {
     paddingHorizontal: 0,
+  },
+  pageStage: {
+    padding: 0,
+    backgroundColor: 'transparent',
+  },
+  videoColumnStage: {
+    height: '100%',
+    maxWidth: '100%',
+    justifyContent: 'center',
+  },
+  videoWellStage: {
+    maxHeight: '100%',
+    flexShrink: 1,
+    borderWidth: 0,
+    backgroundColor: 'transparent',
   },
   videoWellPhone: {
     borderRadius: 0,
