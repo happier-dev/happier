@@ -666,17 +666,17 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
-    /** A phone's Add between two steps: the same disc, on the spine in the middle of the gap. */
+    /** A phone's Add between two steps: the same disc (`connectionAdd`), on the spine in the middle of the gap. */
     spineAdd: {
         position: 'absolute',
-        left: ORDINAL_SIZE / 2 - theme.space.s20 / 2,
+        left: ORDINAL_SIZE / 2 - theme.space.s24 / 2,
         zIndex: 1,
     },
     /** A phone's Add at a lane's end: on the lane's line, a step clear of the card above it. */
     laneEndAdd: {
         top: theme.space.s4,
-        height: theme.space.s20,
-        marginLeft: ORDINAL_SIZE / 2 - theme.space.s20 / 2,
+        height: theme.space.s24,
+        marginLeft: ORDINAL_SIZE / 2 - theme.space.s24 / 2,
         alignItems: 'flex-start',
         zIndex: 1,
     },
