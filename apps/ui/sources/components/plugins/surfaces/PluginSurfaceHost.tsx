@@ -3428,8 +3428,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             throw new Error('composer_subscription_publisher_unavailable');
         }
     }, []);
-    const mountedComposerPublisherCapable = props.binding?.openableContent === undefined
-        && mountedComposerOwner !== null
+    const mountedComposerPublisherCapable = mountedComposerOwner !== null
         && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' || renderer.kind === 'hostedHtml');
     const createMountedComposerHostApiHandlers = React.useCallback((input: Readonly<{
         isCurrent: () => boolean;

@@ -1015,6 +1015,11 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop' || method === 'writeClipboard'
             || method === 'selectActionInput' || method === 'attachOpenableContentToSession')
         : []);
+    if (viewerMethods.has('readComposer')) {
+        // Whoever may read the message may also hear that it was sent, and stop listening.
+        viewerMethods.add('watchComposer');
+        viewerMethods.add('disposeHostResource');
+    }
     const allowsMountedHandlers = !isOpenableContentViewer
         || viewerMethods.has('activeComposer') || viewerMethods.has('readComposer')
         || viewerMethods.has('applyComposer') || viewerMethods.has('focusComposer')

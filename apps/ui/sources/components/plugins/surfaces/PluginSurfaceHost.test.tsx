@@ -14269,6 +14269,64 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         } finally { availabilityAnswer.resolve(undefined); await screen.unmount(); await composition.unload(); }
     });
 
+    it('tells a file page when the message it added to changes', async () => {
+        reactNativeSurfaceProps.length = 0;
+        await primeGeneratedArtifact();
+        const occurrenceId = 'browser-file-page-composer-watch';
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' },
+            { serverIdentityId: 'srv_server_1' });
+        const methods = ['context', 'readComposer'];
+        const bundleId = 'reactNativeBundle:acme.browser:native-panel';
+        const generated = createGeneratedProjection({ installedPackagesById: {
+            'acme.browser': {
+                id: 'acme.browser', occurrenceId, displayName: 'Browser Inspector', version: '3.2.1',
+                enabled: true, source: { kind: 'bundled', locator: 'acme.browser' },
+                immutableGenerationId: 'browser-file-page-composer-watch-artifact',
+                sourceCustody: developmentSourceCustody('browser-file-page-composer-watch-root'),
+                declaresContributionPoints: false, brand: { state: 'missing' },
+            },
+        } });
+        const projection = { ...generated, reactNativeBundlesById: { ...generated.reactNativeBundlesById,
+            [bundleId]: { ...generated.reactNativeBundlesById[bundleId]!, hostApi: { minVersion: '1.0.0', methods } },
+        } } as PluginUiProjectionModel;
+        const placement = browserReactNativePlacementFor(occurrenceId);
+        const ref = Object.freeze({ kind: 'session' as const, sessionId: 'session-file-page' });
+        let snapshot: ComposerSnapshotV1 = Object.freeze({
+            revision: 1, ref, text: 'The third price', references: Object.freeze([]), attachments: Object.freeze([]), layout: 'wrap' as const,
+            capabilities: Object.freeze({ text: true, references: true, attachments: true, submit: true }),
+            state: Object.freeze({ focused: false, editable: true, submittable: true, submitting: false, running: false }),
+        });
+        onTestFinished(registerComposerPresentationTarget(ref, {
+            readRevision: () => snapshot.revision, replace: () => snapshot.revision, readSnapshot: () => snapshot,
+        }));
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const screen = await renderScreen(<PluginSurfacePlacementHost
+            placement={{ ...placement, renderer: { ...placement.renderer, requiredHostMethods: methods } } as typeof placement}
+            resourceBrowserTarget={target} machineId="machine_1" serverId="server_1" pluginUiProjection={projection} platform="web"
+            reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }}
+            binding={{ openableContent: {
+                ref: { kind: 'workspaceFile', handle: 'opened-prices' },
+                stat: async () => ({ status: 'unavailable' }),
+                read: async () => ({ status: 'unavailable' }),
+            } }}
+        />);
+        try {
+            await vi.waitFor(() => expect(reactNativeSurfaceProps, surfaceFixtureDiagnostics(screen, 'acme.browser')).not.toHaveLength(0));
+            const { hostApi } = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
+            const heard = vi.fn();
+            const watch = await hostApi.watchComposer(ref, heard);
+            const sent = snapshot = Object.freeze({ ...snapshot, revision: 2, text: '' });
+            act(() => notifyComposerPresentationTargetChanged(ref));
+            await vi.waitFor(() => expect(heard).toHaveBeenCalledWith(sent));
+            heard.mockClear();
+            await watch.dispose();
+            snapshot = Object.freeze({ ...snapshot, revision: 3, text: 'Another message' });
+            act(() => notifyComposerPresentationTargetChanged(ref));
+            await flushHookEffects({ cycles: 2 });
+            expect(heard).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps reachable Machine interaction ready while its projection settles without repeating demand or retiring generic Composer handlers', async () => {
         reactNativeSurfaceProps.length = 0;
         await primeGeneratedArtifact();

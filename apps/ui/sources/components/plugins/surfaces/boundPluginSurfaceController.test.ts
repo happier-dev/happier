@@ -4544,6 +4544,75 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }
     });
 
+    it('tells a file page that may read the message when it changes, until the page stops listening', async () => {
+        const watchComposer = vi.fn(() => null);
+        const disposeHostResource = vi.fn(() => null);
+        const mount = (method: 'readComposer' | 'activeComposer') => {
+            const viewer = createBoundPluginSurfaceController({
+                facts: { ...FACTS, openableContentRequiredHostMethods: [method] },
+                binding: {
+                    openableContent: {
+                        ref: { kind: 'workspaceFile', handle: 'opened_file' },
+                        stat: async () => ({ status: 'unsupported' as const }),
+                        read: async () => ({ status: 'unsupported' as const }),
+                    },
+                    createMountedHostApiHandlers: () => ({ handlers: {
+                        activeComposer: () => null, readComposer: () => null, watchComposer, disposeHostResource,
+                    } }),
+                },
+            });
+            onTestFinished(() => viewer.dispose());
+            return viewer;
+        };
+        const watch = request('watchComposer', { ref: { kind: 'session', sessionId: 'session-1' }, subscriptionId: 'sent' });
+
+        const reader = mount('readComposer');
+        expect(reader.installedMethods).toContain('watchComposer');
+        await expect(Promise.resolve(reader.hostApi.handleRequest(watch))).resolves.toBeNull();
+        await expect(Promise.resolve(reader.hostApi.handleRequest(request('disposeHostResource', { subscriptionId: 'sent' })))).resolves.toBeNull();
+        expect(watchComposer).toHaveBeenCalledTimes(1);
+        expect(disposeHostResource).toHaveBeenCalledTimes(1);
+
+        await expect(Promise.resolve(mount('activeComposer').hostApi.handleRequest(watch))).resolves.toMatchObject({ code: 'unsupported_method' });
+        expect(watchComposer).toHaveBeenCalledTimes(1);
+    });
+
+    it('neither reads nor tells the message to a file page whose code comes from another person\'s computer', async () => {
+        const readComposer = vi.fn(() => null);
+        const watchComposer = vi.fn(() => null);
+        const mount = () => {
+            const viewer = createBoundPluginSurfaceController({
+                facts: { ...FACTS, rendererKind: 'hostedWeb', openableContentRequiredHostMethods: ['readComposer'] },
+                binding: {
+                    openableContent: {
+                        ref: { kind: 'workspaceFile', handle: 'opened_file' },
+                        stat: async () => ({ status: 'unsupported' as const }),
+                        read: async () => ({ status: 'unsupported' as const }),
+                    },
+                    createMountedHostApiHandlers: () => ({ handlers: { readComposer, watchComposer, disposeHostResource: () => null } }),
+                },
+            });
+            onTestFinished(() => viewer.dispose());
+            return viewer;
+        };
+        const ref = { kind: 'session', sessionId: 'session-1' };
+        const read = request('readComposer', { ref });
+        const watch = request('watchComposer', { ref, subscriptionId: 'sent' });
+
+        const own = mount();
+        await own.hostApi.handleRequest(read);
+        await expect(Promise.resolve(own.hostApi.handleRequest(watch))).resolves.toBeNull();
+        expect([readComposer.mock.calls.length, watchComposer.mock.calls.length]).toEqual([1, 1]);
+
+        const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+            access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] } });
+        const foreign = mount();
+        await expect(Promise.resolve(foreign.hostApi.handleRequest(read))).resolves.toHaveProperty('code');
+        await expect(Promise.resolve(foreign.hostApi.handleRequest(watch))).resolves.toHaveProperty('code');
+        expect([readComposer.mock.calls.length, watchComposer.mock.calls.length]).toEqual([1, 1]);
+    });
+
     it('validates the hosted File head and delivers presses only to the mounted page', async () => {
         const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
         const fileHead = createPluginSurfaceHostedFileHead();

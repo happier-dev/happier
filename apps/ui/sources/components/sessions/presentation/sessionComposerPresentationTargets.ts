@@ -2714,7 +2714,8 @@ export function createComposerPresentationHostHandlers(
         }
         const snapshot = readHostSnapshot(ref);
         if (!snapshot) {
-            releaseComposerObservation(subscriptionId);
+            // A mounted page's own composer is only out of sight: it speaks again when it is back.
+            if (!input.mountedComposer) releaseComposerObservation(subscriptionId);
             return;
         }
         try {

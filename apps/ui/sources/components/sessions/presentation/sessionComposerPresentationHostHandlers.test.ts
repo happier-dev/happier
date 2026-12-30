@@ -56,6 +56,7 @@ import {
     createComposerPresentationTransactionApplier,
     createComposerPresentationHostHandlers,
     flushPendingRegisteredSessionComposerFocus,
+    notifyComposerPresentationTargetChanged,
     registerComposerPresentationTarget,
     registerSessionComposerPresentationTarget,
     registerSessionPresentationOnlyTarget,
@@ -1246,6 +1247,34 @@ describe('composer presentation host handlers', () => {
         }))).resolves.toEqual({ status: 'applied', revision: 5 });
         expect(published).toHaveLength(1);
         handlers.dispose();
+    });
+
+    it('goes on telling a page about its composer after that was out of sight', () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        let presented = true;
+        let text = 'The third price';
+        const composer = Object.assign(createTarget(createSnapshot()), {
+            readScope: () => scope, isPresented: () => presented, readSnapshot: () => createSnapshot({ text }),
+        });
+        cleanups.push(registerSessionComposerPresentationTarget({ serverId: scope.serverId, sessionId: sessionRef.sessionId }, composer));
+        const heard: string[] = [];
+        const handlers = createComposerPresentationHostHandlers({ scope, mountedComposer: sessionRef,
+            owner: { identity: { pluginId: 'acme.fixture', localId: 'file' }, occurrenceId: 'generation-1', surfaceInstanceKey: 'mounted-1' },
+            publishComposerSnapshot: ({ snapshot }) => heard.push(snapshot.text) });
+        cleanups.push(handlers.dispose);
+        expect(handlers.watchComposer!(request('watchComposer', { subscriptionId: 'sent', ref: sessionRef }))).toBeNull();
+
+        presented = false;
+        notifyComposerPresentationTargetChanged(sessionRef);
+        expect(heard).toEqual([]);
+        presented = true;
+        text = '';
+        notifyComposerPresentationTargetChanged(sessionRef);
+        expect(heard).toEqual(['']);
+
+        handlers.dispose();
+        notifyComposerPresentationTargetChanged(sessionRef);
+        expect(heard).toEqual(['']);
     });
 
     it('does not let a retired watch cancellation dispose a replacement using the same generic resource id', async () => {
