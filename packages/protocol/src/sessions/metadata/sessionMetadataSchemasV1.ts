@@ -1,4 +1,5 @@
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
@@ -1545,6 +1546,7 @@ const SessionSentSecretsV1Schema = lazyZodSchema(() => z.strictObject({
   resourceIds: z.array(BoundedIdentifierSchema),
   // A later Provider pick replaces only these keys.
   providerOnlyResourceIds: z.optional(z.array(BoundedIdentifierSchema)),
+  connectedAccounts: z.optional(z.array(asProtocolZod(QualifiedConnectedAccountRefSchema))),
 }));
 export type SessionSentSecretsV1 = z.infer<typeof SessionSentSecretsV1Schema>;
 

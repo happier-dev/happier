@@ -89,15 +89,25 @@ async function readPoolAccountInContext(account: LazyActionAccountContext,
     }
 }
 
+/** The lead and helpers of one start share the same saved purpose choices. */
+export function createSessionStartAgentDefaultsReaderInContext(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
+    let purposes: ReturnType<typeof readConnectedAccountCatalogForMutationInContext> | undefined;
+    const readPurposes = () => purposes ??= readConnectedAccountCatalogForMutationInContext(account, 'purposes', signal);
+    return (targets: Iterable<AgentExecutionTargetV1>, source: 'local' | 'cloud' = 'local') =>
+        readAgentSignInDefaultsInContext(account, targets, machineId, signal, source, undefined, readPurposes);
+}
+
 /** This person's default accounts for each Agent, by its target key. */
 export async function readAgentSignInDefaultsInContext(account: LazyActionAccountContext, agentTargets: Iterable<AgentExecutionTargetV1>,
     machineId: string, signal?: AbortSignal, sessionSource: 'local' | 'cloud' = 'local',
-    defaultServiceIdsByAgentTargetKey?: WorkflowSignInNeeds['defaultServiceIdsByAgentTargetKey']): Promise<Record<string, ConnectedServiceBindingsV2>> {
+    defaultServiceIdsByAgentTargetKey?: WorkflowSignInNeeds['defaultServiceIdsByAgentTargetKey'],
+    readPurposes = () => readConnectedAccountCatalogForMutationInContext(account, 'purposes', signal),
+): Promise<Record<string, ConnectedServiceBindingsV2>> {
     const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
     const [{ resolveSpawnConnectedServicesSelectionInContext }, { resolveBundledAgentIdFromContributionIdentity }] = await Promise.all([
         import('@/sync/ops/actions/agentInventoryActionDeps'), import('@/agents/catalog/catalog')]);
     // A person who never chose a default has no saved row yet; this reader creates it instead of refusing the start.
-    const catalog = await readConnectedAccountCatalogForMutationInContext(account, 'purposes', signal);
+    const catalog = await readPurposes();
     if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') throw createActionExecuteFailureError({
         ok: false, errorCode: 'connected_services_default_unavailable', error: 'connected_services_default_unavailable', effectAttempted: false });
     const purposeBindings = catalog.record.value;

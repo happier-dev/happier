@@ -3,6 +3,7 @@ import { z } from 'zod/mini';
 import { ACCOUNT_SETTING_ARTIFACTS, accountSettingsParse, readAccountSettingValueForBackendTarget } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SessionApprovalProfilePolicyV1Schema } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
 import { readBackendTargetKeyV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SessionHelperConnectedAccountDefaultsV1Schema, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { RoleLeftOutV1Schema } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 
@@ -42,6 +43,7 @@ export const ProtectedSessionRunSettingsSchema = lazyZodSchema(() => {
     codingPromptBehaviorV1: fields.codingPromptBehaviorV1,
     executionRunsNotifyParentOnCompletionDefault: fields.executionRunsNotifyParentOnCompletionDefault,
     providerDefaultModelSelectionsByAgentTargetKeyV1: fields.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    defaultsByAgentTargetKey: z.optional(SessionHelperConnectedAccountDefaultsV1Schema),
     sessionPendingQueueDrainMode: z.optional(z.literal('drain_all')),
     settingsWithheld: z.optional(z.literal(true)),
     /** Present when this person's start brought their Roles, and names those that could not come along. */
@@ -51,13 +53,17 @@ export const ProtectedSessionRunSettingsSchema = lazyZodSchema(() => {
 
 export type ProtectedSessionRunSettings = z.infer<typeof ProtectedSessionRunSettingsSchema>;
 
-export function projectProtectedSessionRunSettings({ settings, settingsWithheld, rolesLeftOut }: Pick<ActiveAccountSettingsSnapshot, 'settings'>
-  & Pick<ProtectedSessionRunSettings, 'settingsWithheld' | 'rolesLeftOut'>): ProtectedSessionRunSettings {
+export function projectProtectedSessionRunSettings({ settings, settingsWithheld, rolesLeftOut, startValues }: Pick<ActiveAccountSettingsSnapshot, 'settings'>
+  & Pick<ProtectedSessionRunSettings, 'settingsWithheld' | 'rolesLeftOut'>
+  & { startValues?: RestrictedSessionStartValuesV1 }): ProtectedSessionRunSettings {
   return {
     actionsSettingsV1: settings.actionsSettingsV1,
     codingPromptBehaviorV1: settings.codingPromptBehaviorV1,
     executionRunsNotifyParentOnCompletionDefault: settings.executionRunsNotifyParentOnCompletionDefault,
-    providerDefaultModelSelectionsByAgentTargetKeyV1: settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    providerDefaultModelSelectionsByAgentTargetKeyV1: settingsWithheld
+      ? startValues?.providerDefaultModelSelectionsByAgentTargetKeyV1 ?? {}
+      : settings.providerDefaultModelSelectionsByAgentTargetKeyV1,
+    ...(settingsWithheld && startValues?.defaultsByAgentTargetKey ? { defaultsByAgentTargetKey: startValues.defaultsByAgentTargetKey } : {}),
     ...(!settingsWithheld && settings.sessionPendingQueueDrainMode === 'drain_all'
       ? { sessionPendingQueueDrainMode: 'drain_all' as const } : {}),
     ...(settingsWithheld ? { settingsWithheld } : {}),

@@ -90,6 +90,35 @@ describe('the first-use notice beside a page that shows the disclosure', () => {
   });
 });
 
+describe('the notice about AI accounts that go along', () => {
+  const said = async (accountNames?: readonly string[]) => {
+    const { presentRequesterMachineNotice } = await import('./requesterDisclosureNotice');
+    const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    await act(async () => presentRequesterMachineNotice({ serverId: 'home', serverIdentityId: 'srv-home', machineId: 'machine-1', ...(accountNames ? { accountNames } : {}) }));
+    const [notice, ...others] = readPresentationNotices();
+    expect(others).toEqual([]);
+    await act(async () => retirePresentationNotice());
+    return notice!;
+  };
+
+  it('names one, two or many accounts before the sentence about the machine, and asks nothing', async () => {
+    const { t } = await import('@/text');
+    const plain = await said();
+    for (const [names, listed] of [
+      [['Claude Work'], 'Claude Work'],
+      [['Claude Work', 'OpenAI Personal'], 'Claude Work and OpenAI Personal'],
+      [['Claude Work', 'OpenAI Personal', 'Gemini Home'], 'Claude Work, OpenAI Personal, and Gemini Home'],
+    ] as const) {
+      const notice = await said(names);
+      const accounts = t('machineRequester.accountsGoAlong', { accounts: listed, count: names.length });
+      expect(accounts).toContain(listed);
+      expect(notice.message).toBe(plain.message.replace('\n', `\n${accounts} `));
+      expect(notice.action).toBeUndefined();
+    }
+    expect(await said([])).toMatchObject({ message: plain.message });
+  });
+});
+
 describe('the first-use notice and the access the person has now', () => {
   const machineId = 'sharedbox';
   const share = (accessClass: 'full' | 'restricted' | null) => act(async () => storage.getState().applyMachines(
@@ -151,5 +180,17 @@ describe('the first-use notice and the access the person has now', () => {
     expect(wasToldOfRequesterMachineUse(told(), false)).toBe(true);
     expect(wasToldOfRequesterMachineUse(told(), true)).toBe(false);
     stop();
+  });
+
+  it('keeps the accounts that went along when the access changes', async () => {
+    const { t } = await import('@/text');
+    await share('full');
+    const { presentRequesterMachineNotice } = await import('./requesterDisclosureNotice');
+    await act(async () => presentRequesterMachineNotice({ serverId: home, serverIdentityId: home, machineId, accountNames: ['Claude Work'] }));
+    await share('restricted');
+    const [message] = await said();
+    expect(message).toContain(t('machineRequester.accountsGoAlong', { accounts: 'Claude Work', count: 1 }));
+    expect(message).toContain(t('machines.sharing.accessClass.scopedStartNoSignIn'));
+    expect(message).not.toContain(t('machineRequester.toldOnce'));
   });
 });

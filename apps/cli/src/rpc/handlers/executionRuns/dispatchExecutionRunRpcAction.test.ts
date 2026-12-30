@@ -343,7 +343,7 @@ describe('execution-run RPC Action settings provider', () => {
     expect(installs).toBe(1);
   });
 
-  it('says at once that a guest’s own default account isn’t known here, and starts no Run', async () => {
+  it('says at once that the moved Session is missing its Codex default account, and starts no Run', async () => {
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
       runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1 }));
     const run = (settingsWithheld: true | undefined) => createExecutionRunRpcActionExecutor({
@@ -356,9 +356,9 @@ describe('execution-run RPC Action settings provider', () => {
     });
     const caller = { surface: 'rpc', bypassApprovals: true } as const;
     const onDefault = { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault' as const };
-    for (const [action, input] of [['execution.run.start', onDefault], ['execution.run.ensure_or_start', { start: onDefault }]] as const) {
+    for (const [action, input] of [['execution.run.start', onDefault], ['execution.run.ensure_or_start', { sessionId: 'sess_1', start: onDefault }]] as const) {
       await expect(run(true).execute(action, input, caller)).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lent',
-        error: expect.stringContaining('Choose an AI account'),
+        error: expect.stringContaining('default AI account for Codex'),
         ...(action === 'execution.run.start' ? { details: { executionRunStart: { runCreation: 'noRunCreated' } } } : {}) });
     }
     expect(start).not.toHaveBeenCalled();
@@ -369,6 +369,44 @@ describe('execution-run RPC Action settings provider', () => {
     await expect(run(true).execute('execution.run.start', { ...AGENT_EXECUTION_RUN_START_REQUEST, modelSelection: null, connectedServices: null }, caller))
       .resolves.toMatchObject({ ok: true });
     await expect(run(undefined).execute('execution.run.start', onDefault, caller)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('uses the encrypted guest’s lent Claude account and saved model for a helper in their Session', async () => {
+    const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(claude);
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'guest-claude' },
+    } } as const;
+    const defaultsByAgentTargetKey = { [agentTargetKey]: connectedServices };
+    const providerDefaultModelSelectionsByAgentTargetKeyV1 = { [agentTargetKey]: { v: 1 as const, updatedAt: 1,
+      ref: { agentTargetKey, providerConnectionId: null, modelId: 'claude-haiku-4-5-20251001' } } };
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1,
+    }));
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ start }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'guest',
+        readProtectedRunSettings: async () => ({ ...projectProtectedSessionRunSettings({
+          settings: accountSettingsParse({}), settingsWithheld: true,
+          startValues: { providerDefaultModelSelectionsByAgentTargetKeyV1, defaultsByAgentTargetKey },
+        }) }) },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const request = { ...AGENT_EXECUTION_RUN_START_REQUEST, childSelection: 'agentDefault' as const };
+    const caller = { ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT,
+      callerPermissionMode: 'yolo' as const, causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const,
+      }, actionRequestAttributionV1: { requestRef: 'turn-2', requester: { serverId: 'home', accountId: 'guest' },
+        persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } };
+    await expect(executor.execute('execution.run.start', request, caller)).resolves.toMatchObject({
+      ok: false, errorCode: 'connected_account_not_lent',
+    });
+    await expect(executor.execute('execution.run.start', { ...request, backendTarget: claude }, caller))
+      .resolves.toMatchObject({ ok: true, result: { runId: 'run_started' } });
+    expect(start).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ connectedServices,
+      modelSelection: providerDefaultModelSelectionsByAgentTargetKeyV1[agentTargetKey].ref }), expect.objectContaining({ directLeadSessionCaller: true }));
   });
 
   it('refuses a contributor’s Agent-default Run when only the Session owner’s settings are available', async () => {

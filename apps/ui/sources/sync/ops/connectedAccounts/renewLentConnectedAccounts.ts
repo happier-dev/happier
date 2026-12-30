@@ -128,7 +128,7 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
             const proofs = loan?.scopedWorkProofs;
             if (loan && proofs && workKeys.some(key => verifyScopedWorkProofsV1({ request: proofRequest(loan), proofs, key }))) {
                 laterLoans.push(credential);
-            } else if (sealed && !sealed.named.some(own => sameQualifiedConnectedAccountRef(own.credential, credential))) return [];
+            } else if (sealed && !sealed.named.some(own => sameQualifiedConnectedAccountRef(own, credential))) return [];
             return [{ service: credential.service, accountId: credential.accountId }];
         });
         const project = !picked && !reported && subjects.some(({ credential }) => credential.kind === 'startProject')

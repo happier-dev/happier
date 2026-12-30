@@ -284,6 +284,9 @@ export const UI_FEATURE_REGISTRY = {
     'machines.liveStream.serverRouted': {
         settingsToggle: undefined,
     },
+    'machines.sessionHelperAccountLoans': {
+        settingsToggle: undefined,
+    },
     'machines.rpc': {
         settingsToggle: undefined,
     },

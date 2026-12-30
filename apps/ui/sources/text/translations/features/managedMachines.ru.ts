@@ -1094,6 +1094,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `Владелец и все, кто может войти на ${machine}, видят там файлы и вывод этого сеанса.`,
         howShared: "Как работают общие машины",
         toldOnce: "Ваш вход в Happier хранится на этой машине, пока вы на ней работаете. Любой с доступом к терминалу или агенту может воспользоваться вашим аккаунтом и увидеть там файлы ваших сессий.",
+        accountsGoAlong: ({ accounts, count }: { accounts: string; count: number }) => count === 1 ? `Ваш ИИ-аккаунт (${accounts}) тоже передаётся туда, чтобы им могли пользоваться Agents, которые помогают в вашей работе.` : `Ваши ИИ-аккаунты (${accounts}) тоже передаются туда, чтобы ими могли пользоваться Agents, которые помогают в вашей работе.`,
         startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `Этот рабочий процесс выполняется на ${machine}${directory ? ` в ${directory}` : ''}. Запустить его может только ваше приложение, потому что он использует ваши собственные аккаунты.`,
         loading: ({ machine }: { machine: string }) => `Проверка ${machine} перед запуском вашего сеанса.`,
         launching: ({ machine }: { machine: string }) => `Запуск вашего сеанса на ${machine}.`,

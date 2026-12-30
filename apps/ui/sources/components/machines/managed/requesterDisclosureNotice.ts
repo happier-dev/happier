@@ -2,6 +2,7 @@ import { publishPresentationNotice, readPresentationNotices, retirePresentationN
 import { resolveServerScopedMachine, subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { keepHyphenatedNameTogether, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
@@ -98,7 +99,12 @@ export function holdRequesterMachineNotice(machine: RequesterMachineKey): () => 
   };
 }
 
-type RequesterMachineNotice = RequesterMachineKey & Readonly<{ serverId: string; sendsSignIn?: boolean }>;
+type RequesterMachineNotice = RequesterMachineKey & Readonly<{
+  serverId: string;
+  sendsSignIn?: boolean;
+  /** The person's AI accounts that go there for the Agents that help, by the names they gave them. */
+  accountNames?: readonly string[];
+}>;
 
 /** Whether the notice tells of a stored sign-in: only while the person has Full access there. Restricting it ends the sign-in. */
 export function requesterMachineNoticeTellsSignIn(params: Readonly<{ serverId: string; machineId: string; sendsSignIn?: boolean }>): boolean {
@@ -111,7 +117,7 @@ let stopFollowingAccess: (() => void) | undefined;
 /** Present the Account's claimed first-use notice, and keep it true while it is up: the access they have, the Machine's name. */
 export function presentRequesterMachineNotice(params: RequesterMachineNotice): void {
   const key = requesterMachineNoticeId(params);
-  if (disclosedOnPage.has(key)) return;
+  if (!params.accountNames?.length && disclosedOnPage.has(key)) return;
   stopFollowingAccess?.();
   let said = readRequesterMachineNoticeText(params);
   const publish = () => publishPresentationNotice({ key, severity: 'info', sticky: true, ...said });
@@ -143,10 +149,12 @@ function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonl
   const visibility = owner
     ? t('machineRequester.osVisibility', { owner, machine })
     : t('machineRequester.osVisibilityUnnamed', { machine });
+  const accounts = params.accountNames?.length
+    ? `${t('machineRequester.accountsGoAlong', { accounts: joinList(params.accountNames), count: params.accountNames.length })} ` : '';
   return {
     emphasis: title,
     // No action beside it: the text keeps the notice's full width; the Runs-on badge links the help page.
-    message: `${title}\n${requesterMachineNoticeTellsSignIn(params)
+    message: `${title}\n${accounts}${requesterMachineNoticeTellsSignIn(params)
       ? t('machineRequester.toldOnce')
       : `${visibility} ${t('machines.sharing.accessClass.scopedStartNoSignIn')}`}`,
   };

@@ -42,7 +42,8 @@ export function readAccountSealedSessionStart({ sessionId, start }: Readonly<{
   const machineId = start.ownerMetadata.workspace?.machineId;
   const { scopedInstallation, sentSecrets } = start.ownerMetadata;
   const onGuestComputer = !!machineId && (scopedInstallation?.machineId === machineId || sentSecrets?.machineId === machineId);
-  return { named: named ?? [], machineId, sentSecrets, onGuestComputer };
+  return { named: [...(named ?? []).map(({ credential }) => credential), ...start.ownerMetadata.sentSecrets?.connectedAccounts ?? []],
+    machineId, sentSecrets, onGuestComputer };
 }
 
 type SessionOwnerMetadataViewInput = Readonly<{

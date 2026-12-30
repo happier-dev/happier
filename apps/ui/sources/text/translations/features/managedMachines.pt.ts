@@ -1093,6 +1093,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `O proprietário e qualquer pessoa que possa entrar em ${machine} podem ver os arquivos e a saída desta sessão lá.`,
         howShared: "Como funcionam as máquinas compartilhadas",
         toldOnce: "Seu login do Happier fica armazenado nesta máquina enquanto você trabalha nela. Qualquer pessoa com acesso ao terminal ou a um agente poderia usar sua conta e ver ali os arquivos das suas sessões.",
+        accountsGoAlong: ({ accounts, count }: { accounts: string; count: number }) => count === 1 ? `Sua conta de IA (${accounts}) também é enviada para lá, para que os Agents que ajudam no seu trabalho possam usá-la.` : `Suas contas de IA (${accounts}) também são enviadas para lá, para que os Agents que ajudam no seu trabalho possam usá-las.`,
         startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `Este workflow é executado em ${machine}${directory ? `, em ${directory}` : ''}. Só o seu app pode iniciá-lo, porque ele usa as suas próprias contas.`,
         loading: ({ machine }: { machine: string }) => `Verificando ${machine} antes de iniciar sua sessão.`,
         launching: ({ machine }: { machine: string }) => `Iniciando sua sessão em ${machine}.`,

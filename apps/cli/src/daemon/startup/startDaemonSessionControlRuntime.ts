@@ -11492,6 +11492,9 @@ export async function startDaemonSessionControlRuntime(
   const captureExecutionRunConnectedServicesRunnerIdentity = createExecutionRunConnectedServicesRunnerIdentityCapture({
     get machineId() { return params.machineId; }, serverId: params.serverId ?? undefined, externalActionAccountId: params.externalActionAccountId ?? undefined,
     trackedSessionsByKey: params.trackedSessionsByKey, getApiMachineForSessions: params.getApiMachineForSessions,
+    readHelperGrants: (sessionId, requester, connectedSelection) => readScopedSessionGrants({
+      token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+    }, sessionId, requester, { connectedSelection }, shutdownCancellationDomains.daemonWorkSignal),
     isCurrent: () => !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing(),
   });
   const proveExecutionRunSessionRunnerLive: Parameters<typeof rehydrateLiveExecutionRunTargets>[0]['proveRunnerLive'] = async (marker) => {
@@ -16126,6 +16129,7 @@ export async function startDaemonSessionControlRuntime(
                   : { kind: 'execution_run_settings' as const, settings: projectProtectedSessionRunSettings({
                     settings: settings.settings, settingsWithheld: bootstrap.settingsWithheld,
                     rolesLeftOut: trackedSession?.scopedSessionRequester?.startValues?.roles?.leftOut,
+                    startValues: trackedSession?.scopedSessionRequester?.startValues,
                   }) }),
               } } };
             }

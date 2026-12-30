@@ -449,9 +449,10 @@ export function projectConnectedServiceSessionGrantContentV1(input: ConnectedAcc
 export type RestrictedSpawnSelectedGrantV1 = Readonly<{
   credential: SessionGrantCredentialV1;
   open(): Promise<MachineSessionSecretGrantContentV1 | null>;
+  optional?: true;
 }>;
 
-/** Seal each picked credential to the admitted installation for this one Session; one unavailable credential refuses them all. */
+/** Seal each available credential to the admitted installation for this one Session. */
 export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
@@ -479,19 +480,27 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   const { machineSecretGrantSubjectKey } = await import('../../deployments/machineSecretGrantV1.js');
   const grants = [];
   const sealed = new Set<string>();
-  for (const { credential, open } of input.selected) {
+  const optionalConnectedAccounts: QualifiedConnectedAccountRef[] = [];
+  for (const { credential, open, optional } of input.selected) {
     const subject = { v: 1 as const, kind: 'session' as const, ...target, credential };
     const key = machineSecretGrantSubjectKey(subject);
     if (sealed.has(key)) continue;
+    if (optional && (!isStart || !sessionCipher || credential.kind !== 'connectedService')) return null;
     const content = await open();
-    if (content === null) return null;
+    if (content === null) {
+      if (optional) continue;
+      return null;
+    }
+    if (optional && credential.kind === 'connectedService') {
+      optionalConnectedAccounts.push({ service: credential.service, accountId: credential.accountId });
+    }
     grants.push(await sealMachineSessionSecretGrantV1({
       issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
       subject, content, installationXWingPublicKey, sessionCipher, randomBytes: input.randomBytes,
     }));
     sealed.add(key);
   }
-  return { operation: 'set', ...target, grants };
+  return { operation: 'set', ...target, grants, ...(optionalConnectedAccounts.length ? { optionalConnectedAccounts } : {}) };
 }
 
 type RestrictedSpawnKeyPublicationInput = Readonly<{

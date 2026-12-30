@@ -1,6 +1,7 @@
 import {
     REQUESTER_MACHINE_NOTICE_PREFIX,
     claimPendingRequesterMachineNotice,
+    recordRequesterMachineAccountNames,
     recordRequesterMachineNotice,
     requesterMachineNoticeKey,
     wasToldOfRequesterMachineUse,
@@ -38,6 +39,24 @@ export function tellRequesterMachineUseOnce(
             presentRequesterMachineNotice({ serverId: account.serverId, serverIdentityId, machineId, sendsSignIn });
         }
     })().catch(() => { /* The next use can claim an unwritten notice. */ });
+}
+
+/** Tell of additional accounts before this device seals them into a Session start. */
+export async function tellRequesterMachineAccountNames(
+    account: NoticeAccount, serverIdentityId: string, machineId: string, accountNames: readonly string[], signal?: AbortSignal,
+): Promise<boolean> {
+    const shouldContinue = () => !signal?.aborted && account.accountLifetime.isCurrent();
+    const { encryption } = await account.resolveAccountEncryption(signal);
+    const { read, compareAndSet } = createAccountKvJsonTransport({
+        credentials: account.credentials, request: account.request, shouldContinue, encryption, key: requesterMachineNoticeKey(machineId),
+    });
+    const row = await read();
+    const names = await recordRequesterMachineAccountNames(compareAndSet, row, accountNames);
+    if (names === null || !shouldContinue()) return false;
+    if (names.length) presentRequesterMachineNotice({
+        serverId: account.serverId, serverIdentityId, machineId, accountNames: [...new Set(accountNames)],
+    });
+    return true;
 }
 
 /** Decide whether the start keeps the sign-in here, or ask before its first delivery. */

@@ -1,3 +1,5 @@
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -206,6 +208,7 @@ export type SessionSecretGrantMachineBodyV1 = z.infer<typeof SessionSecretGrantM
  */
 export const SessionSecretGrantRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
     z.strictObject({ operation: z.literal('set'), ...sessionTarget, grants: z.array(MachineSessionSecretGrantV1Schema), requesterSignInId: z.optional(id),
+        optionalConnectedAccounts: z.optional(z.array(asProtocolZod(QualifiedConnectedAccountRefSchema))),
         modelChange: z.optional(SessionTeamCredentialBindingMetadataPatchV1Schema),
         project: z.optional(z.nullable(ProjectAccountWorkspaceRefKeyV1Schema)), connectedAccountPick: z.optional(z.literal(true)) }),
     /** The member's direct Team picks for a start on another person's Machine, which creates the Session without them.

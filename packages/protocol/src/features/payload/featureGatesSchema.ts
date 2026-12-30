@@ -177,6 +177,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
         })), { enabled: false, directPeer: { enabled: false }, serverRouted: { enabled: false } }),
       restrictedChoice: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
       accessClassRead: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+      sessionHelperAccountLoans: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
       pools: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),
       peerMediation: z._default(z.optional(z
         .object({
@@ -205,6 +206,7 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       transfer: { enabled: false, directPeer: { enabled: false }, serverRouted: { enabled: false } },
       restrictedChoice: DEFAULT_GATE_DISABLED,
       accessClassRead: DEFAULT_GATE_DISABLED,
+      sessionHelperAccountLoans: DEFAULT_GATE_DISABLED,
       pools: DEFAULT_GATE_DISABLED,
       peerMediation: { enabled: false, observability: DEFAULT_GATE_DISABLED },
       tunnel: { enabled: false, directPeer: DEFAULT_GATE_DISABLED, serverRouted: DEFAULT_GATE_DISABLED },

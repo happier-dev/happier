@@ -1,3 +1,4 @@
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import {
     MachineSessionSecretGrantSubjectV1Schema,
     type MachineSessionSecretGrantSubjectV1,
@@ -309,6 +310,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             issued = issued.filter(({ credential }) => credential.kind !== 'startProject');
         }
 
+        const optionalAccounts = request.optionalConnectedAccounts ?? [];
+        if (optionalAccounts.length && (!signedPublication || signedMove || !actor.presentUserIssuer || actor.machineSignInId
+            || admission.custodianAccountId === actorAccountId || session.encryptionMode !== 'e2ee' || changesAttachedSelection
+            || optionalAccounts.some(account => !issued.some(({ credential }) => credential.kind === 'connectedService'
+                && sameQualifiedConnectedAccountRef(account, credential))))) return failure('grant_invalid');
+
         const credentials = issued.map(grant => grant.credential);
         const saved = credentials.filter(credential => credential.kind === 'savedSecret');
         if (!await areSavedSecretRevisionsCurrentInTx(tx, saved.map(credential => ({ ...credential, ownerAccountId: actorAccountId })))) {
@@ -318,10 +325,20 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         const sources = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, connected.map(({ service, accountId }) => ({
             accountId: actorAccountId, ref: { service, accountId },
         })));
-        if (sources.some(source => source?.status === 'needs_reauth')) {
+        const omitted = new Set<typeof connected[number]>();
+        const unavailable = connected.flatMap((credential, index) => {
+            const status = sources[index]?.status;
+            if (isConnectedServiceCredentialHealthStatusUsable(status)) return [];
+            if (!optionalAccounts.some(account => sameQualifiedConnectedAccountRef(account, credential))) return [{ status }];
+            omitted.add(credential);
+            return [];
+        });
+        if (unavailable.some(({ status }) => status === 'needs_reauth')) {
             return failure('grant_invalid', CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
         }
-        if (sources.some(source => !isConnectedServiceCredentialHealthStatusUsable(source?.status))) return failure('grant_invalid');
+        if (unavailable.length) return failure('grant_invalid');
+        if (omitted.size) issued = issued.filter(({ credential }) =>
+            credential.kind !== 'connectedService' || !omitted.has(credential));
         for (const { credential, sealedContent } of issued) {
             if (credential.kind !== 'teamCredential') continue;
             const retained = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,

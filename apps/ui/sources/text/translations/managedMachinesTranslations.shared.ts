@@ -1111,6 +1111,7 @@ export const managedMachinesEn = {
         nativeSignInPurpose: ({ service }: { service: string }) => `${service} (native sign-in)`,
         howShared: "How shared machines work",
         toldOnce: requesterMachineNoticeEnglish.toldOnce,
+        accountsGoAlong: ({ accounts, count }: { accounts: string; count: number }) => count === 1 ? `Your AI account (${accounts}) goes there too, so Agents that help with your work can use it.` : `Your AI accounts (${accounts}) go there too, so Agents that help with your work can use them.`,
         startsFromApp: ({ machine, directory }: { machine: string; directory: string | null }) => `This workflow runs on ${machine}${directory ? ` in ${directory}` : ''}. Only your app can start it, because it uses your own accounts.`,
         loading: ({ machine }: { machine: string }) => `Checking ${machine} before starting your session.`,
         launching: ({ machine }: { machine: string }) => `Starting your session on ${machine}.`,

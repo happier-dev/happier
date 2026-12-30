@@ -1,3 +1,5 @@
+import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
 import { packWorkflowStartContentV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -35,7 +37,6 @@ import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetup
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
 import { readStartAgentSecretsV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
 import { listStartToolKeysV1, prepareRestrictedStartToolServersV1, RestrictedStartToolServersV1Schema, type RestrictedStartToolServersInputV1 } from './restrictedStartToolServersV1.js';
-import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
@@ -189,6 +190,10 @@ export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnviron
  * names its keys by reference, and selected secrets reach the Session as its own grants.
  * The Machine keeps these values to run the Session again.
  */
+export type SessionHelperConnectedAccountDefaultsV1 = Record<string, ConnectedServiceBindingsV2>;
+export const SessionHelperConnectedAccountDefaultsV1Schema: z.ZodMiniType<SessionHelperConnectedAccountDefaultsV1> =
+  lazyZodSchema(() => z.record(z.string(), ConnectedServiceBindingsV2Schema));
+
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(RestrictedStartAgentV1Schema),
   /** The admitted child depth for a scoped Agent start whose parent stays on the requester's device. */
@@ -196,6 +201,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   approvalProfile: z.optional(SessionApprovalProfilePolicyV1Schema),
   automaticUsageLimitWait: z.optional(z.boolean()),
+  defaultsByAgentTargetKey: z.optional(SessionHelperConnectedAccountDefaultsV1Schema),
+  providerDefaultModelSelectionsByAgentTargetKeyV1: z.optional(ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema),
   provider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
   /** The tool servers this start would use. */
   mcp: z.optional(RestrictedStartToolServersV1Schema),
@@ -309,6 +316,8 @@ export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => 
   z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
   z.refine(values => values.agentStartWorkDepth === undefined, 'A readable start carries no scoped Agent depth'),
   z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
+  z.refine(values => values.defaultsByAgentTargetKey === undefined
+    && values.providerDefaultModelSelectionsByAgentTargetKeyV1 === undefined, 'A readable start carries no helper defaults'),
   z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),
   z.refine(values => !values.roles || listRequesterRoleIdsV1(values.roles).length <= 1, 'Such a start brings only the Role it starts with'),
 ));

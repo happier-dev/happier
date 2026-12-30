@@ -322,6 +322,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['machines'],
     representation: 'server',
   },
+  'machines.sessionHelperAccountLoans': {
+    description: 'Optional Connected Account grants at encrypted scoped Session start.',
+    defaultFailMode: 'fail_closed',
+    dependencies: ['machines'],
+    representation: 'server',
+  },
   'machines.pools': {
     description: 'Personal Machine Pool administration and exact target selection.',
     defaultFailMode: 'fail_closed',

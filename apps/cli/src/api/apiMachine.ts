@@ -7094,6 +7094,8 @@ export class ApiMachineClient {
             : undefined;
         const negotiatedCapabilities = {
             ...capabilities,
+            ...(snapshot?.status === 'ready' && readServerEnabledBit(snapshot.features, 'machines.sessionHelperAccountLoans') === true
+                ? { sessionHelperAccountLoans: { protocolVersions: [1] as const } } : {}),
             sessionInputAdmission,
             ...(sessionPendingResetStart ? { sessionPendingResetStart } : {}),
         };

@@ -22,9 +22,11 @@ export type LentConnectedAccounts = ReadonlyMap<string, RestrictedDaemonSessionC
  */
 type RunTeamConnectedAccount = NonNullable<WorkflowRunSignInsV1['teamConnectedAccount']>;
 type LentTeamCredentials = NonNullable<Parameters<typeof createSessionGrantConnectedAccounts>[0]['teamCredentials']>;
-export type ReadLentConnectedAccounts = (connectedServices: ConnectedServiceBindingsV2) =>
+export type LentConnectedAccountsReadResult =
   | Readonly<{ ok: true; accounts: LentConnectedAccounts; runTeamCredentials?: LentTeamCredentials }>
   | Readonly<{ ok: false; code: string; message: string }>;
+export type ReadLentConnectedAccounts = (connectedServices: ConnectedServiceBindingsV2) =>
+  LentConnectedAccountsReadResult | Promise<LentConnectedAccountsReadResult>;
 
 export class LentConnectedAccountsRefusedError extends Error {
   /** Names the refusal to every reader of a failure cause: a cause made from any other error drops an unknown code. */
@@ -45,7 +47,7 @@ function refuse(code: RequesterSessionRuntimeRefusalCode, message: string) {
 
 /** Exactly the requested accounts whose material was lent to this work. */
 export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connectedServices: ConnectedServiceBindingsV2,
-  lentTo: 'Session' | 'Run' = 'Session', teamAccount?: RunTeamConnectedAccount): ReturnType<ReadLentConnectedAccounts> {
+  lentTo: 'Session' | 'Run' = 'Session', teamAccount?: RunTeamConnectedAccount): LentConnectedAccountsReadResult {
   const accounts = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
   const runTeamCredentials: LentTeamCredentials[number][] = [];
   for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
@@ -75,7 +77,7 @@ export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connect
  * Session's key, which this Machine doesn't keep. After a restart of this daemon the person stops the Session and
  * continues it, unless the work asks for no account or only for those that came with the start of a Run.
  */
-export function createSessionLentConnectedAccountsReader(tracked: TrackedSession): ReadLentConnectedAccounts {
+export function createSessionLentConnectedAccountsReader(tracked: TrackedSession): (connectedServices: ConnectedServiceBindingsV2) => LentConnectedAccountsReadResult {
   return connectedServices => {
     const brought = selectBroughtAccounts(tracked.lentRunAccounts, connectedServices);
     return tracked.lentConnectedAccounts || parseConnectedServiceBindingSelections(connectedServices).every(({ serviceId }) => brought.has(serviceId))
@@ -107,7 +109,7 @@ function selectBroughtAccounts(accounts: Readonly<WorkflowRunSignInsV1['accounts
 }
 
 /** The accounts an encrypted person's device lent one Run. A background Run holds them in memory only, so a restart of this daemon ends them. */
-export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignInsV1 | undefined): ReadLentConnectedAccounts {
+export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignInsV1 | undefined): (connectedServices: ConnectedServiceBindingsV2) => LentConnectedAccountsReadResult {
   return connectedServices => {
     if (!signIns && parseConnectedServiceBindingSelections(connectedServices).length > 0) {
       return refuse('connected_account_not_lent', 'This computer has no AI account of yours for this Run any more. Start a new Run.');
@@ -129,7 +131,7 @@ export async function openLentConnectedAccounts(input: Readonly<{
   reloadController: Parameters<typeof createSessionGrantConnectedAccounts>[0]['reloadController'];
 }>) {
   const connectedServices = ConnectedServicesBindingsIngressSchema.parse(input.connectedServices) ?? { v: 2, bindingsByServiceId: {} };
-  const lent = input.read(connectedServices);
+  const lent = await input.read(connectedServices);
   if (!lent.ok) throw new LentConnectedAccountsRefusedError(lent.code, lent.message);
   if (input.ownMachine === false) {
     for (const { account, content } of lent.accounts.values()) {

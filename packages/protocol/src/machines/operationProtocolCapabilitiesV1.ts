@@ -71,6 +71,7 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     // Published only once the admitted host can open B witnesses and release held Pending input.
     sessionPendingResetStart: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawn: z.optional(MachineSessionSpawnProtocolCapabilityV1Schema),
+    sessionHelperAccountLoans: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawnPlacementOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionStartProvenance: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawnAuthoringOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),

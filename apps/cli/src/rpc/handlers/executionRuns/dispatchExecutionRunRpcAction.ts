@@ -1,3 +1,4 @@
+import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { randomUUID } from 'node:crypto';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
@@ -42,6 +43,7 @@ import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolve
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { ExecutionRunTurnStreamCancelRequestSchema, ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { ExecutionRunTurnStreamReadRequestSchema, startsRunOnAgentDefaultAccountV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isExecutionRunWaitingForReopen, normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
@@ -428,9 +430,10 @@ export function readRpcRunRequestedBy(host: ExecutionRunRpcActionContext, caller
   return readRunRequestAttribution(host, host.sessionId, context, readRunAdmission(host.sessionId, context).admittedAccountId);
 }
 
-function runDefaultAccountNotLent() {
+function runDefaultAccountNotLent(agentId: Parameters<typeof resolveAgentDisplayTitle>[0] | undefined) {
+  const agent = agentId ? resolveAgentDisplayTitle(agentId) ?? agentId : "this Agent";
   return { ok: false as const, errorCode: 'connected_account_not_lent', effectAttempted: false as const,
-    error: "Your default AI account for this Agent isn't known on this computer. Choose an AI account for the Run, or the Agent's own sign-in there." };
+    error: `Your default AI account for ${agent} isn't known on this computer. Choose an AI account for the Run, or the Agent's own sign-in there.` };
 }
 
 /** Reconcile an attached start's admitted requester with this host. Launch consumes the result. */
@@ -776,7 +779,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await params.manager.getForRequest(callingRunId, sessionId, requesterScope, { scopedWorkProof: undefined }) : null;
       const callingRunRequester = sessionId !== null || callingRun?.guestWorkKey
         ? readCallingRunRequester(callingRun, caller, params.context.runtimeAccountId) : undefined;
-      const usesAttachedAgentDefault = sessionId !== null && parsed.data.childSelection === 'agentDefault' && !parsed.data.resumeHandle;
+      const usesAttachedAgentDefault = sessionId !== null && !parsed.data.resumeHandle
+        && (parsed.data.childSelection === 'agentDefault' || (invocation?.protectedSettings?.settingsWithheld === true
+          && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, parsed.data)));
       const admittedRequester = params.context.admittedReplayRequester ?? callingRunRequester;
       const authorizationRequester = usesAttachedAgentDefault ? admittedRequester : callingRunRequester;
       const attachedRequesterAuthorization = sessionId === null || invocation?.appliedSessionSelection ? undefined : params.context.attachedRequesterAuthorization
@@ -854,7 +859,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (usesRequesterCustody && (!requesterBinding
         || (requesterUnidentified && requesterBinding.accountId === params.context.runtimeAccountId)
         || (turnRequester && (turnRequester.accountId !== requesterBinding.accountId || turnRequester.serverId !== requesterBinding.serverIdentityId)))) {
-        return beforeStart(runDefaultAccountNotLent());
+        return beforeStart(runDefaultAccountNotLent(backendId));
       }
       let accountSettings: Record<string, unknown> | null;
       try {
@@ -863,6 +868,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : invocation?.protectedSettings ?? await params.context.resolveAccountSettings?.() ?? null;
       } catch (error) {
         return beforeStart(executionRunSetupFailure(error), error);
+      }
+      const protectedDefault = invocation?.protectedSettings?.settingsWithheld && !usesRequesterCustody
+        && sessionId !== null && !parsed.data.resumeHandle && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, parsed.data);
+      const effectiveTarget = protectedDefault ? readBackendTargetKeyV2(parsed.data.runnerAgentTarget ?? backendTarget) : null;
+      const lentDefault = effectiveTarget ? invocation?.protectedSettings?.defaultsByAgentTargetKey?.[effectiveTarget] : undefined;
+      const protectedAgentId = effectiveTarget ? resolveExecutionRunRuntimeBackendId(effectiveTarget) : undefined;
+      if (protectedAgentId && !lentDefault && resolveCatalogAgentConnectedAccountServiceIds(protectedAgentId).length > 0) {
+        return beforeStart(runDefaultAccountNotLent(protectedAgentId));
       }
       if (parsed.data.teamCredentialSessionBindingConsent?.sessionId !== undefined
           && parsed.data.teamCredentialSessionBindingConsent.sessionId !== sessionId) {
@@ -1019,6 +1032,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? { kind: 'session' as const, sessionId } : undefined);
       const started = await params.manager.start({
         ...runStartRequest,
+        ...(lentDefault && backendTarget ? {
+          childSelection: undefined,
+          modelSelection: resolveExecutionRunAgentDefaultSelection({ backendTarget: parsed.data.runnerAgentTarget ?? backendTarget, accountSettings }),
+          connectedServices: lentDefault,
+        } : {}),
         ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
         requestedBy,
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
@@ -2074,12 +2092,6 @@ export function createExecutionRunRpcActionExecutor(
             const roleId = start?.roleId ?? (newReview ? resolveExecutionRunImplicitRoleIdV1('review') : undefined);
             const leftOut = rolesLeftOut?.find(entry => entry.roleId === roleId);
             if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
-            // Only the person's own device knows their default account, and it names it before the start gets here.
-            const agentTarget = readBackendTargetKeyV2(start?.runnerAgentTarget ?? start?.backendTarget);
-            if (protectedSettings?.settingsWithheld && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, start)
-              && agentTarget && resolveCatalogAgentConnectedAccountServiceIds(resolveExecutionRunRuntimeBackendId(agentTarget)).length > 0) {
-              throw createActionExecuteFailureError(runDefaultAccountNotLent());
-            }
           }
         } catch (error) {
           const typed = parseActionExecuteFailure(error);

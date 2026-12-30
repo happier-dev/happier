@@ -197,7 +197,7 @@ import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/ag
 import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { readRequesterReviewerRoleRefusalV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
-import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
+import { tellRequesterMachineAccountNames, tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -222,6 +222,7 @@ type BackupHistoryCarrier = Extract<DeploymentBackupNativeAdmissionV1, { actionI
 
 type MachineCustody = Readonly<{
     sessionReceiverMachineId?: string;
+    operationProtocolCapabilities?: unknown;
     /** The Home's word on how this person starts Sessions here; `scoped` hands over no Account credentials. */
     sessionStart?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['sessionStart'];
     accessClass?: MachinePublishedRowV1['accessClass'];
@@ -1676,6 +1677,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let restrictedSessionDataKey: Uint8Array | undefined;
     let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
+    type HelperLoans = Awaited<ReturnType<typeof import('@/sync/ops/connectedAccounts/prepareSessionHelperLoans').prepareSessionHelperLoans>>;
+    let preparedHelperLoans: Promise<HelperLoans> | undefined;
+    let helperLoans: HelperLoans;
     const teamPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>> = [];
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
     const custody = params.machineCustody;
@@ -1890,6 +1894,35 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     };
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
+        type StartDefaultsReader = ReturnType<typeof import('@/sync/ops/connectedAccounts/lendConnectedAccounts').createSessionStartAgentDefaultsReaderInContext>;
+        let defaultsReader: Promise<StartDefaultsReader> | undefined;
+        const readStartDefaults: StartDefaultsReader = async (targets, source) => {
+            defaultsReader ??= import('@/sync/ops/connectedAccounts/lendConnectedAccounts').then(({ createSessionStartAgentDefaultsReaderInContext }) =>
+                createSessionStartAgentDefaultsReaderInContext(account, spawnMachineId, params.signal));
+            return (await defaultsReader)(targets, source);
+        };
+        const invocation = params.invocation;
+        if (encryptedRestrictedSpawn && foreignGuest && account.credentialAuthorityKind === 'account'
+            && !params.movesSession && !params.copiesSession
+            && invocation?.surface === 'ui' && invocation.authority === 'present_user' && invocation.caller.kind === 'host'
+            && spawnInput.directory.kind === 'path') {
+            const directory = spawnInput.directory.path;
+            const leader = spawnInput.agentTarget;
+            const permissionMode = spawnInput.permissionMode ?? 'default';
+            const home = getCachedServerFeaturesSnapshot({ serverId: account.serverId });
+            // Optional reads use the time already spent preparing and admitting the ordinary start.
+            preparedHelperLoans = import('@/sync/ops/connectedAccounts/prepareSessionHelperLoans').then(({ prepareSessionHelperLoans }) =>
+                prepareSessionHelperLoans({
+                    account, homeFeatures: home?.status === 'ready' ? home.features : undefined,
+                    machineCapabilities: custody.operationProtocolCapabilities,
+                    machineId: spawnMachineId,
+                    sessionId: deriveScopedStartSessionIdV1({ homeId: binding.serverIdentityId, accountId: binding.accountId,
+                        machineId: spawnMachineId, requestId: binding.requestId }),
+                    directory, leader, permissionMode, starterDepth: params.restrictedStartWorkDepth ?? 0,
+                    readDefaults: readStartDefaults, signal: params.signal,
+                }),
+            ).catch(() => undefined);
+        }
         if (foreignGuest && params.readCrewLeadMemory) {
             const inherited = await params.readCrewLeadMemory(params.signal);
             crewBirthMemory = mergeSessionBirthMemoryV1(inherited, spawnInput);
@@ -1907,10 +1940,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             },
             selectProviderConnection: async connectionId => selectProviderConnectionForActionV1({ connectionId,
                 machineId: spawnMachineId, snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) }),
-            readAgentSignInDefault: async (agentTarget, sessionSource) => {
-                const { readAgentSignInDefaultsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                return Object.values(await readAgentSignInDefaultsInContext(account, [agentTarget], spawnMachineId, params.signal, sessionSource))[0] ?? null;
-            },
+            readAgentSignInDefault: async (agentTarget, sessionSource) =>
+                Object.values(await readStartDefaults([agentTarget], sessionSource))[0] ?? null,
             ...createPickedAccountStartReads(account, spawnMachineId, params.signal),
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
             readSkillArtifact: (skillId) => account.workflowArtifacts.read(skillId, { signal: params.signal, prepareRecipientKeys: false }),
@@ -2757,15 +2788,30 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes });
                     const moved = params.movesSession;
                     const movedDataKey = moved?.dataKey;
-                    const key = moved ? movedDataKey && { mode: 'e2ee' as const, dataKey: movedDataKey, dataEncryptionKey: encodeBase64(await sealOwnKey(movedDataKey)) }
-                        : await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: sealOwnKey });
+                    const [key, namedLoans] = await Promise.all([
+                        moved ? movedDataKey && sealOwnKey(movedDataKey).then(wrapped => ({
+                            mode: 'e2ee' as const, dataKey: movedDataKey, dataEncryptionKey: encodeBase64(wrapped),
+                        })) : createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: sealOwnKey }),
+                        signedForeign ? preparedHelperLoans?.then(async loans => {
+                            if (loans && await tellRequesterMachineAccountNames(
+                                account, root.serverIdentityId, root.machineId, loans.accountNames, params.signal,
+                            ).catch(() => false)) return loans;
+                        }) : undefined,
+                    ]);
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');
                     restrictedSessionDataKey = key.dataKey;
                     const sessionId = moved?.sessionId ?? deriveScopedStartSessionIdV1({ homeId: root.serverIdentityId,
                         accountId: root.accountId, machineId: root.machineId, requestId: root.requestId });
-                    const sentSecrets = projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId,
+                    if (namedLoans) {
+                        helperLoans = namedLoans;
+                        restrictedStartValues = { ...restrictedStartValues, ...helperLoans.startValues };
+                    }
+                    account.assertCurrent();
+                    params.signal?.throwIfAborted();
+                    const sent = projectSessionSentSecretsV1({ machineId: root.machineId, installationId: installationRecipient.installationId,
                         installationXWingPublicKey: verified.expected.installationXWingPk },
                         spawnInput.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStartValues?.provider));
+                    const sentSecrets = sent && helperLoans ? { ...sent, connectedAccounts: helperLoans.accounts } : sent;
                     if (sentSecrets) moved?.onSecretsSent?.(sentSecrets);
                     if (priorMove) return acceptedMove(priorMove.sessionId);
                     const scopedInstallation = !moved
@@ -3344,7 +3390,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         open: async () => ({ kind: 'startSkills' as const, skills: [...skills] }) }] : []),
                     ...(project ? [{ credential: { kind: 'startProject' as const },
                         open: async () => ({ kind: 'startProject' as const, project }) }] : []),
-                    ...lentConnectedServices, ...teamPicks.flatMap(({ direct }) => direct ? [direct] : []).map(({ credential, use }) => ({ credential, open: async () => {
+                    ...lentConnectedServices, ...(helperLoans?.grants ?? []), ...teamPicks.flatMap(({ direct }) => direct ? [direct] : []).map(({ credential, use }) => ({ credential, open: async () => {
                         const teamMaterial = createUiTeamDirectMaterialClient({ request: current.request, readOwnerMaterial: async () =>
                             // The Team seals to this Account's newest key even while one of its older computers still keeps it on the older writing format.
                             (await resolveActionAccountOwnerCrypto(current, publishSignal, 'fresh-authority', undefined, { includeContentRoot: true })).material });
@@ -3934,6 +3980,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(needsCustody && custody?.installationId ? { machineCustody: {
             ...(target.kind === 'session' ? { sessionReceiverMachineId: params.machineId } : {}),
             accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
+            operationProtocolCapabilities: homeRead?.machine?.operationProtocolCapabilities,
             custodian: custody.custodian,
             ...(restrictedSpawn || restrictedWorkflow || restrictedRunOrReview ? { sessionStart: 'scoped' as const } : {}),
             ...(custody.accessClass ? { accessClass: custody.accessClass } : {}),

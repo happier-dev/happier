@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { TrackedSession } from '@/daemon/types';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -8,7 +11,8 @@ import { processGenerationMatches, readProcessIdentityByPid } from '@/daemon/pro
 import { findTrackedSessionByRunnerPid, resolveTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
 import { keepsAccountContentClosed, readSessionAccountId } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
-import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, readConnectedAccountsInOthersSession } from '../sessionGrants/lentConnectedAccounts';
+import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, readConnectedAccountsInOthersSession, selectLentConnectedAccounts } from '../sessionGrants/lentConnectedAccounts';
+import { createScopedConnectedAccountGrantRefusal, type readScopedSessionGrants } from '@/daemon/spawn/readScopedSessionGrants';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
 import { readPendingRunReviewSignIns, takePendingRunTeamAccount } from './pendingRunTeamAccount';
 import { trackedSessionOnProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
@@ -68,6 +72,11 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
   trackedSessionsByKey: TrackedSessionMap;
   getApiMachineForSessions(): ApiMachineClient | null;
   isCurrent(): boolean;
+  readHelperGrants?(
+    sessionId: string,
+    requester: Parameters<typeof readScopedSessionGrants>[2],
+    connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>,
+  ): ReturnType<typeof readScopedSessionGrants>;
 }>): CreateExecutionRunConnectedServicesBridgeDeps['captureRunnerIdentity'] {
   return async ({ runnerPid, expectedParentSessionId, runId, controllerOccurrenceId, requesterHome, selectedDirectTeamAccount, ownAgentDefinitionId }) => {
     const retained = runId === undefined ? { record: null } : await readRetainedRunStateForConnectedServices(runId);
@@ -140,6 +149,18 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const broughtAgent = ownAgentDefinitionId && sessionAccountId && !othersRun
       && (requesterAccountId === undefined || requesterAccountId === sessionAccountId)
       ? readSessionRunOwnAgent(tracked, sessionAccountId, ownAgentDefinitionId) : undefined;
+    const scoped = tracked.scopedSessionRequester;
+    const target = readBackendTargetKeyV2(record?.state.launch?.runnerAgentTarget ?? record?.state.backendTarget);
+    const defaults = scoped?.guestWorkKey && target ? scoped.startValues?.defaultsByAgentTargetKey?.[target] : undefined;
+    const named = defaults ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: defaults }) : null;
+    const readSessionAccounts = createSessionLentConnectedAccountsReader(tracked);
+    const readHelperGrants = params.readHelperGrants;
+    const isCurrent = () => {
+      const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);
+      return params.isCurrent() && resolveTracked() === tracked && tracked.happySessionId === parentSessionId
+        && (runId === undefined || (currentRunner?.pid === runnerPid && runnerStartTimeMs !== undefined
+          && processGenerationMatches(currentRunner.processStartTimeMs, runnerStartTimeMs)));
+    };
     return Object.freeze({ identity: tracked, parentSessionId,
       ...(!othersRun ? { teamCredentialBindings: tracked.spawnOptions?.teamCredentialBindings } : {}),
       lentAccountsOwnMachine: reviewSignIns || restrictedReview ? false : params.externalActionAccountId === undefined
@@ -151,12 +172,23 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         : runTeamAccount ? { lentConnectedAccounts: createRunLentConnectedAccountsReader({
         defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: runTeamAccount,
       }) } : othersRun ? { lentConnectedAccounts: readConnectedAccountsInOthersSession } : keepsAccountContentClosed(tracked, params.externalActionAccountId)
-        ? { lentConnectedAccounts: createSessionLentConnectedAccountsReader(tracked) } : {}),
-      isCurrent: () => {
-        const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);
-        return resolveTracked() === tracked && tracked.happySessionId === parentSessionId
-          && (runId === undefined || (currentRunner?.pid === runnerPid && runnerStartTimeMs !== undefined
-            && processGenerationMatches(currentRunner.processStartTimeMs, runnerStartTimeMs)));
-      } });
+        ? { lentConnectedAccounts: scoped && named?.length && readHelperGrants
+          ? async connectedServices => {
+            const requested = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices });
+            if (!requested?.length || !requested.every(({ credential }) =>
+              named.some(entry => sameQualifiedConnectedAccountRef(entry.credential, credential)))) {
+              return readSessionAccounts(connectedServices);
+            }
+            if (!isCurrent()) return readConnectedAccountsInOthersSession(connectedServices);
+            const read = await readHelperGrants(parentSessionId, {
+              ...scoped, startConnectedAccounts: named.map(({ credential }) => credential),
+            }, requested);
+            if (!isCurrent()) return readConnectedAccountsInOthersSession(connectedServices);
+            const refusal = createScopedConnectedAccountGrantRefusal(read);
+            if (refusal) throw refusal;
+            return selectLentConnectedAccounts(read && 'grants' in read ? read.grants.connectedServices : new Map(), connectedServices);
+          }
+          : readSessionAccounts } : {}),
+      isCurrent });
   };
 }

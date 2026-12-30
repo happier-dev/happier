@@ -1653,7 +1653,12 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    // The own connected account case must observe the cold bundled declaration before the helper case loads it.
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+        const helperLoan = caller === 'first start with a helper account';
+        const helperLabel = 'Guest Codex Work';
+        const helperRef = { service: ownCodex.service, accountId: 'own-account' };
+        const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES: agents } = await import('@happier-dev/agents/agent-ids');
         const changedSecret = caller === 'foreground Cloud Computer Setup with a changed secret';
         const foreground = caller === 'foreground Cloud Computer Setup' || changedSecret;
         const unfinishedUpgrade = caller === 'unfinished Account upgrade' || caller === 'Team model, unfinished Account upgrade';
@@ -1726,7 +1731,8 @@ describe('captured Account Action response decoding', () => {
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess || fullMove ? 'full' as const : 'restricted' as const,
             installationId, installationPublicKey: encodeBase64(installedEd.publicKey), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
                 role: fullMove ? 'manage' : 'use', resourceMode: foreground ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
-            ...(foreground ? { managedMachineRef: managedCreation } : {}) };
+            ...(foreground ? { managedMachineRef: managedCreation } : {}),
+            ...(helperLoan ? { operationProtocolCapabilities: { sessionHelperAccountLoans: { protocolVersions: [1] } } } : {}) };
         // The composer's start would use one of this person's tool servers; that Machine can't read their list.
         const pickedSkillId = 'picked-skill';
         const pickedSkillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
@@ -1767,7 +1773,7 @@ describe('captured Account Action response decoding', () => {
         const resendAfterMiss = caller === 'confirmed-miss resend for a different window’s birth';
         const recoveringStart = signedOutBeforeReply || birthInAnotherWindow || resendAfterMiss;
         const { deriveScopedStartSessionIdV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
-        const sessionId = recoveringStart ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
+        const sessionId = recoveringStart || helperLoan ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
             requestId: root.requestId }) : 'accepted-encrypted-birth';
         if (lostMoveReply) {
             const requestIdentity = { actionId: root.actionId, requestId: root.requestId };
@@ -1804,6 +1810,9 @@ describe('captured Account Action response decoding', () => {
         let reviewedFirstInput: unknown;
         let foregroundPayload: { serialized: string; setup: unknown; prompts: unknown; input: unknown } | undefined;
         let sessionDataKey: Uint8Array | undefined;
+        let receivedHelperDefaults: unknown;
+        let receivedHelperRefs: unknown;
+        let noticeAtGrant: ReturnType<typeof readPresentationNotice> = null;
         let modelDispositions: ReturnType<typeof resolveSessionModelSelectionDisposition>[] = [];
         let recordedInstallation: unknown;
         // What the started Session's own key opens; the installation's key alone is not enough.
@@ -1830,6 +1839,7 @@ describe('captured Account Action response decoding', () => {
                 actionId: root.actionId, requestId: root.requestId, target: { kind: 'machine', machineId }, inputDigest: expect.any(String),
             });
             if (approved && !fullAccess) expect(opened.invocation?.presentUserConfirmation).toBeUndefined();
+            if (helperLoan) receivedHelperDefaults = opened.startValues?.defaultsByAgentTargetKey;
             if (project) expect(opened.startValues?.project).toBe(true);
             expect(opened.startValues?.automaticUsageLimitWait).toBe(automaticUsageLimitWait ? true : undefined);
             expect(JSON.stringify(opened)).not.toContain('Private quota resume instruction');
@@ -1947,7 +1957,11 @@ describe('captured Account Action response decoding', () => {
                 if (caller === 'lost Team pick reply') return { status: 502, body: { error: 'bad_gateway' } };
                 return { body: { ok: true, grants: [] } };
             }
-            if (ownAccount) {
+            if (helperLoan && grantRequest.operation === 'set') {
+                receivedHelperRefs = grantRequest.optionalConnectedAccounts;
+                noticeAtGrant = readPresentationNotice();
+            }
+            if (ownAccount || (helperLoan && receivedHelperRefs)) {
                 if (grantRequest.operation !== 'set') throw new Error('Expected the sealed connected account');
                 expect(grantRequest.grants.map(grant => grant.credential)).toEqual([{ kind: 'connectedService', service, accountId: 'own-account' }]);
                 // The Machine gets the access token and never the refresh token.
@@ -1992,8 +2006,8 @@ describe('captured Account Action response decoding', () => {
         } });
         // The person's own Codex sign-in, picked right after a page load: the app has listed the plugin and not opened it yet.
         const { revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
-        if (ownAccount || composer) {
-            if (ownAccount) await installOwnCodexAccount(captured);
+        if (ownAccount || composer || helperLoan) {
+            if (ownAccount || helperLoan) await installOwnCodexAccount(captured);
             const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
             homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
@@ -2008,6 +2022,85 @@ describe('captured Account Action response decoding', () => {
             const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
             if (caller === 'own connected account') expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });
+        }
+        if (helperLoan) {
+            if (!captured) throw new Error('Expected captured Account');
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
+            const { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
+                sealConnectedPresentationContentV1, sealConnectedAcknowledgementsContentV1 } =
+                await import('@happier-dev/protocol/connect/connectedAccountPresentationRowsV1');
+            const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+            const { createUiAccountKvCipherForStorageContext, resolveUiAccountKvJsonReadContext } =
+                await import('@/sync/ops/account/accountKvJsonTransport');
+            const encryption = { mode: 'e2ee' as const,
+                material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(requesterSecret) },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
+            homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: {
+                status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ ...encryption,
+                    record: { key: 'purposes', value: { v: 1, bindings: [{ purpose: { consumer: agents.codex, purpose: 'primary' },
+                        target: { kind: 'account', account: helperRef } }] } } }),
+            } });
+            homes.answer(serverId, 'GET /v1/account/profile', { body: { id: captured.accountId, connectedAccountsV4: [{
+                ref: helperRef, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+                credentialRevision: ownCredentialRevision, configurationReady: false, configurationRevision: null,
+                kind: 'oauth', expiresAt: Number(ownExpiry), scopes: [],
+            }] } });
+            homes.answer(serverId, `GET ${CONNECTED_PRESENTATION_ROWS_ROUTE_V1}`, { body: {
+                status: 'present', revision: 1, content: sealConnectedPresentationContentV1({ ...encryption,
+                    record: { v: 1, entries: [{ v: 1, subject: { kind: 'account', account: helperRef }, label: helperLabel }] } }),
+            } });
+            homes.answer(serverId, `GET ${CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1}`, { body: {
+                status: 'present', revision: 1, content: sealConnectedAcknowledgementsContentV1({ ...encryption,
+                    record: { v: 1, entries: [] } }),
+            } });
+            const features = createRootLayoutFeaturesResponse({
+                features: { machines: { enabled: true, sessionHelperAccountLoans: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId } },
+            });
+            homes.answer(serverId, '/v1/features', { body: features });
+            homes.answer(serverId, '/v1/features/authenticated', { body: features });
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+            const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
+                configureConnectedServerSocketBoundary(socket);
+                vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+                vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: { method: string }) => {
+                    if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
+                    expect(payload.method).toBe(`${machineId}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`);
+                    return { ok: true, result: { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {
+                        opencode: { id: 'opencode', identity: agents.opencode },
+                        codex: { id: 'codex', identity: agents.codex },
+                    } } } };
+                });
+            }, { serverUrl: captured.endpointUrl, token: captured.credentials.token });
+            retirePresentationNotice();
+            onTestFinished(() => {
+                socketBoundary.dispose();
+                clearDaemonMergedProjectionCacheForTests();
+                retirePresentationNotice();
+            });
+
+            const key = requesterMachineNoticeKey(machineId);
+            const accountCipher = (await captured.resolveAccountEncryption()).encryption;
+            const kvContext = await resolveUiAccountKvJsonReadContext(captured.credentials, { request: captured.request, encryption: accountCipher });
+            const cipher = createUiAccountKvCipherForStorageContext(captured.credentials, kvContext);
+            let row: { key: string; version: number; value: string } | undefined;
+            homes.answer(serverId, 'POST /v1/kv/bulk', { select: body => ({
+                body: { values: row && (body as { keys: string[] }).keys.includes(key) ? [row] : [] },
+            }) });
+            homes.answer(serverId, 'POST /v1/kv', { select: async body => {
+                const { mutations: [{ value, version }] } = body as { mutations: { value: string; version: number }[] };
+                if (!row) {
+                    // Another device records the ordinary first-use notice after this device reads the missing row.
+                    row = { key, version: 0, value: await cipher.seal(true) };
+                }
+                if (version !== row.version) return { status: 409,
+                    body: { success: false, errors: [{ ...row, error: 'version-mismatch' }] } };
+                expect((await cipher.open(value)).value).toMatchObject({ sendsSignIn: true, accountNames: [expect.stringContaining(helperLabel)] });
+                row = { key, value, version: version + 1 };
+                return { body: { success: true, results: [{ key, version: row.version }] } };
+            } });
         }
         homes.answer(serverId, '/v1/account/saved-secrets/resources/materials?resourceId=own-tool-key&expectedRevision=2', {
             body: { resources: [{ resourceId: 'own-tool-key', encryptionMode: 'plain', recipientEnvelope: null,
@@ -2116,11 +2209,11 @@ describe('captured Account Action response decoding', () => {
                 ...(recoveringStart ? { recoverScopedSessionStart: { attempt, beforeDispatch, readCommittedSession } } : {}),
                 ...(foreground ? { foregroundCreationSetup } : {}),
                 ...(moves ? { movesSession: { sessionId, sourceMachineId: 'machine-own', dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => 0, onSecretsSent } } : {}),
-                ...(crewStart ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
-                    admittedSessionRolesV1: crewStart } } : {}),
+                ...(crewStart || helperLoan ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
+                    ...(crewStart ? { admittedSessionRolesV1: crewStart } : {}) } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
-                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    agentTarget: { kind: 'agent', identity: helperLoan ? agents.opencode : agents.codex },
                     ...(foreground ? { initialInput: { text: 'Read the project notes.' }, managedCreation, promptStack: [{ id: 'session.instructions',
                         ref: { kind: 'doc', serverId, artifactId: typedInstructionsId }, enabled: true, required: true, placement: 'system_append' }] }
                         : caller === 'composer, Full access' ? { initialInput: { text: 'Run the reviewed release check.' } } : {}),
@@ -2206,6 +2299,16 @@ describe('captured Account Action response decoding', () => {
                 expect(outcome, JSON.stringify({ outcome, requests: homes.requests.map(request => request.path) })).toMatchObject(retiresAccount
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            }
+            if (helperLoan) {
+                expect(receivedHelperDefaults, 'sealed helper defaults at the installed host').toEqual({
+                    'agent:happier.agent.codex/codex': ownCodex.selection,
+                });
+                expect(receivedHelperRefs).toEqual([helperRef]);
+                expect(noticeAtGrant).toMatchObject({
+                    key: `machine-requester-use:${homeId}:${machineId}`,
+                    message: expect.stringContaining(helperLabel),
+                });
             }
             if (foreground) {
                 expect(foregroundPayload?.input).toMatchObject({ initialInput: { text: 'Read the project notes.' }, managedCreation });
