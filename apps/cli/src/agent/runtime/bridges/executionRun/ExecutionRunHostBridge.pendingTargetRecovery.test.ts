@@ -23,7 +23,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/index';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { waitForSessionMessageReplySettled } from '@/session/services/sessionMessageReply';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import fastify from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1136,6 +1136,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
   ] as const)('settles a fresh input after Ensure through real materialization via %s', async entryPoint => {
     const stoppedBeforeRead = entryPoint === 'attached_bounded_stopped';
     const homeRefusal = entryPoint === 'attached_bounded_home_refusal' || entryPoint === 'running_home_refusal';
+    const withdrawing = entryPoint.endsWith('_withdraw_while_away');
     const preparation = entryPoint.endsWith('_away') || entryPoint === 'running_missing_attachment';
     const initiallyFinished = entryPoint === 'attached_bounded_finished' || entryPoint === 'attached_bounded_home_refusal' || stoppedBeforeRead
       || (preparation && entryPoint.startsWith('attached_bounded_'));
@@ -1178,6 +1179,11 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const quote = 'The quoted review detail';
     let preparationReady = false;
     let preparationAttempts = 0;
+    const returnInFlight = Promise.withResolvers<void>();
+    const letHomeReturn = Promise.withResolvers<void>();
+    const returnedToQueue = Promise.withResolvers<void>();
+    const letHomeAcknowledgeReturn = Promise.withResolvers<void>();
+    let holdFirstPreparationReturn = withdrawing;
     const reviewAttachment = ComposerAttachmentInputV1Schema.parse({
       v: 1, instanceId: 'review-quote', attachment: { pluginId: 'happier.review', localId: 'comment' },
       key: 'quote', value: { comment: quote }, presentation: { label: 'Review', typeLabel: 'Comment' },
@@ -1262,7 +1268,20 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const packet = z.object({ sid: z.string(), run: z.unknown() }).parse(args[0]);
       const update = EphemeralUpdateSchema.parse({ type: 'execution-run-updated', sessionId: packet.sid, run: packet.run });
       observers.forEach(observer => observer.trigger('ephemeral', update));
-    }, emitWithAck: (event, raw) => {
+    }, emitWithAck: async (event, raw) => {
+      if (holdFirstPreparationReturn && event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2) {
+        expect(raw).toMatchObject({ localId, reason: 'preparation_pending' });
+        holdFirstPreparationReturn = false;
+        // Hold the transport before the return reaches Home, then hold its acknowledgement
+        // so the test can withdraw the returned row before the host can reclaim it.
+        returnInFlight.resolve();
+        await letHomeReturn.promise;
+        const answer = pendingHome.answer(event, raw);
+        expect(answer).toMatchObject({ result: { ok: true, didUpdate: true } });
+        returnedToQueue.resolve();
+        await letHomeAcknowledgeReturn.promise;
+        return answer;
+      }
       const pendingAnswer = pendingHome.answer(event, raw);
       if (pendingAnswer !== null) return pendingAnswer;
       return resolveApiSessionSocketDefaultAck(event, raw);
@@ -1330,9 +1349,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const message = rows.find(row => row.localId === id);
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
-    app.post(`/v2/sessions/${sessionId}/execution-runs/:runId/pending/:localId/withdraw`, async (request, reply) => {
+    app.post(`/v2/sessions/${sessionId}/execution-runs/:runId/pending/:localId/withdraw`, async request => {
       const { runId, localId } = request.params as { runId: string; localId: string };
-      return pendingHome.withdraw(runId, localId) ? { ok: true } : reply.code(409).send({ error: 'delivery-settlement-conflict' });
+      return { ok: true, outcome: pendingHome.withdraw(runId, localId) };
     });
     app.get(`/v2/sessions/${sessionId}/execution-runs/:runId/pending`, async () => ({ recipient,
       pending: encryptedIdleExit || authoredRecovery || preparation ? pendingHome.readRows(recipient.runId)
@@ -1590,17 +1609,29 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           expect(nativeInputs).toEqual(earlierInputs);
           return;
         }
-        await vi.waitFor(() => expect(preparationAttempts).toBeGreaterThan(0));
-        await vi.waitFor(() => expect(readPending()?.deliveryStatus.status).toBe('queued'));
-        expect(nativeInputs).toEqual(earlierInputs);
         const stopping = entryPoint.endsWith('_stop_while_away');
-        const withdrawing = entryPoint.endsWith('_withdraw_while_away');
         if (withdrawing) {
-          const result = await app.inject({ method: 'POST',
+          const withdraw = () => app.inject({ method: 'POST',
             url: `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending/${localId}/withdraw`, payload: {} });
-          expect(result.statusCode).toBe(200);
+          await returnInFlight.promise;
+          expect(readPending()?.deliveryStatus.status).toBe('delivering');
+          const whileClaimed = await withdraw();
+          expect(whileClaimed.statusCode).toBe(200);
+          expect(whileClaimed.json()).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
+
+          letHomeReturn.resolve();
+          await returnedToQueue.promise;
+          expect(readPending()?.deliveryStatus.status).toBe('queued');
+          const afterReturn = await withdraw();
+          expect(afterReturn.statusCode).toBe(200);
+          expect(afterReturn.json()).toMatchObject({ ok: true, outcome: 'removed' });
           expect(readPending()).toBeUndefined();
+          letHomeAcknowledgeReturn.resolve();
+        } else {
+          await vi.waitFor(() => expect(preparationAttempts).toBeGreaterThan(0));
+          await vi.waitFor(() => expect(readPending()?.deliveryStatus.status).toBe('queued'));
         }
+        expect(nativeInputs).toEqual(earlierInputs);
         if (stopping) {
           await expect(manager.stop(recipient.runId)).resolves.toMatchObject({ ok: true });
         }
@@ -2061,6 +2092,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         expect(pendingHome.readClaimCount(recipient.runId)).toBe(1);
       }
     } finally {
+      letHomeReturn.resolve();
+      letHomeAcknowledgeReturn.resolve();
       parentNotificationAbort.abort();
       retireWorkerPublication?.();
       retirePendingTarget?.();

@@ -114,10 +114,10 @@ export function createRetainedPendingHome(options: Readonly<{
     withdraw(runId: string, localId: string) {
       const state = target(runId);
       const row = state.rows.find(input => input.localId === localId);
-      if (!row || row === state.claimed) return false;
+      if (!row || row === state.claimed) return 'delivery_unknown' as const;
       state.rows = state.rows.filter(input => input !== row);
       options.onEnqueued(runId, ++state.version);
-      return true;
+      return 'removed' as const;
     },
     readClaimed: (runId: string) => target(runId).claimed,
     readClaimCount: (runId: string) => target(runId).claimCount,
