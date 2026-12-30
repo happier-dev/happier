@@ -75,48 +75,46 @@ export function useMachineLocalHistory(target: MachineStorageHookInput) {
 type LocalHistoryRead<T> = Readonly<{
     value: T | null;
     failure: Extract<MachineStorageResult<never>, { ok: false }> | null;
-    pending: boolean;
 }>;
-const EMPTY = { value: null, failure: null, pending: false } as const;
 
 function useLocalHistoryRead<T>(
     target: ReturnType<typeof useMachineLocalHistory>,
-    identity: object,
-    revision: number | null,
+    identity: object | number | null,
     request: (input: MachineStorageReadInput) => Promise<MachineStorageResult<T>>,
+    retainPreviousValue = false,
 ) {
     const { enabled, key } = target;
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const [stored, setStored] = React.useState<Readonly<{
         key: typeof key;
-        identity: object;
-        revision: number | null;
+        identity: typeof identity;
         attempt: number;
         read: LocalHistoryRead<T>;
     }> | null>(null);
-    const current = enabled && stored?.key === key && stored.identity === identity && stored.revision === revision;
+    const sameTarget = enabled && stored !== null && stored.key === key;
+    const current = sameTarget && stored.identity === identity;
     React.useEffect(() => {
         if (!enabled) return;
         const controller = new AbortController();
         const input = { ...key, signal: controller.signal };
         void request(input).then((result) => {
             if (controller.signal.aborted) return;
-            setStored({ key, identity, revision, attempt, read: result.ok
-                ? { value: result.value, failure: null, pending: false }
-                : { value: null, failure: result, pending: false } });
+            setStored({ key, identity, attempt, read: result.ok
+                ? { value: result.value, failure: null }
+                : { value: null, failure: result } });
         });
         return () => controller.abort();
-    }, [attempt, enabled, identity, key, request, revision]);
-    const settled = current ? stored.read : EMPTY;
+    }, [attempt, enabled, identity, key, request]);
+    const value = current || (sameTarget && retainPreviousValue) ? stored.read.value : null;
+    const failure = current ? stored.read.failure : null;
     const pending = enabled && (!current || stored.attempt !== attempt);
     const update = React.useCallback((transform: (value: T) => T) => {
         setStored(previous => {
-            if (!previous || previous.key !== key || previous.identity !== identity || previous.revision !== revision
-                || previous.read.value === null) return previous;
+            if (!previous || previous.key !== key || previous.identity !== identity || previous.read.value === null) return previous;
             return { ...previous, read: { ...previous.read, value: transform(previous.read.value) } };
         });
-    }, [identity, key, revision]);
-    return { ...settled, pending, retry, update };
+    }, [identity, key]);
+    return { value, failure, pending, retry, update };
 }
 
 const TOTALS_QUERY = { includeTotals: true } as const;
@@ -126,15 +124,13 @@ async function readTotals(input: MachineStorageReadInput) {
     const refusedInput = !read.ok && read.reason === 'request_failed' && (!read.errorCode || read.errorCode === 'action_failed');
     return refusedInput && !input.signal?.aborted ? readLocalHistoryStatus(input, TOTALS_QUERY) : read;
 }
-const DUE_IDENTITY = {};
-
-export function useLocalHistoryTotals(target: ReturnType<typeof useMachineLocalHistory>, revision: number | null) {
-    return useLocalHistoryRead(target, TOTALS_QUERY, revision, readTotals);
+export function useLocalHistoryTotals(target: ReturnType<typeof useMachineLocalHistory>) {
+    return useLocalHistoryRead(target, TOTALS_QUERY, readTotals);
 }
 
-export function useLocalHistoryPage(target: ReturnType<typeof useMachineLocalHistory>, query: LocalHistoryQuery, revision: number | null) {
+export function useLocalHistoryPage(target: ReturnType<typeof useMachineLocalHistory>, query: LocalHistoryQuery) {
     const request = React.useCallback((input: MachineStorageReadInput) => readLocalHistoryPage(input, query), [query]);
-    return useLocalHistoryRead(target, query, revision, request);
+    return useLocalHistoryRead(target, query, request, true);
 }
 
 export function useLocalHistoryDue(target: ReturnType<typeof useMachineLocalHistory>, dueAt: number | null) {
@@ -147,7 +143,7 @@ export function useLocalHistoryDue(target: ReturnType<typeof useMachineLocalHist
     const readNextNotice = React.useCallback((now: number) => notice !== null && notice > now ? notice : null, [notice]);
     const now = useSessionListRuntimeDeadlineNowMs(readNextNotice, target.enabled && notice !== null);
     const due = notice !== null && notice <= now;
-    const read = useLocalHistoryRead({ ...target, enabled: target.enabled && due }, DUE_IDENTITY, notice, readLocalHistoryDue);
+    const read = useLocalHistoryRead({ ...target, enabled: target.enabled && due }, notice, readLocalHistoryDue);
     const { retry } = read;
 
     React.useLayoutEffect(() => () => {

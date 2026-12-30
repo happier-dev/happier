@@ -652,11 +652,11 @@ export function createStorageService(deps: StorageServiceDeps) {
                     applicationFailure: { errorCode: readActionErrorCodeV1(error) ?? 'local_history_cleanup_failed' } };
             }
         },
-        async retainAgentSessionsView(signal?: AbortSignal) {
+        async retainAgentSessionsView(opening: boolean, signal?: AbortSignal) {
             assertActive(signal);
             const history = await getLocalHistory?.();
             assertActive(signal);
-            return history?.inventory.retainView();
+            return history?.inventory.retainView(opening);
         },
         async suggestionsList(request: Parameters<typeof operations.suggestionsList>[0], options: Parameters<typeof operations.suggestionsList>[1]) {
             const result = await operations.suggestionsList(request, options);

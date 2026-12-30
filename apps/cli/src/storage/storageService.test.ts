@@ -15,6 +15,7 @@ import { managedAcpInstallId } from '@happier-dev/cli-common/agents';
 import { createStorageService, type StorageOperationActor, type StorageService, type StorageServiceDeps } from './storageService';
 import { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers } from '@/rpc/handlers/storage';
 import { readProcessCensus } from '@/processes/census/processCensus';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerMap, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
@@ -338,7 +339,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { service.dispose(); }
     });
 
-    it('shares one local history walk while the managing Storage view watches and releases it on close', async () => {
+    it('carries the history walk and titles across pushed watch replies and releases them on last close or a fresh opening', async () => {
         const home = join(scratch, 'agent-sessions-watch');
         await mkdir(home, { recursive: true });
         const target = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
@@ -349,6 +350,8 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         await writeFile(log, 'log');
         await utimes(log, activity / 1000, activity / 1000);
         let walks = 0;
+        const titleReads: string[] = [];
+        let storageChanged = () => {};
         const history = createLocalHistoryService({ machineId: target.machineId, activeServerDir: home, now: () => now,
             discover: async () => [{ key: source, label: 'Fixture', storage: 'files',
                 retention: { async read() {
@@ -357,6 +360,12 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
                 async listMetadata() {
                     walks++;
                     return [{ remoteSessionId: 'native', updatedAtMs: (await lstat(log)).mtimeMs }];
+                },
+                async hydrate(candidates) {
+                    return candidates.map(candidate => {
+                        titleReads.push(candidate.remoteSessionId);
+                        return { ...candidate, title: 'Searchable fixture' };
+                    });
                 },
                 async describe(candidates) {
                     const { mtimeMs } = await lstat(log);
@@ -375,14 +384,27 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         const routes = createDaemonStorageRoutes({ target: () => target, readOwnSessionIds: () => new Set(),
             deps: async () => ({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: home, readVolumes: () => [],
                 catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'absent-temp') },
-                localHistory: async () => history }) });
+                localHistory: async () => history,
+                subscribeChanges: listener => { storageChanged = listener; return () => {}; } }) });
         const handlers: RpcHandlerMap = new Map();
         registerDaemonStorageRpcHandlers({ registerHandler(method, handler) { handlers.set(method, handler); } }, routes);
         const cancellation = new AbortController();
         const context: RpcHandlerContext = { signal: cancellation.signal,
             machineAdmission: { ...target, actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
             verifyMachineAdmissionCurrent: async () => true };
-        let watch: Promise<unknown> | undefined;
+        const otherViewer = new AbortController();
+        const reopenedViewer = new AbortController();
+        const watches: Promise<unknown>[] = [];
+        function arm(signal: AbortSignal, sinceRevision?: number) {
+            const response = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!(
+                { machineId: target.machineId, agentSessions: true, sinceRevision }, { ...context, signal },
+            ).then(value => MachineStorageWatchResultV1Schema.parse(value));
+            watches.push(response);
+            return response;
+        }
+        const search = (query: string) => handlers.get(LOCAL_HISTORY_ACTION.list)!(
+            { machineId: target.machineId, search: query }, context,
+        );
         try {
             const service = await routes.getService(target);
             await service.refresh();
@@ -390,12 +412,39 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             await expect(readSummary({ machineId: target.machineId }, context)).resolves.toMatchObject({ agentSessionsAvailable: true });
             const recipient = { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'recipient', role: 'use' as const } };
             await expect(readSummary({ machineId: target.machineId }, recipient)).resolves.not.toHaveProperty('agentSessionsAvailable');
-            watch = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: target.machineId, agentSessions: true }, context);
+            const opening = arm(cancellation.signal);
             await vi.waitFor(() => expect(watcherCount()).toBe(1));
             expect(walks).toBe(0);
             await expect(history.status({ includeTotals: true })).resolves.toMatchObject({ leavingSoonCount: 1 });
             await expect(history.list({ leavingSoon: true })).resolves.toMatchObject({ rows: [{ remoteSessionId: 'native', kept: false }] });
+            await expect(search('searchable')).resolves.toMatchObject({ rows: [{ title: 'Searchable fixture' }] });
             expect(walks).toBe(1);
+            expect(titleReads).toEqual(['native']);
+
+            storageChanged();
+            const first = await opening;
+            if (!first.changed) throw new Error('Expected the Storage revision to change');
+            const resumed = arm(cancellation.signal, first.summary.revision);
+            await vi.waitFor(() => expect(watcherCount()).toBe(1));
+            await expect(search('fixture')).resolves.toMatchObject({ rows: [{ title: 'Searchable fixture' }] });
+            expect(walks).toBe(1);
+            expect(titleReads).toEqual(['native']);
+
+            const overlapping = arm(otherViewer.signal, first.summary.revision);
+            await vi.waitFor(() => expect(watcherCount()).toBe(2));
+            storageChanged();
+            const [forwarded, otherForwarded] = await Promise.all([resumed, overlapping]);
+            if (!forwarded.changed || !otherForwarded.changed) throw new Error('Expected both viewers to receive the change');
+            const otherRearmed = arm(otherViewer.signal, otherForwarded.summary.revision);
+            await vi.waitFor(() => expect(watcherCount()).toBe(1));
+            otherViewer.abort();
+            await expect(otherRearmed).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+            await expect(search('fixture')).resolves.toMatchObject({ totalCount: 1 });
+            expect(walks).toBe(1);
+            expect(titleReads).toEqual(['native']);
+
+            const last = arm(cancellation.signal, forwarded.summary.revision);
+            await vi.waitFor(() => expect(watcherCount()).toBe(1));
             await expect(history.keep({ items: [
                 { source, remoteSessionId: 'native' },
                 { source, remoteSessionId: 'failed' },
@@ -407,12 +456,27 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             }] });
             expect(walks).toBe(2);
             cancellation.abort();
-            await expect(watch).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+            await expect(last).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
             await history.list({ sort: 'newest' });
             expect(walks).toBe(3);
+
+            const abandoned = arm(reopenedViewer.signal);
+            await vi.waitFor(() => expect(watcherCount()).toBe(1));
+            await history.list({ search: 'fixture' });
+            expect(walks).toBe(4);
+            storageChanged();
+            await expect(abandoned).resolves.toMatchObject({ changed: true });
+            await history.list({ search: 'fixture' });
+            expect(walks).toBe(4);
+            arm(reopenedViewer.signal);
+            await vi.waitFor(() => expect(watcherCount()).toBe(1));
+            await history.list({ search: 'fixture' });
+            expect(walks).toBe(5);
         } finally {
             cancellation.abort();
-            await watch?.catch(() => {});
+            otherViewer.abort();
+            reopenedViewer.abort();
+            await Promise.allSettled(watches);
             routes.dispose();
         }
     });

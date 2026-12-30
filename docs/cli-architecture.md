@@ -6159,7 +6159,11 @@ in the daemon log. Eligible items still expire, and cleanup activity credits onl
 measured bytes.
 
 In 0.3 development, Machines › Storage › Agent sessions uses the External
-Sessions contribution to list native logs and hydrate the displayed page.
+Sessions contribution for the native census and displayed rows. Browse and
+title or project searches share the native details read during a retained census.
+Storage keeps the census across changed watch replies and releases it after the
+last viewer closes. A fresh opening starts a new census. File sizes, Session
+links and Keep decisions are read for the displayed page.
 Antigravity, Auggie, CodeBuddy, Copilot, Cursor, Devin, Droid, FX, Grok, Kilo
 (SQLite), Kimi, Kiro (legacy V1), Muse, Oh My Pi and Qwen join Claude, Codex,
 OpenCode and Pi in this view. Agents that keep one log per session report file

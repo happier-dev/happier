@@ -243,10 +243,10 @@ describe('MachineStorageTab', () => {
         };
         const row: LocalHistorySessionRowV1 = {
             source, remoteSessionId: 'first', title: 'Bring session logs home', project: 'happier',
-            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 2, linkedSessionId: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 2, linkedSessionId: 'linked-session',
             leavesAtMs: null, kept: false, ref: null, item: null,
         };
-        const { screen } = await mount({ id: 'storage' }, {}, rpc => {
+        const { screen, serverId } = await mount({ id: 'storage' }, {}, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
             if (rpc.method === LOCAL_HISTORY_ACTION.list) {
@@ -259,11 +259,12 @@ describe('MachineStorageTab', () => {
             && rpc.payload?.agentSessions === true);
         const totalsReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.status
             && rpc.payload?.includeTotals === true);
+        const listReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list);
         await vi.waitFor(() => expect(screen.findByTestId('machine-storage-agent-sessions-entry')).not.toBeNull());
         await vi.waitFor(() => expect(historyWatches()).toHaveLength(1));
         await vi.waitFor(() => expect(totalsReads()).toHaveLength(1));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
-        expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list)).toBe(false);
+        expect(listReads()).toHaveLength(0);
         await screen.pressByTestIdAsync('machine-storage-agent-sessions-entry');
         expect(screen.findByTestId('machine-storage-agent-sessions')).not.toBeNull();
         expect(screen.findByTestId('machine-storage-page-back')).not.toBeNull();
@@ -272,14 +273,84 @@ describe('MachineStorageTab', () => {
         });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bring session logs home'));
         expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.subagents', { count: 2 }));
+        expect(listReads()).toHaveLength(1);
+        const linked = screen.root.findAll(node => node.props.label === t('machineStorage.localHistory.linked')
+            && typeof node.props.onPress === 'function')[0];
+        expect(linked).toBeDefined();
+        await act(async () => { linked!.props.onPress(); });
+        expect(routerPush).toHaveBeenCalledWith(`/session/linked-session?serverId=${serverId}`);
         await screen.pressByTestIdAsync('local-history-next');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Follow-up changes'));
         expect(screen.getTextContent()).not.toContain('Bring session logs home');
+        expect(listReads()).toHaveLength(2);
+        await screen.pressByTestIdAsync('local-history-sort.trigger');
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId('local-history-sort:oldest')).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync('local-history-sort:oldest');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bring session logs home'));
+        expect(listReads()).toHaveLength(3);
+        expect(listReads().at(-1)?.[0].payload).toMatchObject({ sort: 'oldest' });
+        expect(listReads().at(-1)?.[0].payload?.cursor).toBeUndefined();
         expect(historyWatches()).toHaveLength(1);
         expect.soft(totalsReads(), 'opening detail reuses the loaded totals').toHaveLength(1);
         await screen.pressByTestIdAsync('machine-storage-page-back');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
         expect(totalsReads(), 'returning to overview reuses the same totals').toHaveLength(1);
+        expect(listReads()).toHaveLength(3);
+    });
+
+    it('keeps the previous history page during a search and reads only when the query changes', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'first', title: 'First conversation', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null,
+        };
+        const answerSearch = createDeferred<unknown>();
+        const watches: ReturnType<typeof createDeferred<unknown>>[] = [];
+        const summary = { ...SUMMARY, agentSessionsAvailable: true, itemsRevision: 1 };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return summary;
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH) {
+                const pending = createDeferred<unknown>();
+                watches.push(pending);
+                return pending.promise;
+            }
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                return rpc.payload?.search ? answerSearch.promise : { rows: [row], nextCursor: null, totalCount: 1 };
+            }
+        });
+        const reads = (method: string) => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === method);
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-session-first')).not.toBeNull());
+        await vi.waitFor(() => expect(watches.length).toBeGreaterThan(0));
+        expect(reads(LOCAL_HISTORY_ACTION.list)).toHaveLength(1);
+        expect(reads(LOCAL_HISTORY_ACTION.status)).toHaveLength(1);
+
+        await act(async () => {
+            watches.at(-1)!.resolve({ changed: true, summary: { ...summary, revision: summary.revision + 1, itemsRevision: 2 } });
+        });
+        expect.soft(reads(LOCAL_HISTORY_ACTION.list), 'worktree and suggestion updates leave history alone').toHaveLength(1);
+        expect.soft(reads(LOCAL_HISTORY_ACTION.status), 'worktree and suggestion updates leave history totals alone').toHaveLength(1);
+
+        await act(async () => { screen.changeTextByTestId('local-history-search', ' A title '); });
+        const submit = () => act(async () => { screen.findHostByTestId('local-history-search')!.props.onSubmitEditing(); });
+        await submit();
+        await submit();
+        expect.soft(screen.findByTestId('local-history-session-first'), 'pending search leaves the previous result visible').not.toBeNull();
+        expect.soft(screen.findByTestId('local-history-refreshing')).not.toBeNull();
+        expect.soft(reads(LOCAL_HISTORY_ACTION.list).filter(([rpc]) => rpc.payload?.search === 'A title')).toHaveLength(1);
+        await act(async () => {
+            answerSearch.resolve({ rows: [{ ...row, remoteSessionId: 'match', title: 'A title' }], nextCursor: null, totalCount: 1 });
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-session-match')).not.toBeNull());
+        expect(screen.findByTestId('local-history-session-first')).toBeNull();
+        expect(screen.findByTestId('local-history-refreshing')).toBeNull();
+        await act(async () => { screen.changeTextByTestId('local-history-search', 'a title'); });
+        await submit();
+        expect(reads(LOCAL_HISTORY_ACTION.list)).toHaveLength(2);
     });
 
     it('lists only Agents with sessions or a period to set, and tells two stores of one Agent apart', async () => {
@@ -369,8 +440,12 @@ describe('MachineStorageTab', () => {
             }
         });
         if (sizing) {
-            await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([rpc]) =>
-                rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH && rpc.payload?.sinceRevision === SUMMARY.revision)).toBe(true));
+            await vi.waitFor(() => {
+                const opening = transport.rpc.mock.calls.find(([rpc]) =>
+                    rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH && rpc.payload?.agentSessions === true);
+                expect(opening).toBeDefined();
+                expect(opening?.[0].payload).not.toHaveProperty('sinceRevision');
+            });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'), { timeout: 1000 });
         }
         const inventoryLabel = unavailable ? t('machineStorage.localHistory.failed') : 'Native OpenCode log';
@@ -936,9 +1011,11 @@ describe('MachineStorageTab', () => {
                 return { changed: 1 };
             }
         });
+        const listReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(first.title));
         await screen.pressByTestIdAsync('local-history-filter:leavingSoon');
         await vi.waitFor(() => expect(screen.findByTestId('local-history-next')).not.toBeNull());
+        expect(listReads()).toHaveLength(2);
         await screen.pressByTestIdAsync('local-history-next');
         await vi.waitFor(() => {
             expect(screen.getTextContent()).toContain(last.title);
@@ -961,6 +1038,9 @@ describe('MachineStorageTab', () => {
         await screen.pressByTestIdAsync('local-history-previous');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(first.title));
         expect(screen.getTextContent()).not.toContain(last.title);
+        expect(listReads().map(([rpc]) => [rpc.payload?.leavingSoon, rpc.payload?.cursor])).toEqual([
+            [undefined, undefined], [true, undefined], [true, 'last'], [true, 'last'], [true, undefined],
+        ]);
     });
 
     it.each(['incomplete', 'refused'] as const)('restores a due Machine reminder after a %s read and reads only the visible Keep card', async failure => {

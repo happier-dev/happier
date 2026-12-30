@@ -11,6 +11,7 @@ import {
 import type { MachineStoragePolicyV1, StorageItemRefV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { configuration } from '@/configuration';
+import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
@@ -278,10 +279,11 @@ export function createLocalHistoryService(deps: Readonly<{
         cleanupPeriods: CleanupPeriods = {}): Promise<LocalHistoryStatusResultV1> {
         const preview = input.retentionPreview;
         const previewOnly = preview && !input.includeTotals ? preview.source : undefined;
-        const discovered = await discover(previewOnly ? [previewOnly.agentId] : undefined, signal);
+        const discovered = await timeWebLatencyPhase('storage.history.sources', () => discover(previewOnly ? [previewOnly.agentId] : undefined, signal));
         const sources = previewOnly ? discovered.filter(source => sameSource(source.key, previewOnly)) : discovered;
         const [retentionRows, snapshot] = await Promise.all([
-            Promise.all(sources.map(source => readLocalHistorySource(source, () => readRetention(source, signal), signal))),
+            timeWebLatencyPhase('storage.history.retention', () =>
+                Promise.all(sources.map(source => readLocalHistorySource(source, () => readRetention(source, signal), signal)))),
             input.includeTotals ? inventory.readSnapshot(signal, sources) : [],
         ]);
         // How many logs the Agent would remove at its next cleanup after a shorter period, Kept ones whose touch is
@@ -347,7 +349,7 @@ export function createLocalHistoryService(deps: Readonly<{
 
     async function list(input: Unrouted<LocalHistorySessionsListInputV1>, signal?: AbortSignal): Promise<LocalHistorySessionsListResultV1> {
         const page = await inventory.list(input, signal);
-        return { ...page, rows: await projectRows(page.rows) };
+        return { ...page, rows: await timeWebLatencyPhase('storage.history.projection', () => projectRows(page.rows)) };
     }
 
     async function keep(input: Unrouted<LocalHistoryItemsInputV1>, signal?: AbortSignal) {

@@ -52,6 +52,7 @@ import { isSocketRpcActionApiServerOriginAuthorizationContext, isSocketRpcAutoma
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { isRawSessionSpawnRpcMethodV1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { CallerInputConstraintsV1Schema } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
@@ -492,7 +493,9 @@ export class RpcHandlerManager {
             });
             const storageRead = diagnostic.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
                 || diagnostic.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET
-                || diagnostic.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST;
+                || diagnostic.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST
+                || diagnostic.method === LOCAL_HISTORY_ACTION.status
+                || diagnostic.method === LOCAL_HISTORY_ACTION.list;
             const response = await (storageRead ? withStorageReadTrace(diagnostic.requestId,
                 () => timeWebLatencyPhase('storage.dispatch', () => dispatch(diagnostic))) : dispatch(diagnostic));
             if (local) {

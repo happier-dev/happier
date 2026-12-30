@@ -145,7 +145,7 @@ function failureUpdate(failure: MachineStorageFailure) {
 }
 
 export function createMachineStorageStore(clients: MachineStorageClients) {
-    const agentSessionDemands = new Map<string, number>();
+    const agentSessionDemands = new Map<string, { count: number; opening: boolean }>();
     const storageOpenDemands = new Map<string, { count: number; opening: boolean }>();
     const categoryDemands = new Map<string, { input: CategoryReadInput; count: number }>();
     const daemonVersions = new Map<string, number | null | undefined>();
@@ -242,9 +242,10 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             if (update.kind === 'summary') refreshChangedDetails(input, previous, update.summary);
         },
         watch: async ({ input, state, watchClient, signal }) => {
-            const agentSessions = state.summary?.agentSessionsAvailable === true && agentSessionDemands.has(machineKey(input));
+            const agentSessions = state.summary?.agentSessionsAvailable === true ? agentSessionDemands.get(machineKey(input)) : undefined;
             const storageOpen = state.summary?.storageOpenAvailable === true ? storageOpenDemands.get(machineKey(input)) : undefined;
-            const result = await watchClient({ ...input, sinceRevision: storageOpen?.opening ? undefined : state.summary?.revision, signal,
+            const opening = agentSessions?.opening || storageOpen?.opening;
+            const result = await watchClient({ ...input, sinceRevision: opening ? undefined : state.summary?.revision, signal,
                 ...(agentSessions ? { agentSessions: true } : {}), ...(storageOpen ? { storageOpen: true } : {}) });
             if (signal?.aborted) return { status: 'unavailable' };
             if (storageOpen && result.ok) storageOpen.opening = false;
@@ -253,6 +254,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
                 return { status: 'unavailable' };
             }
             if (!result.value.changed) return { status: 'idle' };
+            if (agentSessions) agentSessions.opening = false;
             const current = summaries.getState(input);
             if (current.summary !== state.summary && current.summary && result.value.summary.revision < current.summary.revision) return { status: 'idle' };
             return { status: 'changed', snapshot: { kind: 'summary', summary: overlaySummary(input, result.value.summary) } };
@@ -536,15 +538,15 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         },
         demandAgentSessions(input: MachineStorageKey) {
             const key = machineKey(input);
-            const previous = agentSessionDemands.get(key) ?? 0;
-            agentSessionDemands.set(key, previous + 1);
+            const demand = agentSessionDemands.get(key) ?? { count: 0, opening: true };
+            agentSessionDemands.set(key, demand);
+            const first = ++demand.count === 1;
             const release = summaries.subscribe(input, () => {});
-            if (previous === 0 && summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
+            if (first && summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
             return () => {
                 release();
                 const current = agentSessionDemands.get(key);
-                if (current === undefined) return;
-                if (current > 1) { agentSessionDemands.set(key, current - 1); return; }
+                if (current !== demand || --demand.count > 0) return;
                 agentSessionDemands.delete(key);
                 if (summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
             };

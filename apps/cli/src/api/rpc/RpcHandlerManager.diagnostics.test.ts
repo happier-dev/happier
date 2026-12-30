@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -297,6 +298,23 @@ describe('RPC completion diagnostics', () => {
             expect(sink).toHaveBeenCalledWith('[web-latency]', expect.objectContaining({
                 phase: 'session.outbox.deliver', status: 'completed', requestId,
             }));
+        } finally { sink.mockRestore(); vi.unstubAllEnvs(); }
+    });
+
+    it.each([LOCAL_HISTORY_ACTION.status, LOCAL_HISTORY_ACTION.list])('correlates %s Storage read phases without query data', async method => {
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        const sink = vi.spyOn(fileLogger, 'debug').mockImplementation(() => undefined);
+        const requestId = 'rpc_23b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
+        rpc.registerHandler(method, () => timeWebLatencyPhase('storage.history.census', () => ({ count: 1 })));
+        try {
+            const response = await rpc.handleRequest({ method: `machine:${method}`, requestId, params: { search: 'private-test-query' } });
+            expect(response).toEqual({ count: 1 });
+            const spans = sink.mock.calls.filter(([message]) => message === '[storage-read]');
+            expect(spans).toContainEqual(['[storage-read]', expect.objectContaining({
+                stage: 'storage.history.census', status: 'settled', requestId, elapsedMs: expect.any(Number),
+            })]);
+            expect(JSON.stringify(spans)).not.toContain('private-test-query');
         } finally { sink.mockRestore(); vi.unstubAllEnvs(); }
     });
 

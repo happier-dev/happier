@@ -245,36 +245,44 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const request = MachineStorageWatchInputV1Schema.parse(raw);
         const access = admission(request, context);
         const signal = context?.signal;
-        return callStorageOwner(async (): Promise<MachineStorageWatchResultV1> => {
-            const [actor, service] = await Promise.all([
-                readActor(access, context), options.getService(access.target),
-            ]);
-            const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(signal) : undefined;
-            try {
-                await access.assertCurrent();
-                const cursor = request.sinceRevision ?? service.revision();
-                const storageOpen = request.storageOpen === true;
-                const opening = request.sinceRevision === undefined;
-                const measured = await service.waitForWatchMeasurement(storageOpen, opening, signal);
-                // Acknowledge a clean opening before parking subsequent watches on their cursor.
-                if (measured || (storageOpen && opening)) {
-                    return { changed: true, summary: projectSummary(await service.summary({ actor, signal }), access.canManage) };
+        const opening = request.sinceRevision === undefined;
+        let settleHistory: ((handoff: boolean) => void) | undefined;
+        let handoff = false;
+        try {
+            const result = await callStorageOwner(async (): Promise<MachineStorageWatchResultV1> => {
+                const [actor, service] = await Promise.all([
+                    readActor(access, context), options.getService(access.target),
+                ]);
+                try {
+                    await access.assertCurrent();
+                    if (access.canManage && request.agentSessions) settleHistory = await service.retainAgentSessionsView(opening, signal);
+                    const cursor = request.sinceRevision ?? service.revision();
+                    const storageOpen = request.storageOpen === true;
+                    const measured = await service.waitForWatchMeasurement(storageOpen, opening, signal);
+                    // Acknowledge a clean opening before parking subsequent watches on their cursor.
+                    if (measured || (storageOpen && opening)) {
+                        return { changed: true, summary: projectSummary(await service.summary({ actor, signal }), access.canManage) };
+                    }
+                    const parked = await parkWatch({
+                        isNewer: () => service.revision() !== cursor,
+                        read: async () => {
+                            await service.waitForWatchMeasurement(storageOpen, false, signal);
+                            return service.summary({ actor, signal });
+                        },
+                        subscribe: service.subscribe, signal,
+                    });
+                    if (!parked.changed) return { changed: false };
+                    return { changed: true, summary: projectSummary(await parked.snapshot, access.canManage) };
+                } catch (error) {
+                    if (signal?.aborted) return { changed: false };
+                    throw error;
                 }
-                const parked = await parkWatch({
-                    isNewer: () => service.revision() !== cursor,
-                    read: async () => {
-                        await service.waitForWatchMeasurement(storageOpen, false, signal);
-                        return service.summary({ actor, signal });
-                    },
-                    subscribe: service.subscribe, signal,
-                });
-                if (!parked.changed) return { changed: false };
-                return { changed: true, summary: projectSummary(await parked.snapshot, access.canManage) };
-            } catch (error) {
-                if (signal?.aborted) return { changed: false };
-                throw error;
-            } finally { releaseHistory?.(); }
-        }, access.assertCurrent);
+            }, access.assertCurrent);
+            handoff = result.changed && !signal?.aborted;
+            return result;
+        } finally {
+            settleHistory?.(handoff);
+        }
     });
     function registerOperation<I extends Readonly<{ serverId?: string; machineId: string; skipCleanup?: boolean; storageOpen?: true }>, O>(
         method: string, requestSchema: Readonly<{ parse(raw: unknown): I }>,

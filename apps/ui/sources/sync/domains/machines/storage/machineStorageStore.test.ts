@@ -87,6 +87,26 @@ function harness() {
 }
 
 describe('machine storage subscription owner', () => {
+    it('opens Agent sessions with a fresh watch even when Storage has a revision', async () => {
+        const { store, responses, watches } = harness();
+        const report = { ...summary(), agentSessionsAvailable: true as const };
+        responses.summary.mockResolvedValue(success(report));
+        const releaseStorage = store.demand(key);
+        try {
+            await vi.waitFor(() => expect(watches).toHaveLength(1));
+            const releaseHistory = store.demandAgentSessions(key);
+            try {
+                await vi.waitFor(() => expect(watches).toHaveLength(2));
+                expect(watches[1]?.input.payload).toMatchObject({ agentSessions: true });
+                expect(watches[1]?.input.payload).not.toHaveProperty('sinceRevision');
+                watches[1]?.answer.resolve({ changed: true, summary: { ...report, revision: 2 } });
+                await vi.waitFor(() => expect(watches).toHaveLength(3));
+                expect(watches[2]?.input.payload).toMatchObject({ agentSessions: true, sinceRevision: 2 });
+            } finally { releaseHistory(); }
+            await vi.waitFor(() => expect(watches[2]?.input.signal?.aborted).toBe(true));
+        } finally { releaseStorage(); }
+    });
+
     it('resumes Storage after a disconnect and cancels its stronger watch when the view closes', async () => {
         const { store, responses, watches } = harness();
         const report = { ...summary(), storageOpenAvailable: true as const };

@@ -12,6 +12,7 @@ import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelec
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -53,13 +54,12 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const { target, totals, due } = props.history;
     const unsupported = storage.agentSessionsAvailable === false;
     const layout = useMachineTabCompactLayout();
-    const revision = storage.itemsRevision;
     const dueRows = due.value?.rows;
     const [searchDraft, setSearchDraft] = React.useState('');
     const [projectDraft, setProjectDraft] = React.useState('');
     const [query, setQuery] = React.useState<LocalHistoryQuery>({ sort: 'newest' });
     const [cursorHistory, setCursorHistory] = React.useState<readonly (string | undefined)[]>([]);
-    const list = useLocalHistoryPage(target, query, revision);
+    const list = useLocalHistoryPage(target, query);
     const rows = list.value?.rows ?? NO_ROWS;
     const unavailable = list.value?.unavailableSources;
     const statuses = totals.value?.sources ?? NO_SOURCES;
@@ -102,7 +102,16 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const removes = sources.some(row => row.bulkRemove?.allowed);
     const editQuery = (change: LocalHistoryQuery) => {
         setCursorHistory([]);
-        setQuery(current => ({ ...current, ...change, cursor: undefined }));
+        setQuery(current => {
+            const next = { ...current, ...change, cursor: undefined };
+            if (current.cursor === undefined
+                && current.search?.toLowerCase() === next.search?.toLowerCase()
+                && current.project?.toLowerCase() === next.project?.toLowerCase()
+                && current.sort === next.sort
+                && current.leavingSoon === next.leavingSoon
+                && (current.source && localHistorySourceKey(current.source)) === (next.source && localHistorySourceKey(next.source))) return current;
+            return next;
+        });
     };
     const sort = query.sort ?? 'newest';
     const sourceValue = query.source ? localHistorySourceKey(query.source) : '';
@@ -113,7 +122,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const anyBytes = sources.some(row => row.sizeBytes !== null);
     const headline = [allCounts ? formatLocalHistoryCount(count) : null,
         anyBytes ? formatStorageSize(bytes, sources.some(row => row.sizeBytes === null)) : null].filter(Boolean).join(', ');
-    const pending = list.pending || storage.agentSessionsAvailable === null;
+    const pending = list.value === null && (list.pending || storage.agentSessionsAvailable === null);
+    const refreshing = list.pending && list.value !== null;
     const retry = () => { if (storage.agentSessionsAvailable === null) storage.retry(); refresh(); };
     const failure = totals.failure ?? list.failure
         ?? (storage.agentSessionsAvailable === null ? storage.failure : undefined);
@@ -158,7 +168,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
                             {sources.map(row => <AgentRetentionRow key={localHistorySourceKey(row.source)} row={row} target={target} onRetentionChanged={onRetentionChanged} onCleanupChanged={onCleanupChanged} onRetentionStale={refresh} />)}
                         </ItemGroup>
                     ) : null}
-                    <ItemGroup title={t('machineStorage.localHistory.sessionsTitle')} surface="none">
+                    <ItemGroup title={t('machineStorage.localHistory.sessionsTitle')} surface="none"
+                        titleAccessory={refreshing ? <ActivitySpinner size="small" testID="local-history-refreshing" /> : undefined}>
                         <View style={styles.toolbar}>
                             <CompactSearchField testID="local-history-search" value={searchDraft} placeholder={t('machineStorage.localHistory.search')}
                                 onChangeText={text => { setSearchDraft(text); if (!text) editQuery({ search: undefined }); }}
@@ -212,13 +223,13 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                 <View style={styles.pageControls}>
                                     <Text style={styles.meta}>{t('machineStorage.localHistory.shown', { shown: rows.length, total: pageEntryCount })}</Text>
                                     <View style={styles.toolbar}>
-                                        {cursorHistory.length ? <TextLinkButton label={t('common.back')} testID="local-history-previous" onPress={() => {
+                                        {cursorHistory.length ? <TextLinkButton label={t('common.back')} testID="local-history-previous" disabled={list.pending} onPress={() => {
                                             const previous = cursorHistory.at(-1);
                                             setCursorHistory(history => history.slice(0, -1));
                                             setQuery(current => ({ ...current, cursor: previous }));
                                         }} /> : null}
                                         {list.value?.nextCursor ? <TextLinkButton label={t('machineStorage.localHistory.showMore')}
-                                            testID="local-history-next" onPress={() => {
+                                            testID="local-history-next" disabled={list.pending} onPress={() => {
                                                 setCursorHistory(history => [...history, query.cursor]);
                                                 setQuery(current => ({ ...current, cursor: list.value?.nextCursor ?? undefined }));
                                             }} /> : null}

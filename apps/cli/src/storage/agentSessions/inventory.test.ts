@@ -176,16 +176,21 @@ describe('local history inventory', () => {
             await mkdir(control);
             // The test exec stands in for the Codex proxy and its control socket.
             await writeFile(join(control, 'app-server-control.sock'), '');
-            const [shown] = (await inventory.list({ source: source.key })).rows;
+            const [shown] = (await inventory.list({ source: source.key, pageSize: 1 })).rows;
             expect(shown?.title).toBe('Title for first');
             hydrated.length = 0;
             await expect(inventory.list({ search: shown!.title!.toUpperCase() })).resolves.toMatchObject({
                 rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 1 });
-            expect(hydrated.sort()).toEqual(ids);
+            expect(hydrated).toEqual(['second']);
             hydrated.length = 0;
             await expect(inventory.list({ project: 'SECOND' })).resolves.toMatchObject({
                 rows: [{ remoteSessionId: 'second', project: '/work/second' }], totalCount: 1 });
-            expect(hydrated).toEqual(['second']);
+            expect(hydrated).toEqual([]);
+            inventory.invalidate();
+            await expect(inventory.list({ search: 'title for second' })).resolves.toMatchObject({
+                rows: [{ remoteSessionId: 'second', title: 'Title for second' }], totalCount: 1,
+            });
+            expect(hydrated.sort()).toEqual(ids);
         } finally {
             release();
             await rm(home, { recursive: true, force: true });

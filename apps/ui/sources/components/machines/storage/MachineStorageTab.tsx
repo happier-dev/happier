@@ -331,7 +331,7 @@ function StorageMainView(
     serverId: props.serverId,
     enabled: props.agentSessions ? storage.agentSessionsAvailable === true : overviewHasHistory,
   });
-  const totals = useLocalHistoryTotals(target, storage.itemsRevision);
+  const totals = useLocalHistoryTotals(target);
   const due = useLocalHistoryDue(target, keptReviewDate);
   const history = { target, totals, due };
 
