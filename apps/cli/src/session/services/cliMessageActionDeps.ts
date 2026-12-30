@@ -6,6 +6,7 @@ import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import { describeUncertainInputChoices } from './transcript/uncertainInputItems';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { randomUUID } from 'node:crypto';
@@ -431,6 +432,11 @@ export function createCliMessageActionDeps(
       const callerRoot = context?.externalActionExecutionAuthorization;
       const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
         && callerRoot.binding.accountId === callerRoot.binding.custodianAccountId ? undefined : callerRoot;
+      // Keep the mounted Action's requester when the new Session send spends its own authority.
+      const mountedUiAccountId = context?.mountedHostedUiEffect && callerRoot && !inputRoot
+        ? readAuthenticatedActionRequesterAccountIdV1(callerRoot.binding) : null;
+      const mountedUiInputRequester = mountedUiAccountId && callerRoot
+        ? { accountId: mountedUiAccountId, serverId: callerRoot.binding.serverIdentityId } : undefined;
       let notifySessionAttachmentAcceptance: (() => Promise<unknown>) | undefined;
       if (attachments && attachments.length > 0) {
         if (!pluginCaller || !pluginLocalId) {
@@ -882,6 +888,7 @@ export function createCliMessageActionDeps(
           ...(source?.recovery?.kind === 'emptyReply' ? { resumeInactiveSession: false } : {}),
           executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
           ...(inputRoot ? { callerInputAuthorization: inputRoot } : {}),
+          ...(mountedUiInputRequester ? { mountedUiInputRequester } : {}),
           credentials,
           idOrPrefix: sessionId,
           serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,

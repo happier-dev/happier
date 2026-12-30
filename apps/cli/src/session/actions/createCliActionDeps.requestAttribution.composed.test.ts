@@ -1,5 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
@@ -15,6 +16,7 @@ import {
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -180,6 +182,114 @@ function installBirthMachine() {
 }
 
 describe('CLI input requester through protected custody and danger approval', () => {
+  it.each(['approve', 'reject', 'background'] as const)('uses the admitted requester of a hosted new-Session send when deciding a Task draft (%s)', async scenario => {
+    const { credentials, accept, accepted, reads } = installHomeBoundary('e2ee');
+    await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' });
+    const installation = tweetnacl.sign.keyPair();
+    const writes: Array<{ content: Parameters<typeof accept>[0]; localId: string }> = [];
+    const deps = createCliActionDeps({ credentials, token, sessionId, mode: 'e2ee', ctx: null, serverId, serverIdentityId: serverId,
+      externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: 'installed-machine',
+      machineAdmissionTransport: async request => {
+        writes.push(request);
+        return { status: 'accepted', localId: request.localId };
+      } });
+    const actionCaller = { kind: 'plugin', pluginId: 'happier.triage', contributionLocalId: 'tasks/create-v1' } as const;
+    const authorization = { ...accountAuthorization, binding: { ...accountAuthorization.binding,
+      actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'mounted-task-create', custodianAccountId: accountId,
+      target: { kind: 'machine' as const, machineId } } };
+    const externalActionExecutionAuthorization = await projectRequesterAccountActionAuthorization({
+      authorization, serverIdentityId: serverId,
+      bootstrap: { credentials, attribution: { accountId, serverId, machineId, installationId: 'installed-machine' },
+        serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true },
+    });
+    if (!externalActionExecutionAuthorization || !deps.sessionSendMessage) throw new Error('Missing admitted plugin sender');
+    const delivered = await deps.sessionSendMessage({
+      sessionId, localId: 'first-task-message', message: 'What would the old delivery price cost us?',
+      idempotencyKey: 'task-first-input', requestedAction: { v: 1, kind: 'enqueue' }, actionCaller, callerSurface: 'plugin',
+      context: { surface: 'plugin', authority: 'account_automation', serverId, serverIdentityId: serverId,
+        runtimeAccountId: accountId, actionCaller, externalActionExecutionAuthorization,
+        ...(scenario === 'background' ? {} : { mountedHostedUiEffect: true }) },
+    });
+    expect(delivered, JSON.stringify({ delivered, reads })).toMatchObject({ status: 'accepted' });
+    expect(writes).toHaveLength(1);
+    const { content, localId: requestRef } = writes[0]!;
+    accept(content, requestRef);
+    const request = SessionInputRequestV1Schema.parse(accepted[0]?.meta?.happierInputRequestV1);
+    expect(request.producer).toBe('pluginSession');
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+    const inputAuthority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+    expect(requestRef).toMatch(/^plugin-input-v1:/);
+    const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+      requestRef, persona, messageRole: 'user', inputAdmissionReceipt, inputAuthority,
+      origin: null,
+    });
+
+    expect(actionRequestAttributionV1?.requester).toEqual(scenario === 'background' ? null : { serverId, accountId });
+
+    let stored: ApprovalRequest | null = null;
+    let discussionId = 'original-discussion';
+    const posted: string[] = [];
+    const daemon = (artifactReader = accountId) => createActionExecutor({
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId, accountId }, todo: {
+        id: 'task', title: 'Delivery prices', createdBy: accountId, createdAt: 1, updatedAt: 2,
+        done: true, state: 'completed', version: 5, discussion: { serverId, discussionId },
+      } }),
+      approvalsCreate: async ({ request: draft }) => { stored = ApprovalRequestV2Schema.parse(draft); return { artifactId: 'draft' }; },
+      // The Home artifact reader is Account-scoped.
+      approvalsGet: async () => artifactReader === accountId ? stored : null,
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        if (!stored) throw new Error('Missing approval');
+        const result = decideApprovalRequestTransition(stored, next, { expectedStatus });
+        if (!result.ok) return result;
+        stored = ApprovalRequestV2Schema.parse(next);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+      discussionAction: async ({ actionId, input }) => {
+        if (actionId === 'discussion.participants.list') return { discussionId, ownerAccountId: accountId, access: 'owner', grants: [], participants: [] };
+        if (actionId !== 'discussion.post') throw new Error('Unexpected Discussion operation');
+        const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
+        posted.push(post.discussionId);
+        return { v: 1, serverId, messageSeq: 1, message: { id: 'answer', discussionId: post.discussionId,
+          localId: post.localId, seq: 1, authorAccountId: null, accountActor: null,
+          producerV1: { v: 1, kind: 'agent', sessionId }, content: post.content, mentionedAccountIds: [], createdAt: 1,
+          messageRef: { kind: 'discussion', discussion: { serverId, discussionId: post.discussionId }, messageId: 'answer' } } };
+      },
+    });
+    expect(await daemon().execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 4, state: 'completed',
+      claim: { kind: 'result', report: 'Found the old delivery prices.' } }, {
+      surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId, runtimeAccountId: accountId,
+      defaultSessionId: sessionId, defaultSessionMachineId: machineId,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, actionRequestId: 'finish-task',
+      sessionInputSource: { sourceSessionId: sessionId, sourceInputId: requestRef, sourceTurnId: 'first-task-turn', via: 'action' },
+      actionRequestAttributionV1,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'tasks.internal.transition': ['agent'], 'discussion.post': ['agent'] } }),
+    })).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(stored).toMatchObject({ v: 2, status: 'open', actionId: 'discussion.post', discussionDraftReview: true,
+      executionOriginV1: { accountId, caller: { kind: 'session', sessionId }, actionRequestAttributionV1 } });
+
+    // Reopen the stored draft on a new executor after the Task has been relinked.
+    discussionId = 'relinked-discussion';
+    const decide = (runtimeAccountId: string, decision: 'approve' | 'reject') => daemon(runtimeAccountId).execute('approval.request.decide', {
+      artifactId: 'draft', decision, ...(decision === 'approve' ? { narrowedInput: { reviewedAudience: 'reviewed-audience' } } : {}),
+    }, { surface: 'ui', authority: 'present_user', serverId, serverIdentityId: serverId, runtimeAccountId });
+    await expect(decide('colleague', 'approve')).resolves.toMatchObject({ ok: false });
+    await expect(decide('colleague', 'reject')).resolves.toMatchObject({ ok: false });
+    expect(stored).toMatchObject({ status: 'open' });
+    if (scenario === 'background') {
+      for (const decision of ['approve', 'reject'] as const) {
+        await expect(decide(accountId, decision)).resolves.toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+      }
+      expect(stored).toMatchObject({ status: 'open' });
+    } else {
+      const result = await decide(accountId, scenario);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(stored).toMatchObject({ status: scenario === 'approve' ? 'executed' : 'rejected' });
+    }
+    expect(posted).toEqual(scenario === 'approve' ? ['original-discussion'] : []);
+  });
+
   it.each(['plain', 'e2ee'] as const)('retains the requester when an approval result resumes the agent before Browser navigation (%s)', async mode => {
     const { credentials, accept, accepted, acceptedLocalIds, acceptedIssuers, reads } = installHomeBoundary(mode);
     vi.spyOn(axios, 'request').mockImplementation(async config => {

@@ -15,7 +15,7 @@ import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialSc
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1, type ActionRequestRequesterV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -366,6 +366,8 @@ type SendSessionMessageParams = Readonly<{
   callerSessionId?: string;
   /** Captured Action authority; automatic callers cannot clear a person's Stop. */
   executionAuthority?: import('@happier-dev/protocol').ActionExecutorContext['authority'];
+  /** The authenticated requester of a mounted UI Action, supplied only by the host. */
+  mountedUiInputRequester?: ActionRequestRequesterV1;
   /** The Session's computer runs it without this sign-in, so the input waits at the Home, where that computer takes it. */
   waitsAtHome?: boolean;
   permissionModeOverride?: string;
@@ -2006,12 +2008,16 @@ export async function sendSessionMessage(
   }
   const hostOnboarding = protectedAdmission?.request.v === 1
     && protectedAdmission.request.producer === 'hostOnboarding';
+  const mountedUiInputRequester = protectedAdmission?.request.v === 1
+    && protectedAdmission.request.producer === 'pluginSession' && !protectedAdmission.request.sourceAuthority
+    ? params.mountedUiInputRequester : undefined;
   if (requiresMachineAdmission
     && protectedAdmission?.request.v === 1
     && (protectedAdmission.request.producer === 'cli' || protectedAdmission.request.producer === 'happierApp'
       || protectedAdmission.request.producer === 'voiceInput'
-      // Only a Send from the plugin's own active UI, or an Action the person confirmed, carries present-user execution.
-      || (protectedAdmission.request.producer === 'pluginSession' && params.executionAuthority === 'present_user'
+      // A mounted UI Action can supply the requester for its new Session input.
+      || (protectedAdmission.request.producer === 'pluginSession'
+        && (params.executionAuthority === 'present_user' || mountedUiInputRequester)
         && !protectedAdmission.request.actionRequestAttributionV1)
       || (protectedAdmission.request.producer === 'sessionAction' && params.executionAuthority === 'present_user'
         && protectedAdmission.request.caller?.kind === 'host' && !protectedAdmission.request.sourceSession
@@ -2041,6 +2047,7 @@ export async function sendSessionMessage(
       && binding.custodianAccountId === credentialAccountId
       && matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(params.credentials.token), callerInputAuthorization);
     if (callerDiffersFromInstalledAccount && !installedRestrictedStartCustody
+      || mountedUiInputRequester && (mountedUiInputRequester.accountId !== accountId || mountedUiInputRequester.serverId !== serverId)
       || protectedAdmission.request.actionRequestAttributionV1 && (!attribution
         || !sameStrictJsonValue(protectedAdmission.request.actionRequestAttributionV1, attribution))) {
       return { ok: false, code: 'admission_rejected',
