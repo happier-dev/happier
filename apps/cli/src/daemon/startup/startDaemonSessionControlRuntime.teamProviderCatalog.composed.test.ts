@@ -658,7 +658,7 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
       ...(recorded ? { acceptedTeamCredentialBinding: recorded } : {}) }, accessKey: { machineEnvelope: machineEnvelope && encodeBase64(machineEnvelope) }, restrictedRuntimeAdmission: { v: 1 } } };
   });
   let storedGrants: NonNullable<typeof grant>[] = [];
-  let withheld: { subject: Omit<NonNullable<typeof grant>, 'sealedContent'>; reason: 'access_removed' }[] = [];
+  let withheld: { subject: Omit<NonNullable<typeof grant>, 'sealedContent'>; reason: 'access_removed' | 'disabled' | 'resource_changed' }[] = [];
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
     if (String(url).endsWith('/v1/sessions/' + h.sessionId + '/machine-secret-grants')) {
@@ -745,6 +745,15 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     });
     expect(opened).toHaveLength(opensBeforeWithdrawal);
     await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+    expect(opened).toHaveLength(opensBeforeWithdrawal);
+
+    // A share that is off or was changed says so, instead of a computer that cannot answer.
+    for (const reason of ['disabled', 'resource_changed'] as const) {
+      withheld = [{ subject, reason }];
+      await expect(open(replacement.resourceId, 'replacement-model')).rejects.toMatchObject({
+        code: reason, details: { source: 'team_credential' },
+      });
+    }
     expect(opened).toHaveLength(opensBeforeWithdrawal);
 
     withheld = [];

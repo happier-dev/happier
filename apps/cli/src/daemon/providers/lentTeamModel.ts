@@ -6,7 +6,7 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import type { ExecutionRunHostBridgeOptions } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { readDirectCredentialWithdrawal } from '@/session/services/sessionTeamCredentialCatalog';
-import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { createDirectCredentialWithdrawalError, projectTeamCredentialLaunchFailure } from '@/session/services/sessionTeamCredentialLaunchError';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
@@ -80,7 +80,8 @@ export async function readLentTeamModel(home: Home, input: Readonly<{
       throw createDirectCredentialWithdrawalError(accepted.teamId ? 'team' : 'personal');
     }
     const error = createScopedConnectedAccountGrantRefusal(read);
-    if (error) throw error;
+    // A reason the Home gave, such as a share that is off, reaches the person as this share's refusal.
+    if (error) throw reason ? projectTeamCredentialLaunchFailure(error, 'binding', 'team_credential_provider_selection_not_current') : error;
   }
   const material = read && 'grants' in read ? read.grants.teamModel?.material : undefined;
   if (material) tracked.lentTeamModelMaterial = material;
