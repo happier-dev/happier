@@ -76,13 +76,13 @@ export type WorkflowInvocationRecoveryObservation = (
   /** `resultHeld`: the approved Action ran and its private result stayed with the person. */
   | (Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; observedSessionInputLocalId?: string; consumedWorkflowImageCount?: number; usage?: WorkflowUsageV1 }>
     & Pick<Extract<WorkflowDetachedExecutionRunObservation, { kind: 'completed' }>, 'refusalNotice'>)
-  | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'skipped'; code?: string; result?: JsonValue; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; partialText?: string; observedSessionInputLocalId?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'cancelled'; code?: string; result?: JsonValue; message?: string; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1 }>
   /** `unrequested`: nobody stopped it, but its own computer proves that nothing of it can still work. */
   | Readonly<{ kind: 'stopped'; code: string; unrequested?: true }>
-  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1;
+  | Readonly<{ kind: 'outcome_uncertain'; code: string; result?: JsonValue; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1;
       uncertainPriorEffects?: WorkflowProgressEnvelopeV1['uncertainPriorEffects'] }>
 ) & Readonly<{ execution?: WorkflowProgressEnvelopeV1['execution']; replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
@@ -553,6 +553,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       : canAdaptCompletion ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
     const lostActionOperation = observation.kind === 'outcome_uncertain'
       && observation.code === LOST_ACTION_OPERATION_CODE && hasRetainedWorkflowActionOperation(progress);
+    const observedResult = 'result' in observation ? observation.result : undefined;
     const setupConsent = observation.kind === 'unresolved' && observation.setupConsentOutput
       && progress.execution?.kind === 'action' && !isTerminalAutomationRunStateV3(params.run.state)
       && currentLifecycle !== 'cancel_requested' && currentLifecycle !== 'outcome_uncertain'
@@ -604,8 +605,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         ...quotaWait,
         ...(observed.execution ? { execution: observed.execution } : {}),
         ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}),
-        ...(observation.kind === 'completed' || observation.kind === 'failed' && observation.result !== undefined
-          ? { result: observation.result } : {}),
+        ...(observedResult === undefined ? {} : { result: observedResult }),
         ...(observation.kind === 'completed' ? projectWorkflowRefusedToolNotice(observation.refusalNotice) : {}),
         ...(observation.kind === 'completed' && step && workflowBlockResultValuePath(step).length > 0
           && observation.consumedWorkflowImageCount !== undefined
@@ -616,7 +616,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
           ...('failureCause' in observation && observation.failureCause ? { failureCause: observation.failureCause } : {}),
           ...((observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.runtimeIssueV1
             ? projectWorkflowRuntimeIssueFact(observation.runtimeIssueV1, observation.message)
-            : (observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.message !== undefined
+            : 'message' in observation && observation.message !== undefined
               ? { reasonMessage: observation.message }
               : {}) } : {}),
       }, { previousLifecycle: currentLifecycle, lifecycle, observedAtMs: Date.now() }),

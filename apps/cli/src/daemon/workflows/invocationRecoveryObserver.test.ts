@@ -157,12 +157,12 @@ describe('exact Workflow recovery observation', () => {
           observeRun: async () => { throw new Error('The Action owns the wait receipt'); },
         } });
       const result = await coordinator.run({ ...accepted.snapshot, runId });
-      expect(result.state).toBe('interrupted');
+      expect(result.state).toBe(terminalWaitStatus === 'cancelled' ? 'cancelled' : 'interrupted');
       expect(nativeStart).toHaveBeenCalledTimes(state === 'start_refused' ? 0 : 1);
       const parentKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const row = await store.readCurrent({ runId, blockId, scope: [], parentKey, memberOrdinal: '0' });
       if (!row) throw new Error('Coordinator did not publish the Action attempt');
-      expect(row.lifecycle).toBe('failed');
+      expect(row.lifecycle).toBe(terminalWaitStatus === 'cancelled' ? 'cancelled' : 'failed');
       if (state !== 'start_refused') expect(row.result).toMatchObject({ ...child, wait });
       await storage.execute({ operation: 'transition', runId, state: result.state, expectedRevision: storage.run().revision,
         checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
@@ -184,7 +184,8 @@ describe('exact Workflow recovery observation', () => {
       const detail = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await reader.execute({
         actionId: 'workflow.run.invocations.get', input: { runId, invocationId: row.recordId }, context: {},
       })).invocation;
-      expect(detail.recoveryAvailability?.retry.kind).toBe(ended || state === 'start_refused' ? 'available' : 'unavailable');
+      expect(detail.recoveryAvailability?.retry.kind).toBe(terminalWaitStatus === 'cancelled' ? 'unavailable'
+        : ended || state === 'start_refused' ? 'available' : 'unavailable');
       if (state === 'start_refused' || terminalWaitStatus) expect(getRun).not.toHaveBeenCalled();
       else expect(getRun).toHaveBeenCalledExactlyOnceWith({ runId: child.runId, includeStructured: false }, {
         sessionId: childSessionId, machineId: childMachineId,
@@ -879,7 +880,7 @@ describe('exact Workflow recovery observation', () => {
     })).resolves.toEqual({ kind: 'cancelled', code: 'session_input_cancelled', usage: { inputTokens: 2, outputTokens: 3 } });
     expect(cancelSession).not.toHaveBeenCalled();
   });
-  it.each(['failed', 'completed'] as const)(
+  it.each(['failed', 'cancelled', 'interrupted', 'completed'] as const)(
     'reopens an admitted start-and-wait receipt as %s', async kind => {
       const actionId = 'execution.run.start';
       const runId = 'admitted-workflow';
@@ -891,7 +892,9 @@ describe('exact Workflow recovery observation', () => {
         startedAtMs: 1, finishedAtMs: 2 };
       const error = { code: 'provider_connection_not_found', message: 'The provider connection was not found.' };
       const status = kind === 'completed' ? 'succeeded' : kind;
-      const wait = { ok: true, status, result: { run: { ...run, status, ...(status === 'failed' ? { error } : {}) } } };
+      const wait = status === 'interrupted' ? { ok: true, status: 'running', disposition: 'observation_timeout',
+        runId: start.runId, timeoutMs: 1_000, observedAtMs: 1_001, deadlineAtMs: 1_001 }
+        : { ok: true, status, result: { run: { ...run, status, ...(status === 'failed' ? { error } : {}) } } };
       const result = { ...start, wait };
       const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
         createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: input,
@@ -916,7 +919,9 @@ describe('exact Workflow recovery observation', () => {
         } },
       });
       expect(settled).toEqual(kind === 'failed' ? { kind, result, code: error.code, message: error.message }
-        : { kind, result });
+        : kind === 'cancelled' ? { kind, result, code: 'cancelled' }
+          : kind === 'interrupted' ? { kind: 'failed', result, code: 'observation_timeout' }
+            : { kind, result });
     });
 
   it.each(['plan', 'delegate'] as const)('settles an admitted %s after reopening with only the approval receipt', async intent => {
@@ -958,6 +963,58 @@ describe('exact Workflow recovery observation', () => {
       [outputKey]: [{ runId: 'child-ok', value: { summary: 'Recorded result' } }],
     } });
     expect(get.mock.calls.map(([id]) => id)).toEqual(['child-ok']);
+  });
+
+  it('reobserves an admitted delegate after its connection returns without restarting either helper', async () => {
+    const actionId = 'subagents.delegate.start';
+    const completion = freezeActionCompletionContractV1(getActionSpec(actionId).completion!);
+    const runId = 'workflow-run';
+    const requestId = `${runId}/helper/0`;
+    const input = {};
+    const result = { intent: 'delegate', sessionId: null, results: [
+      { key: 'first', ok: true, result: { runId: 'child-ok' } },
+      { key: 'second', ok: true, result: { runId: 'child-unavailable' } },
+    ] };
+    const request = { v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+      createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: input,
+      summary: 'Delegate', approval: { flow: 'deferred', result: 'optional' },
+      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home',
+        accountId: 'owner', machineId: 'machine', actionId, requestId, caller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+      execution: { executedAtMs: 3, ok: true, result },
+    };
+    let online = false;
+    const get = vi.fn(async (nativeRunId: string) => {
+      if (nativeRunId === 'child-unavailable' && !online) throw new Error('Transport lost');
+      return { run: { runId: nativeRunId, callId: 'call', sidechainId: 'side', intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
+      latestToolResult: { summary: nativeRunId === 'child-ok' ? 'Recorded result' : 'Recovered result' } };
+    });
+    const execute = vi.fn(async (action: string) => {
+      if (action !== 'approval.request.get') throw new Error('Already dispatched');
+      return { ok: true as const, result: { artifactId: 'admitted-receipt', request } };
+    });
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      actionExecutor: { execute },
+      nativeActionRuns: { get, stop: async () => { throw new Error('Do not stop'); }, wait: async () => { throw new Error('Observation only'); } },
+    });
+    const retained = { run: { id: runId }, terminalParent: false, cancellationRequested: false, observationOnly: true,
+      frozenActionContract: { inputSchema: {}, outputSchema: completion.terminalOutputSchema, completion },
+      progress: { ...progress, blockKind: 'action' as const, execution: { kind: 'action' as const, actionId, actionRequestId: requestId,
+        localInputId: 'input', input, output: { kind: 'approval_request_created', artifactId: 'admitted-receipt', actionId } } },
+    };
+    const observed = await observe(retained);
+    expect(observed).toMatchObject({ kind: 'needs_attention', code: 'execution_run_observation_unavailable' });
+    online = true;
+    const reopened = await observe({ ...retained, progress: { ...retained.progress, execution: observed.execution } });
+    expect(reopened).toMatchObject({ kind: 'completed', result: { delegates: [
+      { runId: 'child-ok', value: { summary: 'Recorded result' } },
+      { runId: 'child-unavailable', value: { summary: 'Recovered result' } },
+    ] } });
+    expect(execute.mock.calls).toEqual([['approval.request.get', expect.anything(), expect.anything()]]);
+    expect(get.mock.calls.map(([id]) => id)).toEqual(['child-ok', 'child-unavailable', 'child-ok', 'child-unavailable']);
   });
 
   it.each(['running', 'succeeded'] as const)('reattaches a %s Action through exact native runs without effects or a retained wait', async (status) => {

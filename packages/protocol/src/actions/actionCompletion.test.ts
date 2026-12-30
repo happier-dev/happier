@@ -81,6 +81,24 @@ describe('Action completion contract', () => {
       error: 'unavailable', details, failureCause })).toEqual({ kind: 'failed', errorCode: 'storage_unavailable',
       error: 'unavailable', value: details, failureCause });
   });
+  it('leaves an accepted Review Run recoverable when its exact result is temporarily unavailable', async () => {
+    const declaration = reviewStartExecutionRunCompletion;
+    const prepared = prepareActionCompletionV1(declaration, { ok: true, result: {
+      intent: 'review', sessionId: 'review-session', results: [
+        { key: 'reviewer', ok: true, result: { runId: 'accepted-review' } },
+      ],
+    } });
+    if (prepared.kind !== 'awaiting') throw new Error('Expected an admitted Review Run');
+    const settled = await resumeActionCompletionV1({
+      actionId: 'review.start',
+      completion: freezeActionCompletionContractV1(declaration),
+      state: prepared.state,
+      resolveDeclaration: () => declaration,
+      observeRun: async () => ({ kind: 'observation_pending', code: 'execution_run_observation_unavailable' }),
+    });
+    expect(settled).toMatchObject({ kind: 'observation_pending', errorCode: 'execution_run_observation_unavailable' });
+  });
+
   it('preserves typed launch failure error, details, and failureCause when zero execution runs launch', () => {
     const failureCause = { phase: 'review.launch', errorClass: 'HttpStatusError', errorCode: 'account_disconnected', httpStatus: 403 } as const;
     const details = withExecutionRunStartFailureDetails({ reason: 'account_disconnected' }, 'noRunCreated');
@@ -220,6 +238,27 @@ describe('Action completion contract', () => {
     expect(serializeActionSpec(spec)).not.toHaveProperty('completion');
   });
 
+  it('keeps all definite launch refusals when no delegate starts and leaves unknown launch effects unknown', () => {
+    const declaration = getActionSpec('subagents.delegate.start').completion;
+    if (!declaration) throw new Error('Delegate completion is unavailable');
+    const first = { key: 'first', ok: false, errorCode: 'provider_connection_not_found', error: 'First helper unavailable',
+      effectAttempted: false, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+    const second = { key: 'second', ok: false, errorCode: 'account_disconnected', error: 'Second helper unavailable',
+      effectAttempted: false, details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+    const settle = (result: unknown) => prepareActionCompletionV1(declaration, { ok: true, result });
+    expect(settle({ intent: 'delegate', sessionId: null, results: [first, second] })).toMatchObject({
+      kind: 'failed', noRunsLaunched: true, errorCode: first.errorCode, value: { delegates: [], perEngineOutcome: [
+        { key: first.key, outcome: 'launch_failed', errorCode: first.errorCode },
+        { key: second.key, outcome: 'launch_failed', errorCode: second.errorCode },
+      ] },
+    });
+    expect(settle({ intent: 'delegate', sessionId: null, results: [first,
+      { key: 'second', ok: false, errorCode: 'action_outcome_unknown', error: 'Connection lost' },
+    ] })).toMatchObject({ kind: 'outcome_uncertain', value: { delegates: [], perEngineOutcome: [
+      { key: first.key, outcome: 'launch_failed', errorCode: first.errorCode },
+    ] } });
+  });
+
   it('awaits the admitted delegate and returns its output with launch failures', async () => {
     const actionId = 'subagents.delegate.start';
     const completion = getActionSpec(actionId).completion;
@@ -241,6 +280,33 @@ describe('Action completion contract', () => {
       delegates: [{ key: 'worker', runId: 'run-1', value }],
       perEngineOutcome: [{ key: 'worker', outcome: 'completed' }, { key: 'unavailable', outcome: 'launch_failed' }],
     } });
+  });
+
+  it.each([
+    ['failed', { kind: 'failed', code: 'provider_connection_not_found' }, { kind: 'cancelled' },
+      ['failed', 'cancelled']],
+    ['cancelled', { kind: 'cancelled' }, { kind: 'cancelled' }, ['cancelled', 'cancelled']],
+    ['completed', { kind: 'completed', result: { summary: 'Finished' } }, { kind: 'failed', code: 'provider_connection_not_found' },
+      ['completed', 'failed']],
+    ['outcome_uncertain', { kind: 'completed', result: { summary: 'Finished' } }, { kind: 'outcome_uncertain', code: 'execution_run_not_found' },
+      ['completed']],
+  ] as const)('settles an awaited delegate batch as %s and keeps reported outcomes', async (kind, first, second, outcomes) => {
+    const actionId = 'subagents.delegate.start';
+    const completion = getActionSpec(actionId).completion!;
+    const prepared = prepareActionCompletionV1(completion, { ok: true, result: { intent: 'delegate', sessionId: 'lead', results: [
+      { key: 'first', ok: true, result: { runId: 'run-1' } },
+      { key: 'second', ok: true, result: { runId: 'run-2' } },
+    ] } });
+    if (prepared.kind !== 'awaiting') throw new Error('Delegate must await its admitted Runs');
+    const settled = await resumeActionCompletionV1({ actionId, completion: freezeActionCompletionContractV1(completion),
+      state: prepared.state, resolveDeclaration: () => completion,
+      observeRun: async run => run.runId === 'run-1' ? first : second,
+    });
+    expect(settled).toMatchObject({ kind, value: {
+      delegates: first.kind === 'completed' ? [{ key: 'first', runId: 'run-1', value: first.result }] : [],
+      perEngineOutcome: outcomes.map((outcome, index) => ({ key: index === 0 ? 'first' : 'second', outcome })),
+    } });
+    if (kind === 'failed') expect(settled).toMatchObject({ errorCode: 'provider_connection_not_found' });
   });
 
   it('starts explicit detached plans in the supplied workspace, without manufacturing a session', async () => {

@@ -258,6 +258,7 @@ export function actionInputServerId<TSchema extends z.ZodMiniType>(schema: TSche
 
 const ExecutionRunCompletionDeclarationSchema = lazyZodSchema(() => z.strictObject({
   awaits: z.literal('execution_runs'),
+  settleFromRuns: z.optional(z.literal(true)),
   terminalOutputSchema: ZodSchemaLike,
   launched: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'execution_runs' }>['launched']>(
     (value) => typeof value === 'function',

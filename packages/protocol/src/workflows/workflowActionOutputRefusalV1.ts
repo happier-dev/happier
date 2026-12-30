@@ -4,7 +4,7 @@ import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.
 import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetadata.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
-import { ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
+import { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import {
@@ -28,7 +28,7 @@ import type { WorkflowDefinitionV1 } from './workflowV1.js';
 export type WorkflowActionOutputRefusalV1 = Readonly<{
   code: string;
   failureCause?: ActionFailureCauseV1;
-  lifecycle?: 'outcome_uncertain';
+  lifecycle?: 'outcome_uncertain' | 'cancelled';
   message?: string;
 }>;
 
@@ -109,9 +109,15 @@ export function readWorkflowActionOutputRefusalV1(
   }
   if (isWorkflowExecutionRunStartAndWaitV1(actionId, input)) {
     const observation = ExecutionRunWaitResultSchema.safeParse(readRecord(output).wait);
-    if (!observation.success) return { code: 'execution_run_failed' };
+    if (!observation.success) {
+      // An accepted launch can still be reopened when its wait never answered.
+      return ExecutionRunStartResponseSchema.safeParse({ ...readRecord(output), wait: undefined }).success
+        ? { code: 'execution_run_failed' }
+        : { code: 'execution_run_observation_unavailable', lifecycle: 'outcome_uncertain' };
+    }
     const wait = observation.data;
-    if (!wait.ok) return { code: wait.code };
+    if (!wait.ok) return wait.code === 'execution_run_not_found'
+      ? { code: wait.code, lifecycle: 'outcome_uncertain' } : { code: wait.code };
     // A snapshot taken at the observation deadline does not confirm completion.
     if ('disposition' in wait && wait.disposition === 'observation_timeout') return { code: wait.disposition };
     if (wait.status === 'succeeded') return null;
@@ -119,6 +125,8 @@ export function readWorkflowActionOutputRefusalV1(
     const error = wait.result.run.error;
     return {
       code: error?.code ?? (wait.status === 'cancelled' ? 'cancelled' : 'execution_run_failed'),
+      ...(wait.status === 'cancelled' ? { lifecycle: 'cancelled' } as const
+        : error && isActionOutcomeUnknownErrorCodeV1(error.code) ? { lifecycle: 'outcome_uncertain' } as const : {}),
       ...(error?.message === undefined ? {} : { message: error.message }),
       ...(error?.failureCause === undefined ? {} : { failureCause: error.failureCause }),
     };

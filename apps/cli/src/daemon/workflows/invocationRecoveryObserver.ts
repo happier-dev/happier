@@ -759,9 +759,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, approval.result, execution.input);
             if (refusal) {
               const { code, lifecycle, message, failureCause } = refusal;
-              const reason = { code, ...(failureCause === undefined ? {} : { failureCause }) };
-              if (lifecycle === 'outcome_uncertain') return { kind: lifecycle, ...reason };
-              return { kind: 'failed', ...reason, result: approval.result, ...(message === undefined ? {} : { message }) };
+              return { kind: lifecycle ?? 'failed', code, result: approval.result,
+                ...(message === undefined ? {} : { message }), ...(failureCause === undefined ? {} : { failureCause }) };
             }
           }
           if (id.success && isIntentRunStartActionIdV1(id.data) && input.frozenActionContract?.completion) {
@@ -936,7 +935,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               ...(completion.failureCause ? { failureCause: completion.failureCause } : {}) };
           }
           return completion.kind === 'completed' ? { kind: 'completed', result: completion.value }
-            : { kind: completion.kind, code: completion.errorCode };
+            : { kind: completion.kind === 'observation_pending' ? 'needs_attention' : completion.kind, code: completion.errorCode };
         } catch { return { kind: 'unresolved', code: 'action_operation_observation_unavailable' }; }
       }
       if (execution.awaitedWorkflows?.length) {
@@ -972,7 +971,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             } });
           const usage = completion.usage ? { usage: completion.usage } : {};
           return completion.kind === 'completed' ? { kind: 'completed', result: completion.value, ...usage }
-            : { kind: completion.kind, code: completion.errorCode, ...usage };
+            : { kind: completion.kind === 'observation_pending' ? 'needs_attention' : completion.kind, code: completion.errorCode, ...usage };
         } catch (error) { input.signal?.throwIfAborted(); return { kind: 'unresolved', code: readActionErrorCodeV1(error) ?? 'action_failed' }; }
       }
       // The stopped Run closes its own Review round, so nothing about this step stays unknown.
@@ -983,21 +982,28 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       }
       if (!params.nativeActionRuns) return { kind: 'unresolved', code: 'execution_run_observation_unavailable' };
       try {
-        const ends: NonNullable<Awaited<ReturnType<typeof readForgottenRunEnd>>>[] = [];
-        const snapshots = (await Promise.all(execution.awaitedRuns.map(async (run) => {
-          const read = await params.nativeActionRuns!.get(run.runId, input.signal);
-          const end = await readForgottenRunEnd(run.runId, parseActionExecuteFailure(read)?.errorCode, input,
-            { machineId: params.machineId, startedOnMachineId: input.progress.workspace?.descriptor?.machineId });
-          if (end) {
-            ends.push(end);
-            return [];
+        const snapshots = await Promise.all(execution.awaitedRuns.map(async (run) => {
+          try {
+            const read = await params.nativeActionRuns!.get(run.runId, input.signal);
+            const refusal = parseActionExecuteFailure(read);
+            const parsed = ExecutionRunGetResponseSchema.safeParse(read);
+            if (parsed.success && parsed.data.run.runId === run.runId) {
+              const outcome = readActionCompletionRunObservationV1(parsed.data, run.observation);
+              return { ...run, outcome, active: parsed.data.run.status === 'running'
+                && (!run.observation || isActionCompletionRunObservationPendingV1(outcome)) };
+            }
+            const end = await readForgottenRunEnd(run.runId, refusal?.errorCode, input,
+              { machineId: params.machineId, startedOnMachineId: input.progress.workspace?.descriptor?.machineId });
+            const kind = refusal?.errorCode === 'execution_run_not_found' ? 'outcome_uncertain' : 'observation_pending';
+            return { ...run, end, outcome: { kind,
+              code: refusal?.errorCode ?? 'execution_run_correspondence_mismatch' }, active: false } as const;
+          } catch (error) {
+            input.signal?.throwIfAborted();
+            return { ...run, outcome: { kind: 'observation_pending' as const,
+              code: readActionErrorCodeV1(error) ?? 'execution_run_observation_unavailable' }, active: false };
           }
-          const parsed = ExecutionRunGetResponseSchema.safeParse(read);
-          if (!parsed.success || parsed.data.run.runId !== run.runId) throw new Error('execution_run_correspondence_mismatch');
-          return [{ ...run, native: parsed.data }];
-        }))).flat();
-        const active = snapshots.filter(({ native, observation }) => native.run.status === 'running'
-          && (!observation || isActionCompletionRunObservationPendingV1(readActionCompletionRunObservationV1(native, observation))));
+        }));
+        const active = snapshots.filter(snapshot => snapshot.active);
         if (active.length) {
           let stopUnavailable = false;
           if (!input.observationOnly && (input.terminalParent || input.cancellationRequested)) {
@@ -1019,30 +1025,42 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             } } : {}),
           };
         }
-        if (ends[0]) return ends[0];
+        const snapshotsByKey = new Map(snapshots.map(snapshot => [snapshot.key, snapshot]));
         const completion = await resumeActionCompletionV1({ actionId: execution.actionId, completion: input.frozenActionContract.completion,
           context: { input: execution.input },
           state: { output: execution.output, awaitedRuns: execution.awaitedRuns },
           resolveDeclaration: () => getActionSpec(id.data).completion,
           observeRun: async (run) => {
-            const snapshot = snapshots.find((entry) => entry.runId === run.runId && entry.key === run.key);
-            return snapshot ? readActionCompletionRunObservationV1(snapshot.native, run.observation)
-              : { kind: 'outcome_uncertain', code: 'execution_run_correspondence_mismatch' };
+            const snapshot = snapshotsByKey.get(run.key);
+            return snapshot?.runId === run.runId ? snapshot.outcome
+              : { kind: 'observation_pending', code: 'execution_run_correspondence_mismatch' };
           } });
+        const forgotten = snapshots[0]?.end;
+        if (forgotten && completion.observationOutput === undefined && snapshots.every(snapshot => snapshot.end)) return forgotten;
         const usage = completion.usage ? { usage: completion.usage } : {};
+        const observedExecution = completion.observationOutput === undefined ? {}
+          : { execution: { ...execution, output: completion.observationOutput } };
+        if (completion.kind === 'observation_pending') {
+          return { kind: 'needs_attention', code: completion.errorCode, ...observedExecution };
+        }
         if (completion.kind === 'completed') {
           const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, completion.value, execution.input);
           if (refusal) {
             const { lifecycle, code, message, failureCause } = refusal;
-            const reason = { code, ...(failureCause ? { failureCause } : {}), ...usage };
+            const reason = { code, ...(failureCause ? { failureCause } : {}), ...usage, ...observedExecution };
             if (lifecycle === 'outcome_uncertain') return { kind: lifecycle, ...reason };
-            return { kind: 'failed', ...reason, ...(message === undefined ? {} : { message }), result: completion.value };
+            return { kind: lifecycle ?? 'failed', ...reason, ...(message === undefined ? {} : { message }), result: completion.value };
           }
         }
-        return completion.kind === 'completed' ? { kind: 'completed', result: completion.value, ...usage }
-          : { kind: completion.kind, code: completion.errorCode, ...usage,
-            ...(completion.kind === 'failed' && completion.error !== undefined ? { message: completion.error } : {}) };
-      } catch { return { kind: 'unresolved', code: 'execution_run_observation_unavailable' }; }
+        return completion.kind === 'completed' ? { kind: 'completed', result: completion.value, ...usage, ...observedExecution }
+          : { kind: completion.kind, code: completion.errorCode, ...usage, ...observedExecution,
+            ...(completion.value === undefined ? {} : { result: completion.value }),
+            ...(completion.kind === 'failed' && completion.error !== undefined ? { message: completion.error } : {}),
+            ...(completion.kind === 'failed' && completion.failureCause !== undefined ? { failureCause: completion.failureCause } : {}) };
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        return { kind: 'unresolved', code: readActionErrorCodeV1(error) ?? 'execution_run_observation_unavailable' };
+      }
     }
     if (execution.kind === 'session') {
       const sessionId = execution.sessionId;

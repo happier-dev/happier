@@ -47,7 +47,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { NotificationsNotifyMeInputV1Schema, NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { HealthCheckAlertChannelV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
+import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionRunObservation, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { answersTriggeringAttentionRequest, isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -57,7 +57,7 @@ import { withWorkflowStepAdmissionWitness, type WorkflowStepAdmissionWitness } f
 import { readStepWorkSessionId } from './workflowActionContext';
 import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
 import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscussionCreation';
-import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
+import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1 } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
 import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -69,7 +69,7 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createWorkflowCodeStepCommandInputV1, getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { PAID_AUTOMATIC_WORK_REQUIRES_PERSON, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
+import { isWorkflowExecutionRunStartAndWaitV1, PAID_AUTOMATIC_WORK_REQUIRES_PERSON, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { runWorkflowCodeStep, type RunWorkflowCodeStepParams, type WorkflowCodeStepPlacement } from '@/codeMode/runWorkflowCodeStep';
 import type { ScriptToolConnection } from '@/codeMode/runCodeModeBroker';
@@ -455,7 +455,7 @@ export type WorkflowActionExecutor = Readonly<{
     readFinishedSteps?: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
   observeRun: (run: ActionCompletionRun, params: Readonly<{ workspace: WorkflowWorkspaceDescriptorV1;
-    signal?: AbortSignal }>) => Promise<ExecutionRunTerminalObservation>;
+    signal?: AbortSignal }>) => Promise<ActionCompletionRunObservation>;
   observeOperation?: (operation: ActionCompletionOperation, params: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
   observeWorkflow?: (workflow: ActionCompletionWorkflow, context: ActionExecutorContext) => Promise<unknown>;
   /** Opens a requester-scoped runner MCP broker for Workflow `kind: 'code'` steps. */
@@ -4658,11 +4658,20 @@ async function executeActionBlock(
       ...(completed.kind === 'failed' && completed.failureCause !== undefined ? { failureCause: completed.failureCause } : {}) });
     throw new WorkflowLeafFailure('interrupted', completionConsent.code);
   }
-  if (completed.kind === 'cancelled') {
-    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled', reason: completed.errorCode,
-      ...retainPaidWorkUsage(), ...reportedUsage(), ...(completed.value === undefined ? {} : { result: completed.value }) });
+  const cancel = async (code: string, value?: WorkflowJsonValue,
+    failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string): Promise<never> => {
+    row = await context.deps.store.commitFact({ key: row!.key, lifecycle: 'cancelled', reason: code,
+      ...retainPaidWorkUsage(), ...reportedUsage(), ...(value === undefined ? {} : { result: value }),
+      ...(failureCause === undefined ? {} : { failureCause }), ...(message === undefined ? {} : { reasonMessage: message }) });
     if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
-    throw new WorkflowLeafFailure('cancelled', completed.errorCode);
+    throw new WorkflowLeafFailure('cancelled', code);
+  };
+  if (completed.kind === 'cancelled') return await cancel(completed.errorCode, completed.value);
+  if (completed.kind === 'observation_pending') {
+    await context.deps.store.commitFact({ key: row.key, lifecycle: 'needs_attention', reason: completed.errorCode,
+      ...(completed.observationOutput !== undefined && row.execution?.kind === 'action'
+        ? { execution: { ...row.execution, output: completed.observationOutput } } : {}), ...retainPaidWorkUsage() });
+    throw new WorkflowLeafFailure('interrupted', completed.errorCode);
   }
   // The approved effect ran and its private result stayed with the person, so the step completes without one.
   const resultHeld = completed.kind === 'failed' && completed.errorCode === 'approval_result_held';
@@ -4677,13 +4686,9 @@ async function executeActionBlock(
     });
     // Only the native start owner's explicit non-creation evidence proves failure. Otherwise
     // declaring Actions need persisted correspondence and terminal observation.
-    const declaration = builtinActionId.success ? getActionSpec(builtinActionId.data).completion : undefined;
     const collectable = completed.kind === 'failed'
-      && (!frozen.actionContract.completion || noRunsLaunched || (completionState !== undefined
-        && (completionState.awaitedOperations !== undefined || completionState.awaitedWorkflows !== undefined
-          || (declaration?.awaits === 'execution_runs' ? declaration : declaration?.awaits === 'workflow_runs' ? declaration.executionRuns : undefined)
-            ?.launched(completionState.output).failed.length === 0)));
-    const value = completed.kind === 'failed' ? completed.value : undefined;
+      && (!frozen.actionContract.completion || noRunsLaunched || completionState !== undefined);
+    const value = completed.value;
     const reviewFailure = actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && isWorkflowJsonObject(value) ? value : undefined;
     const runtimeIssue = reviewFailure && SessionRuntimeIssueV1Schema.safeParse(reviewFailure.runtimeIssueV1);
     return await fail(completed.errorCode, collectable ? 'failed' : 'outcome_uncertain', collectable,
@@ -4728,8 +4733,13 @@ async function executeActionBlock(
     dispatchedTarget ? formatQualifiedPluginActionId(dispatchedTarget) : actionId, validated.value,
     row.execution?.kind === 'action' ? row.execution.input : undefined, context.definition.purpose) : null;
   if (refusal && validated.ok) {
+    if (refusal.lifecycle === 'cancelled') {
+      return await cancel(refusal.code, validated.value, refusal.failureCause, refusal.message);
+    }
     if (refusal.lifecycle === 'outcome_uncertain') {
-      return await fail(refusal.code, refusal.lifecycle, false, undefined, refusal.failureCause, refusal.message);
+      const input = row.execution?.kind === 'action' ? row.execution.input : undefined;
+      const result = isWorkflowExecutionRunStartAndWaitV1(actionId, input) ? validated.value : undefined;
+      return await fail(refusal.code, refusal.lifecycle, false, result, refusal.failureCause, refusal.message);
     }
     return await fail(refusal.code, 'failed', true, validated.value, refusal.failureCause, refusal.message);
   }

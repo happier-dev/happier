@@ -19,7 +19,7 @@ export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailable
 import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ActionCompletionStateV1Schema } from '../actions/actionCompletion.js';
+import { ActionCompletionStateV1Schema, readActionCompletionPendingObservationCodeV1 } from '../actions/actionCompletion.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema } from '../actions/actionExecutionResult.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
@@ -1088,7 +1088,13 @@ export function applyWorkflowInvocationFactV1(
     && currentProgress.reason?.code === 'approval_required';
   const retiresQuotaWait = observation !== undefined && observation.lifecycle !== 'running'
     && currentProgress.reason?.code === WORKFLOW_SESSION_QUOTA_WAIT_REASON;
-  const retainedReason = retiresApprovalHold || retiresQuotaWait ? undefined : currentProgress.reason;
+  const retiresRunObservation = observation?.previousLifecycle === 'needs_attention'
+    && (observation.lifecycle !== 'needs_attention' || reason !== undefined)
+    && currentProgress.execution?.kind === 'action' && currentProgress.execution.awaitedRuns?.length
+    && currentProgress.reason !== undefined
+    && readActionCompletionPendingObservationCodeV1(currentProgress.execution.output) === currentProgress.reason.code;
+  const retiresReason = retiresApprovalHold || retiresQuotaWait || retiresRunObservation;
+  const retainedReason = retiresReason ? undefined : currentProgress.reason;
   const failureReason = retainedReason ?? (reason === undefined ? undefined : {
     code: reason, ...(reasonMessage !== undefined ? { message: reasonMessage } : {}),
     ...(reasonDetails !== undefined ? { details: reasonDetails } : {}),
@@ -1114,7 +1120,7 @@ export function applyWorkflowInvocationFactV1(
       : currentProgress.result;
   const { reason: _retiredReason, ...withoutReason } = currentProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
-    ...(retiresApprovalHold || retiresQuotaWait ? withoutReason : currentProgress), ...definedFields,
+    ...(retiresReason ? withoutReason : currentProgress), ...definedFields,
     ...(hostLostDuringDetachedInput ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),

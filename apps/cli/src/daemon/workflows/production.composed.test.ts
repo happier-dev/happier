@@ -2344,6 +2344,77 @@ describe('production workflow coordinator', () => {
     expect(storage.run().state).toBe(placement === 'run failure' ? 'failed' : 'succeeded');
   });
 
+  it.each([false, true])('reopens detached helper outcomes with a successful sibling: %s', async partialSuccess => {
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const keys = ['agent:codex', 'agent:claude'];
+    const plan: WorkflowActionLeafV1 = { kind: 'action', id: 'plan', actionId: 'subagents.plan.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } },
+      backendTargetKeys: { kind: 'literal', value: keys },
+      instructions: { kind: 'literal', value: 'Plan the change' },
+    }, onFailure: { then: 'continue', steps: [{ kind: 'action', id: 'recover', actionId: 'machines.list', input: {} }] } };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [plan] };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+      definitions: { get: async () => { throw new Error('inline_has_no_artifact'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+      randomBytes: () => { throw new Error('plain_has_no_keys'); },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
+    await expect(owner.execute({ actionId: 'workflow.run.start', context,
+      input: { runId, source: { kind: 'inline', definition }, inputs: {} } })).resolves.toMatchObject({ admission: 'created' });
+    const acceptedEnvelope = storage.acceptedEnvelope();
+    if (!acceptedEnvelope) throw new Error('missing accepted Run');
+    const launches: unknown[] = [];
+    const executor = createActionExecutor({
+      machinesList: async () => ({ items: [] }),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async (target, request, options) => {
+        launches.push({ target, request, options });
+        const id = `helper-${launches.length}`;
+        return { runId: id, callId: id, sidechainId: id };
+      },
+    });
+    const helperValue = { summary: 'Plan from helper 1' };
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+      execution: { ...productionExecution(), action: { executor, buildContext: async execution => ({
+        ...buildWorkflowActionContext(execution),
+        externalActionTarget: { kind: 'machine', machineId: execution.workspace.machineId,
+          project: { machineId: execution.workspace.machineId, directory: execution.workspace.directory } },
+      }),
+        observeRun: async target => partialSuccess && target.runId === 'helper-1'
+          ? { kind: 'completed', result: helperValue } : { kind: 'failed', code: 'provider_connection_not_found' } } },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness });
+    const opened = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(await owner.execute({
+      actionId: 'workflow.run.invocations.list', context, input: { runId, includeContent: true },
+    })).invocationDetails;
+    expect(launches, JSON.stringify(opened?.map(row => row.progress.reason))).toHaveLength(2);
+    for (const launch of launches) expect(launch).toMatchObject({
+      target: null, request: { intent: 'plan', cwd: '/repo' }, options: { targetMachineId: machineId },
+    });
+    expect(opened?.find(row => row.progress.invocationPath.blockId === plan.id)).toMatchObject({
+      index: { lifecycle: partialSuccess ? 'completed' : 'failed' },
+      progress: { result: {
+        plans: partialSuccess ? [{ runId: 'helper-1', value: helperValue }] : [],
+        perEngineOutcome: [{ runId: 'helper-1', outcome: partialSuccess ? 'completed' : 'failed' },
+          { runId: 'helper-2', outcome: 'failed' }],
+      } },
+    });
+    expect(opened?.some(row => row.progress.invocationPath.blockId === 'recover')).toBe(!partialSuccess);
+    expect(storage.run().state).toBe('succeeded');
+  });
+
   it.each(['existing folder', 'Copy once', 'Copy once via Home alias'] as const)('rejoins a committed Start with %s while its selected model step is running', async files => {
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };

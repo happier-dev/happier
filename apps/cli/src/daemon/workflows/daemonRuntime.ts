@@ -837,19 +837,29 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             },
             observeRun: async (run, observation) => {
               if (run.observation) {
-                const observed = ExecutionRunGetResponseSchema.safeParse(await input.machineActionDirectTargetTransport.invoke(
+                const raw = await input.machineActionDirectTargetTransport.invoke(
                   SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: run.runId, includeStructured: true, waitForOutput: run.observation },
-                  observation.signal ? { signal: observation.signal } : undefined));
+                  observation.signal ? { signal: observation.signal } : undefined);
+                const observed = ExecutionRunGetResponseSchema.safeParse(raw);
                 if (!observed.success || observed.data.run.runId !== run.runId) {
-                  return { kind: 'outcome_uncertain', code: 'execution_run_observation_unavailable' };
+                  const error = parseActionExecuteFailure(raw)?.errorCode;
+                  return error === 'execution_run_not_found' ? { kind: 'outcome_uncertain', code: error }
+                    : { kind: 'observation_pending', code: error ?? 'execution_run_observation_unavailable' };
                 }
                 return readActionCompletionRunObservationV1(observed.data, run.observation);
               }
               const waited = ExecutionRunWaitResultSchema.safeParse(await input.machineActionDirectTargetTransport.invoke(
                 SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: run.runId },
                 observation.signal ? { signal: observation.signal } : undefined));
-              if (!waited.success || !waited.data.ok || waited.data.status === 'running'
-                || waited.data.result.run.runId !== run.runId) return { kind: 'outcome_uncertain', code: 'execution_run_observation_unavailable' };
+              if (!waited.success) return { kind: 'observation_pending', code: 'execution_run_observation_unavailable' };
+              if (!waited.data.ok) return { kind: waited.data.code === 'execution_run_not_found' ? 'outcome_uncertain' : 'observation_pending',
+                code: waited.data.code };
+              if ('disposition' in waited.data && waited.data.disposition === 'observation_timeout') {
+                return { kind: 'observation_pending', code: waited.data.disposition };
+              }
+              if (waited.data.status === 'running' || waited.data.result.run.runId !== run.runId) {
+                return { kind: 'observation_pending', code: 'execution_run_observation_unavailable' };
+              }
               return readActionCompletionRunObservationV1(waited.data.result);
             },
           },

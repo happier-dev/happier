@@ -495,15 +495,18 @@ describe('workflow Action leaves', () => {
       runId: start.runId, timeoutMs: 1_000, observedAtMs: 1_001, deadlineAtMs: 1_001,
     } as const;
     const succeeded = { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded' } } } as const;
+    const cancelled = { ok: true, status: 'cancelled', result: { run: { ...run, status: 'cancelled' } } } as const;
 
     it.each([
       { name: 'fails an Action step when the Run it started fails', wait: failed, reason: error },
       { name: 'fails a start-and-wait step when the Run is still running at the deadline', wait: timedOut,
         reason: { code: timedOut.disposition } },
+      { name: 'cancels a start-and-wait step when the Run was cancelled', wait: cancelled,
+        reason: { code: 'cancelled' }, lifecycle: 'cancelled' },
       { name: 'completes a start-and-wait step when the Run succeeds', wait: succeeded },
       { name: 'completes a step that only watches a failed Run', wait: failed, watchesOnly: true },
       { name: 'completes a step that only starts a Run' },
-    ])('$name', async ({ wait, reason, watchesOnly }) => {
+    ])('$name', async ({ wait, reason, watchesOnly, lifecycle }) => {
       const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'native',
         actionId: watchesOnly ? 'execution.run.wait' : 'execution.run.start',
         input: watchesOnly ? {
@@ -549,11 +552,11 @@ describe('workflow Action leaves', () => {
         }), observeRun: async () => { throw new Error('Action receipt already includes the wait result'); } } });
       const result = await coordinator.run({ ...accepted.snapshot, runId: 'attached-native' });
       const row = store.list().find(row => row.blockId === leaf.id);
-      expect(row?.lifecycle).toBe(reason ? 'failed' : 'completed');
+      expect(row?.lifecycle).toBe(lifecycle ?? (reason ? 'failed' : 'completed'));
       expect(row?.reason).toBe(reason?.code);
       expect(row?.reasonMessage).toBe(reason && 'message' in reason ? reason.message : undefined);
       expect(row?.result).toEqual(watchesOnly ? wait : { ...start, ...(wait ? { wait } : {}) });
-      expect(result.state).toBe(reason ? 'interrupted' : 'succeeded');
+      expect(result.state).toBe(lifecycle ?? (reason ? 'interrupted' : 'succeeded'));
     });
   });
 
@@ -676,7 +679,8 @@ describe('workflow Action leaves', () => {
       : { state: 'succeeded', completedWithFailures: true });
     expect(observed.sort()).toEqual(launchFailure ? ['run-1'] : ['run-1', 'run-2']);
     expect(store.list().find((row) => row.blockId === leaf.id))
-      .toMatchObject({ lifecycle: launchFailure ? 'outcome_uncertain' : 'failed', reason: 'invalid_action_output' });
+      .toMatchObject(launchFailure ? { lifecycle: 'outcome_uncertain', reason: 'outcome_uncertain' }
+        : { lifecycle: 'failed', reason: 'invalid_action_output' });
     expect(downstreamEffects).toBe(launchFailure ? 0 : 1);
   });
   it('never collects an uncertain native launch failure or repeats its effect on replay', async () => {
@@ -715,6 +719,51 @@ describe('workflow Action leaves', () => {
     expect(starts).toBe(1);
     expect(observations).toBe(0);
     expect(downstreamEffects).toBe(0);
+  });
+  it.each([false, true])('retries a failed helper only if the other launch proves non-creation (%s)', async unanswered => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'plan', actionId: 'subagents.plan.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } },
+      instructions: { kind: 'literal', value: 'Plan' },
+      backendTargetKeys: { kind: 'literal', value: ['agent:codex', 'agent:claude'] },
+    }, retry: { maxAttempts: 2, allowSideEffects: true } };
+    const starts: Array<string | undefined> = [];
+    const acceptedRuns: string[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent step'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor: createTestActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async (_target, _request, options) => {
+          const index = starts.push(options?.actionRequestId);
+          if (index === 1) {
+            return { ok: false, errorCode: 'ETIMEDOUT', error: 'Launch reply timed out',
+              ...(unanswered ? {} : { details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }) };
+          }
+          return { runId: `helper-${index}`, callId: 'call', sidechainId: 'side' };
+        },
+      }), buildContext: async () => ({ surface: 'cli', externalActionTarget: {
+        kind: 'machine', machineId: workspace.machineId,
+        project: { machineId: workspace.machineId, directory: workspace.directory },
+      } }),
+        observeRun: async run => {
+          acceptedRuns.push(run.runId);
+          return run.runId === 'helper-2' ? { kind: 'failed', code: 'ETIMEDOUT' }
+            : { kind: 'completed', result: { summary: 'Plan' } };
+        } } });
+    const input = { runId: 'retry-plan', definition: definition([leaf]), inputs: {}, executionTarget, authorization,
+      materializedLeaves: [frozen(leaf)] };
+    const first = await coordinator.run(input);
+    if (unanswered) {
+      expect(first.state).toBe('outcome_uncertain');
+      expect((await coordinator.run(input)).state).toBe('outcome_uncertain');
+      expect(store.list().filter(row => row.blockId === leaf.id)).toMatchObject([{ lifecycle: 'outcome_uncertain' }]);
+      expect(starts).toHaveLength(2);
+      expect(acceptedRuns).toEqual(['helper-2']);
+    } else {
+      expect(first.state).toBe('succeeded');
+      expect(starts).toHaveLength(4);
+      expect(acceptedRuns).toEqual(['helper-2', 'helper-3', 'helper-4']);
+    }
   });
   it('keeps Action context preparation in flight while an independent leaf is held', async () => {
     let release!: () => void;
