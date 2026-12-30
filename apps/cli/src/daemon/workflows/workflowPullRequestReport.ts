@@ -29,9 +29,9 @@ type PullRequestReport = Readonly<{
 }>;
 
 const terminalStatus = {
-  passed: 'success', failed: 'failure', not_set_up: 'error', no_matching_tests: 'success',
+  passed: 'success', failed: 'failure', not_set_up: 'error',
   cancelled: 'error', interrupted: 'error', skipped: 'error',
-} as const satisfies Record<ReportOutcome, PullRequestReport['status']>;
+} as const satisfies Record<Exclude<ReportOutcome, 'no_matching_tests'>, PullRequestReport['status']>;
 
 /** GitHub refuses a longer status description. */
 const STATUS_DESCRIPTION_MAX_LENGTH = 140;
@@ -71,11 +71,13 @@ export function projectWorkflowPullRequestReport(input: Readonly<
     purpose: PullRequestReport['purpose'];
     policy?: WorkflowDefinitionV1['pullRequests'];
     changedFilesIncomplete: boolean;
+    /** The pull request may still say that this Run is running. */
+    pendingPosted: boolean;
     link: string;
     tests: ReportTests;
   }
 >): PullRequestReport | null {
-  const { name, purpose, state, reason, skippedReason, policy, changedFilesIncomplete, link } = input;
+  const { name, purpose, state, reason, skippedReason, policy, changedFilesIncomplete, pendingPosted, link } = input;
   const setupReason = state === 'cancelled' ? 'cancelled' : isWorkflowNotSetUpCodeV1(reason) ? reason : undefined;
   const outcome = state === 'succeeded' ? 'passed'
     : state === 'skipped' && skippedReason === 'no_matching_tests' ? 'no_matching_tests'
@@ -104,8 +106,10 @@ export function projectWorkflowPullRequestReport(input: Readonly<
       : outcome === 'skipped' ? skippedReason ?? 'skipped'
         : outcome === 'interrupted' ? 'run_interrupted' : undefined;
   const facts: ReportFacts = { name, purpose, outcome, ...(safeReason ? { setupReason: safeReason } : {}), tests };
+  // Nothing was checked: no passing claim, and no "Running" left behind.
+  const status = outcome === 'no_matching_tests' ? pendingPosted ? 'error' : null : terminalStatus[outcome];
   return { ...facts, description: describeForStatus(facts),
-    status: postsStatus ? terminalStatus[outcome] : null, comment, changedFilesIncomplete, link };
+    status: postsStatus ? status : null, comment, changedFilesIncomplete, link };
 }
 
 type ReportFacts = Pick<PullRequestReport, 'name' | 'purpose' | 'outcome' | 'setupReason' | 'tests'>;

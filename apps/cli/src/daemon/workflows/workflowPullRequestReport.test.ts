@@ -21,7 +21,7 @@ describe('Workflow pull request report', () => {
       progress: { reason: undefined, authoredValue: 'private output' },
     }] };
     const facts = projectWorkflowPullRequestReport({
-      name: 'Shop tests', purpose: 'suite', state: 'failed', reason: WORKFLOW_TESTS_FAILED, link, changedFilesIncomplete: true,
+      name: 'Shop tests', purpose: 'suite', state: 'failed', reason: WORKFLOW_TESTS_FAILED, link, changedFilesIncomplete: true, pendingPosted: true,
       tests: [failed, unavailable, passed],
     });
     expect(facts).toEqual({ name: 'Shop tests', purpose: 'suite', outcome: 'failed', status: 'failure', description: 'Shop tests: 1 of 3 failed', comment: 'upsert', link,
@@ -38,7 +38,7 @@ describe('Workflow pull request report', () => {
   });
 
   it('distinguishes setup failure, a passing recovery and a selection with no matches', () => {
-    const base = { name: 'Sign in', purpose: 'test' as const, link, tests: [], changedFilesIncomplete: false };
+    const base = { name: 'Sign in', purpose: 'test' as const, link, tests: [], changedFilesIncomplete: false, pendingPosted: true };
     expect(projectWorkflowPullRequestReport({ ...base, state: 'failed', reason: 'browser_request_unanswered' }))
       .toMatchObject({ outcome: 'not_set_up', status: 'error', setupReason: 'browser_request_unanswered', comment: 'upsert' });
     expect(projectWorkflowPullRequestReport({ ...base, state: 'skipped', skippedReason: 'unchanged' }))
@@ -50,14 +50,16 @@ describe('Workflow pull request report', () => {
     expect(projectWorkflowPullRequestReport({ ...base, state: 'cancelled', reason: 'private refusal detail' }))
       .toMatchObject({ outcome: 'cancelled', status: 'error', setupReason: 'cancelled', comment: 'upsert' });
     expect(projectWorkflowPullRequestReport({ ...base, state: 'skipped', skippedReason: 'no_matching_tests' }))
-      .toMatchObject({ outcome: 'no_matching_tests', status: 'success', description: 'Sign in: no tests matched the changed files', comment: null });
+      .toMatchObject({ outcome: 'no_matching_tests', status: 'error', description: 'Sign in: no tests matched the changed files', comment: null });
+    expect(projectWorkflowPullRequestReport({ ...base, pendingPosted: false, state: 'skipped', skippedReason: 'no_matching_tests' }))
+      .toMatchObject({ outcome: 'no_matching_tests', status: null, comment: null });
     expect(projectWorkflowPullRequestReport({ ...base, state: 'skipped', skippedReason: 'no_matching_tests',
       policy: { status: false, comment: 'always' } })).toMatchObject({ outcome: 'no_matching_tests', status: null, comment: 'upsert' });
   });
 
   const attempt = (lifecycle: 'failed' | 'completed' | 'skipped', code?: string) => [{ index: { lifecycle },
     progress: { reason: code === undefined ? undefined : { code } } }];
-  const suite = { name: 'Shop tests', purpose: 'suite' as const, link, changedFilesIncomplete: false };
+  const suite = { name: 'Shop tests', purpose: 'suite' as const, link, changedFilesIncomplete: false, pendingPosted: true };
 
   it('tells a colleague what happened first, by name and in plain words', () => {
     const report = projectWorkflowPullRequestReport({ ...suite, state: 'failed', reason: WORKFLOW_TESTS_FAILED, tests: [

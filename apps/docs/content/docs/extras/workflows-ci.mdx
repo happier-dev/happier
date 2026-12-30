@@ -226,7 +226,7 @@ Two settings in a suite's definition decide what follows a result:
 
 | Setting | When you leave it out |
 | --- | --- |
-| `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. Use `status: false` or `comment: 'off'` to stop either |
+| `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. If no test matches, it never reports success. Use `status: false` or `comment: 'off'` to stop either |
 | `automaticLocatorRepair` | After a red Run, Happier looks for a repair to a control it no longer finds and proposes it for review. Use `false` to stop it. Runs started with an API Token or for a fork never start this search |
 
 ## Retry or investigate

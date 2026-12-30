@@ -146,6 +146,7 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       const name = accepted.metadata?.title.trim() || (purpose === 'suite' ? 'Tests' : 'Test');
       const reportInput = finished ? {
         ...finished.result, name, purpose, policy, link, changedFilesIncomplete: accepted.testSelection?.changedFilesIncomplete === true,
+        pendingPosted: canPublishPendingWorkflowPullRequestStatus(accepted),
       } : undefined;
       const report = reportInput ? projectWorkflowPullRequestReport({ ...reportInput, tests: [] }) : null;
       const status = finished ? report?.status : 'pending';
@@ -205,14 +206,15 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
         await call(actions.comment, { ...body, ...comment }, github.GithubCheckCommentResultV1Schema);
       }
     }
-    if (sendPending && canPublishPendingWorkflowPullRequestStatus(accepted)) {
-      void publish().catch(() => record('pending', 'pull_request_publication_unavailable'));
-    }
+    const pending = sendPending && canPublishPendingWorkflowPullRequestStatus(accepted)
+      ? publish().catch(() => record('pending', 'pull_request_publication_unavailable')) : undefined;
     return {
       readDiagnostic: () => diagnostic,
-      publishFinished: finished => {
+      publishFinished: async finished => {
         finishing = true;
-        return publish(finished);
+        // GitHub keeps the status it receives last.
+        await pending;
+        await publish(finished);
       },
     };
   };

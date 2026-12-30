@@ -15,7 +15,7 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
   const statuses = new Map<string, Record<string, unknown>>();
   let lostResponse = false;
   let onPending: (() => void) | undefined;
-  let holdPendingResponse: Promise<void> | undefined;
+  let holdPendingRequest: Promise<void> | undefined;
   let onTerminal: (() => void) | undefined;
   let holdTerminalResponse: Promise<void> | undefined;
   let terminalRefused = false;
@@ -51,13 +51,11 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
           await holdTerminalResponse;
           if (terminalRefused) return json({ message: 'Status publication forbidden' }, 403);
         }
+        if (pending) await holdPendingRequest;
         const latestStatus = { ...body, id: nextStatusId++ };
         statuses.set(pathname.split('/').at(-1)!, latestStatus);
         writes.push({ operation: 'status', id: String(latestStatus.id) });
-        if (pending) {
-          onPending?.();
-          await holdPendingResponse;
-        }
+        if (pending) onPending?.();
         return json(latestStatus, 201);
       }
       if (pathname === `${REPOSITORY_PATH}/issues/1284/comments`) {
@@ -96,7 +94,7 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
   });
   return { stub, writes, comments, statuses, setHead: (sha: string) => { headSha = sha; },
     observePending: (onWrite: (() => void) | undefined) => { onPending = onWrite; },
-    holdPending: (gate: Promise<void>) => { holdPendingResponse = gate; },
+    holdPending: (gate: Promise<void>) => { holdPendingRequest = gate; },
     observeTerminal: (onRequest: (() => void) | undefined) => { onTerminal = onRequest; },
     holdTerminal: (gate: Promise<void>) => { holdTerminalResponse = gate; },
     refuseTerminal: () => { terminalRefused = true; },

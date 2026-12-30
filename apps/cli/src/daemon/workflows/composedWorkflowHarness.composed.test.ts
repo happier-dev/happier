@@ -9295,6 +9295,7 @@ async function pullRequestPublicationFixture() {
     return { status: 200, data: artifact };
   });
   const diagnostics: Array<{ runId: string; code: string }> = [];
+  let onFinishing: ((publication: Promise<void>) => Promise<void>) | undefined;
 
   async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false, locatorFailure = false) {
     const token = `header.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
@@ -9380,7 +9381,10 @@ async function pullRequestPublicationFixture() {
         published = (async () => {
           if (!publishPullRequest) throw new Error('Expected the committed publication');
           // Model stopping after the terminal commit and notification, before dispatch.
-          if (!restart) await publishPullRequest();
+          if (restart) return;
+          const publication = publishPullRequest();
+          await onFinishing?.(publication);
+          await publication;
         })();
         return { followUps: published };
       },
@@ -9448,28 +9452,28 @@ async function pullRequestPublicationFixture() {
       return result;
     } };
   }
-  return { commit, diagnostics, kit, noSourceRequester, requester, run };
+  return { commit, diagnostics, kit, noSourceRequester, requester, run,
+    whenFinishing: (observe: typeof onFinishing) => { onFinishing = observe; } };
 }
 
 it('publishes the admitted requester’s QA suite through GitHub and edits its comment on the next commit', async () => {
-  const { commit, diagnostics, kit, noSourceRequester, requester, run } = await pullRequestPublicationFixture();
+  const { commit, diagnostics, kit, noSourceRequester, requester, run, whenFinishing } = await pullRequestPublicationFixture();
   expect(requester).not.toBe(accountId);
   const firstHead = commit('Failing test suite');
   kit.provider.setHead(firstHead);
-  const pendingResponse = Promise.withResolvers<void>();
-  kit.provider.holdPending(pendingResponse.promise);
-  let first: Awaited<ReturnType<typeof run>>;
-  try {
-    first = await run(firstHead, requester, false);
-    const committed = await first.readRun();
-    expect(committed).toHaveProperty('acceptedContext');
-    expect(committed).not.toHaveProperty('acceptedContext.pullRequestPublication');
-    expect(kit.provider.statuses.get(firstHead), JSON.stringify({ diagnostics, invocations: kit.invocations,
-      asks: kit.asks.length, requests: kit.provider.stub.requests.map(request => request.url),
-      materializations: kit.provider.stub.materializations })).toMatchObject({ state: 'failure' });
-  } finally {
-    pendingResponse.resolve();
-  }
+  // GitHub takes the first status only after the suite has finished.
+  const slowPending = Promise.withResolvers<void>();
+  kit.provider.holdPending(slowPending.promise);
+  whenFinishing(async publication => {
+    await Promise.race([publication, new Promise(resolve => setTimeout(resolve, 1_000))]);
+    slowPending.resolve();
+  });
+  const first = await run(firstHead, requester, false);
+  whenFinishing(undefined);
+  await vi.waitFor(() => expect(kit.provider.writes).toHaveLength(3));
+  const committed = await first.readRun();
+  expect(committed).toHaveProperty('acceptedContext');
+  expect(committed).not.toHaveProperty('acceptedContext.pullRequestPublication');
   expect(kit.provider.writes.map(write => write.operation), JSON.stringify({ diagnostics, invocations: kit.invocations,
     asks: kit.asks.length, requests: kit.provider.stub.requests.map(request => request.url),
     materializations: kit.provider.stub.materializations })).toEqual(['status', 'status', 'create']);
