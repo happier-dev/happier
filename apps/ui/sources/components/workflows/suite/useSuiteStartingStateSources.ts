@@ -15,6 +15,7 @@ import { buildPreviewBranchReadInput, previewBranchTargets, readDeploymentBranch
 import { readProjectEffectiveDefinition } from '@/components/projects/projectSetup/projectEffectiveDefinition';
 import { createProjectManifestActionClient } from '@/components/projects/projectSetup/projectManifestActionClient';
 import { describeProjectCommandSource, findProjectInvocation } from '@/components/projects/projectSetup/projectScriptPresentation';
+import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { buildLocalServiceLauncherStartRequest } from '@/components/sessions/localServices/launcherStartAction';
 import { writeNewSessionAuthoringDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { includeSkillInNewSessionDraft } from '@/components/sessions/new/newSessionDraftSkill';
@@ -38,6 +39,7 @@ import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccou
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { HappyError } from '@/utils/errors/errors';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -217,6 +219,11 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             },
             readDatabases: signal => readAccountDatabases(binding, readWorkspaceRef()?.source?.sourceId, signal),
             readFile: async (path, signal) => (await readProjectText(path, signal)).text,
+            chooseFile: async () => {
+                const root = resolveAbsolutePath(directory, storage.getState().machines[machineId]?.metadata?.homeDir ?? undefined);
+                const path = await openMachinePathBrowserModal({ machineId, serverId, rootDirectoryPath: root, selectionMode: 'file', title: t('workflowSuites.start.answersFile') });
+                return path === null ? null : resolvePathRelativeToRoot({ path, root, preservePathSpelling: true });
+            },
             readRecordingHash: async (path, signal) => {
                 const file = await workspaceStatFile(filesystemScope, path, { includeContentHash: true, signal });
                 if (!file.success) throw unavailable(file.errorCode ?? file.error);

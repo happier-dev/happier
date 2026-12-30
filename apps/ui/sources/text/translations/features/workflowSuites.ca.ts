@@ -210,6 +210,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         answersTitle: ({ name }) => `Respostes desades de ${name}`,
         answersLead: 'Les properes execucions les reprodueixen',
         answersFile: 'Fitxer del projecte',
+        answersFilePick: 'Usa un fitxer del projecte…',
         answersFileInvalid: 'Escriu un fitxer que sigui dins del projecte',
         noAnswers: 'No hi ha respostes per a aquest servei',
         noAnswersNote: 'El fitxer no té cap petició a l’adreça d’aquest servei.',

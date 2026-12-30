@@ -210,6 +210,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         answersTitle: ({ name }) => `${name} 的已儲存回應`,
         answersLead: '之後的執行會重播它們',
         answersFile: '專案中的檔案',
+        answersFilePick: '使用專案中的檔案…',
         answersFileInvalid: '請輸入專案內的檔案',
         noAnswers: '沒有此服務的回應',
         noAnswersNote: '檔案中沒有傳送到此服務位址的要求。',

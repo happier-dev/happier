@@ -210,6 +210,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         answersTitle: ({ name }) => `${name} 的已保存响应`,
         answersLead: '之后的运行会重放它们',
         answersFile: '项目中的文件',
+        answersFilePick: '使用项目中的文件…',
         answersFileInvalid: '请输入项目内的文件',
         noAnswers: '没有此服务的响应',
         noAnswersNote: '文件中没有发往此服务地址的请求。',

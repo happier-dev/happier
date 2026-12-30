@@ -142,6 +142,7 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
         if (path === LOST_FILE) throw new HappyError(t('common.requestFailed'), true, { code: 'server_unreachable' });
         return RECORDING;
     },
+    chooseFile: async () => '.happier/recordings/checkout.har',
     readRecordingHash: async path => path === SAVED_FILE ? 'absent' : 'a'.repeat(64),
     readRecordingCommit: async () => false,
     openRecordingCommit: async () => false,

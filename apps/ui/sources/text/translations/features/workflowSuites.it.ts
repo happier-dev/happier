@@ -210,6 +210,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         answersTitle: ({ name }) => `Risposte salvate per ${name}`,
         answersLead: 'Le prossime esecuzioni le riproducono',
         answersFile: 'File del progetto',
+        answersFilePick: 'Usa un file del progetto…',
         answersFileInvalid: 'Inserisci un file che sta nel progetto',
         noAnswers: 'Nessuna risposta per questo servizio',
         noAnswersNote: 'Il file non ha richieste all’indirizzo di questo servizio.',

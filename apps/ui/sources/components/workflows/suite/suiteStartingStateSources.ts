@@ -47,6 +47,8 @@ export type SuiteStartingStateSources = Readonly<{
         signal: AbortSignal) => Promise<SuiteDatabaseParentPage>;
     /** The text of a file of the project. */
     readFile: (path: string, signal: AbortSignal) => Promise<string>;
+    /** Lets the person choose a file of the project; null when they choose none. */
+    chooseFile: () => Promise<string | null>;
     /** What the file holds at this moment: its SHA-256, or that there is no such file. */
     readRecordingHash: (path: string, signal: AbortSignal) => Promise<string>;
     /** Whether the exact current recording is already in the committed tree; null in a folder without source control. */

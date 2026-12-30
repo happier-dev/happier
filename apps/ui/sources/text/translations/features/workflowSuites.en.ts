@@ -210,6 +210,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         answersTitle: ({ name }) => `Saved answers for ${name}`,
         answersLead: 'Later runs replay them',
         answersFile: 'File in the project',
+        answersFilePick: 'Use a file from the project…',
         answersFileInvalid: 'Enter a file inside the project',
         noAnswers: 'No answers for this service',
         noAnswersNote: 'The file has no request to this service’s address.',

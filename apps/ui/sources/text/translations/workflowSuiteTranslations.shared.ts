@@ -152,7 +152,7 @@ export type WorkflowSuiteCopy = Readonly<{
         /** In the page's line: "Stripe live". */
         isLive: (params: Readonly<{ name: string }>) => string; isFaked: (params: Readonly<{ name: string }>) => string; isBlocked: (params: Readonly<{ name: string }>) => string;
         seeAnswers: string; newService: string; address: string; addressInvalid: string; addressTaken: string; removeService: string;
-        answersTitle: (params: Readonly<{ name: string }>) => string; answersLead: string; answersFile: string; answersFileInvalid: string;
+        answersTitle: (params: Readonly<{ name: string }>) => string; answersLead: string; answersFile: string; answersFilePick: string; answersFileInvalid: string;
         noAnswers: string; noAnswersNote: string; keysRemoved: string; keysMaskedNote: string; besideCode: string;
         /** Where a service of the suite answers now. */
         readyAt: (params: Readonly<{ address: string }>) => string;

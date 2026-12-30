@@ -67,6 +67,7 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
         { request: { method: 'GET', url: 'https://maps.example/tile?key=REDACTED' }, response: { status: 200, content: { size: 2048 } } },
         { request: { method: 'GET', url: 'https://other.example/not-this' }, response: { status: 200, content: { size: 1 } } },
     ] } }),
+    chooseFile: async () => null,
     readRecordingHash: async () => 'absent',
     readRecordingCommit: async () => true,
     openRecordingCommit: async () => true,
@@ -730,6 +731,48 @@ it.each([
     expect(find(`${ROW}-stop`)).toBeNull();
 });
 
+it('answers from a file of the project the person chooses, as it does after a recording', async () => {
+    const file = 'tests/fixtures/maps.har';
+    let picked: string | null = null;
+    const store = await open(suite(setup(outside([{ id: 'maps', name: 'Maps', origins: ['https://maps.example'], mode: 'passThrough' }]), browser), test),
+        { sources: sources({ chooseFile: async () => picked }) });
+    const services = () => readSuiteStartingState(store.get()).services;
+    await press('start-services');
+    await press(`${ROW}-mode`);
+    await choose('file');
+    await gone('dropdown-option-file');
+    // Closing the picker leaves the service as it was.
+    expect(services()).toEqual([expect.objectContaining({ mode: 'passThrough' })]);
+
+    picked = file;
+    await press(`${ROW}-mode`);
+    await choose('file');
+    await shown(`${ROW}-answers`);
+    expect(find(ROW)?.textContent).toContain('1 saved answer');
+    expect(services()).toEqual([{ id: 'maps', name: 'Maps', origins: ['https://maps.example'], mode: 'answers', recordingFile: file }]);
+    expect(readSuiteStartingState(await reopen(store.get())).services).toEqual(services());
+});
+
+it('stops saying why a recording was not saved once the person has chosen a file instead', async () => {
+    const { says, services } = await recording(WAITING, { chooseFile: async () => 'tests/fixtures/maps.har' });
+    await press('start-services');
+    await press(`${ROW}-record`);
+    await says({ state: 'failed', recording: { status: 'unsaved', count: 2, errorCode: 'browser_har_run_did_not_pass' } });
+    await shown(`${ROW}-unsaved`);
+    await press(`${ROW}-mode`);
+    await choose('file');
+    await shown(`${ROW}-answers`);
+    expect(services()).toEqual([{ ...WAITING, recordingFile: 'tests/fixtures/maps.har' }]);
+    expect(find(`${ROW}-unsaved`)).toBeNull();
+});
+
+it('asks where the suite runs before a file of the project can be chosen', async () => {
+    await open(suite(setup(outside([MAPS]), browser), test), { sources: null });
+    await press('start-services');
+    await press(`${ROW}-mode`);
+    expect((await option('file')).textContent).toContain('Choose where the suite runs first');
+});
+
 it('records again only over the file it saw, and reads the new answers from it', async () => {
     let hash = 'b'.repeat(64);
     let size = 1;
@@ -904,6 +947,7 @@ it('asks once which of the services a suite starts is the app, chooses none befo
     expect((await option('worker')).textContent).toBe('worker');
     await choose('app');
     await press(`${row('pay')}-test-use`);
+    await gone(`${row('pay')}-test-use`);
     await says(row('pay'), 'Pay sandbox');
     expect(appInput(await reopen(store.get()))).toHaveProperty('testSecrets');
 

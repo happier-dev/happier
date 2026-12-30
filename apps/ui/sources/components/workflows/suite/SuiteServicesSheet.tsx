@@ -63,7 +63,16 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
     const unsaved = recording.unsaved?.serviceId === service.id && service.mode === 'answers' ? recording.unsaved.reason : null;
     const records = withoutAnswers && props.editable ? recording.record : null;
     const said = saved.error ?? (records ? t('workflowSuites.start.notRecorded') : service.launch ? describeLaunch(service.launch, props.choices) : describeServiceRun(service, saved.recording));
+    const takeFile = async () => {
+        const recordingFile = await props.sources?.chooseFile();
+        const current = readSuiteStartingState(props.draftStore.get()).services.find(({ id }) => id === service.id);
+        if (!recordingFile || !current) return;
+        // As after a recording: the file is all the service answers from.
+        const { answers: _answers, launch: _launch, unanswered: _unanswered, ...rest } = current;
+        writeSuiteService(props, service.id, { ...rest, mode: 'answers', recordingFile });
+    };
     const choose = (id: string) => {
+        if (id === 'file') return void takeFile();
         if (id === 'remove') return writeSuiteService(props, service.id, null);
         const mode = MODES.find(known => known === id);
         if (!mode) return;
@@ -76,7 +85,7 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
     return (
         <View testID={testID} style={[styles.row, phone ? styles.rowPhone : null, props.first ? null : styles.ruled]}>
             <View style={styles.what}>
-                <Icon name="globe" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                <Icon name={chosen === 'caught' ? 'envelope' : 'globe'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                 <View style={styles.facts}>
                     <View style={[styles.named, phone ? styles.namedPhone : null]}>
                         <Text variant="body" style={styles.title}>{service.name}</Text>
@@ -111,7 +120,8 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
                             const needs = mode === 'test' || mode === 'caught' ? refused ?? launchNeeds(props, service, mode, props.choices) : null;
                             return { id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode', checked: mode === chosen, ...(needs === null ? {} : { subtitle: needs, disabled: mode !== chosen }) };
                         }),
-                            { id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'remove' }]}
+                            { id: 'file', title: t('workflowSuites.start.answersFilePick'), category: 'more', ...(props.sources === null ? { subtitle: t('workflowSuites.start.noPlace'), disabled: true } : {}) },
+                            { id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'more' }]}
                         onSelect={choose}
                         trigger={({ toggle }) => (
                             <HappierPressable testID={`${testID}-mode`} accessibilityRole="button" accessibilityLabel={[service.name, words].join('. ')} expanded={open} onPress={toggle}>

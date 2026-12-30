@@ -146,8 +146,12 @@ export function useSuiteAnswerRecording({ draftStore, onChange, sources }: Pick<
 
     const names = readSuiteStartingState(draftStore.get()).services;
     const unsavedId = run?.serviceId ?? null;
-    const reason = starting || !run || outcome?.status !== 'unsaved' ? null
-        : describeUnsavedAnswers(run.state === 'cancelled' ? 'cancelled' : outcome.errorCode, names.find(service => service.id === unsavedId)?.name ?? '');
+    const unsavedService = names.find(service => service.id === unsavedId);
+    // Another file chosen since then has the answers this Run didn't save.
+    const [missed, setMissed] = React.useState<Readonly<{ runId: string; file: string | undefined }> | null>(null);
+    if (run && unsavedId !== null && outcome?.status === 'unsaved' && missed?.runId !== run.id) setMissed({ runId: run.id, file: unsavedService?.recordingFile });
+    const reason = starting || !run || outcome?.status !== 'unsaved' || (missed?.runId === run.id && missed.file !== unsavedService?.recordingFile) ? null
+        : describeUnsavedAnswers(run.state === 'cancelled' ? 'cancelled' : outcome.errorCode, unsavedService?.name ?? '');
     const canRecord = editable && sources !== null && runs !== null;
     const activeId = starting ? starting.serviceId : goesOn ? run?.serviceId ?? null : null;
     const active = starting !== null || goesOn;

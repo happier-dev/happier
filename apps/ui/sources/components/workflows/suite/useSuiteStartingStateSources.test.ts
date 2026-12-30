@@ -146,6 +146,24 @@ it('reads a recording of the folder as text', async () => {
     expect(paths).toEqual([expect.objectContaining({ path: '/repo/.happier/recordings/checkout.har' })]);
 });
 
+it('lets the person choose a file inside the folder the suite runs in', async () => {
+    const { Modal } = await import('@/modal');
+    let path: string | null = '/repo/tests/Maps answers.har';
+    const show = vi.spyOn(Modal, 'show').mockImplementation(({ props }) => {
+        (props as Readonly<{ onResolve: (path: string | null) => void }>).onResolve(path);
+        return 'picker';
+    });
+    try {
+        const sources = await openSources();
+        expect(await sources.chooseFile()).toBe('tests/Maps answers.har');
+        expect(show.mock.calls[0]?.[0].props).toMatchObject({ machineId: PLACE.machineId, serverId, rootDirectoryPath: PLACE.directory, selectionMode: 'file' });
+        path = '/elsewhere/maps.har';
+        expect(await sources.chooseFile()).toBeNull();
+        path = null;
+        expect(await sources.chooseFile()).toBeNull();
+    } finally { show.mockRestore(); }
+});
+
 it('tells which contents a recording has at this moment, or that there is none yet', async () => {
     const asked: unknown[] = [];
     let answer: unknown = { success: true, exists: true, kind: 'file', sizeBytes: 10, modifiedMs: 1, contentHash: 'b'.repeat(64) };
