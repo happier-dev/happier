@@ -13,7 +13,8 @@ it('retries static search and keeps the Community refresh when returning to the 
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
-    const fieldStartup = Promise.withResolvers<void>();
+    let started!: () => void;
+    const fieldStartup = { promise: new Promise<void>((resolve) => { started = resolve; }), resolve: () => started() };
     vi.stubGlobal('requestIdleCallback', () => {
         fieldStartup.resolve();
         return 1;

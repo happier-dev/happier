@@ -55,6 +55,7 @@ describe('analytics status', () => {
     });
 
     it('applies Off and renewed consent from a neighboring tab before attempting capture', async () => {
+        // @ts-expect-error jsdom ships no types, and only this test opens a window of its own.
         const { JSDOM } = await import('jsdom');
         const { window } = new JSDOM('<iframe></iframe>', { url: 'https://website.example.test' });
         try {
