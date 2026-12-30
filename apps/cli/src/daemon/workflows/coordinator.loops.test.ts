@@ -90,6 +90,7 @@ async function runExperimentCorrection(options: {
   });
   const materialized = await materializeWorkflowAcceptedSnapshotV1({
     definition, admission: { kind: 'user' },
+    roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
     context: { source: options.unsafeChecker ? { kind: 'inline' }
       : { kind: 'catalog', ref: 'builtin:improve-through-experiments', version: entry.version },
       inputs,
@@ -537,7 +538,7 @@ describe('workflow loop outcomes', () => {
     }));
     expect(projected.best).toBeUndefined();
     expect(projected.keptVersion).toEqual({ status: 'none' });
-    expect(projected.confirmation).toMatchObject({ lifecycle: 'skipped', chosenReadings: [], readings: [] });
+    expect(projected.confirmation).toBeUndefined();
   });
 
   it('confirms the explicitly chosen compared commit even when it ties today', async () => {
@@ -718,6 +719,7 @@ describe('workflow loop outcomes', () => {
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
       definition: { ...entry.definition, defaults: { ...entry.definition.defaults, agentTarget } },
       admission: { kind: 'user' },
+      roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
       context: { source: { kind: 'catalog', ref: 'builtin:improve-through-experiments', version: entry.version },
         inputs: { objective: 'reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Checkout latency',
           measure: 'p95', unit: 's', subject: 'checkout', comparator: 'lt', target: '2', precision: 2,

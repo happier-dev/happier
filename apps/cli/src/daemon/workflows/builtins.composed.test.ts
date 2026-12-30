@@ -125,6 +125,8 @@ import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalContr
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { SessionGoalSetRequestV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { workflowExperimentCheckBlocks } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -295,6 +297,7 @@ type Fixtures = {
   internalTaskAction?: ActionExecutorDeps['internalTaskAction'];
   sessionTranscriptGet?: ActionExecutorDeps['sessionTranscriptGet'];
   originalCommittedRevision?: string;
+  noDefaultAgent?: boolean;
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   readPluginWorkflows?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['readPluginWorkflows'];
   contributedActions?: readonly ActionDefinitionV1[];
@@ -421,7 +424,7 @@ function harness(fixtures: Fixtures = {}) {
     resolveRunReportPolicy: async () => ({ preset: 'important' }),
     readPluginWorkflows: fixtures.readPluginWorkflows,
     resolveMaterializationContext: async (_args, target) => ({
-      roleSelection: { defaultEngine: { agentTargetKey: engine },
+      roleSelection: fixtures.noDefaultAgent ? {} : { defaultEngine: { agentTargetKey: engine },
         availableAgentTargetKeys: [engine, otherEngine, ...(fixtures.additionalEngine ? [fixtures.additionalEngine] : [])] },
       effects: {
         resolveTargetAvailability: fixtures.machineMaterialization
@@ -1777,6 +1780,59 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(rows.get(firing.automationId)?.triggers.map(trigger => trigger.revision))
       .toEqual(edit === 'neither' ? [] : [edit === 'trigger' ? 1 : 0]);
   });
+  it.each([true, false])('starts a catalog experiment without a Session only with its role agents (selected: %s)', async (selected) => {
+    const accountId = 'experiment-starter';
+    const h = harness({ accountId, noDefaultAgent: true });
+    const runId = '00000000-0000-4000-8000-000000000ec0';
+    const requestId = 'experiment-start';
+    const target = { kind: 'machine', machineId: workspace.machineId,
+      project: { machineId: workspace.machineId, directory: workspace.directory } } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+      binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installation',
+        requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+        target, admittedMachineRole: 'manage', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } });
+    const start = await h.executeAction(WORKFLOW_RUN_START_ACTION_ID_V1, {
+      runId, source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
+      inputs: { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
+        measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '2', precision: 2,
+        mustStay: false, proof: 'self' }], measurement: 'npm run bench -- --json',
+        mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000 },
+      ...(selected ? { roleOverrides: [
+        { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
+        { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
+      ] } : {}),
+    }, { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home', actionRequestId: requestId,
+      externalActionTarget: target, externalActionContinuation: true,
+      externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+        accountId, serverId: 'home', accountEncryptionMode: 'plain',
+        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+          randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+        isCurrent: async () => true, readArtifact: async () => null,
+      } },
+    });
+    if (!selected) {
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: false, effectAttempted: false,
+        errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+      expect(() => h.openRetainedSnapshot(runId)).toThrow('Missing admitted Workflow');
+      return;
+    }
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const snapshot = h.openRetainedSnapshot(runId);
+    expect(snapshot.origin).toMatchObject({ kind: 'direct' });
+    expect(snapshot.origin).not.toHaveProperty('originSessionId');
+    expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === 'build')).toMatchObject({
+      role: { roleId: 'builder' }, selection: { agentTarget: otherAgentTarget },
+    });
+    for (const blockId of Object.values(workflowExperimentCheckBlocks)) {
+      expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId)).toMatchObject({
+        role: { roleId: 'second_opinion' }, executionTarget: { kind: 'detached_run' },
+        selection: { agentTarget, conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
+      });
+    }
+  });
+
   it.each(['keep-going', 'review-and-converge'])('refuses %s without an origin before native effects', async (id) => {
     const h = harness();
     await expect(h.run(builtin(id), { reviewers: [{ kind: 'engine', engineId: engine }] }, false)).rejects.toThrow('invalid_input');

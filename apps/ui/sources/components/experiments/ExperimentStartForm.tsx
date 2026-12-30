@@ -41,6 +41,8 @@ export function ExperimentStartForm(props: Readonly<{
     onChange: (patch: Partial<ExperimentStartDraft>) => void;
     initialOptionsOpen?: boolean;
     place?: React.ReactNode;
+    /** Which agent does each part, as a field of the start's owner. */
+    agents?: React.ReactNode;
 }>) {
     const { subject, draft, onChange } = props;
     const { theme } = useUnistyles();
@@ -204,6 +206,7 @@ export function ExperimentStartForm(props: Readonly<{
                             <Text variant="body" selectable style={styles.script}>{draft.measurement}</Text>
                         </FieldItem>
                     ) : null}
+                    {props.agents}
                     <FieldItem label={t('experiments.noteTitle')}>
                         <FieldTextInput value={draft.note} onChangeText={(note) => onChange({ note })} accessibilityLabel={t('experiments.noteTitle')} multiline growWithText
                             minLines={2} placeholder={t('experiments.notePlaceholder')} testID="experiment-start-note" />

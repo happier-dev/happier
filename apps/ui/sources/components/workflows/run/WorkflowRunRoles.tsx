@@ -27,6 +27,7 @@ import { t } from '@/text';
 /** Text paints no colour of its own; role facts read in primary ink in both themes. */
 const styles = StyleSheet.create((theme) => ({
     primary: { color: theme.colors.text.primary },
+    fields: { gap: theme.space.s16 },
 }));
 
 export type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'purpose' | 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>;
@@ -118,6 +119,8 @@ export function WorkflowRunRoles(props: Readonly<{
     pending: boolean;
     prefix: string;
     showAccountDefault?: boolean;
+    /** Only who does it: a place that says itself how its steps run. */
+    engineOnly?: boolean;
     serverId?: string | null;
     machineId?: string | null;
     directory?: string | null;
@@ -131,7 +134,7 @@ export function WorkflowRunRoles(props: Readonly<{
         </Text>
         {catalog.status === 'failed' ? <RoundButton size="small" title={t('common.retry')} onPress={catalog.refresh} /> : null}
     </View>;
-    return <View>{selections.map(({ roleId, original, current, defaultEngine }) => {
+    return <View style={props.engineOnly ? styles.fields : undefined}>{selections.map(({ roleId, original, current, defaultEngine }) => {
         if (!original.ok || !current.ok) return <Text key={roleId} accessibilityRole="alert" style={styles.primary}>{t('roles.settings.engineUnavailable')}</Text>;
         const override = props.overrides.find((value) => value.roleId === roleId);
         const selectedEngine = current.selection.engine ?? defaultEngine;
@@ -142,20 +145,20 @@ export function WorkflowRunRoles(props: Readonly<{
             ...props.overrides.filter((value) => value.roleId !== roleId), { ...override, roleId, ...patch },
         ]);
         return <View key={roleId}>
-            <FieldItem label={roleDisplayName(current.selection)} supportingText={t('workflows.start.rolesUnchanged')}>
-                {!pluginJsonValuesEqual(baselineEngine ?? null, selectedEngine ?? null)
+            <FieldItem label={roleDisplayName(current.selection)} supportingText={props.engineOnly ? undefined : t('workflows.start.rolesUnchanged')}>
+                {!props.engineOnly && !pluginJsonValuesEqual(baselineEngine ?? null, selectedEngine ?? null)
                     ? <Text style={styles.primary}>{`${originalEngine.label ?? t('roles.rail.defaultEngine')} → ${engine.label ?? t('roles.rail.defaultEngine')}`}</Text> : null}
                 <RoleEngineField engine={selectedEngine} label={engine.label} leading={engine.icon}
                     serverId={props.serverId} machineId={props.machineId} directory={props.directory}
                     disabled={props.pending} onChange={(value) => change({ engine: value })} testID={`${props.prefix}-role-${roleId}-engine`} />
             </FieldItem>
-            <SegmentedChoiceItem title={t('workflows.page.sections.eachStepRunsIn')}
+            {props.engineOnly ? null : <SegmentedChoiceItem title={t('workflows.page.sections.eachStepRunsIn')}
                 value={current.selection.runsAs.kind} options={[
                     { id: 'session', label: describeRoleRunsAs('session') },
                     { id: 'background_run', label: describeRoleRunsAs('background_run') },
                 ]} disabled={props.pending} testIDPrefix={`${props.prefix}-role-${roleId}-target`}
-                onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, current.selection.runsAs) })} />
-            {override ? <RoundButton size="small" display="inverted" title={t('workflows.start.useYourRole')}
+                onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, current.selection.runsAs) })} />}
+            {override && !props.engineOnly ? <RoundButton size="small" display="inverted" title={t('workflows.start.useYourRole')}
                 disabled={props.pending} testID={`${props.prefix}-role-${roleId}-reset`}
                 onPress={() => props.onChange(props.overrides.filter((value) => value.roleId !== roleId))} /> : null}
         </View>;

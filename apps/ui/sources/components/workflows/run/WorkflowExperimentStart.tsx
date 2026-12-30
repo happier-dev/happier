@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
 import { ExperimentStartWindow } from '@/components/experiments/ExperimentStartWindow';
 import { describeExperimentRequest } from '@/components/experiments/experimentCopy';
@@ -14,6 +15,7 @@ import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import type { WorkflowRunComposerModalProps } from './useWorkflowRunComposerModal';
+import { useWorkflowRunRoleSelections, workflowUsedRoleIds, WorkflowRunRoles } from './WorkflowRunRoles';
 import { WorkflowPendingRunApprovalNotice } from './WorkflowStartingLine';
 
 type StartInputs = NonNullable<WorkflowRunNowRequest['inputs']>;
@@ -32,10 +34,15 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     const [start] = React.useState(() => readExperimentStart(original) ?? { subject: OPEN_SUBJECT, draft: EMPTY_EXPERIMENT_START_DRAFT });
     const target = startPlacement?.target ?? null;
     const machineName = useServerScopedMachineLabel(props.serverId, startPlacement?.machineName ? null : target?.machineId);
+    const [chosenAgents, setChosenAgents] = React.useState<readonly RoleOverrideV1[]>([]);
+    const agentChoices = retainedRequest?.input.roleOverrides ?? chosenAgents;
+    const roleIds = React.useMemo(() => props.definition ? workflowUsedRoleIds(props.definition) : [], [props.definition]);
+    const roles = useWorkflowRunRoleSelections(props.definition, roleIds, agentChoices, { enabled: roleIds.length > 0,
+        start: retainedRequest ? undefined : { serverId: props.serverId, machineId: target?.machineId ?? null } });
     const begin = React.useCallback(async (draft: ExperimentStartDraft) => {
         if (draft.measurement !== null) {
             // The review closes this window itself once the Run is accepted.
-            onRun(writeExperimentStartInputs(start.subject, draft, original) as StartInputs);
+            onRun(writeExperimentStartInputs(start.subject, draft, original) as StartInputs, roles.startOverrides);
             return false;
         }
         if (!accountLifetime?.isCurrent()) return false;
@@ -46,12 +53,14 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         });
         if (outcome.kind === 'opened') onCancel?.();
         return false;
-    }, [accountLifetime, onCancel, onRun, original, start.subject, target]);
+    }, [accountLifetime, onCancel, onRun, original, roles.startOverrides, start.subject, target]);
     return (
         <WorkflowAccountLifetimeProvider value={accountLifetime}>
             <ExperimentStartWindow {...start} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
                 busy={props.pending === true} blocked={props.startDisabled === true} problem={props.startProblem?.message ?? null}
                 notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
+                agents={roleIds.length > 0 ? <WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}
+                    prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={target?.directory ?? null} /> : undefined}
                 place={startPlacement ? (
                     <WorkflowProjectTargetControl purpose="workflow" presentation="field" title={t('experiments.placeTitle')} accountLifetime={accountLifetime}
                         target={target} machines={startPlacement.machines} machineName={startPlacement.machineName ?? machineName}

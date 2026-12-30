@@ -76,7 +76,7 @@ const exists = (value: WorkflowValueReference): WorkflowCondition => ({ kind: 'e
 const check = (id: string, request: WorkflowValueReference, revision: ReturnType<typeof result>): WorkflowBlock => ({
   kind: 'step', id, name: 'Check what must stay', onlyWhen: exists(request),
   document: document(WORKFLOW_EXPERIMENT_CHECK_INSTRUCTIONS),
-  execution: { workspace: { ...original, baseRevision: revision }, executionTarget: { kind: 'detached_run' },
+  execution: { roleId: 'second_opinion', workspace: { ...original, baseRevision: revision }, executionTarget: { kind: 'detached_run' },
     conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
   input: [request], onFailure: { then: 'continue' },
   result: { kind: 'json', schema: { type: 'object', additionalProperties: false, required: ['answers'],
@@ -188,7 +188,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         {
           kind: 'step', id: 'build', name: 'Build the candidate',
           document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. Do not run the measurement or confirmation suite.'),
-          execution: { workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'])) },
+          execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'])) },
             conversation: { kind: 'fresh' } },
           input: [result('what-counts-now')], onFailure: { then: 'continue' },
           result: { kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
