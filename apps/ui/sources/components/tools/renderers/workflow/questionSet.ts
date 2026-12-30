@@ -420,7 +420,7 @@ export const questionSet: QuestionSet = {
         if (!read) return;
         update(set, row, { sending: true });
         try {
-            const result = await read(member.request.id, occurrenceFor(set, member));
+            const result = await read(member.request.id, pendingRequestOccurrenceFacts(member.request));
             if (!set.lifetime.isCurrent() || set.rows.get(key) !== row || row.entry.outcome !== 'unconfirmed') return;
             if (result === 'settled') {
                 const state = readRegisteredStorageState();
