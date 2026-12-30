@@ -94,6 +94,8 @@ export const I18nManager = {
     getConstants: () => ({ isRTL: false, doLeftAndRightSwapInRTL: true }),
 } as const;
 export const UIManager = {
+    // No native view is registered here; a test that needs one says so itself.
+    hasViewManagerConfig: (_name: string): boolean => false,
     getViewManagerConfig: (_name: string) => null,
 } as const;
 export const AppState = {
