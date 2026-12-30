@@ -87,7 +87,7 @@ describe('Page Editor picker siblings', () => {
         try {
             // These fixed fixture IDs need no transformation. Expose the browser API absent in JSDOM.
             Object.defineProperty(window, 'CSS', { value: { escape: (value: string) => value } });
-            const document = window.document;
+            const document: Document = window.document;
             const [alpha, beta] = document.querySelectorAll('tr');
             const [previous, picked, next] = alpha.querySelectorAll('button');
             const selection = pointPick(window, picked);
