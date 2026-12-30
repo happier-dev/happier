@@ -1,6 +1,7 @@
 import axios from 'axios';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import {
+    SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2,
     SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2,
     SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2,
     SessionPendingExecutionRunBlockRequestV2Schema,
@@ -19,7 +20,7 @@ vi.mock('@/api/connection/createLoopbackReadinessProbe', async importOriginal =>
     createLoopbackReadinessProbe: () => async () => ({ status: 'ready' as const }),
 }));
 
-it('delivers Send now to a kept Run while earlier steering stays uncertain', async () => {
+beforeEach(() => {
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => ({
         status: 200, data: url.includes('/v1/access-keys/') ? { accessKey: 'test-access-key' } : {},
     }));
@@ -27,6 +28,9 @@ it('delivers Send now to a kept Run while earlier steering stays uncertain', asy
         features: {}, capabilities: { session: { pendingInput: { protocolVersion: 3 },
             runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } } },
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
+});
+
+it('delivers Send now to a kept Run while earlier steering stays uncertain', async () => {
     const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
     const sidechainId = 'chain-a';
     let pending: 'steer' | 'enqueue' | 'send_now' = 'steer';
@@ -86,6 +90,77 @@ it('delivers Send now to a kept Run while earlier steering stays uncertain', asy
         expect(received).toEqual(['uncertain-steer', 'explicit-next']);
         expect(client.hasPendingProviderInput('uncertain-steer')).toBe(true);
     } finally {
+        target.dispose();
+        await client.close();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('does not send a Run input twice when its reoffered claim arrives after provider settlement', async () => {
+    const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
+    const sidechainId = 'chain-a';
+    const localId = 'replacement';
+    const makeMessage = (id: string) => ({
+        id: null, seq: null, localId: id, createdAt: 1, updatedAt: 1, inputAdmissionReceipt: null,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: id } } },
+        requestedAction: { v: 1, kind: 'send_now' }, providerAction: 'interrupt_and_send',
+    });
+    const reoffered = Promise.withResolvers<void>();
+    const releaseClaim = Promise.withResolvers<void>();
+    let claims = 0;
+    const sessionSocket = createApiSessionSocketStub({ emitWithAck: async event => {
+        if (event === SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2) {
+            return { v: 2, recipient, sidechainId, result: {
+                ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 2,
+                message: { ...makeMessage(localId), id: 'committed-replacement', seq: 1 },
+            } };
+        }
+        if (event !== SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) return { ok: true };
+        claims += 1;
+        const message = makeMessage(claims > 2 ? 'next-replacement' : localId);
+        if (claims === 2) {
+            reoffered.resolve();
+            await releaseClaim.promise;
+        }
+        return { v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId,
+            authorAccountId: 'author-a', pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+            deliveryState: { mode: 'provider', unresolved: true }, message,
+        };
+    } });
+    bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket: createApiSessionSocketStub(), fallbackSocket: sessionSocket });
+    const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'run-delivery-session' }), {
+        localMachineId: 'test-machine', durableMutationDeliveryInitiallyActive: false,
+    });
+    const received: string[] = [];
+    const target = client.bindExecutionRunPendingInput({
+        recipient, sidechainId, isCurrent: () => true, foregroundState: () => 'active_steerable',
+        getMetadataSnapshot: () => client.getMetadataSnapshot(),
+        consume: input => {
+            if (!input.localId) throw new Error('Expected an identified pending Run input');
+            received.push(input.localId);
+            return true;
+        },
+    });
+    try {
+        await vi.waitFor(() => expect(Reflect.get(client, 'sessionSyncPendingInputServerContractResult')).toMatchObject({
+            pendingInputProtocolVersion: 3,
+        }));
+        await client.activateDurableMutationDelivery();
+        await expect(target.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+        const lateClaim = target.materializeNextPendingMessageSafely();
+        await reoffered.promise;
+        await target.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null });
+        expect(client.getCommittedUserMessageSeq(localId)).toBe(1);
+        releaseClaim.resolve();
+        await lateClaim;
+        expect(received).toEqual([localId]);
+        await expect(target.materializeNextPendingMessageSafely()).resolves.toMatchObject({
+            type: 'materialized', localId: 'next-replacement',
+        });
+        expect(received).toEqual([localId, 'next-replacement']);
+    } finally {
+        releaseClaim.resolve();
         target.dispose();
         await client.close();
         vi.restoreAllMocks();

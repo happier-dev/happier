@@ -392,11 +392,15 @@ import {
 const SESSION_CLIENT_TOOL_CALL_CACHE_MAX_ENTRIES = 1_000;
 const SESSION_CLIENT_TRANSCRIPT_OBSERVATION_LOCAL_ID_MAX_ENTRIES = 1_000;
 
+type BoundExecutionRunPendingInput = ExecutionRunPendingInputBinding & Readonly<{
+    recordMaterializationAcceptance: (localId: string) => void;
+}>;
+
 type PendingProviderInputSettlementOperationAuthority = Readonly<{
     sessionConnectionEpoch: number;
     socket: Socket<ServerToClientEvents, ClientToServerEvents>;
     abortSignal: AbortSignal;
-    executionRun?: ExecutionRunPendingInputBinding;
+    executionRun?: BoundExecutionRunPendingInput;
 }>;
 
 type RetainedProviderInputSettlement =
@@ -868,7 +872,7 @@ export class ApiSessionClient extends EventEmitter {
     /** Blocked at Home while a late acceptance may still arrive. Home queues such an input again only when a person sends it again. */
     private readonly blockedPendingProviderInputLocalIds = new Set<string>();
     private readonly executionRunPendingBindings = new Map<string, ExecutionRunPendingInputBinding>();
-    private readonly executionRunPendingCustody = new Map<string, ExecutionRunPendingInputBinding>();
+    private readonly executionRunPendingCustody = new Map<string, BoundExecutionRunPendingInput>();
     private readonly executionRunPendingTargetListeners = new Set<(runId: string) => void | Promise<void>>();
     private pendingNativeAnswerHandler: ((answer: PendingNativeAnswerV1, params: unknown) =>
         Promise<PendingNativeAnswerOutcomeV1>) | null = null;
@@ -6775,10 +6779,17 @@ export class ApiSessionClient extends EventEmitter {
     bindExecutionRunPendingInput(options: ExecutionRunPendingInputBinding): ExecutionRunPendingInputPort {
         const { runId } = options.recipient;
         let disposed = false;
-        const binding: ExecutionRunPendingInputBinding = {
+        // Home may have reoffered an input in a claim whose response is outstanding
+        // when provider settlement releases local custody. Keep that acceptance
+        // only for materializations that could still carry the old claim.
+        const materializationAcceptances = new Set<Set<string>>();
+        const binding: BoundExecutionRunPendingInput = {
             ...options,
             isCurrent: () => !disposed && !this.closed
                 && this.executionRunPendingBindings.get(runId) === binding && options.isCurrent(),
+            recordMaterializationAcceptance: (localId) => {
+                for (const accepted of materializationAcceptances) accepted.add(localId);
+            },
         };
         this.executionRunPendingBindings.set(runId, binding);
         const ownsLocalId = (localId: string): boolean => this.executionRunPendingCustody.get(localId) === binding;
@@ -6792,17 +6803,26 @@ export class ApiSessionClient extends EventEmitter {
                 await this.reofferPendingProviderInputSettlements(binding);
                 return binding.isCurrent();
             },
-            materializeNextPendingMessageSafely: (opts) => this.interactionApi.materializeNextExecutionRunPendingMessageSafely({
-                ...binding,
-                hasCustody: (localId) => this.hasPendingProviderInput(localId),
-                markCustody: (localId) => {
-                    const incumbent = this.executionRunPendingCustody.get(localId);
-                    if (incumbent && incumbent !== binding) throw new Error('Pending input already belongs to another run binding');
-                    this.executionRunPendingCustody.set(localId, binding);
-                    this.materializationRuntime.markPendingQueueMaterializedLocalId(localId);
-                    this.materializationRuntime.markAgentQueueEchoSuppressedLocalId(localId);
-                },
-            }, opts),
+            materializeNextPendingMessageSafely: async (opts) => {
+                const accepted = new Set<string>();
+                materializationAcceptances.add(accepted);
+                try {
+                    return await this.interactionApi.materializeNextExecutionRunPendingMessageSafely({
+                        ...binding,
+                        wasAcceptedDuringMaterialization: (localId) => accepted.has(localId),
+                        hasCustody: (localId) => this.hasPendingProviderInput(localId),
+                        markCustody: (localId) => {
+                            const incumbent = this.executionRunPendingCustody.get(localId);
+                            if (incumbent && incumbent !== binding) throw new Error('Pending input already belongs to another run binding');
+                            this.executionRunPendingCustody.set(localId, binding);
+                            this.materializationRuntime.markPendingQueueMaterializedLocalId(localId);
+                            this.materializationRuntime.markAgentQueueEchoSuppressedLocalId(localId);
+                        },
+                    }, opts);
+                } finally {
+                    materializationAcceptances.delete(accepted);
+                }
+            },
             observeProviderInputSettlement: (outcome) => ownsLocalId(outcome.localId)
                 ? this.observeProviderInputSettlement(outcome) : Promise.resolve(false),
             // Rejoin reads are scoped by the exact current Run binding and the
@@ -7406,6 +7426,7 @@ export class ApiSessionClient extends EventEmitter {
         }
         this.deletePendingProviderInputLocalState(localId);
         if (authority.executionRun) {
+            authority.executionRun.recordMaterializationAcceptance(localId);
             this.executionRunPendingCustody.delete(localId);
         }
         this.terminalPendingSettlementLocalIds.delete(localId);

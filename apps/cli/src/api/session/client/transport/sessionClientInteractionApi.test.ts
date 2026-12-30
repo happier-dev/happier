@@ -569,6 +569,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       foregroundState: () => 'ready',
       getMetadataSnapshot: () => null,
       consume: () => false,
+      wasAcceptedDuringMaterialization: () => false,
       hasCustody: () => false,
       markCustody: () => undefined,
     })).resolves.toEqual({ type: 'unsupported', code: 'session_input_target_update_required' });
@@ -773,7 +774,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       applyPendingQueueState: mainQueueState,
     });
     const target = { recipient, sidechainId, isCurrent: () => true, foregroundState: () => 'ready' as const,
-      getMetadataSnapshot: () => null, consume, hasCustody: () => false, markCustody: vi.fn() };
+      getMetadataSnapshot: () => null, consume, wasAcceptedDuringMaterialization: () => false,
+      hasCustody: () => false, markCustody: vi.fn() };
 
     expect(await api.materializeNextExecutionRunPendingMessageSafely(target)).toEqual({ type: 'no_pending' });
     expect(consume).not.toHaveBeenCalled();

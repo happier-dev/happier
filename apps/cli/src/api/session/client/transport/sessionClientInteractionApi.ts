@@ -118,6 +118,7 @@ export type ExecutionRunPendingInputBinding = Readonly<{
 }>;
 
 type ExecutionRunPendingMaterialization = ExecutionRunPendingInputBinding & Readonly<{
+    wasAcceptedDuringMaterialization: (localId: string) => boolean;
     hasCustody: (localId: string) => boolean;
     markCustody: (localId: string) => void;
 }>;
@@ -1004,6 +1005,9 @@ export function createSessionClientInteractionApi(
             ? deps.retireClaimedProviderInputIfClosing?.(materializedLocalId) : undefined;
         if (settleAfterAdmission) {
             await settleAfterAdmission;
+            return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
+        if (target && materializedLocalId && target.wasAcceptedDuringMaterialization(materializedLocalId)) {
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedUpdate = createMaterializedPendingQueueUpdate({
