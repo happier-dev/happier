@@ -208,6 +208,7 @@ export type CommunityIndexActionResultById = {
             comparison: ActionDtoShape_f6dc9c3be5e1e74c;
             versions: ActionDtoShape_c52761046ca60ffb[];
             history: ActionDtoShape_059f7afdbcbe7896;
+            gallery?: ActionDtoShape_318c05eecbd5029b;
         };
     };
     readonly "operator.community_index.listing.restrict": {

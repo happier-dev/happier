@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "Odśwież rozmowy i spróbuj ponownie.",
   "plugins.channels.surface.bindingEnableFailedTitle": "Nie udało się włączyć ani wyłączyć tej rozmowy",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "Limit miejsca tego Home dla Twojego konta jest na to za mały. Poproś administratora o jego zwiększenie i spróbuj ponownie.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Przepływy pracy na komputerach z ograniczonym dostępem nie mogą jeszcze odpowiadać na wiadomości z zaszyfrowanych kont.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Odpowiedzi są niedostępne",
   "plugins.channels.surface.bindingEndpointFallback": "Rozmowa zewnętrzna",
   "plugins.channels.surface.bindingInputModeCapability": "Ta integracja dostarcza tylko wiadomości skierowane do niej we wspólnej rozmowie, więc szersze zasady wiadomości przychodzących są niedostępne.",
   "plugins.channels.surface.bindingPolicySection": "Wiadomości",

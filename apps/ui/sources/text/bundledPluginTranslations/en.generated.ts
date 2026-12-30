@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "Reload the conversations, then try again.",
   "plugins.channels.surface.bindingEnableFailedTitle": "Couldn’t turn this conversation on or off",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "This Home’s storage limit for your Account is too small for this. Ask its administrator to raise it, then try again.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Workflows on Restricted computers can’t reply to messages from encrypted Accounts yet.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Replies are unavailable",
   "plugins.channels.surface.bindingEndpointFallback": "External conversation",
   "plugins.channels.surface.bindingInputModeCapability": "This integration only delivers messages that address it in a shared conversation, so broader incoming message policies are unavailable.",
   "plugins.channels.surface.bindingPolicySection": "Messages",

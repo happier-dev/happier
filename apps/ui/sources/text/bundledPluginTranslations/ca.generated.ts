@@ -1698,6 +1698,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingEnableFailedDescription": "Torna a carregar les converses i torna-ho a provar.",
   "plugins.channels.surface.bindingEnableFailedTitle": "No s’ha pogut activar o desactivar aquesta conversa",
   "plugins.channels.surface.bindingEnableQuotaIncompatibleDescription": "El límit d’emmagatzematge d’aquest Home per al teu compte és massa petit. Demana a l’administrador que l’augmenti i torna-ho a provar.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription": "Els fluxos de treball que s’executen en ordinadors amb accés restringit encara no poden respondre als missatges de comptes xifrats.",
+  "plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle": "Les respostes no estan disponibles",
   "plugins.channels.surface.bindingEndpointFallback": "Conversa externa",
   "plugins.channels.surface.bindingInputModeCapability": "Aquesta integració només lliura els missatges que s’hi adrecen en una conversa compartida, de manera que les polítiques de missatges entrants més àmplies no estan disponibles.",
   "plugins.channels.surface.bindingPolicySection": "Missatges",

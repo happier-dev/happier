@@ -1669,6 +1669,7 @@
 | `./automations` | `AutomationConversationResultDeliveryV1` | type | any |
 | `./automations` | `AutomationConversationResultDeliveryV1Schema` | value | any |
 | `./automations` | `AutomationConversationTargetExecutionV1` | type | any |
+| `./automations` | `AutomationConversationTargetNotVerifiedV1Schema` | value | any |
 | `./automations` | `AutomationConversationTargetsListInputV1` | type | any |
 | `./automations` | `AutomationConversationTargetsListInputV1Schema` | value | any |
 | `./automations` | `AutomationConversationTargetsListItemV1` | type | any |
