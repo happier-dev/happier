@@ -1014,6 +1014,82 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
+    it('reviews the Team certificate at the named gateway and claims it through the kept address', async () => {
+        const serverIdentityId = 'srv_team_connect_with_kept_address';
+        const gateway = 'https://team-connect-certificate.example.test:8443/happier';
+        const kept = 'https://team-connect-kept.example.test:9443/other';
+        const home = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway,
+                endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId: 'b'.repeat(64) }] },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: gateway, useCanonical: false },
+        });
+        const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+        const credentialTarget = { serverUrl: gateway, serverId: home.id };
+        const account = encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-recovered' })), 'base64url');
+        const credentials = { token: `header.${account}.original`, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        const replacement = { ...credentials, token: `header.${account}.replacement` };
+        expect(await TokenStorage.setCredentialsForServerUrl(gateway, { serverId: home.id }, credentials)).toBe(true);
+        const action = { id: 'connect', mode: 'keyed' } as const;
+        boundary.approvedCertificateOrigin.current = new URL(gateway).origin;
+        boundary.request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname.endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+            }
+            if (url.pathname.endsWith('/health') || url.pathname.endsWith('/v1/auth/ping')) return Response.json({});
+            const headers = new Headers(init?.headers);
+            expect(headers.get('Authorization')).toBe(`Bearer ${credentials.token}`);
+            if (url.pathname.endsWith('/v1/auth/mtls')) {
+                expect(url.href).toBe('http://127.0.0.1:49151/happier/v1/auth/mtls');
+                expect(headers.get(admissionHeader)).toBe('local-certificate-admission');
+                expect(JSON.parse(String(init?.body))).toEqual({
+                    purpose: 'account_identity_connect', teamId: 'team-one', proofHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+                });
+                return Response.json({ success: true, pending: 'reviewed-code', intent: 'connect', identity: { displayName: 'Maya' } });
+            }
+            expect(url.href).toBe(kept + '/v1/auth/mtls/claim');
+            expect(headers.get(admissionHeader)).toBeNull();
+            expect(JSON.parse(String(init?.body))).toEqual({
+                purpose: 'account_identity_connect', code: 'reviewed-code', proof: expect.any(String),
+            });
+            return Response.json({ success: true, token: replacement.token, teamId: 'team-one' });
+        });
+        vi.mocked(Modal.confirm).mockImplementationOnce(async (_title, message) => {
+            expect(message).toContain(gateway);
+            expect(boundary.startEndpoint).not.toHaveBeenCalled();
+            expect(boundary.request).not.toHaveBeenCalled();
+            return true;
+        });
+        vi.mocked(Modal.show).mockImplementationOnce(modal => {
+            expect(modal.props?.review).toEqual({ kind: 'account_certificate_identity', intent: 'connect', displayName: 'Maya' });
+            expect(boundary.request.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/mtls/claim'))).toBe(false);
+            const answer = modal.props?.onAnswer;
+            if (typeof answer !== 'function') throw new Error('Expected certificate connection review');
+            answer(true);
+            return 'team-certificate-review';
+        });
+        const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
+        const onAuthenticated = vi.fn();
+        try {
+            await expect(executeHomeAuthentication({
+                request: { ...request, method: { id: 'mtls', enabledActions: [action] }, action,
+                    authority: { purpose: 'home', target: saved }, intendedHome: saved },
+                loginWithCredentials,
+                returnTo: '/teams/team-one/sign-in?target=' + home.id,
+                confirmCertificateGateway: true,
+                teamAdmission: { teamId: 'team-one', accountSelection: 'current' },
+                onAuthenticated,
+            })).resolves.toEqual({ kind: 'handled' });
+            expect(Modal.show).toHaveBeenCalled();
+            expect(loginWithCredentials).toHaveBeenCalledWith(replacement, { target: credentialTarget, expectedCredentials: credentials });
+            expect(onAuthenticated).toHaveBeenCalledWith({ homeServerIdentityId: serverIdentityId, credentials: replacement, teamId: 'team-one' });
+        } finally {
+            await removeServerProfile(home.id);
+        }
+    });
+
     it('does not open the approved gateway in the browser when it names another Home', async () => {
         const serverIdentityId = 'srv_browser_mixed_gateway';
         const gateway = 'https://mixed-browser-gateway.example.test:8443/happier';

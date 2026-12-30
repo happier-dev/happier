@@ -50,6 +50,7 @@ const MtlsEnrollmentClaimAuthorizationSchema = z.strictObject({
     team: z.optional(MtlsTeamHandoffContextSchema),
 });
 
+export const MtlsIdentityTeamIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
 export const MtlsIdentityClaimPurposeSchema = z.enum(["account_identity_connect", "account_identity_replace"]);
 export const MtlsBrowserPurposeSchema = z.union([MtlsEnrollmentClaimPurposeSchema, MtlsIdentityClaimPurposeSchema, MtlsDirectoryClaimPurposeSchema]);
 
@@ -58,6 +59,7 @@ const MtlsIdentityClaimAuthorizationSchema = z.strictObject({
     accountId: z.string().check(z.minLength(1)),
     expectedIdentityId: z.nullable(z.string().check(z.minLength(1))),
     proofHash: MtlsProofHashSchema,
+    teamId: z.optional(MtlsIdentityTeamIdSchema),
 });
 
 export type MtlsIdentityClaimAuthorization = z.infer<typeof MtlsIdentityClaimAuthorizationSchema>;

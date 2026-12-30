@@ -15,7 +15,9 @@ import {
 import type { Fastify } from "@/app/api/types";
 import { renderPublicLinkNoticeHtml, wantsLinkNotice } from "@/app/api/routes/share/publicShareViewerLanding";
 import { db } from "@/storage/db";
-import { auth } from "@/app/auth/auth";
+import { AccountSignInMissingError, auth } from "@/app/auth/auth";
+import { AuthenticationEvidenceLimitError, mergeCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
+import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { acceptsMtlsIdentityBinding, isMtlsForwardedAuthenticationEnabled, ownsMtlsLinkUnderAnotherSourceInTx, readMtlsMappingAdmission, readMtlsRequestEvidence, resolveUnrecordedMtlsMappingInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
@@ -46,6 +48,7 @@ import {
     type MtlsAuthenticationClaim,
     type MtlsIdentityClaimAuthorization,
     MtlsIdentityClaimPurposeSchema,
+    MtlsIdentityTeamIdSchema,
     MtlsProofHashSchema,
     resolveMtlsSecurityBinding,
 } from "./mtlsClaimCode";
@@ -57,6 +60,7 @@ import {
 } from "@/app/teams/invitations/freshAccountAdmission";
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams/invitation';
 import { isTeamMembershipAdmissionEnabled } from "@/app/teams/memberships/membershipService";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import {
     finalizeMtlsAuthenticationInTx,
     isMtlsAcceptedByCurrentTeamPolicyInTx,
@@ -96,6 +100,13 @@ const MTLS_IDENTITY_START_SCHEMA = z.strictObject({
     proofHash: MtlsProofHashSchema,
 });
 
+const MTLS_TEAM_IDENTITY_START_SCHEMA = z.extend(MTLS_IDENTITY_START_SCHEMA, {
+    purpose: z.literal("account_identity_connect"),
+    teamId: MtlsIdentityTeamIdSchema,
+});
+
+const MTLS_DIRECT_IDENTITY_START_SCHEMA = z.union([MTLS_IDENTITY_START_SCHEMA, MTLS_TEAM_IDENTITY_START_SCHEMA]);
+
 const MTLS_ENROLLMENT_START_SCHEMA = z.strictObject({
     purpose: MtlsEnrollmentClaimPurposeSchema,
     proofHash: MtlsProofHashSchema,
@@ -116,6 +127,7 @@ const MTLS_IDENTITY_PREVIEW_SCHEMA = z.strictObject({
 
 const MTLS_BROWSER_START_BODY_SCHEMA = z.union([
     z.extend(MTLS_IDENTITY_START_SCHEMA, { returnTo: z.string() }),
+    z.extend(MTLS_TEAM_IDENTITY_START_SCHEMA, { returnTo: z.string() }),
     z.strictObject({
         purpose: MtlsDirectoryClaimPurposeSchema,
         returnTo: z.string(),
@@ -175,8 +187,12 @@ function isEnrollmentPurpose(body: unknown): boolean {
     return MtlsEnrollmentClaimPurposeSchema.safeParse(readClaimPurpose(body)).success;
 }
 
-function isIdentityPurpose(body: unknown): boolean {
+function isIdentityPurpose(body: unknown): body is { purpose: MtlsIdentityClaimAuthorization["purpose"] } {
     return MtlsIdentityClaimPurposeSchema.safeParse(readClaimPurpose(body)).success;
+}
+
+function allowsMtlsIdentitySignIn(request: FastifyRequest, teamId: string | undefined): boolean {
+    return teamId === undefined || (request.authTokenKind === "account" && request.authAuthority === "present_user");
 }
 
 async function canConnectMtlsIdentityInTx(tx: Tx, input: Readonly<{ env: NodeJS.ProcessEnv; homeGovernancePolicy: HomeGovernancePolicyRecord; accountId: string }>): Promise<boolean> {
@@ -197,6 +213,7 @@ async function prepareMtlsIdentityAuthorizationInTx(tx: Tx, input: Readonly<{
     ingressEnv: NodeJS.ProcessEnv;
     accountId: string;
     purpose: MtlsIdentityClaimAuthorization["purpose"];
+    teamId?: string;
 }>): Promise<Readonly<{ kind: "not-eligible" | "identity-changed" }> | Readonly<{
     kind: "prepared";
     scope: Omit<MtlsIdentityClaimAuthorization, "proofHash">;
@@ -204,10 +221,18 @@ async function prepareMtlsIdentityAuthorizationInTx(tx: Tx, input: Readonly<{
     if (resolveMtlsSecurityBinding(input.env) !== resolveMtlsSecurityBinding(input.ingressEnv)
         || !await canConnectMtlsIdentityInTx(tx, input)) return { kind: "not-eligible" };
     const current = await readMtlsIdentityForAccountInTx(tx, input.accountId);
-    if (input.purpose !== (current ? "account_identity_replace" : "account_identity_connect")) {
+    if (!input.teamId && input.purpose !== (current ? "account_identity_replace" : "account_identity_connect")) {
         return { kind: "identity-changed" };
     }
-    return { kind: "prepared", scope: { purpose: input.purpose, accountId: input.accountId, expectedIdentityId: current?.id ?? null } };
+    return {
+        kind: "prepared",
+        scope: {
+            purpose: input.purpose,
+            accountId: input.accountId,
+            expectedIdentityId: current?.id ?? null,
+            ...(input.teamId ? { teamId: input.teamId } : {}),
+        },
+    };
 }
 
 function projectMtlsIdentityPreview(pending: string, purpose: MtlsIdentityClaimAuthorization["purpose"], identity: MtlsAuthenticationClaim["identity"]) {
@@ -401,7 +426,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const requestHomeEnv = await readRequestHomeEnv(request);
             const body = request.body;
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
-            if (!resolveMtlsPublicGateway(requestHomeEnv) || ("teamId" in body && !await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv }))) {
+            if (!resolveMtlsPublicGateway(requestHomeEnv)
+                || ("teamId" in body && !isIdentityPurpose(body) && !await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv }))) {
                 return reply.code(403).send({ error: "not-eligible" });
             }
             if (!isAllowedReturnTo({ returnTo: body.returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
@@ -419,11 +445,14 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 startQuery.set("handoffReference", reference);
                 return reply.send({ startUrl: `${MTLS_BROWSER_START_PATH}?${startQuery}` });
             }
-            if (!("teamId" in body)) {
+            if (isIdentityPurpose(body)) {
+                const teamId = "teamId" in body ? body.teamId : undefined;
+                if (!allowsMtlsIdentitySignIn(request, teamId)) return reply.code(403).send({ error: "not-eligible" });
                 const prepared = await inTx(async tx => {
                     const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
                     const authorization = await prepareMtlsIdentityAuthorizationInTx(tx, {
                         env, homeGovernancePolicy, ingressEnv: requestHomeEnv, accountId: request.userId, purpose: body.purpose,
+                        ...(teamId === undefined ? {} : { teamId }),
                     });
                     if (authorization.kind !== "prepared") return authorization;
                     const reference = await createMtlsBrowserHandoffInTx(tx, {
@@ -667,13 +696,16 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const { identity, settings: mtlsEnv } = evidence;
 
             if (isIdentityPurpose(request.body)) {
-                const parsed = MTLS_IDENTITY_START_SCHEMA.safeParse(request.body);
+                const parsed = MTLS_DIRECT_IDENTITY_START_SCHEMA.safeParse(request.body);
                 if (!parsed.success) return reply.code(400).send({ error: "invalid-step-up-request" });
                 const { purpose, proofHash } = parsed.data;
+                const teamId = "teamId" in parsed.data ? parsed.data.teamId : undefined;
+                if (!allowsMtlsIdentitySignIn(request, teamId)) return reply.code(403).send({ error: "not-eligible" });
                 const prepared = await inTx(async tx => {
                     const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
                     const authorization = await prepareMtlsIdentityAuthorizationInTx(tx, {
                         env, homeGovernancePolicy, ingressEnv: requestHomeEnv, accountId: request.userId, purpose,
+                        ...(teamId === undefined ? {} : { teamId }),
                     });
                     if (authorization.kind !== "prepared") return authorization;
                     const pending = await createMtlsAccountClaimCodeInTx(tx, {
@@ -939,7 +971,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             error: z.literal("restore-required"),
                             teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
                         }),
-                        z.strictObject({ error: z.enum(["identity-changed", "identity-unavailable"]) }),
+                        z.strictObject({ error: z.enum(["identity-changed", "identity-unavailable", "credential_authentication_evidence_limit"]) }),
                     ]),
                 },
             },
@@ -986,6 +1018,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         });
                     }
                     if ("accountId" in authorization) {
+                        const teamId = authorization.teamId;
+                        if (!allowsMtlsIdentitySignIn(request, teamId)) throw new MtlsFinalizationAbort("not-eligible");
                         if (!await canConnectMtlsIdentityInTx(tx, { env, homeGovernancePolicy, accountId: request.userId })) throw new MtlsFinalizationAbort("not-eligible");
                         if (!await consumeAcquiredMtlsAuthenticationClaimInTx(tx, acquired)) throw new MtlsFinalizationAbort("invalid-code");
                         const settings = readAuthMtlsFeatureEnv(env);
@@ -998,12 +1032,43 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             && await resolveUnrecordedMtlsMappingInTx(tx, env, mapping) === "first_link") {
                             await recordFirstMtlsMappingInTx(tx, settings);
                         }
-                        await applySignedInMtlsIdentityInTx(tx, {
+                        const connected = await applySignedInMtlsIdentityInTx(tx, {
                             accountId: request.userId,
                             expectedIdentityId: authorization.expectedIdentityId,
                             identity: acquired.claim.identity,
+                            ...(teamId ? { teamConnectEnv: env } : {}),
                         });
-                        return { connected: true as const };
+                        if (!connected) throw new MtlsFinalizationAbort("not-eligible");
+                        if (!teamId) return { connected: true as const };
+                        if (!await isTeamMembershipAdmissionEnabled({ tx, env })) throw new MtlsFinalizationAbort("not-eligible");
+                        const membership = await tx.teamMembership.findFirst({
+                            where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, teamId, accountId: request.userId },
+                            select: { team: { select: { id: true, authenticationPolicy: true } } },
+                        });
+                        if (!membership) throw new MtlsFinalizationAbort("not-eligible");
+                        const newlyVerified = [{ kind: "home_method", methodId: "mtls" }] as const;
+                        const qualification = await qualifyTeamAuthenticationInTx(tx, {
+                            env,
+                            homeGovernancePolicy,
+                            team: membership.team,
+                            accountId: request.userId,
+                            verifiedCredentialEvidence: newlyVerified,
+                            operationContext: { kind: "present_user" },
+                        });
+                        if (qualification.status !== "satisfied") throw new MtlsFinalizationAbort("not-eligible");
+                        const authenticationEvidence = await mergeCurrentAuthenticationEvidenceInTx(tx, {
+                            env,
+                            accountId: request.userId,
+                            initiating: request.authTokenAuthenticationEvidence,
+                            newlyVerified,
+                        });
+                        const token = await auth.createTokenInTx(tx, request.userId, undefined, {
+                            signIn: { replaces: { signInId: request.authSignInId, tokenEpoch: request.authTokenEpoch } },
+                            kind: "account",
+                            authority: "present_user",
+                            authenticationEvidence,
+                        });
+                        return { token, teamId };
                     }
                     if (authorization.purpose === "mtls_account_enrollment" && "purpose" in body && body.purpose === authorization.purpose) {
                         const team = acquired.claim.team ?? authorization.team;
@@ -1059,6 +1124,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         : {}),
                 });
             } catch (error) {
+                if (error instanceof AccountSignInMissingError) return reply.code(401).send({ error: "Invalid token" });
+                if (error instanceof AuthenticationEvidenceLimitError) return reply.code(409).send({ error: error.code });
                 if (error instanceof MtlsIdentitySnapshotStaleError) return reply.code(409).send({ error: "identity-changed" });
                 if ("purpose" in body && (error instanceof ProviderAlreadyLinkedError || error instanceof MtlsEnrollmentIdentityUnavailable)) {
                     return reply.code(409).send({ error: "identity-unavailable" });

@@ -1752,7 +1752,9 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
         if (!parsed.success) return false;
         const team = parsed.data;
         if (
-            !isNonEmptyString(team.admissionReference)
+            (team.purpose === 'team_admission' && !isNonEmptyString(team.admissionReference))
+            || (team.purpose === 'account_identity_connect' && (maybe.provider !== 'mtls' || !hasProof
+                || hasSecret || maybe.intent !== undefined || maybe.accountEncryptionFirstKey !== undefined))
             || !isNonEmptyString(team.teamId)
             || !isNonEmptyString(team.homeServerIdentityId)
             || team.homeServerIdentityId !== maybe.serverId
@@ -1761,7 +1763,7 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
             || team.destination.teamId !== team.teamId
             || (team.draftIntent !== undefined && (!team.returnTo || !matchesTeamSignInDraftIntent(team.returnTo, team.teamId, team.draftIntent)))
         ) return false;
-        continuationTeamId = team.teamId;
+        if (team.purpose === 'team_admission') continuationTeamId = team.teamId;
     }
     if (maybe.postAuthInvitation !== undefined) {
         const parsed = TeamInvitationPostAuthContinuationV1Schema.safeParse(maybe.postAuthInvitation);
@@ -1835,13 +1837,22 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
     return maybe.intent === 'signup' || maybe.intent === 'reset';
 }
 
-const TeamAuthContinuationSchema = z.strictObject({
-    v: z.literal(1), purpose: z.literal('team_admission'),
-    admissionReference: z.string(), teamId: z.string(), homeServerIdentityId: z.string(),
+const teamAuthContinuationFields = {
+    teamId: z.string(), homeServerIdentityId: z.string(),
     destination: z.strictObject({ kind: z.literal('team_sign_in'), teamId: z.string() }),
     returnTo: z.optional(ContinuationEntryReturnSchema),
     draftIntent: z.optional(TeamSignInDraftIntentSchema),
-});
+};
+const TeamAuthContinuationSchema = z.discriminatedUnion('purpose', [
+    z.strictObject({
+        v: z.literal(1), purpose: z.literal('team_admission'), admissionReference: z.string(),
+        ...teamAuthContinuationFields,
+    }),
+    z.strictObject({
+        v: z.literal(1), purpose: z.literal('account_identity_connect'), admissionReference: z.optional(z.never()),
+        ...teamAuthContinuationFields,
+    }),
+]);
 
 const PendingExternalAuthSchema = z.strictObject({
     provider: z.string(),

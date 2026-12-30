@@ -6,6 +6,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
 import { confirmCertificateAccountCreation, readCertificateAccountCreationChallenge } from '@/auth/flows/homeCertificateSignIn';
+import { completeMtlsTeamConnect } from '@/auth/flows/completeMtlsTeamConnect';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -23,6 +24,7 @@ import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplay
 import { describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { completeAccountDirectoryCertificateReturn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
@@ -189,6 +191,8 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     return;
                 }
                 const target = { serverId, serverUrl };
+                const teamConnect = pending.teamContinuation?.purpose === 'account_identity_connect'
+                    ? pending.teamContinuation : undefined;
                 attemptedServerId = serverId;
                 let continuationPending = pending;
                 failureReturnTo = pending.teamContinuation
@@ -205,9 +209,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 const callbackAdmissionReference = typeof params.admissionReference === 'string'
                     ? params.admissionReference
                     : '';
-                const admissionReferenceMatches = pending.teamContinuation
-                    ? callbackAdmissionReference === pending.teamContinuation.admissionReference
-                    : callbackAdmissionReference === '';
+                const admissionReferenceMatches = callbackAdmissionReference === (pending.teamContinuation?.admissionReference ?? '');
                 const callbackAttemptId = typeof params.desktopAttemptId === 'string' ? params.desktopAttemptId : undefined;
                 if (!admissionReferenceMatches || callbackAttemptId !== pending.desktopAttemptId) {
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
@@ -293,9 +295,19 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
+                const carrierTarget = readCarrierTarget();
+                const credentialTarget = { serverId, serverUrl: carrierTarget.canonicalServerUrl };
+                const existing = teamConnect ? await TokenStorage.getCredentialsForServerUrl(
+                    credentialTarget.serverUrl, { serverId },
+                ) : null;
+                if (teamConnect && !existing) {
+                    if (mounted) setFailure({ kind: 'restore-required', returnTo: failureReturnTo });
+                    return;
+                }
                 const acquired = await acquireAccountServiceAuthTransport({
-                    ...readCarrierTarget(),
+                    ...carrierTarget,
                     certificateScope: 'home',
+                    ...(teamConnect ? { savedAddress: address, signal: controller.signal } : {}),
                 });
                 closeTransport = acquired.close;
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
@@ -304,7 +316,71 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     serverId,
                     ...acquired.transport,
                     runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                    ...(existing ? { credentials: existing } : {}),
                 });
+
+                if (teamConnect && existing) {
+                    const isCurrent = async () => currentProfileAddress() === address && await ownsContinuation();
+                    const accountId = readTokenAccountId(existing);
+                    const ownsAccount = async () => {
+                        const current = await TokenStorage.getCredentialsForServerUrl(credentialTarget.serverUrl, { serverId });
+                        return accountId !== undefined && current !== null && readTokenAccountId(current) === accountId;
+                    };
+                    const clearReviewed = async () => await ownsAccount() && await isCurrent() && await clearExact();
+                    const post = (path: string, code: string) => requestAtTarget(path, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ purpose: teamConnect.purpose, code, proof }),
+                        signal: controller.signal,
+                        redirect: 'error',
+                    }, { retry: 'none', recoveryRead: false });
+                    const response = await post('/v1/auth/mtls', code);
+                    const preview = { response, payload: await response.json().catch(() => null) };
+                    if (!await ownsAccount()) {
+                        if (await isCurrent()) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
+                        return;
+                    }
+                    const result = await completeMtlsTeamConnect({
+                        preview,
+                        credentials: existing,
+                        target: credentialTarget,
+                        teamId: teamConnect.teamId,
+                        signal: controller.signal,
+                        isCurrent,
+                        claim: code => post('/v1/auth/mtls/claim', code),
+                    });
+                    if (result.kind === 'stale') return;
+                    if (result.kind === 'declined') {
+                        if (await clearReviewed() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                        return;
+                    }
+                    if (result.kind !== 'connected') {
+                        const problem = result.kind === 'refused'
+                            ? readCertificateClaimFailure(result.response, result.payload, serverId, address)
+                            : { kind: 'invalid-link' as const };
+                        if (result.previewVerified && problem.kind !== 'unavailable') await clearReviewed();
+                        if (mounted) setFailure({ ...problem, returnTo: failureReturnTo });
+                        return;
+                    }
+                    const finish = async () => {
+                        if (!await ownsAccount() || !await isCurrent()) return;
+                        const cleared = await clearExact();
+                        if (!mounted) return;
+                        resolvePostAuthLanding({
+                            replace: replaceAdmitted,
+                            revealHome: router.replace,
+                            teamContinuation: completeTeamSignInBrowserReturn(teamConnect, {
+                                postAuthInvitation: false, transferDraftIntent: cleared,
+                            }),
+                        });
+                    };
+                    await presentFirstKeyCredentialLifecycle({
+                        run: () => loginWithCredentials(result.credentials, { target: credentialTarget, expectedCredentials: existing }),
+                        onCompleted: finish,
+                        onFinishCompleted: finish,
+                    });
+                    return;
+                }
 
                 const claim = (provisionPlain?: true) => requestAtTarget(
                     '/v1/auth/mtls/claim',

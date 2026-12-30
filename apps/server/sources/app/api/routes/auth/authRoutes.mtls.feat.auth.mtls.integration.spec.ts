@@ -14,6 +14,7 @@ import {
 } from "@happier-dev/protocol/auth/keyChallenge";
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { AuthEntryProjectionV1Schema } from "@happier-dev/protocol/auth/entry";
+import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invocationAuthority";
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -21,6 +22,8 @@ import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifi
 import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
+import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -1295,6 +1298,244 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(replaced.id).not.toBe(linked.id);
         expect(await db.accountIdentity.count()).toBe(1);
         expect(await db.account.count()).toBe(2);
+    });
+
+    it.each(["terminal", "account_automation"] as const)("refuses Team certificate Connect from %s at start and confirmation", async (credential) => {
+        const gateway = "https://gateway.example.test";
+        const returnTo = "https://app.example.test/mtls";
+        harness.resetEnv({
+            HAPPIER_CANONICAL_SERVER_URL: "https://api.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: gateway,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
+            HAPPIER_FEATURE_TEAMS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_upn",
+            HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: "example.com",
+            HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES: returnTo,
+        });
+        const account = await db.account.create({ data: { encryptionMode: "e2ee", publicKey: crypto.randomUUID() } });
+        const team = await db.team.create({ data: { name: "Certificate Team", authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "mtls" }],
+        } } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
+        const appToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const appHeaders = { authorization: `Bearer ${appToken}` };
+        const refusedHeaders = credential === "terminal"
+            ? { authorization: `Bearer ${await auth.createToken(account.id, undefined, {
+                signIn: "new", kind: "terminal", authority: "account_automation",
+            })}` }
+            : { ...appHeaders, [AUTHORITY_CEILING_HEADER_V1]: "account_automation" };
+        const app = createTestApp();
+        enableAuthentication(app);
+        registerMtlsAuthRoutes(app);
+        const purpose = "account_identity_connect";
+        const proof = "team-certificate-connection-proof";
+        const proofHash = createHash("sha256").update(proof).digest("hex");
+        const intent = { purpose, proofHash, teamId: team.id };
+        const upn = `${credential}@example.com`;
+        const prepare = (headers: typeof appHeaders) => app.inject({
+            method: "POST", url: "/v1/auth/mtls",
+            headers: { ...headers, "x-happier-client-cert-upn": upn, "x-happier-client-cert-email": upn }, payload: intent,
+        });
+        const prepared = await prepare(appHeaders);
+        expect(prepared.statusCode).toBe(200);
+        const payload = { purpose, code: prepared.json().pending, proof };
+        const claim = (headers: typeof appHeaders) => app.inject({ method: "POST", url: "/v1/auth/mtls/claim", headers, payload });
+        const browser = await app.inject({
+            method: "POST", url: "/v1/auth/mtls/start", headers: refusedHeaders, payload: { ...intent, returnTo },
+        });
+        const outcomes = {
+            device: await prepare(refusedHeaders),
+            browser,
+            confirmation: await claim(refusedHeaders),
+        };
+        for (const [step, response] of Object.entries(outcomes)) {
+            const body = response.json();
+            expect.soft({ step, status: response.statusCode, error: body.error, hasToken: typeof body.token === "string" })
+                .toEqual({ step, status: 403, error: "not-eligible", hasToken: false });
+        }
+        await expect(db.accountIdentity.count({ where: { accountId: account.id, provider: "mtls" } })).resolves.toBe(0);
+
+        const confirmed = await claim(appHeaders);
+        const { success, token, teamId } = confirmed.json();
+        expect({ status: confirmed.statusCode, success, teamId, hasToken: typeof token === "string" })
+            .toEqual({ status: 200, success: true, teamId: team.id, hasToken: true });
+    });
+
+    it.each(["device", "browser"] as const)("qualifies a recovered Team member with a %s certificate without changing Account keys", async (carrier) => {
+        const gateway = "https://gateway.example.test";
+        const returnTo = "https://app.example.test/mtls";
+        harness.resetEnv({
+            HAPPIER_CANONICAL_SERVER_URL: "https://api.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: gateway,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "0",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_TEAMS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_upn",
+            HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: "example.com",
+            HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES: returnTo,
+        });
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const accountKeys = {
+            publicKey: privacyKit.encodeHex(signing.publicKey),
+            contentPublicKey,
+            contentPublicKeySig: signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signing.secretKey, contentPublicKey,
+            }),
+            encryptionMode: "e2ee" as const,
+        };
+        const account = await db.account.create({ data: accountKeys });
+        const stranger = await db.account.create({ data: { publicKey: privacyKit.encodeHex(tweetnacl.sign.keyPair().publicKey), encryptionMode: "e2ee" } });
+        const certificatePolicy = {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "mtls" }],
+        };
+        const team = await db.team.create({ data: { name: "Certificate Team", authenticationPolicy: certificatePolicy } });
+        const unrelatedTeam = await db.team.create({ data: { name: "Unrelated Team", authenticationPolicy: certificatePolicy } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
+        const app = createTestApp();
+        enableAuthentication(app);
+        registerMtlsAuthRoutes(app);
+        registerKeyChallengeAuthRoute(app);
+        registerTeamRoutes(app);
+
+        const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId: account.id } });
+        expect(issued.statusCode).toBe(200);
+        const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+        const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+            proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: signing.publicKey,
+            challenge: { ...challenge, expectedAccountId: account.id },
+        }), signing.secretKey);
+        const restored = await app.inject({
+            method: "POST", url: "/v1/auth",
+            payload: {
+                publicKey: privacyKit.encodeBase64(signing.publicKey),
+                signature: privacyKit.encodeBase64(signature),
+                proofSuite: "ed25519",
+                challengeId: challenge.challengeId,
+                expectedAccountId: account.id,
+                contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
+                contentPublicKeySig: privacyKit.encodeBase64(accountKeys.contentPublicKeySig),
+            },
+        });
+        expect(restored.statusCode).toBe(200);
+        const restoredToken: string = restored.json().token;
+        const headers = { authorization: `Bearer ${restoredToken}` };
+        const strangerToken = await auth.createToken(stranger.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const strangerHeaders = { authorization: `Bearer ${strangerToken}` };
+        const readTeam = (token: string) => app.inject({
+            method: "POST",
+            url: homeDomainActionPathForMethod("teams.get", "POST"),
+            headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, teamId: team.id },
+        });
+
+        const purpose = "account_identity_connect";
+        const proof = "team-certificate-connection-proof";
+        const proofHash = createHash("sha256").update(proof).digest("hex");
+        const certificate = (upn: string) => ({ "x-happier-client-cert-upn": upn, "x-happier-client-cert-email": upn });
+        const post = (body: { purpose: string; proofHash: string; teamId?: string }, upn: string, requestHeaders = headers) => app.inject({
+            method: "POST", url: "/v1/auth/mtls", headers: { ...requestHeaders, ...certificate(upn) }, payload: body,
+        });
+        const claim = (code: string, requestHeaders = headers) => app.inject({
+            method: "POST", url: "/v1/auth/mtls/claim", headers: requestHeaders, payload: { purpose, code, proof },
+        });
+        const prepare = async (teamId: string, upn = "member@example.com") => {
+            if (carrier === "device") return await post({ purpose, proofHash, teamId }, upn);
+            const start = await app.inject({
+                method: "POST", url: "/v1/auth/mtls/start", headers, payload: { purpose, proofHash, returnTo, teamId },
+            });
+            if (start.statusCode !== 200) return start;
+            const started = await app.inject({ url: start.json().startUrl });
+            expect(started.statusCode).toBe(302);
+            const complete = await app.inject({ url: String(started.headers.location), headers: certificate(upn), remoteAddress: "127.0.0.1" });
+            expect(complete.statusCode).toBe(302);
+            const code = new URL(String(complete.headers.location)).searchParams.get("code");
+            expect(code).toEqual(expect.any(String));
+            return app.inject({ method: "POST", url: "/v1/auth/mtls", headers, payload: { purpose, code, proof } });
+        };
+        const expectRefusal = (response: Awaited<ReturnType<typeof claim>>, code: string, status = 403) => {
+            expect(response.statusCode).toBe(status);
+            expect(response.json()).toEqual({ error: code });
+        };
+
+        // Ordinary Account Security establishes the existing-link control without minting Team proof.
+        if (carrier === "browser") {
+            const ordinary = await post({ purpose, proofHash }, "member@example.com");
+            expect(ordinary.statusCode).toBe(200);
+            expect((await claim(ordinary.json().pending)).json()).toEqual({ success: true, connected: true });
+        } else {
+            const otherCertificate = "other-account@example.com";
+            const ordinary = await post({ purpose, proofHash }, otherCertificate, strangerHeaders);
+            expect(ordinary.statusCode).toBe(200);
+            expect((await claim(ordinary.json().pending, strangerHeaders)).json()).toEqual({ success: true, connected: true });
+            const alreadyOwned = await prepare(team.id, otherCertificate);
+            expect(alreadyOwned.statusCode).toBe(200);
+            expectRefusal(await claim(alreadyOwned.json().pending), "identity-unavailable", 409);
+        }
+        const originalLink = await db.accountIdentity.findUnique({ where: { accountId_provider: { accountId: account.id, provider: "mtls" } } });
+        const prepared = await prepare(team.id);
+        expect(prepared.statusCode).toBe(200);
+        expect(prepared.json()).toMatchObject({ success: true, intent: "connect", identity: { displayName: "member@example.com" } });
+        const pending: string = prepared.json().pending;
+        const before = await readTeam(restoredToken);
+        expect(before.statusCode).toBe(403);
+        expect(before.json()).toMatchObject({ error: "team_authentication_required" });
+        expectRefusal(await claim(pending, strangerHeaders), "invalid-code");
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+        } } });
+        expect((await readTeam(restoredToken)).statusCode).toBe(200);
+        expectRefusal(await claim(pending), "not-eligible");
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: certificatePolicy } });
+        await db.teamMembership.update({ where: { id: member.id }, data: { status: "suspended" } });
+        expectRefusal(await claim(pending), "not-eligible");
+        await db.teamMembership.update({ where: { id: member.id }, data: { status: "active" } });
+        expect(await db.accountIdentity.findUnique({ where: { accountId_provider: { accountId: account.id, provider: "mtls" } } }))
+            .toEqual(originalLink);
+        const beforeClaim = await readTeam(restoredToken);
+        expect(beforeClaim.statusCode).toBe(403);
+
+        const qualified = await claim(pending);
+        expect(qualified.statusCode).toBe(200);
+        const { success, teamId, token } = qualified.json();
+        expect({ success, teamId, hasToken: typeof token === "string" }).toEqual({ success: true, teamId: team.id, hasToken: true });
+        const replacementToken: string = qualified.json().token;
+        const initiating = await auth.verifyToken(restoredToken);
+        expect(await auth.verifyToken(replacementToken)).toMatchObject({
+            userId: account.id,
+            signIn: { id: initiating?.signIn?.id },
+            authenticationEvidence: expect.arrayContaining([
+                { kind: "home_method", methodId: "key_challenge" },
+                { kind: "home_method", methodId: "mtls" },
+            ]),
+        });
+        expect((await readTeam(replacementToken)).statusCode).toBe(200);
+        expectRefusal(await claim(pending), "invalid-code");
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toMatchObject(accountKeys);
+        await expect(db.accountSignIn.count({ where: { accountId: account.id } })).resolves.toBe(1);
+        await expect(db.teamMembership.count({ where: { accountId: account.id } })).resolves.toBe(1);
+        const currentLink = await db.accountIdentity.findFirstOrThrow({ where: { accountId: account.id, provider: "mtls" } });
+        if (originalLink) expect(currentLink.id).toBe(originalLink.id);
+
+        if (carrier === "device") {
+            const unrelated = await prepare(unrelatedTeam.id);
+            expectRefusal(await claim(unrelated.json().pending), "not-eligible");
+            const wrongCertificate = await prepare(team.id, "different@example.com");
+            expectRefusal(await claim(wrongCertificate.json().pending), "identity-unavailable", 409);
+            expectRefusal(await prepare(team.id, "member@unlisted.example"), "not-eligible");
+            const withdrawn = await prepare(team.id);
+            await db.accountIdentity.update({ where: { id: currentLink.id }, data: { eligibilityStatus: "ineligible" } });
+            expectRefusal(await claim(withdrawn.json().pending), "not-eligible");
+        }
     });
 
     it("returns an Account-bound browser certificate preview without linking before confirmation", async () => {
