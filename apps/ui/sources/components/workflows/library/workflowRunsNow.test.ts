@@ -62,7 +62,8 @@ describe('projectWorkflowRunsNow', () => {
     }).status;
 
     expect(reopened).toMatchObject({ bucket: 'needs_you', word: 'workStatus.buckets.needs_you' });
-    expect(open).toEqual(reopened);
+    expect(reopened).not.toHaveProperty('hasCurrentRequest');
+    expect(open).toEqual({ ...reopened, hasCurrentRequest: true });
   });
 
   it('leads with the runs that need the person and counts working runs per Machine, parked runs apart', () => {
