@@ -110,8 +110,19 @@ beforeEach(() => {
             },
         },
         workflowRunInvocation: {
-            groupBy: async ({ where }: { where: unknown }) =>
-                [...new Set(children.filter(child => matches(child, where)).map(child => child.runId))].map(runId => ({ runId })),
+            groupBy: async ({ where }: { where: unknown }) => {
+                const groups = new Map<string, { runId: unknown; lifecycle: unknown;
+                    _min: { sequence: bigint }; _max: { updatedAt: Date } }>();
+                for (const [index, child] of children.entries()) {
+                    if (!matches(child, where)) continue;
+                    const key = JSON.stringify([child.runId, child.lifecycle]);
+                    if (!groups.has(key)) groups.set(key, {
+                        runId: child.runId, lifecycle: child.lifecycle,
+                        _min: { sequence: BigInt(index + 1) }, _max: { updatedAt: now },
+                    });
+                }
+                return [...groups.values()];
+            },
             findFirst: async ({ where }: { where: unknown }) => children.find(child => matches(child, where)) ?? null,
             findMany: async ({ where }: { where: unknown }) => children.filter(child => matches(child, where)),
             updateMany: async ({ where, data }: { where: unknown; data: Record<string, unknown> }) => {
