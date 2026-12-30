@@ -63,7 +63,7 @@ describe('existing entries listed in a worker report', () => {
       }
       if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (pathname === '/v1/account/encryption/currentness') {
-        return searchParams.get('recipient') === 'seal' || config?.params?.recipient === 'seal'
+        return searchParams.get('recipient') === 'seal' || new URLSearchParams(Object(config?.params)).get('recipient') === 'seal'
           ? { status: 200, data: seal }
           : createAccountEncryptionCurrentnessRequestFixture(credentials())();
       }
@@ -127,7 +127,7 @@ describe('existing entries listed in a worker report', () => {
     const committed: SessionUpdatePostInputV1[] = [];
     const deps = createCliActionDeps({
       token, credentials: credentials(), sessionId: worker, mode: 'plain', ctx: null,
-      admittedAccountEncryptionMode: mode, serverId: 'home', serverIdentityId: homeId,
+      admittedAccountEncryptionMode: mode, serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://report-home.test',
       getCurrentSessionMetadata: () => ({ machineId, path: directory }),
       getCurrentSessionProjectKey: () => sessionProject,
       postSessionUpdate: async report => { committed.push(report); return { persisted: true, localId: 'report' }; },
