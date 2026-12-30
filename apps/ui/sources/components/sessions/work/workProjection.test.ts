@@ -821,14 +821,16 @@ describe('projectWork', () => {
         // runs, then the agents working inside the session; the row's mark and subtitle carry the kind.
         expect(groups.needsYou.map((item) => item.key)).toEqual(['session:checkout', 'agent:run:ask']);
         // Working is only what is still going; the group is titled with that bucket's word, so an idle or
-        // offline row there would read as working. They wait in Recent with their own word and tone.
+        // offline row there would read as working. They wait in Recent with their own word and tone. A paused
+        // Workflow has not ended, so it stays where its row lets it go on.
         expect(groups.working.map((item) => item.key)).toEqual([
             'agent:run:delegate',
+            'run:paused-run',
             'run:live-run',
             'agent:team:writer',
         ]);
         expect(groups.recent.map((item) => item.key)).toEqual([
-            'session:gone', 'session:done', 'session:quiet', 'agent:run:x', 'run:paused-run',
+            'session:gone', 'session:done', 'session:quiet', 'agent:run:x',
         ]);
         expect(Object.keys(groups)).toEqual(['needsYou', 'working', 'recent', 'archived']);
     });

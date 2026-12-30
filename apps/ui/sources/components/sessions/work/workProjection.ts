@@ -877,8 +877,10 @@ export function groupWorkByState(projection: WorkProjection, previous?: WorkStat
     const placed = new Map<string, Readonly<{ group: LiveWorkStateGroupKey; level: number }>>();
     const runHelpersByParent = new Map<string, WorkItem[]>();
     for (const item of [...projection.sessions, ...projection.backgroundRuns, ...projection.workflows, ...projection.agents, ...projection.projectCommands]) {
-        const group = item.status.bucket === 'needs_you' && !isWorkStatusNeedsYou(item.status)
-            ? 'recent' : readSessionWorkStateGroupV1(item.status.bucket);
+        // A paused Workflow has not ended: it stays with the work in progress, where its row lets it go on.
+        const group = item.kind === 'workflow_run' && item.status.state === 'paused' ? 'working'
+            : item.status.bucket === 'needs_you' && !isWorkStatusNeedsYou(item.status)
+                ? 'recent' : readSessionWorkStateGroupV1(item.status.bucket);
         const parent = item.parentKey ? placed.get(item.parentKey) : undefined;
         if (item.kind === 'agent' && item.parentKey && parent) {
             const helpers = runHelpersByParent.get(item.parentKey);
