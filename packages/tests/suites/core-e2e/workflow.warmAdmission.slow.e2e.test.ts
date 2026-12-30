@@ -17,7 +17,7 @@ it('verifies Workflow start and its later approval once each without unbound Cha
   try {
     const account = await fixture.createAccount('workflow-warm-owner');
     await fixture.claimHomeOwner(account);
-    const machine = await fixture.enrollDaemon(account, { env: flags });
+    const machine = await fixture.enrollDaemon(account, { env: flags, recoverMachineContentRoot: true });
     const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
     async function act(actionId: ActionId, input: unknown, useProject = true) {
       const result = await account.execute(actionId, input, {
