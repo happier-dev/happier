@@ -28,6 +28,7 @@ async function harness() {
     const commands: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const bytes = Buffer.from([0, 255, 128, 65]);
     const state = { pageText: 'public page', downloadPath: '', uploaded: Buffer.alloc(0), uploadPath: '', uploadPaths: [] as string[], rejectUpload: false, openNextDialogOnAnswer: false, onKeyDown: () => {} };
+    let document = { id: 'frame', loaderId: 'opened-document', url: 'https://example.test/' };
     const emit = (method: string, params: Record<string, unknown>, sessionId = 'page') => {
         for (const listener of [...listeners]) listener({ method, params, sessionId });
     };
@@ -39,10 +40,13 @@ async function harness() {
             if (command.method === 'Page.navigate' && typeof command.params?.url === 'string') {
                 const url = new URL(command.params.url.startsWith('view-source:') ? command.params.url.slice('view-source:'.length) : command.params.url);
                 state.pageText = url.protocol === 'file:' ? await readFile(fileURLToPath(url), 'utf8') : 'public page';
+                // Chromium reports the new document: only then is the page there.
+                document = { id: 'frame', loaderId: `navigation:${commands.length}`, url: command.params.url };
+                emit('Page.frameNavigated', { frame: document });
             }
             if (command.method === 'DOMSnapshot.captureSnapshot') return createSnapshotMaskingFixture([{ text: true, value: state.pageText }]);
             if (command.method === 'Accessibility.getFullAXTree') return { nodes: [] };
-            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame', loaderId: 'opened-document', url: 'https://example.test/' } } };
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: document } };
             if (command.method === 'Runtime.evaluate') {
                 if (command.params?.expression === browserContextSensitiveFieldsExpression) return { result: { value: false } };
                 if (String(command.params?.expression).includes('document.body')) return { result: { type: 'string', value: state.pageText } };

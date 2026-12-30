@@ -40,10 +40,10 @@ describe('product browser session isolation', () => {
         let failNextSpawn = false;
         const navigationScopes: Array<Readonly<{ deadlineMs?: number; signal?: AbortSignal }>> = [];
         const cdpListeners = new Map<string, Set<BrowserSidecarCdpEventSubscriber>>();
-        function navigateFromEngine(sessionId: string, url: string): void {
+        function navigateFromEngine(sessionId: string, url: unknown, loaderId = 'loader'): void {
             for (const listener of cdpListeners.get(sessionId) ?? []) {
                 listener({ method: 'Page.frameNavigated', sessionId: 'cdp',
-                    params: { frame: { id: 'frame', loaderId: 'loader', url } } });
+                    params: { frame: { id: 'frame', loaderId, url } } });
             }
         }
         const factory = createProductBrowserSidecarControlAdapterFactory({
@@ -77,7 +77,11 @@ describe('product browser session isolation', () => {
                             // Separate CDP connections may return the same session/target ids.
                             openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
                             dispatchPageCommand: async (command) => {
-                                if (command.method === 'Page.navigate') navigationScopes.push({ deadlineMs: command.deadlineMs, signal: command.signal });
+                                if (command.method === 'Page.navigate') {
+                                    navigationScopes.push({ deadlineMs: command.deadlineMs, signal: command.signal });
+                                    // Chromium reports the new document: only then is the page there.
+                                    navigateFromEngine(input.browserSessionId, command.params?.url, 'next-loader');
+                                }
                                 return command.method === 'Page.captureScreenshot' ? { data: pngBase64 } : { ownerSession: input.browserSessionId };
                             },
                             dispatchBrowserCommand: async (command: Readonly<{ method: string }>) => {
@@ -157,7 +161,7 @@ describe('product browser session isolation', () => {
                 contextCapture: result.contextCapture, workingDirectory: root,
                 pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
             });
-            expect(await context.captureScreenshot({ browserSessionId: 'happier_session_a', viewId: 'view', navigationGeneration: 0 }))
+            expect(await context.captureScreenshot({ browserSessionId: 'happier_session_a', viewId: 'view', navigationGeneration: 1 }))
                 .toMatchObject({ ok: true, media: { width: 1, height: 1 } });
             const mediaRoot = join(root, '.happier', 'uploads', 'artifacts');
             expect(await readdir(mediaRoot)).toEqual(['happier_session_a']);

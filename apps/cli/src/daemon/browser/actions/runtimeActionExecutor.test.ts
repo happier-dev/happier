@@ -312,8 +312,6 @@ it.each([
     expect(await executor.execute('browser.automation.navigate', {
       ...automationRequest('navigate', { url: 'https://example.test/second' }), navigationGeneration: path.navigationGeneration,
     }, { ...context, bypassApprovals: true })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
-    path.notify({ method: 'Page.frameNavigated', sessionId: 'session_1',
-      params: { frame: { id: 'frame', loaderId: 'second', url: 'https://example.test/second' } } });
     const listed = await executor.execute('browser.view.list', { browserSessionId: browserAutomationView.browserSessionId }, context);
     if (!listed.ok) throw new Error(JSON.stringify(listed));
     const observed = DaemonBrowserViewListResponseV1Schema.parse(listed.result).views[0]!.events
@@ -357,6 +355,11 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
       if (input.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test/welcome', title: 'Welcome' }] };
       if (input.method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: 'node_1', ignored: false, role: { type: 'role', value: 'button' }, name: { type: 'computedString', value: name } }] };
       if (input.method === 'Page.captureScreenshot') return { data: 'AQID' };
+      if (input.method === 'Page.navigate') {
+        // Chromium reports the new document: only then is the page there.
+        for (const listener of listeners) listener({ method: 'Page.frameNavigated', sessionId: 'session_1',
+          params: { frame: { id: 'frame', loaderId: `navigation_${calls.length}`, url: input.params?.url } } });
+      }
       return {};
     } };
   const control = createBrowserSidecarCdpControlAdapter({ browserSessionId: browserAutomationView.browserSessionId, sidecarId: 'sidecar', transport: boundary });
