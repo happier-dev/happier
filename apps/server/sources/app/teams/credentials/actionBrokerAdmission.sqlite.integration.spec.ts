@@ -360,7 +360,7 @@ describe('finite Team Action single-use Home admission', () => {
             actorAccountId, rootActionId: shared.consumer.actionId,
             initiatorInstallation: { accountId: actorAccountId, installationId: shared.input.actionAdmission.installationId },
             authentication: shared.input.sessionAuthentication,
-            request: { v: 3, resourceId: selection.selection.resourceId, initiatorMachineId: broker.id,
+            request: { v: 3, resourceId: shared.resource.id, initiatorMachineId: broker.id,
                 consumer: { ...shared.consumer, operationId: crypto.randomUUID() },
                 inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, { credentialRef: selection }) },
             readCurrentPresence: async () => ({
