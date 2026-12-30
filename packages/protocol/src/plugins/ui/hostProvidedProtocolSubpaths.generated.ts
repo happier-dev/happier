@@ -3687,6 +3687,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/usage/usageWorkEvidence',
     '@happier-dev/protocol/usage/usageWorkIntervals',
     '@happier-dev/protocol/usage/usageWorkSources',
+    '@happier-dev/protocol/usage/workSpendingLimitV1',
     '@happier-dev/protocol/valueRefs/valueRefV1',
     '@happier-dev/protocol/voice/actions',
     '@happier-dev/protocol/voice/attemptPresentation',

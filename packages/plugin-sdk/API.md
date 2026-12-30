@@ -3361,6 +3361,7 @@
 | `./protocol` | `TriageSourceInstanceIdV1` | type | any |
 | `./protocol` | `TriageSourceInstanceIdV1Schema` | value | any |
 | `./protocol` | `WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1` | value | any |
+| `./protocol` | `WorkerKeptArtifactAddressV1ProtocolSchema` | value | any |
 | `./protocol` | `WorkflowMetricSeriesResultV1ProtocolSchema` | value | any |
 | `./protocol` | `applyDeploymentPreviewHeadV1` | value | any |
 | `./protocol` | `areDeploymentSourceLabelsEqualV1` | value | any |
