@@ -297,7 +297,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             "Choose an account for this Run. Its starter runs on a Team credential that can't be passed on.");
     }
     const sameAgentTeam = sameAgent && inheritedTeam && inheritedTeam.deliveryMode !== 'vendor-native' ? inheritedTeam : undefined;
-    if (sameAgentTeam && modelId !== undefined && modelId !== sameAgentTeam.modelId) {
+    if (sameAgentTeam?.deliveryMode === 'direct' && modelId !== undefined && modelId !== sameAgentTeam.modelId) {
         throw childSelectionRefusal('execution_run_child_choice_required',
             'Choose an explicit child credential route for a different model.');
     }
@@ -324,8 +324,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
     );
     return {
         ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
-        ...(inheritedTeam ? { teamCredentialModel: sameAgentTeam
-            ?? { ...inheritedTeam, agentTargetKey, modelId: resolvedModelId ?? inheritedTeam.modelId } } : {}),
+        ...(inheritedTeam ? { teamCredentialModel: { ...inheritedTeam, agentTargetKey, modelId: resolvedModelId ?? inheritedTeam.modelId } } : {}),
         ...(!inheritedTeam && resolvedModelId ? {
             modelSelection: { ...(inheritedModel ?? { providerConnectionId: null }), agentTargetKey, modelId: resolvedModelId },
         } : {}),

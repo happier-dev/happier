@@ -339,22 +339,22 @@ describe('resolveExecutionRunChildSelection', () => {
         };
         expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent }))
             .toMatchObject({ selectionSource: 'inherited', teamCredentialModel: parent.status === 'applied' ? parent.teamCredentialModel : undefined });
-        expect(() => resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent, modelId: 'another-model' }))
-            .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
         if (deliveryMode === 'direct') {
+            expect(() => resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent, modelId: 'another-model' }))
+                .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
             expect(() => resolveExecutionRunChildSelection({ backendTarget: claudeTarget, lifecycle: 'attached', parent }))
                 .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
-        } else {
         }
     });
 
-    it('projects only the brokered Team model source out of the same-Agent native Connected Services', () => {
+    it('keeps the brokered Team route for a same-Agent model override and projects out its Connected Service binding', () => {
         const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'resource', teamId: 'team',
             expectedResourceRevision: 2, agentTargetKey: providerSelection.agentTargetKey, modelId: 'team-model', deliveryMode: 'brokered' as const };
         const supported = { source: 'connected', selection: 'group', groupId: 'parent-pool' } as const;
         const otherResource = { source: 'team_resource', resourceId: 'other-resource', deliveryMode: 'brokered' } as const;
         const input = {
             backendTarget: codexTarget, lifecycle: 'attached', agentCatalogEntry: findCatalogEntry('codex'),
+            modelId: 'other-model',
             parent: { status: 'applied', backendTarget: codexTarget, modelId: 'team-model', teamCredentialModel,
                 connectedServices: { v: 2, bindingsByServiceId: {
                     'happier.agent.muse/muse-account': { ...otherResource, resourceId: teamCredentialModel.resourceId },
@@ -363,13 +363,12 @@ describe('resolveExecutionRunChildSelection', () => {
                 } } },
         } as const;
         const child = resolveExecutionRunChildSelection(input);
-        expect(child.teamCredentialModel).toEqual(teamCredentialModel);
+        expect(child.modelId).toBe('other-model');
+        expect(child.teamCredentialModel).toEqual({ ...teamCredentialModel, modelId: 'other-model' });
         expect(child.connectedServices?.bindingsByServiceId).toEqual({
             'happier.agent.codex/openai-codex': supported,
             'acme.provider/other': otherResource,
         });
-        expect(() => resolveExecutionRunChildSelection({ ...input, modelId: 'other-model' }))
-            .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
     });
 
     it('rejects conflicting explicit target/model before inheritance', () => {

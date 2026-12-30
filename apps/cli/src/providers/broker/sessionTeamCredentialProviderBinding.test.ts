@@ -25,6 +25,7 @@ import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointD
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1597,6 +1598,65 @@ describe('Session Team credential Provider binding', () => {
     await retained[0]();
     await launch.cleanupOnExit();
     expect(order).toEqual([...firstAttempt, 'retire-attempt', 'transport-close']);
+  });
+
+  it.each(['allowed', 'forbidden'] as const)('checks whether a model-only override on the parent Team connection is %s at Run launch', async availability => {
+    const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+    const leaseForAgent = lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv });
+    const signal = new AbortController().signal;
+    const machineId = authority.payload.initiator.machineId;
+    const otherModel = 'gpt-5.1';
+    const otherRow = { ...row, selection: { ...row.selection, modelId: otherModel }, descriptor: { ...row.descriptor, id: otherModel } };
+    const catalog = availability === 'allowed' ? [row, otherRow] : [row];
+    const openBroker = vi.fn<ExactOpenBroker>(async request => ({
+      ok: true, authority: { ...authority, payload: { ...authority.payload, consumer: request.consumer } },
+      target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64),
+        endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } },
+    }));
+    const open = (
+      selection: TeamCredentialProviderModelCatalogEntryV1['selection'],
+      consumer: NonNullable<Parameters<typeof openSessionTeamCredentialProviderBinding>[0]['consumer']>,
+    ) => openSessionTeamCredentialProviderBinding({
+      consumer, machineId, agentId: backendTarget.agentId,
+      agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId,
+        expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode },
+      lease: leaseForAgent, materializationBaseDir: '/tmp/happier-team-broker-test', signal,
+      readCatalog: async () => catalog, openBroker,
+      openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'direct',
+        retire: async () => undefined, close: async () => undefined }),
+    });
+    const parent = await open(row.selection, authority.payload.consumer);
+    if (!parent) throw new Error('Expected the parent Session Team Provider binding');
+    onTestFinished(() => parent.cleanup());
+    openBroker.mockClear();
+
+    const child = resolveExecutionRunChildSelection({
+      backendTarget, lifecycle: 'attached', modelId: otherModel,
+      parent: { status: 'applied', backendTarget, connectedServices: null,
+        modelId: parent.providerBinding.model.id, teamCredentialModel: row.selection },
+    });
+    const launch = prepareExecutionRunRuntimeProviderLaunch({
+      scope: 'session_owned', backendTarget, agentId: backendTarget.agentId, runId: 'run-1', machineId,
+      happyHomeDir: '/tmp/happier-team-broker-test', teamCredentialModel: child.teamCredentialModel,
+      prepareTeamCredentialProviderBinding: async ({ selection, runId }) => selection
+        ? await open(selection, { kind: 'execution_run', executionRunId: runId }) : null,
+    });
+
+    if (availability === 'forbidden') {
+      await expect(launch).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+      expect(openBroker).not.toHaveBeenCalled();
+      return;
+    }
+    const prepared = await launch;
+    onTestFinished(() => prepared.cleanupOnExit?.());
+    expect(prepared.providerBinding).toMatchObject({
+      source: { kind: 'team_resource', resourceId: row.selection.resourceId, resourceRevision: row.selection.expectedResourceRevision },
+      model: { id: otherModel },
+    });
+    expect(openBroker).toHaveBeenCalledWith(expect.objectContaining({
+      resourceId: row.selection.resourceId, modelId: otherModel, consumer: { kind: 'execution_run', executionRunId: 'run-1' },
+    }), signal);
   });
 
   it('refuses a withdrawn catalog selection at the next open before acquiring the carrier or materializing the Agent', async () => {

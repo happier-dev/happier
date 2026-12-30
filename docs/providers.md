@@ -1831,9 +1831,8 @@ a model uses the selected Agent and pool member to resolve its model. It can sta
 while the parent Session is still initializing or when the parent uses another Agent.
 
 A same-Agent child that inherits a brokered Team model uses the parent's
-applied resource, delivery route and model. A fresh broker open uses the
-current catalog revision, and Home checks the requester's current grant. To use
-a different model, the caller supplies an explicit credential route. An exact Team
+applied resource and delivery route. A fresh broker open uses the
+current catalog revision, and Home checks the requester's current grant. An exact Team
 model replaces the Agent's competing optional model credentials. Saved additive
 purposes, including GitHub CLI, still use the requester's own Account choices.
 If the purpose catalog cannot be read, the exact Team route still launches and
