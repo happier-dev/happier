@@ -10619,6 +10619,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         actionOutcome: { cause: { machineManageRequired: '此操作需要這台機器的管理權限。' } },
         open: '開啟詳細資料',
         backgroundCommandRestarted: 'OpenCode 重新啟動時，此指令已結束。',
+        turnEndedWithoutResult: '此回合在收到工具結果前已結束。該操作可能已經生效。',
         expand: '展開/摺疊',
         input: '輸入',
         output: '輸出',

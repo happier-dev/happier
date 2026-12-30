@@ -1,5 +1,5 @@
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
-import { resolveToolEnvelopeMeta } from '@happier-dev/protocol/tools/v2';
+import { resolveToolEnvelopeMeta, UNANSWERED_TOOL_RESULT_ERROR } from '@happier-dev/protocol/tools/v2';
 import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 import { readStreamedTranscriptSourceMessageId } from './streamedTranscriptSourceMessageId.js';
@@ -39,8 +39,6 @@ export function shareSessionCommittedTranscriptLocalIds(target: object, session:
 }
 
 type CommittedToolLaunch = Readonly<{ createdAt: number; toolCallId?: string; sidechainId?: string }>;
-
-export const UNANSWERED_TOOL_RESULT_ERROR = 'The turn ended before a tool result was received. The operation may have taken effect.';
 
 export function readCommittedToolLaunch(body: unknown, sourceCreatedAt: number | undefined): CommittedToolLaunch | undefined {
   if (sourceCreatedAt === undefined || !body || typeof body !== 'object' || !('type' in body) || body.type !== 'tool-result'

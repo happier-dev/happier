@@ -13070,6 +13070,7 @@ localTailscale: {
     partShown: ({ shown, total }: { shown: string; total: string }) => `${total} 文字中、先頭の ${shown} 文字`,
     showNextPart: "さらに表示",
     backgroundCommandRestarted: "このコマンドは OpenCode の再起動時に終了しました。",
+    turnEndedWithoutResult: "ツールの結果を受け取る前にターンが終了しました。操作は実行された可能性があります。",
     outcome: {
       nativeHelperStopUnconfirmed: "ここでは停止しました。サブエージェントはまだ動いている可能性があります。",
       completed: "完了",

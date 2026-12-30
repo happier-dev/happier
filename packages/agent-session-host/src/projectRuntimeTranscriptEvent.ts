@@ -15,6 +15,7 @@ import { projectRuntimeCompactionEvent } from './projectRuntimeCompactionEvent.j
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveToolMutationClassification } from '@happier-dev/protocol/tools/toolMutationClassification';
+import { UNANSWERED_TOOL_RESULT_ERROR } from '@happier-dev/protocol/tools/v2/meta';
 import { canonicalizeGenericSubAgentToolName, isAsyncSubAgentLaunchToolResult, NATIVE_HELPER_STOP_UNCONFIRMED_CODE } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { UsageMcpBindingUsageSchema, type UsageMcpBindingIdentity } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
 import { buildSessionTranscriptMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -31,7 +32,7 @@ import type { ACPMessageData, ACPProvider } from './sessionMessageTypes.js';
 import type { StreamedTranscriptFlushSummary, StreamedTranscriptWriter } from './streamedTranscriptWriter/index.js';
 import { hasVisibleTranscriptText } from './streamedTranscriptWriter/buildStreamedTranscriptSegmentSnapshot.js';
 import { carryHolderReplayRange, getHolderReplayCommit, type HolderReplayCommit } from './sessionHolderReplayPosition.js';
-import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds, UNANSWERED_TOOL_RESULT_ERROR } from './committedTranscriptLocalIdBaseline.js';
+import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
 import {
   carriesLiveToolOutput,

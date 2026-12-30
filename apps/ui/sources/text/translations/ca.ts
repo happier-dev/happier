@@ -12070,6 +12070,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         partShown: ({ shown, total }: { shown: string; total: string }) => `Primers ${shown} de ${total} caràcters`,
         showNextPart: "Mostra'n més",
         backgroundCommandRestarted: "Aquesta ordre va acabar quan es va reiniciar OpenCode.",
+        turnEndedWithoutResult: "El torn va acabar abans de rebre el resultat de l’eina. És possible que l’operació hagi tingut efecte.",
         outcome: {
           nativeHelperStopUnconfirmed: "Aturat aquí. És possible que el subagent encara treballi.",
           completed: "Completada",

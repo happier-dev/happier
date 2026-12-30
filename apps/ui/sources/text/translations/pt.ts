@@ -12867,6 +12867,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     partShown: ({ shown, total }: { shown: string; total: string }) => `Primeiros ${shown} de ${total} caracteres`,
     showNextPart: "Mostrar mais",
     backgroundCommandRestarted: "Este comando terminou quando o OpenCode foi reiniciado.",
+    turnEndedWithoutResult: "O turno terminou antes de a ferramenta responder. A operação pode ter sido executada mesmo assim.",
     outcome: {
       nativeHelperStopUnconfirmed: "Parado aqui. O subagente talvez ainda esteja trabalhando.",
       completed: "Concluída",

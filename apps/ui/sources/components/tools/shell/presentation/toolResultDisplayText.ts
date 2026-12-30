@@ -1,5 +1,5 @@
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
-import { resolveToolEnvelopeMeta } from '@happier-dev/protocol/tools/v2/meta';
+import { resolveToolEnvelopeMeta, UNANSWERED_TOOL_RESULT_ERROR } from '@happier-dev/protocol/tools/v2/meta';
 import { extractStdStreams } from '@happier-dev/session-core/tools';
 import { t } from '@/text';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
@@ -121,6 +121,9 @@ export function readToolFailure(result: unknown, parsed = parseToolUseError(resu
     const record = asRecord(result);
     if (record?.errorCode === 'opencode_background_shell_restarted') {
         return { text: t('toolView.backgroundCommandRestarted'), reasonOnly: true, typedReason };
+    }
+    if (record?.error === UNANSWERED_TOOL_RESULT_ERROR) {
+        return { text: t('toolView.turnEndedWithoutResult'), reasonOnly: true, typedReason };
     }
     if (!record) {
         const text = typedReason ?? (typeof result === 'string' ? withoutErrorPrefix(result.trim()) : null);

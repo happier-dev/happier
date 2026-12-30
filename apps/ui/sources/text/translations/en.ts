@@ -13676,6 +13676,7 @@ const enSidebar = {
 const enToolView = {
   open: 'Open details',
   backgroundCommandRestarted: 'This command ended when OpenCode was restarted.',
+  turnEndedWithoutResult: 'The turn ended before a tool result was received. The operation may have taken effect.',
   expand: 'Expand/collapse',
   input: 'Input',
   output: 'Output',

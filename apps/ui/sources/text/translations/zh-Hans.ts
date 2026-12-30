@@ -12425,6 +12425,7 @@ export const zhHans: TranslationStructure = {
     partShown: ({ shown, total }: { shown: string; total: string }) => `共 ${total} 个字符，显示前 ${shown} 个`,
     showNextPart: "显示更多",
     backgroundCommandRestarted: "OpenCode 重启时，此命令已结束。",
+    turnEndedWithoutResult: "本轮次在收到工具结果前已结束。该操作可能已经生效。",
     outcome: {
       nativeHelperStopUnconfirmed: "已在此处停止。子代理可能仍在运行。",
       completed: "已完成",
