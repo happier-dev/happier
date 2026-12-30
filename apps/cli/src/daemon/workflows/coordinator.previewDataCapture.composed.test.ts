@@ -161,6 +161,7 @@ describe('Workflow preview data creation capture composition', () => {
         { name: 'runs the compact create on the brokered Team credential computer', providerKind: 'neon', brokeredCreate: true, shortLink: true, schemaOnlyUnavailable: true },
         { name: 'refuses a compact branch create when its link changes while approval is open', providerKind: 'neon', suiteDatabase: true, shortLink: true, savedNativeSetup: true, askCreate: true, movedDuringAsk: true },
         { name: 'creates from the same compact link after approval', providerKind: 'neon', suiteDatabase: true, shortLink: true, savedNativeSetup: true, askCreate: true },
+        { name: 'names the child after the link changes account', providerKind: 'neon', suiteDatabase: true, shortLink: true, savedNativeSetup: true, accountChanged: true },
         { name: 'names the compact child when cleanup loses the deploy right', providerKind: 'neon', suiteDatabase: true, shortLink: true, savedNativeSetup: true, rightLost: true },
         { name: 'names the explicit child when cleanup loses the deploy right', providerKind: 'neon', suiteDatabase: true, savedNativeSetup: true, rightLost: true },
         { name: 'removes two Run children on the same source while their Runs overlap', providerKind: 'neon', suiteDatabase: true, concurrentRun: true, repeatCleanup: true },
@@ -200,6 +201,7 @@ describe('Workflow preview data creation capture composition', () => {
         const askCreate = 'askCreate' in scenario;
         const movedDuringAsk = 'movedDuringAsk' in scenario;
         const rightLost = 'rightLost' in scenario;
+        const accountChanged = 'accountChanged' in scenario;
         const shortDelete = 'shortDelete' in scenario;
         const movedParent = 'br-moved-while-asking';
         const sourceDeploy = 'sourceDeploy' in scenario;
@@ -1254,7 +1256,18 @@ describe('Workflow preview data creation capture composition', () => {
                             waitForTerminal: true, includeSetupReview: true },
                             { ...projectFixture.ingress, signal: observation.signal });
                         if (observed.kind === 'found' && observed.operation.domainRef?.kind === 'projectCommand') {
-                            operationOutcomes.push({ name: observed.operation.domainRef.script?.name, exitCode: observed.operation.domainRef.exitCode });
+                            const script = observed.operation.domainRef.script?.name;
+                            operationOutcomes.push({ name: script, exitCode: observed.operation.domainRef.exitCode });
+                            if (accountChanged && script === 'test') {
+                                const current = environments.get(template.id)!;
+                                const link = current.targetLinks.find(link => link.id === data.id)!;
+                                current.environment.revision++;
+                                link.revision++;
+                                link.contentArtifactId = 'moved-data-link-account';
+                                seed(link.contentArtifactId, 'deployment-target-link.v1', { ...provider,
+                                    providerIdentity: { ...provider.providerIdentity, providerAccountId: 'organization-B' },
+                                });
+                            }
                         }
                         if (observed.kind !== 'found') throw new Error('Project operation was not found');
                         return observed.operation;
@@ -1412,9 +1425,10 @@ describe('Workflow preview data creation capture composition', () => {
             }
             const outcome = await journey;
             const progress = stored.rows().map(readProgress);
-            if (rightLost) {
+            if (rightLost || accountChanged) {
                 const failure = progress.find(row => row.invocationPath.blockId === 'remove-data')?.reason;
-                expect(failure?.code).toBe('deployment_access_denied');
+                if (accountChanged) expect(outcome).toMatchObject({ state: 'succeeded', completedWithFailures: true });
+                expect(failure?.code).toBe(accountChanged ? 'target_mismatch' : 'deployment_access_denied');
                 expect(failure?.message).toContain(neonBranch.id);
                 expect(failure?.message).toContain('Delete it at the provider');
                 expect(neonRemoved).toBe(false);

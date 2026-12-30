@@ -4182,7 +4182,9 @@ async function executeActionBlock(
         ...(message ? { reasonMessage: message } : {}) });
       throw new WorkflowFinishNoWorkTermination('no_work', message);
     }
-    if ((code === 'approval_canceled' || code === 'deployment_access_denied') && row!.execution?.kind === 'action') {
+    const details = isWorkflowJsonObject(result) ? result.details : undefined;
+    // Keep the branch and Secret diagnosis supplied by removal settlement.
+    if (row!.execution?.kind === 'action' && !(isWorkflowJsonObject(details) && typeof details.branchId === 'string')) {
       message = await retainedBranchRemovalMessage(context, actionId, row!.execution.input) ?? message;
     }
     row = await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code,
