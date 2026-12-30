@@ -245,9 +245,11 @@ approvals work as before.
 - A detached Review uses the signed computer that started it.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
-and requests in its granted targets, including requests it started itself. A
-full-access token or connected assistant with **Approve permission requests** can
-also answer requests from your own background Runs.
+and requests in its granted targets. For a saved request made by a token, Embed
+visitor, or connected assistant, approval requires a different credential with
+approval access or the person's own sign-in. A full-access token or connected
+assistant with **Approve permission requests** can also answer requests from
+your own background Runs.
 It cannot change root tokens, security or plugin trust. A token answering an Agent's
 question needs conversational Send access; that is separate from approving a
 tool or Action.

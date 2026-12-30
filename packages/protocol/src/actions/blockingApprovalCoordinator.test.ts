@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
-import { admitApprovalRequesterDecisionV1, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { admitApprovalRequesterReplayV1, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
@@ -165,15 +165,15 @@ describe('createBlockingApprovalCoordinator', () => {
     const delivered = await observed;
     if (delivered.kind !== 'resolved' || delivered.value.decision !== 'approve') throw new Error('Expected the live decision');
     const consumingRequest = { ...request, actionId, actionArgs: input };
-    expect(await admitApprovalRequesterDecisionV1({ request: { ...consumingRequest,
+    expect(await admitApprovalRequesterReplayV1({ request: { ...consumingRequest,
       automaticChecks: ApprovalAutomaticChecksV1Schema.parse({ phase: 'passed', humanApprovalRequired: false,
         subjects: [], selectionStatus: 'ready', selected: [], consents: [], runs: [], results: [], notices: [] }) },
       context: { ...context, authority: 'account_automation' } }))
       .toMatchObject({ ok: false, errorCode: 'present_user_required' });
     const decisionContext = { ...context, requesterApprovalDecision: delivered.value.requesterApprovalDecision };
-    expect(await admitApprovalRequesterDecisionV1({ request: consumingRequest, context: decisionContext })).toMatchObject({ ok: true });
+    expect(await admitApprovalRequesterReplayV1({ request: consumingRequest, context: decisionContext })).toMatchObject({ ok: true });
     requesterLifetime.abort();
-    expect((await admitApprovalRequesterDecisionV1({ request: consumingRequest, context: decisionContext })).ok).toBe(false);
+    expect((await admitApprovalRequesterReplayV1({ request: consumingRequest, context: decisionContext })).ok).toBe(false);
     expect(dispose).toHaveBeenCalledTimes(1);
 
     const denied = coordinator.waitForDecision({ artifactId: 'requester-denied', request,

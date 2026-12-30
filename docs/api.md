@@ -1045,7 +1045,7 @@ refuse authentication as `invalid_token`; they never imply full access.
 `evaluateApiTokenGrantV1` applies at HTTP, socket-event
 and declared RPC admission, and again in the daemon executor. Approval and
 permission decisions use `approve` plus target membership, without requiring
-the approved Action itself. Tokens may decide their own requests. Conversational
+the approved Action itself. Conversational
 `session.user_action.answer` instead uses the Action allowlist. Its exact id is
 admitted independently, and Send also implies answering; answer-only authority
 never grants `session.message.send`.

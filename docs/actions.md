@@ -11077,11 +11077,10 @@ settling a decision. A person-created host request has no requesting Session and
 may be decided by an explicitly Allowed agent; Session-origin requests retain the
 same-Session prohibition. Missing immutable origin or deciding Session identity,
 and replay of the request's own invocation id, are refused. These are development
-contracts. API-token authority remains unchanged. A token also needs
-membership in the decided request's target;
-it does not need permission to execute the Action being approved. It may decide
-a request it started itself, except that a token never approves a person-class
-Action (scoped credentials are never a person); it can still reject that request.
+contracts. A token needs membership in the decided request's target. It can
+decide a request without permission to execute the Action being approved. A token
+can reject a person-class Action request. Approval of a person-class Action
+requires a person.
 
 **Documents an agent wrote never answer for the person.** In 0.3 development,
 Session HTML (Board items, transcript documents, saved widgets) and typed Board

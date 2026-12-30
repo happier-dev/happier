@@ -151,7 +151,7 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
     const originalInvocation = projectTargetActionApprovalInvocationV1(existing);
     if (!originalInvocation) return failure('approval_invalid');
     const requesterAdmission = await admitApprovalRequesterDecisionV1({
-      request: { ...existing, ...originalInvocation }, context: context ?? {},
+      request: { ...existing, ...originalInvocation }, context: context ?? {}, decision,
     });
     if (!requesterAdmission.ok) return requesterAdmission;
     if (existing.requesterConfirmation && !['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(existing.status)) {

@@ -732,17 +732,37 @@ export function isApprovalRequesterConfirmationBoundToOriginV1(
     && (sessionId === undefined || sessionId === subject.personaSessionRef.sessionId);
 }
 
-/** Admission only: execution still rechecks its existing signed origin/currentness owner. */
-export async function admitApprovalRequesterDecisionV1(params: Readonly<{
+type ApprovalRequesterAdmissionParamsV1 = Readonly<{
   request: Readonly<{ requesterConfirmation?: ApprovalRequesterConfirmationV1;
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; actionId: ApprovalRequestV1['actionId']; actionArgs: unknown; status: string;
     automaticChecks?: StoredApprovalRequestV2['automaticChecks'] }>;
   context: ActionExecutorContext;
-}>): Promise<Readonly<{ ok: true }> | Readonly<{
+}>;
+
+type ApprovalRequesterAdmissionResultV1 = Readonly<{ ok: true }> | Readonly<{
   ok: false; errorCode: 'present_user_required' | 'approval_stale' | 'approval_requester_unavailable';
   error: 'present_user_required' | 'approval_stale' | typeof APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1;
+}>;
+
+/** Admission for an explicit saved approval decision. */
+export async function admitApprovalRequesterDecisionV1(params: ApprovalRequesterAdmissionParamsV1 & Readonly<{
+  decision: 'approve' | 'reject' | 'cancel';
+}>): Promise<ApprovalRequesterAdmissionResultV1 | Readonly<{
+  ok: false; errorCode: 'approval_self_approval_forbidden'; error: string; effectAttempted: false;
 }>> {
-  const { request, context } = params;
+  const { request, context, decision } = params;
+  const credentialId = context.externalActionCredential?.credentialId;
+  if (decision === 'approve' && request.status === 'open' && credentialId !== undefined
+    && credentialId === request.executionOriginV1?.credentialId) {
+    return { ok: false, errorCode: 'approval_self_approval_forbidden', effectAttempted: false,
+      error: 'This credential cannot approve a request it made. Ask someone to approve it in Happier or use a different credential with Approve.' };
+  }
+  return admitApprovalRequesterReplayV1(params);
+}
+
+/** Verify the requester binding for the stored result or an admitted continuation. */
+export async function admitApprovalRequesterReplayV1({ request, context }: ApprovalRequesterAdmissionParamsV1):
+  Promise<ApprovalRequesterAdmissionResultV1> {
   const subject = request.requesterConfirmation;
   if (!subject) {
     const origin = request.executionOriginV1;

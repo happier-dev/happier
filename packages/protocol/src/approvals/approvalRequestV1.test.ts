@@ -24,6 +24,7 @@ import {
   requiresExactDaemonApprovalReplay,
   isMountedPluginBlockingApprovalEligibleForLiveClient,
   admitApprovalRequesterDecisionV1,
+  admitApprovalRequesterReplayV1,
   resolveApprovalRequesterConfirmationV1,
 } from './approvalRequestV1.js';
 
@@ -45,7 +46,7 @@ it.each(['matching', 'other-account', 'other-home', 'checking', 'human-required'
         ...(humanDecision ? { humanDecision } : {}), subjects: [], selectionStatus: 'ready', selected: [],
         consents: [], runs: [], results: [], notices: [] },
     });
-    expect(await admitApprovalRequesterDecisionV1({ request, context: { authority: 'account_automation',
+    expect(await admitApprovalRequesterReplayV1({ request, context: { authority: 'account_automation',
       runtimeAccountId: kind === 'other-account' ? 'other' : 'actor',
       serverId: kind === 'other-home' ? 'other' : 'home' } }))
       .toMatchObject(kind === 'matching' ? { ok: true } : { ok: false, errorCode: 'present_user_required' });
@@ -77,7 +78,7 @@ describe('starter-less signed Deployment Workflow approval', () => {
     ['another Account', 'present_user', 'other-account', false],
     ['a non-present owner', 'account_automation', accountId, false],
   ] as const)('admits the signed Ask decision only for a present owner (%s)', async (_name, authority, runtimeAccountId, admitted) => {
-    const decision = await admitApprovalRequesterDecisionV1({ request, context: { authority, runtimeAccountId, serverIdentityId } });
+    const decision = await admitApprovalRequesterDecisionV1({ request, context: { authority, runtimeAccountId, serverIdentityId }, decision: 'approve' });
     expect(decision).toMatchObject(admitted ? { ok: true } : { ok: false, errorCode: 'present_user_required' });
   });
 

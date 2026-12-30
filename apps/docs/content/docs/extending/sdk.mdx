@@ -1011,8 +1011,8 @@ outcomes, not proof that the HTTP transport failed.
 An **Ask first** setting creates an approval request instead of running the
 Action. Raw clients receive that admitted approval result; the SDK surfaces it
 as `HappierActionError` with code `approval_required`. Complete the approval
-from a signed-in app or an approve-enabled token admitted for that request's
-target. An approve-enabled token may decide a request it started itself.
+from a signed-in app or an [approve-enabled token](/security/api-tokens) admitted
+for that request's target.
 
 Transport admission failures have a different shape and status:
 

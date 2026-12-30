@@ -5,7 +5,7 @@ import { isInternalActionId } from '../pluginActionSurface.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { createActionExecutor } from '../actionExecutor.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, admitApprovalRequesterDecisionV1, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, admitApprovalRequesterReplayV1, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { TargetActionApprovalRequestV1Schema } from '../../approvals/targetActionApprovalRequestV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actionApprovalPresentation.js';
@@ -111,7 +111,7 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       }
       // Durable replay cannot reconstruct a requester's live decision proof.
       if (request.v === 2) {
-        const admission = await admitApprovalRequesterDecisionV1({ request, context: publicationContext });
+        const admission = await admitApprovalRequesterReplayV1({ request, context: publicationContext });
         if (!admission.ok) return { ...admission, effectAttempted: false };
       }
       const parsedRequestActionId = ActionIdSchema.safeParse(request.actionId);

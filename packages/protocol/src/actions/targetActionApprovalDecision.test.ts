@@ -53,6 +53,35 @@ describe('target Action approval decision custody', () => {
     expect(await decide({ ...args, context: agent, callerGrant })).toMatchObject({ ok: true, result: { status: 'approved' } });
   });
 
+  it('refuses a credential approval of its own contributed Action request', async () => {
+    const { approvalInputCustody: _liveOnly, ...request } = accountApproval();
+    const saved = TargetActionApprovalRequestV1Schema.parse({ ...request, requestedSurface: 'api',
+      replayPlacement: { serverId: 'home', machineId: 'machine' },
+      executionOriginV1: { v: 1, actionId: 'action.invoke', requestId: 'external-request',
+        authority: 'account_automation', surface: 'api', caller: { kind: 'host' },
+        serverId: 'home', machineId: 'machine', accountId: 'alice', principalId: 'alice', credentialId: 'requester' } });
+    let stored = saved;
+    const decide = createTargetActionApprovalDecision({
+      read: async () => stored,
+      update: async ({ request }) => {
+        const transition = admitTargetActionApprovalTransition(stored, request);
+        if (transition.ok) stored = request;
+        return transition;
+      },
+      executeApproved: async ({ request }) => buildTargetActionApprovalDecisionResult(request),
+    });
+    const context = (credentialId: string) => ({ surface: 'api' as const, authority: 'account_automation' as const,
+      externalActionCredential: { accountId: 'alice', principalId: 'alice', credentialId,
+        grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true } } });
+    const args = { artifactId: 'contributed-decision', decision: 'approve' as const };
+    expect(await decide({ ...args, context: context('requester') }))
+      .toMatchObject({ ok: false, errorCode: 'approval_self_approval_forbidden' });
+    expect(stored).toEqual(saved);
+    expect(await decide({ ...args, context: context('different-token') }))
+      .toMatchObject({ ok: true, result: { status: 'approved' } });
+    expect(stored.status).toBe('approved');
+  });
+
   it("lets a person's settings answer only an Ask for their saved data, and names nobody", async () => {
     const { approvalInputCustody: _liveOnly, ...replayable } = accountApproval();
     const ordinary = TargetActionApprovalRequestV1Schema.parse({ ...replayable,

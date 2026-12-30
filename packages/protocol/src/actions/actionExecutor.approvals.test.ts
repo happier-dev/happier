@@ -3443,7 +3443,90 @@ describe('createActionExecutor (approvals)', () => {
     expect(request).toBeNull();
     expect(confirm).toHaveBeenCalledTimes(2);
   });
-  it('lets an approve token decide its own request without granting the requested Action', async () => {
+  it('refuses a credential approval of its own saved request and allows another token or the person to approve once', async () => {
+    const initial = createApprovalRequest();
+    if (initial.v !== 2) throw new Error('Expected current approval fixture');
+    const { actionId, actionArgs } = initial;
+    const { requestId } = initial.executionOriginV1;
+    const accountId = 'account-1';
+    const requesterId = '11111111-1111-4111-8111-111111111111';
+    const otherCredentialId = '22222222-2222-4222-8222-222222222222';
+    const target = { kind: 'session' as const, sessionId: 's1' };
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: true };
+    const authorization: ExternalActionExecutionAuthorizationV1 = {
+      v: 1, token: 'home-signed-approval-fixture',
+      binding: {
+        serverIdentityId: 'home', accountId, principalId: accountId, credentialId: requesterId,
+        machineId: 'machine-1', custodianAccountId: accountId, installationId: 'installation',
+        actionId, requestId, target, grant,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: actionArgs }),
+      },
+    };
+    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const saved = ApprovalRequestV2Schema.parse({
+      ...initial, requestedSurface: 'api', approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: {
+        ...initial.executionOriginV1, surface: 'api', serverIdentityId: 'home',
+        accountId, principalId: accountId, credentialId: requesterId,
+        externalActionExecutionAuthorization: authorization,
+        externalActionInputSignature: signExternalActionApprovalInputV1({
+          authorizationToken: authorization.token, actionId, target, input: actionArgs, privateKey: signing.secretKey,
+        }),
+      },
+    });
+    let request: ApprovalRequest = saved;
+    const messages: string[] = [];
+    // The Artifact store, Machine's currentness verifier and Session effects are the system boundaries.
+    const executor = createExecutor({
+      approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        request = ApprovalRequestV2Schema.parse(next);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async ({ origin, request: next }) => verifyExternalActionApprovalInputV1({
+        authorizationToken: origin.externalActionExecutionAuthorization?.token ?? '',
+        actionId: next.actionId, target, input: next.actionArgs, publicKey: signing.publicKey,
+        signature: origin.externalActionInputSignature ?? '',
+      }),
+      sessionSendMessage: async ({ message }) => {
+        messages.push(message);
+        return { status: 'accepted', localId: 'sent-message' };
+      },
+    });
+    const credential = (credentialId: string): ActionExecutorContext => ({
+      surface: 'api', authority: 'account_automation',
+      externalActionCredential: { accountId, principalId: accountId, credentialId, grant },
+    });
+    const decide = { artifactId: 'a1', decision: 'approve' as const };
+    for (const approver of [credential(otherCredentialId), undefined]) {
+      request = saved;
+      messages.length = 0;
+      const refused = await executor.execute('approval.request.decide', decide, credential(requesterId));
+      expect(refused, JSON.stringify(refused)).toMatchObject({
+        ok: false, errorCode: 'approval_self_approval_forbidden', effectAttempted: false,
+      });
+      expect(request).toEqual(saved);
+      expect(messages).toEqual([]);
+      const approved = await executor.execute('approval.request.decide', decide, approver);
+      expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(await executor.execute('approval.request.decide', decide, credential(requesterId)))
+        .toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(request.status).toBe('executed');
+      expect(messages).toEqual(['hello']);
+    }
+    for (const [decision, status] of [['reject', 'rejected'], ['cancel', 'canceled']] as const) {
+      request = saved;
+      messages.length = 0;
+      expect(await executor.execute('approval.request.decide', { artifactId: 'a1', decision }, credential(requesterId)))
+        .toMatchObject({ ok: true, result: { status } });
+      expect(request.status).toBe(status);
+      expect(messages).toEqual([]);
+    }
+  });
+
+  it('lets an approve token decide a request without a saved credential ID or a grant for the requested Action', async () => {
     const request = createApprovalRequest();
     const approvalsUpdate = vi.fn(async () => ({ ok: true }));
     const executor = createExecutor({
@@ -4343,6 +4426,7 @@ describe('createActionExecutor (approvals)', () => {
     expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         actionId: 'action.spec.search',
+        executionOriginV1: expect.objectContaining({ credentialId: 'credential-1' }),
         approval: { flow: 'deferred', result: 'required' },
       }),
     }));

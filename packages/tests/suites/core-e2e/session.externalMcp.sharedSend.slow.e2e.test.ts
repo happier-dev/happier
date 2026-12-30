@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
@@ -40,31 +40,50 @@ async function connect(home: Home, person: Person, accountId: string, grant: Api
     });
     expect(approved.status, 'authorize disposable connection').toBe(200);
     const { code } = await approved.json() as { code: string };
-    const issued = await fetch(new URL('/oauth/mcp/token', resource), {
-        method: 'POST',
-        body: new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, redirect_uri: callback,
-            code, code_verifier: verifier, resource: resource.href }),
-    });
-    expect(issued.status, 'exchange disposable connection').toBe(200);
-    const { access_token: bearer } = await issued.json() as { access_token: string };
-    const config = { transport: 'http' as const, url: resource.href,
-        headers: { authorization: `Bearer ${bearer}` }, redactionValues: [bearer] };
-    const redaction = createRemoteMcpOutputRedaction(config);
-    try {
-        const client = await connectRemoteMcpClient(config, redaction);
-        return {
-            async send(sessionId: string, localId: string, machineId?: string, explicitNoReply = true) {
-                const reply = await client.callTool({ name: ACTION_EXECUTE_TOOL_NAME,
-                    arguments: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, ...(machineId ? { machineId } : {}),
-                        input: { sessionId, localId, message: localId, ...(explicitNoReply ? { reply: 'none' } : {}) } } });
-                return parseToolJson<unknown>(reply);
-            },
-            async close() { try { await client.close(); } finally { redaction.close(); } },
-        };
-    } catch (error) {
-        redaction.close();
-        throw error;
+    async function exchange(parameters: Record<string, string>) {
+        const response = await fetch(new URL('/oauth/mcp/token', resource), {
+            method: 'POST',
+            body: new URLSearchParams({ client_id: clientId, resource: resource.href, ...parameters }),
+        });
+        expect(response.status, 'exchange disposable connection').toBe(200);
+        return await response.json() as { access_token: string; refresh_token: string; token_id: string };
     }
+    const issued = await exchange({ grant_type: 'authorization_code', redirect_uri: callback, code, code_verifier: verifier });
+
+    async function open(bearer: string) {
+        const config = { transport: 'http' as const, url: resource.href,
+            headers: { authorization: `Bearer ${bearer}` }, redactionValues: [bearer] };
+        const redaction = createRemoteMcpOutputRedaction(config);
+        try {
+            const client = await connectRemoteMcpClient(config, redaction);
+            async function call(actionId: ActionId, input: unknown, machineId?: string) {
+                const reply = await client.callTool({ name: ACTION_EXECUTE_TOOL_NAME,
+                    arguments: { actionId, ...(machineId ? { machineId } : {}), input } });
+                return { isError: reply.isError === true, result: parseToolJson<unknown>(reply) };
+            }
+            return {
+                call,
+                async send(sessionId: string, localId: string, machineId?: string, explicitNoReply = true) {
+                    const { result } = await call(SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                        { sessionId, localId, message: localId, ...(explicitNoReply ? { reply: 'none' } : {}) }, machineId);
+                    return result;
+                },
+                async close() { try { await client.close(); } finally { redaction.close(); } },
+            };
+        } catch (error) {
+            redaction.close();
+            throw error;
+        }
+    }
+
+    return {
+        ...await open(issued.access_token),
+        async refresh() {
+            const refreshed = await exchange({ grant_type: 'refresh_token', refresh_token: issued.refresh_token });
+            expect(refreshed.token_id).toBe(issued.token_id);
+            return await open(refreshed.access_token);
+        },
+    };
 }
 
 it.each(['e2ee', 'plain'] as const)('sends shared text on a disposable %s Home using real Home and daemon processes', async mode => {
@@ -82,7 +101,7 @@ it.each(['e2ee', 'plain'] as const)('sends shared text on a disposable %s Home u
             HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
         },
     });
-    const connections: Awaited<ReturnType<typeof connect>>[] = [];
+    const connections: Array<{ close(): Promise<void> }> = [];
     try {
         const options = mode === 'plain' ? { encryptionMode: 'plain' as const } : {};
         const owner = await home.createAccount('owner', options);
@@ -107,7 +126,7 @@ it.each(['e2ee', 'plain'] as const)('sends shared text on a disposable %s Home u
         expect(await setShare('edit')).toMatchObject({ ok: true });
         const ownerAssistant = await connect(home, owner, ownerId);
         connections.push(ownerAssistant);
-        const guestAssistant = await connect(home, guest, guestId);
+        const guestAssistant = await connect(home, guest, guestId, { ...API_TOKEN_FULL_GRANT_V1, approve: mode === 'e2ee' });
         connections.push(guestAssistant);
         const prefix = 'gs-' + randomUUID();
         if (mode === 'plain') {
@@ -189,7 +208,18 @@ it.each(['e2ee', 'plain'] as const)('sends shared text on a disposable %s Home u
                 expect(asked).toMatchObject({ errorCode: 'approval_required', details: { artifactId: expect.any(String) } });
                 const { artifactId } = (asked as { details: { artifactId: string } }).details;
                 expect(await pendingRows()).toEqual([]);
-                const decided = await guest.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
+                if (!explicitNoReply) {
+                    const refreshed = await guestAssistant.refresh();
+                    connections.push(refreshed);
+                    const selfApproval = await refreshed.call(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+                        { artifactId, decision: 'approve' }, guestMachine.target.machineId);
+                    expect.soft(selfApproval).toMatchObject({ isError: true, result: { errorCode: 'approval_self_approval_forbidden' } });
+                    expect.soft(await guest.execute('approval.request.get', { artifactId })).toMatchObject({
+                        ok: true, result: { request: { status: 'open' } },
+                    });
+                    expect.soft(await pendingRows()).toEqual([]);
+                }
+                const decided = await guest.executeAsPerson(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' });
                 expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
                 const approval = await guest.execute('approval.request.get', { artifactId });
                 expect(approval, JSON.stringify(approval)).toMatchObject({

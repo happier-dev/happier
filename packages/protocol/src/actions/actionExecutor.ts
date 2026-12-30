@@ -542,7 +542,7 @@ import { resolveSubagentLaunchStructuredSend } from '../messages/structured/suba
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { refuseExecutionRunSendV1 } from './actionRefusalDiagnostic.js';
-import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, classifySignedProviderSecretBindV1, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, isOwnEncryptedSessionApprovalProposalV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, classifySignedProviderSecretBindV1, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, isOwnEncryptedSessionApprovalProposalV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, admitApprovalRequesterReplayV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
@@ -2823,7 +2823,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         && (!request.launchProfile || readNestedSessionStartKindV1(request.actionId) && !request.launchProfile.nested)) {
         return await persistExecutionFailure(request, { ...buildApprovalOriginFailure('launch_profile_unrecorded'), effectAttempted: false });
       }
-      const admission = await admitApprovalRequesterDecisionV1({ request, context: args.ctx });
+      const admission = await admitApprovalRequesterReplayV1({ request, context: args.ctx });
       if (!admission.ok) return await persistExecutionFailure(request, admission);
       const approvalOrigin = ApprovalExecutionOriginV1Schema.safeParse(request.executionOriginV1);
       const isSessionActionApproval = approvalOrigin.success && approvalOrigin.data.caller.kind === 'session'
@@ -11013,7 +11013,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return replay ?? { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
         }
         let existing = family.request;
-        const admission = await admitApprovalRequesterDecisionV1({ request: existing, context: ctx });
+        const admission = await admitApprovalRequesterDecisionV1({ request: existing, context: ctx, decision });
         if (!admission.ok) return admission;
         if (existing.v === 2) {
           if (existing.requesterConfirmation && data.narrowedInput !== undefined) {

@@ -1,7 +1,7 @@
 import { resolveApprovalRequestExecutionInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import axios from '@/api/client/credentialAxios';
-import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, admitApprovalRequesterReplayV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -357,7 +357,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
         // Preserve its actual reviewer even if participant policy changed
         // after capture; transports must not infer a reviewer from credentials.
         if (params.callerAuthority !== 'present_user') return null;
-        const requesterAdmission = await admitApprovalRequesterDecisionV1({ request: approval,
+        const requesterAdmission = await admitApprovalRequesterReplayV1({ request: approval,
           context: { authority: params.callerAuthority, runtimeAccountId: origin.accountId,
             serverId: origin.serverId, serverIdentityId: origin.serverIdentityId,
             ...(params.requesterApprovalDecision ? { requesterApprovalDecision: params.requesterApprovalDecision } : {}),
