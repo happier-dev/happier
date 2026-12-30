@@ -914,7 +914,7 @@ it("runs an encrypted guest's schedule with a shared Preset on its owner's Full 
   const agentTarget = { ...agent.target, definitionId };
   const backend = (whose: string) => {
     const row = agent.backend(whose, { t: 'literal', v: 'fixture' });
-    return { backend: { ...row.backend, id: definitionId } };
+    return { backend: { ...row.backend, id: definitionId, name: definitionId } };
   };
   const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
   await setUsername(fixture.server.baseUrl, owner.credentials.token, 'schedule_preset_owner');
