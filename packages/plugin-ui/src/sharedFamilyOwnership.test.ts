@@ -3896,7 +3896,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     pluginOwner: { module: 'components/PassiveDocument.tsx', symbol: 'PassiveDocument' },
     coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
     corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderPassiveDocument' },
-    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/document-previews/src/ui/DocumentPreview.tsx' },
+    // document-previews draws it as the default of its `DocumentPage` prop, which this catalog can't read as a tag.
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'V2 has no document node; the Files host owns the passive frame.' },
   },
