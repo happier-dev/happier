@@ -24,6 +24,7 @@ import {
   type ActiveServerStoredTokenValidationResult,
   type StoredTokenValidationReason,
 } from './validateStoredAuthTokenAgainstActiveServer';
+import type { KeptHomeEnrollmentDestinationError } from './terminalAuthEnrollmentClient';
 
 export type ActiveServerAuthUnusableReason = 'no-credentials' | 'credentials-rejected';
 export type CredentialReadinessState = 'missing' | 'valid' | 'invalid' | 'unknown';
@@ -36,6 +37,7 @@ export type ActiveServerAuthReadiness = Readonly<{
   unusableReason: ActiveServerAuthUnusableReason | null;
   /** Closed, content-free reason when the credential is missing-by-refusal or not valid (for example `identity_mismatch`). */
   credentialReason: StoredTokenValidationReason | CliReloginRequiredError['code'] | null;
+  credentialRefusal?: KeptHomeEnrollmentDestinationError;
   /** Readable label of the account the relay validated (from the same profile read); null when unknown. */
   accountLabel: string | null;
   machineId: string | null;
@@ -147,6 +149,7 @@ export async function resolveActiveServerAuthReadiness(
     authenticated: credentialState === 'valid',
     unusableReason: rejected ? 'credentials-rejected' : null,
     credentialReason: credentialState === 'valid' || validation.state === 'valid' ? null : validation.reasonCode,
+    ...(validation.state === 'unknown' && validation.credentialRefusal ? { credentialRefusal: validation.credentialRefusal } : {}),
     accountLabel: validation.state === 'valid' ? validation.accountLabel ?? null : null,
     machineId,
     machineRegistrationState,

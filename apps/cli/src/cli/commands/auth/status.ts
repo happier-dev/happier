@@ -50,6 +50,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
   if (!readiness.authenticated) {
     if (readiness.credentialState === 'unknown') {
+      const refusalMessage = readiness.credentialRefusal?.message;
       if (json) {
         await printJsonEnvelope({
           ok: false,
@@ -57,7 +58,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
           error: {
             code: 'auth_status_unavailable',
             ...(readiness.credentialReason ? { reason: readiness.credentialReason } : {}),
-            message: 'Stored credentials could not be verified against the selected server.',
+            message: refusalMessage ?? 'Stored credentials could not be verified against the selected server.',
           },
         });
         return;
@@ -65,7 +66,9 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
       console.log(warn('Stored credentials found, but server validation is unavailable'));
       if (readiness.credentialReason) console.log(gray(`  Reason: ${readiness.credentialReason}`));
-      console.log('  Your local credentials were kept. Try again when the selected server is reachable.');
+      console.log(refusalMessage
+        ? `  ${refusalMessage}`
+        : '  Your local credentials were kept. Try again when the selected server is reachable.');
       return;
     }
 

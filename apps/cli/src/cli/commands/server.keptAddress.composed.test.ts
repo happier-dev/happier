@@ -397,7 +397,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
     { answer: 'yes', fresh: true, publicOnly: true },
   ] as const)('opens the declared gateway only after yes during CLI login ($answer, first login: $fresh, case %#)', async (scenario) => {
     const { answer, fresh } = scenario;
-    const publicOnly = 'publicOnly' in scenario;
+    const admitSavedAddress = fresh && !('publicOnly' in scenario);
     await withCertificateHome(async ({ saved, announced, profileId, requests, output, countGatewayConnections }) => {
       const fixtureToken = fresh ? undefined : 'fixture-kept-home';
       if (fixtureToken) {
@@ -464,6 +464,32 @@ describe('certificate Home saved at a second HTTPS address', () => {
           expect.soft(countGatewayConnections()).toBe(connectionsBefore);
           expect.soft(paths('announced')).toEqual([]);
         }
+        if (answer === 'yes') {
+          reloadConfiguration();
+          output.logs.length = 0;
+          const statusStart = requests.length;
+          const statusConnections = countGatewayConnections();
+          await handleAuthCommand(['status', '--json']);
+          const status: unknown = JSON.parse(output.logs.join(''));
+          expect.soft(countGatewayConnections()).toBe(statusConnections);
+          const statusRequests = requests.slice(statusStart).map(request => `${request.route}:${request.path?.split('?')[0]}`);
+          if (admitSavedAddress) {
+            expect.soft(status).toMatchObject({
+              ok: true, kind: 'auth_status', data: { authenticated: true, machineRegistered: true },
+            });
+            expect.soft(statusRequests).toEqual([
+              'saved:/v1/features', 'saved:/v1/features/authenticated', 'saved:/v1/account/profile',
+            ]);
+          } else {
+            expect.soft(status).toMatchObject({
+              ok: false, kind: 'auth_status',
+              error: { code: 'auth_status_unavailable', reason: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', message: expect.stringContaining(announced) },
+            });
+            expect.soft(statusRequests).toEqual([]);
+          }
+          expect.soft((await readStoredCredentialCustodyForServerId(profileId))?.token === acceptedCertificateToken).toBe(true);
+          expect.soft((await readMachineRegistration(profileId)).confirmedByServer).toBe(true);
+        }
         expect.soft(resolveServerHttpBaseUrl()).toBe(saved);
       } finally {
         exit.mockRestore();
@@ -476,7 +502,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
       }
     }, {
       keptAddressOrder: 'add then observe', acceptAnnouncedCertificate: answer === 'yes', unknownMethod: answer === 'unknown method',
-      declineAnnouncedAddress: fresh, publicSplitGateway: fresh, admitSavedAddress: fresh && !publicOnly,
+      declineAnnouncedAddress: fresh, publicSplitGateway: fresh, admitSavedAddress,
     });
   }, 60_000);
 

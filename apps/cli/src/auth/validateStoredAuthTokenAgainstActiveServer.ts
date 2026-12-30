@@ -16,6 +16,7 @@ import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/com
 
 import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
 import {
+  KeptHomeEnrollmentDestinationError,
   TerminalAuthEnrollmentVerificationError,
   verifyTerminalAuthEnrollmentRuntime,
   type TerminalAuthEnrollmentRuntime,
@@ -44,7 +45,7 @@ export type ActiveServerStoredTokenValidationResult = Readonly<
   /** `accountLabel`: a readable name for the validated account (username, else display name), never an email. */
   | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null; keptApplicationUrl?: string }
   | { state: 'invalid'; httpStatus: number; reasonCode: StoredTokenValidationReason }
-  | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason }
+  | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason; credentialRefusal?: KeptHomeEnrollmentDestinationError }
 >;
 
 type StoredAuthTokenValidationParams = Readonly<{
@@ -174,7 +175,8 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   const selection = await resolveCurrentCliHomeTargetWithProfile().catch(() => null);
   signal?.throwIfAborted();
   if (selection?.keptEnrollment?.kind === 'public_only') {
-    return { state: 'unknown', httpStatus: null, reasonCode: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED' };
+    const credentialRefusal = new KeptHomeEnrollmentDestinationError(selection.keptEnrollment.gatewayUrl);
+    return { state: 'unknown', httpStatus: null, reasonCode: credentialRefusal.code, credentialRefusal };
   }
   const target = selection?.target;
   const keptHttps = selection?.keptEnrollment?.kind === 'https';
