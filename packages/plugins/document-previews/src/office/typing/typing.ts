@@ -53,6 +53,10 @@ export type OfficeTypingState = Readonly<{
     editing: Readonly<{ place: OfficePlace | null; editable: OfficeEditable | null }> | null;
     drafts: readonly OfficeDraft[];
     following: readonly OfficeFollowing[];
+    /** The device didn't take the words: they stand in this page only. */
+    onlyHere?: boolean;
+    /** The version these words were typed on isn't here any more, so no copy can be made of it. */
+    noCopy?: boolean;
     phase:
         | Readonly<{ kind: 'ready' }>
         | Readonly<{ kind: 'saving' }>

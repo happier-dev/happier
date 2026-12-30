@@ -10,13 +10,14 @@ import { OfficeEditResultSchema, OfficeInspectResultSchema, type OfficeChange, t
 import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
 import { rejectPassword } from '../password.js';
 import { createOfficeTyping } from '../typing/createOfficeTyping.js';
+import { typedWordsOnDevice } from '../typing/typedWords.js';
 import type { OfficeTyping } from '../typing/typing.js';
 import type { TrackedCopy, TrackedCopyFailure } from '../trackedCopy.js';
 import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
 
 export type OfficeDocumentOptions = {
     host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'executeAction'>
-        & Partial<Pick<PluginUiHostApi, 'saveOpenableContent'>>;
+        & Partial<Pick<PluginUiHostApi, 'saveOpenableContent' | 'deviceState'>>;
     file: Readonly<{
         ref: OpenableContentRef;
         source: OfficeSource;
@@ -103,6 +104,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let adapter: OfficeAdapter | undefined;
         let typing: OfficeTyping | null = null;
         let typingEdition: AbortController | undefined;
+        const onDevice = typedWordsOnDevice(host, file.source);
         let openedRef = file.ref;
         let revision: string | undefined;
         let changeId = file.changeId;
@@ -292,10 +294,15 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 await adapter.open(edition.bytes);
                 if (signal.aborted || revision !== edition.revision) return;
                 if (!file.readOnlySnapshot && adapter.read && adapter.following) {
+                    const typedWords = host.saveOpenableContent ? await onDevice.read() : null;
+                    if (signal.aborted || revision !== edition.revision) return;
                     typingEdition = new AbortController();
                     typing = createOfficeTyping({ ...edition, adapter: { ...adapter, read: adapter.read, following: adapter.following },
                         host, ref: openedRef, locale: options.current.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,
-                        signal: typingEdition.signal, canWrite: () => !computerAway, onOpened: adoptTypedEdition });
+                        signal: typingEdition.signal, canWrite: () => !computerAway, onOpened: adoptTypedEdition,
+                        typedWords, onTyped: onDevice.keep });
+                    const typedAt = typedWords?.revision === edition.revision ? typedWords.words.at(-1)?.place : undefined;
+                    if (typedAt) void adapter.goTo(typedAt).catch(() => undefined);
                 }
                 publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
                 showReview(review);
@@ -425,8 +432,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             },
         };
         const unwatch = watchFile?.(id => { void refresh(id); });
+        container.ownerDocument.addEventListener('focusout', onDevice.flush);
+        window.addEventListener('pagehide', onDevice.flush);
         void refresh();
         return () => {
+            container.ownerDocument.removeEventListener('focusout', onDevice.flush);
+            window.removeEventListener('pagehide', onDevice.flush);
+            onDevice.flush();
             active.current = null;
             controller.abort();
             closeTyping();

@@ -152,6 +152,7 @@ async function setup(input: 'text' | 'number' = 'text') {
         following,
         async edit(edit) {
             if (edit.kind === 'setCells') cell = String(edit.cells[0].value);
+            else cell = edit.text;
         },
         async save() { return workbookWithValue(cell); },
     }));
@@ -669,6 +670,188 @@ it('uses the returned revision on the next typing Save and reads the saved value
     expect(page.read).toHaveBeenLastCalledWith(expect.objectContaining({ ref: file.ref, expectedRevision: second.revision }), expect.anything());
     await act(async () => { await reopened.begin(places[0]); });
     expect(reopened.get()).toMatchObject({ drafts: [], editing: { editable: { shown: '20' } } });
+});
+
+/** A device that keeps what the page writes, as the App's store does for one Account. */
+function deviceStore() {
+    const values = new Map<string, unknown>();
+    const deviceState = vi.fn<PluginUiHostApi['deviceState']>(async request => {
+        if (request.operation === 'write') values.set(request.key, structuredClone(request.value));
+        if (request.operation === 'remove') values.delete(request.key);
+        return { status: 'ready', value: request.operation === 'read' ? structuredClone(values.get(request.key)) as null ?? null : null };
+    });
+    return { values, deviceState, writes: () => deviceState.mock.calls.filter(([request]) => request.operation === 'write') };
+}
+
+const typedPlaces = {
+    xlsx: places[0],
+    docx: { format: 'docx', paragraph: 3, text: '12' },
+    pptx: { format: 'pptx', slide: 0, shapeId: 'title', text: '12' },
+} as const;
+
+it.each(['xlsx', 'docx', 'pptx'] as const)('gives typed words back to each new page of the same %s file until they are saved', async format => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.file = { ...file, format };
+    page.options.host.deviceState = device.deviceState;
+    const place = typedPlaces[format];
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const wide = await open();
+    await act(async () => { await wide.begin(place, 'Porcelain'); for (const text of ['m', 'mi', 'min', 'mine']) wide.type(text); });
+    expect(device.writes()).toEqual([]);
+    // The App replaces the page when the width crosses to a phone's, and again on the way back.
+    await page.close();
+    expect(device.writes()).toHaveLength(1);
+    const phone = await open();
+    await settle(() => expect(phone.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [{ place, label: 'Porcelain', typed: 'mine' }],
+        editing: { place, editable: { typed: 'mine' } } }));
+    await act(async () => { phone.type('mine too'); });
+    await page.close();
+    const again = await open();
+    await settle(() => expect(again.get().drafts).toMatchObject([{ typed: 'mine too' }]));
+
+    // The same words in a kept result or another file stay there.
+    await page.close();
+    page.options.file = { ...page.options.file, source: { ...source, path: 'other.xlsx' } };
+    const other = await open();
+    expect(other.get().drafts).toEqual([]);
+    await page.close();
+    page.options.file = { ...page.options.file, source };
+
+    const last = await open();
+    await settle(() => expect(last.get().drafts).toHaveLength(1));
+    await act(async () => { await last.save(); });
+    expect(page.save).toHaveBeenCalledOnce();
+    expect(last.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] });
+    await page.close();
+    expect(device.values.size).toBe(0);
+    expect((await open()).get().drafts).toEqual([]);
+});
+
+it('asks before words from an earlier version go over a newer one, and leaves nothing after the answer', async () => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const first = await open();
+    await act(async () => { await first.begin(places[0]); first.type('19'); });
+    await page.close();
+    page.setBytes(workbookWithValue('15'));
+    await page.changeFile(undefined, 'theirs');
+    for (const _page of ['wide', 'phone']) {
+        const typing = await open();
+        await settle(() => expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true,
+            places: [{ draft: { typed: '19' }, now: '15' }] }));
+        expect(page.save).not.toHaveBeenCalled();
+        await page.close();
+    }
+    const answered = await open();
+    await settle(() => expect(answered.get().phase.kind).toBe('changed'));
+    // A copy would hold somebody else's version without these words, also when the file changes once more.
+    expect(answered.get().noCopy).toBe(true);
+    page.setBytes(workbookWithValue('16'));
+    await page.changeFile(undefined, 'theirs again');
+    await settle(() => expect(answered.get().phase).toMatchObject({ reviewing: true, places: [{ draft: { typed: '19' }, now: '16' }] }));
+    expect(answered.get().noCopy).toBe(true);
+    await act(async () => { await answered.useLatest(); });
+    expect(device.values.size).toBe(0);
+    await page.close();
+
+});
+
+it.each([
+    { format: 'xlsx', typed: '21.0', written: '21' }, { format: 'docx', typed: 'Come on Tuesday', written: 'Come on Tuesday' },
+] as const)('asks nothing about words in a $format file whose save got through while its page went away', async ({ format, typed, written }) => {
+    const page = await setup(format === 'xlsx' ? 'number' : 'text');
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    page.options.file = { ...file, format };
+    const place = typedPlaces[format];
+    const load = page.options.loadAdapter;
+    page.options.loadAdapter = async () => {
+        const create = await load();
+        return (...input) => {
+            const adapter = create(...input);
+            const words = async () => { const read = await adapter.read!(place); return read.ok ? read.typed : ''; };
+            return format === 'docx' ? { ...adapter, paragraphs: async () => ['', '', '', await words()] }
+                : { ...adapter, read: async (...at) => { const read = await adapter.read!(...at); return read.ok ? { ...read, cellValue: Number(read.typed) } : read; } };
+        };
+    };
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const saving = await open();
+    await act(async () => { await saving.begin(place); saving.type(typed); });
+    await page.close();
+    expect(device.values.size).toBe(1);
+    page.setBytes(workbookWithValue(written));
+    await page.changeFile(undefined, 'mine-saved');
+    const after = await open();
+    await settle(() => expect(device.values.size).toBe(0));
+    expect(after.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [] });
+});
+
+it.each([
+    { what: 'also stand in another paragraph', now: ['None', '', '', '12'] },
+    { what: 'moved into their place', now: ['', '', '', 'None', '12'] },
+])('still asks about unsaved words of a letter when the same words $what', async ({ now }) => {
+    const page = await setup('text');
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    page.options.file = { ...file, format: 'docx' };
+    const load = page.options.loadAdapter;
+    page.options.loadAdapter = async () => {
+        const create = await load();
+        return (...input) => ({ ...create(...input), paragraphs: async () => now });
+    };
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const first = await open();
+    await act(async () => { await first.begin(typedPlaces.docx); first.type('None'); });
+    await page.close();
+    await page.changeFile(undefined, 'theirs');
+    const after = await open();
+    await settle(() => expect(after.get().phase).toMatchObject({ kind: 'changed', places: [{ draft: { typed: 'None' }, now: '12' }] }));
+    expect(device.values.size).toBe(1);
+});
+
+it.each(['cancel', 'saveCopy'] as const)('leaves no typed words on the device after %s', async answer => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    page.save.mockResolvedValue({ status: 'saved', revision: 'copy', name: 'copy.xlsx' });
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('19'); await new Promise(resolve => setTimeout(resolve, 500)); });
+    expect(device.values.size).toBe(1);
+    await act(async () => { await typing[answer](); });
+    expect(device.values.size).toBe(0);
+    await page.close();
+    expect(device.values.size).toBe(0);
+});
+
+it('says when the device has no room for the typed words', async () => {
+    const page = await setup();
+    page.options.host.deviceState = async () => ({ status: 'unavailable', reason: 'storage_unavailable' });
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('19'); });
+    await settle(() => expect(typing.get()).toMatchObject({ onlyHere: true, drafts: [{ typed: '19' }] }));
 });
 
 it.each(['newer edition', 'own save'] as const)('handles notification of %s while reopening a typed save', async notice => {

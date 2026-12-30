@@ -134,7 +134,7 @@ export function OfficeTypingNotice({ state }: Readonly<{ state: OfficeTypingStat
     if (state?.phase.kind !== 'changed') return null;
     return <p className="office-typing-notice" data-testid="office-typing-changed" role="status">
         <OfficeGlyph name="people" size={17} color="var(--o-need)" />
-        <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {copy('typing.kept')}</span>
+        <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {state.onlyHere ? null : copy('typing.kept')}</span>
     </p>;
 }
 
@@ -154,7 +154,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
 
     if (phase.kind === 'changed') {
         // The notice over the file already says it; the question comes with the newer file.
-        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} by={phase.by} /> : null;
+        return phase.reviewing ? <WhichIsRight typing={typing} places={phase.places} by={phase.by} noCopy={state.noCopy} /> : null;
     }
     if (phase.kind === 'unconfirmed') {
         return <Card kind="unconfirmed" line={copy(outcome[phase.current])}>
@@ -166,9 +166,9 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     }
     if (phase.kind === 'refused') {
         const waiting = phase.result.status === 'refused' && phase.result.approvalArtifactId !== undefined;
-        return <Card kind="refused" small={copy('typing.kept')}
+        return <Card kind="refused" small={state.onlyHere ? undefined : copy('typing.kept')}
             line={copy(waiting ? 'typing.waiting' : phase.result.status === 'unavailable' ? 'typing.unreachable' : 'typing.notSaved')}>
-            {saveCopy}
+            {state.noCopy ? null : saveCopy}
             {waiting ? null : <Button testID="office-typing-try-again" title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />}
         </Card>;
     }
@@ -197,7 +197,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
 }
 
 /** What was typed beside what the latest file says. One place: press the right one. Several: one list, one answer. */
-function WhichIsRight({ typing, places, by }: Readonly<{ typing: OfficeTyping; places: readonly OfficeConflictPlace[]; by?: string }>) {
+function WhichIsRight({ typing, places, by, noCopy }: Readonly<{ typing: OfficeTyping; places: readonly OfficeConflictPlace[]; by?: string; noCopy?: boolean }>) {
     const copy = useDocumentPreviewCopy();
     const [busy, setBusy] = useState(false);
     const run = (work: () => Promise<void>) => () => { setBusy(true); void work().finally(() => setBusy(false)); };
@@ -217,8 +217,8 @@ function WhichIsRight({ typing, places, by }: Readonly<{ typing: OfficeTyping; p
             </div>;
         })}</div>
         {/* One place that is still there is answered by pressing the right value. */}
-        {only && places[0]!.now !== null ? null : <div className="office-card-answers">
-            <Button testID="office-typing-save-copy" variant={only ? 'secondary' : 'plain'} disabled={busy} title={copy('typing.saveCopy')} onPress={run(typing.saveCopy)} />
+        {only && (noCopy || places[0]!.now !== null) ? null : <div className="office-card-answers">
+            {noCopy ? null : <Button testID="office-typing-save-copy" variant={only ? 'secondary' : 'plain'} disabled={busy} title={copy('typing.saveCopy')} onPress={run(typing.saveCopy)} />}
             {only ? null : <>
                 <Button testID="office-typing-use-latest" variant="secondary" disabled={busy} title={copy('typing.useLatest')} onPress={run(typing.useLatest)} />
                 <Button testID="office-typing-use-mine" busy={busy} disabled={places.every(place => place.now === null)} title={copy('typing.useMine')} onPress={run(typing.useMine)} />

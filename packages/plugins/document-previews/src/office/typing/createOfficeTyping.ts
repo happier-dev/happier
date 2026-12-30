@@ -5,6 +5,7 @@ import { documentFailureCode, readDocumentBytes } from '../../preview.js';
 import type { OfficePlace } from '../address.js';
 import type { OfficeTypedEdit, OfficeTypingAdapter } from '../viewer/adapter.js';
 import { readCellInput } from './cellInput.js';
+import type { TypedWords } from './typedWords.js';
 import type { OfficeDraft, OfficeEditable, OfficeFollowing, OfficeTyping, OfficeTypingState } from './typing.js';
 
 type Edition = Readonly<{ bytes: Uint8Array; revision: string; ref: OpenableContentRef }>;
@@ -41,6 +42,10 @@ export type CreateOfficeTypingOptions = Edition & {
     canWrite?: () => boolean;
     /** A locally adopted edition. The page can reuse these bytes for its quick preview. */
     onOpened?: (edition: Edition) => void;
+    /** What was typed here before and never saved. */
+    typedWords?: TypedWords | null;
+    /** Every change of the unsaved words; null when none are left. */
+    onTyped?: (words: TypedWords | null, whenAnswered: (stored: boolean) => void) => void;
 };
 
 function keyOf(place: OfficePlace): string {
@@ -70,8 +75,10 @@ function rebaseParagraph(place: Extract<OfficePlace, { format: 'docx' }>, text: 
 
 const ready = { kind: 'ready' } as const;
 
-export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened }: CreateOfficeTypingOptions): OfficeTyping {
+export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale, signal, canWrite, onOpened, typedWords, onTyped }: CreateOfficeTypingOptions): OfficeTyping {
     let opened = { bytes, revision, ref };
+    /** The version the drafts were typed on: behind `opened` while words from before wait for an answer. */
+    let typedOn = revision;
     let originalDraftBytes: Uint8Array | undefined;
     let comparison: Comparison | undefined;
     let conflict: { ref: OpenableContentRef; by?: string } | undefined;
@@ -96,9 +103,18 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
 
     function publish(patch: Partial<OfficeTypingState>) {
         if (signal?.aborted) return;
-        state = { ...state, ...patch };
+        state = { ...state, ...patch, noCopy: comparison !== undefined && !originalDraftBytes };
+        if (patch.drafts) keepWords();
         if (patch.phase) tintAsked(patch.phase);
         for (const listener of listeners) listener();
+    }
+
+    function keepWords() {
+        if (!comparison) typedOn = opened.revision;
+        onTyped?.(entries.size ? { revision: typedOn, words: [...entries.values()].map(({ base, draft: { place, label, typed, shown } }) =>
+            ({ place, label, typed, shown, base })) } : null, stored => {
+            if (entries.size && state.onlyHere !== !stored) publish({ onlyHere: !stored });
+        });
     }
 
     function enqueue(operation: () => Promise<void>): Promise<void> {
@@ -188,22 +204,10 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 }
                 return;
             }
-            originalDraftBytes ??= await adapter.save();
+            // Beside a comparison the viewer shows somebody's version, not the one with these words.
+            if (!comparison) originalDraftBytes ??= await adapter.save();
             await adapter.open(current.bytes);
-            const places = new Map<string, OfficePlace | null>();
-            const results = [];
-            const paragraphs = await adapter.paragraphs?.();
-            for (const [key, { draft, base }] of entries) {
-                const place = draft.place.format === 'docx'
-                    ? rebaseParagraph(draft.place, base.typed, paragraphs ?? [])
-                    : adapter.relocate ? await adapter.relocate(draft.place, base) : draft.place;
-                const editable = place ? await adapter.read(place) : undefined;
-                places.set(key, editable?.ok ? place : null);
-                results.push({ draft, now: editable?.ok ? editable.shown : null });
-            }
-            comparison = { edition: { ...current, ref: latest }, places };
-            publish({ phase: { kind: 'changed', reviewing: true, places: results, ...(reviewed?.by ? { by: reviewed.by } : {}) },
-                editing: null, following: [] });
+            askWhichIsRight({ ...current, ref: latest }, await findPlaces(), reviewed?.by);
         });
     }
 
@@ -232,6 +236,66 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         entries.clear();
         for (const [key, entry] of current) entries.set(key, entry);
         return edits;
+    }
+
+    function entryAt(place: OfficePlace, base: Editable, label: string, text: string) {
+        const input = place.format === 'xlsx' ? readCellInput(text, base, locale) : { value: text };
+        const restored = text === base.typed || input.value === base.cellValue;
+        const value = restored && base.cellValue !== undefined ? base.cellValue : input.value;
+        const entry: Entry = { base, value,
+            draft: { place, label, name: base.name, typed: text, shown: restored ? base.shown : text, before: base.shown, words: input.words } };
+        return { entry, restored };
+    }
+
+    /** Where each typed place stands in the version the viewer shows. */
+    async function findPlaces() {
+        const found = [];
+        const paragraphs = await adapter.paragraphs?.();
+        for (const [key, { draft, base, value }] of entries) {
+            const place = draft.place.format === 'docx'
+                ? rebaseParagraph(draft.place, base.typed, paragraphs ?? [])
+                : adapter.relocate ? await adapter.relocate(draft.place, base) : draft.place;
+            const editable = place ? await adapter.read(place) : undefined;
+            // The file already says what was typed: a save that got through while its page went away.
+            const saved = draft.place.format === 'docx' ? !place && paragraphs?.[draft.place.paragraph] === draft.typed
+                : editable?.ok === true && (editable.typed === draft.typed || editable.cellValue === value);
+            found.push({ key, draft, place, saved, editable: editable?.ok ? editable : undefined });
+        }
+        return found;
+    }
+
+    function askWhichIsRight(edition: Edition, found: Awaited<ReturnType<typeof findPlaces>>, by?: string) {
+        comparison = { edition, places: new Map(found.map(({ key, place, editable }) => [key, editable ? place : null])) };
+        publish({ phase: { kind: 'changed', reviewing: true, places: found.map(({ draft, editable }) => ({ draft, now: editable?.shown ?? null })),
+            ...(by ? { by } : {}) }, drafts: drafts(), editing: null, following: [] });
+    }
+
+    /** Words from before a reload, or from the page a phone's turn replaced. */
+    async function takeBack({ revision: typedRevision, words }: TypedWords) {
+        for (const { place, label, typed, shown, base } of words) {
+            const { entry } = entryAt(place, base, label, typed);
+            entries.set(keyOf(place), { ...entry, draft: { ...entry.draft, shown } });
+        }
+        if (typedRevision !== opened.revision) {
+            typedOn = typedRevision;
+            const found = await findPlaces();
+            const open = found.filter(({ key, saved }) => !saved || !entries.delete(key));
+            if (open.length) askWhichIsRight(opened, open);
+            else publish({ drafts: [] });
+            return;
+        }
+        const edits = [];
+        for (const { draft: { place }, value } of entries.values()) {
+            const edit = editAt(place, value);
+            await adapter.edit(edit);
+            edits.push(edit);
+        }
+        const last = [...entries.values()].at(-1);
+        if (!last) return;
+        const { base, draft: { place, label, typed, shown } } = last;
+        active = { place, base, label, applied: last };
+        showFollowing(readFollowing(edits));
+        publish({ drafts: drafts(), editing: { place, editable: { ...base, typed, shown } } });
     }
 
     function sameDraft(attempt: Attempt) {
@@ -379,6 +443,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         }
     }
 
+    if (typedWords) void enqueue(() => takeBack(typedWords));
+
     return {
         get: () => state,
         subscribe(listener) {
@@ -408,15 +474,11 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             const key = keyOf(place);
             const previous = entries.get(key);
             if (text === (previous?.draft.typed ?? base.typed)) return;
-            const input = place.format === 'xlsx' ? readCellInput(text, base, locale) : { value: text };
-            const restored = text === base.typed || input.value === base.cellValue;
-            const value = restored && base.cellValue !== undefined ? base.cellValue : input.value;
-            const entry: Entry = { base, value,
-                draft: { place, label, name: base.name, typed: text, shown: restored ? base.shown : text, before: base.shown, words: input.words } };
+            const { entry, restored } = entryAt(place, base, label, text);
             target.latest = entry;
             if (restored) entries.delete(key);
             else entries.set(key, entry);
-            const edit = editAt(place, value);
+            const edit = editAt(place, entry.value);
             const previousAnswer = following;
             let applied = false;
             const edited = enqueue(async () => {
