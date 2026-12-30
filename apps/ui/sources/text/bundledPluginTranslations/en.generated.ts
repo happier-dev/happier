@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "The agent’s Run ended before it finished, so this task is free to take again. Nothing it already did is lost.",
   "plugins.triage.tasks.released.title": "Released",
   "plugins.triage.tasks.reorder": "Move task",
+  "plugins.triage.tasks.reportBack": "Report back to {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Report back to the Discussion",
   "plugins.triage.tasks.review.addedAtSave": "Result added when this was saved as a task",
   "plugins.triage.tasks.review.findings.one": "{count} finding · decisions stay on the Review",
   "plugins.triage.tasks.review.findings.other": "{count} findings · decisions stay on the Review",

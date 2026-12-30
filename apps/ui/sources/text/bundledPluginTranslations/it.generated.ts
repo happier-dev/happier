@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "Il Run dell’agente è terminato prima della fine, quindi questa attività può essere ripresa. Nulla di ciò che ha già fatto va perso.",
   "plugins.triage.tasks.released.title": "Rilasciata",
   "plugins.triage.tasks.reorder": "Sposta attività",
+  "plugins.triage.tasks.reportBack": "Riporta l'esito in {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Riporta l'esito nella discussione",
   "plugins.triage.tasks.review.addedAtSave": "Risultato aggiunto al salvataggio come attività",
   "plugins.triage.tasks.review.findings.one": "{count} rilievo · le decisioni restano nella revisione",
   "plugins.triage.tasks.review.findings.other": "{count} rilievi · le decisioni restano nella revisione",

@@ -11920,6 +11920,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.released.runEnded'
     | 'plugins.triage.tasks.released.title'
     | 'plugins.triage.tasks.reorder'
+    | 'plugins.triage.tasks.reportBack'
+    | 'plugins.triage.tasks.reportBackToADiscussion'
     | 'plugins.triage.tasks.review.addedAtSave'
     | 'plugins.triage.tasks.review.findings.one'
     | 'plugins.triage.tasks.review.findings.other'
@@ -24176,6 +24178,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.released.runEnded",
   "plugins.triage.tasks.released.title",
   "plugins.triage.tasks.reorder",
+  "plugins.triage.tasks.reportBack",
+  "plugins.triage.tasks.reportBackToADiscussion",
   "plugins.triage.tasks.review.addedAtSave",
   "plugins.triage.tasks.review.findings.one",
   "plugins.triage.tasks.review.findings.other",

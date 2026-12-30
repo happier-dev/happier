@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "エージェントの Run が完了前に終了したため、このタスクは再び引き受けられます。すでに行った作業は失われません。",
   "plugins.triage.tasks.released.title": "解放済み",
   "plugins.triage.tasks.reorder": "タスクを移動",
+  "plugins.triage.tasks.reportBack": "{discussion} に結果を報告",
+  "plugins.triage.tasks.reportBackToADiscussion": "ディスカッションに結果を報告",
   "plugins.triage.tasks.review.addedAtSave": "タスクとして保存したときに追加された結果",
   "plugins.triage.tasks.review.findings.one": "{count} 件の指摘 · 判断はレビューで行います",
   "plugins.triage.tasks.review.findings.other": "{count} 件の指摘 · 判断はレビューで行います",

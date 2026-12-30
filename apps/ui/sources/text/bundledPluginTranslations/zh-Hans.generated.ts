@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "代理的 Run 在完成前已结束，此任务可以重新领取。它已完成的内容不会丢失。",
   "plugins.triage.tasks.released.title": "已释放",
   "plugins.triage.tasks.reorder": "移动任务",
+  "plugins.triage.tasks.reportBack": "向 {discussion} 汇报结果",
+  "plugins.triage.tasks.reportBackToADiscussion": "向讨论汇报结果",
   "plugins.triage.tasks.review.addedAtSave": "结果在保存为任务时添加",
   "plugins.triage.tasks.review.findings.one": "{count} 条发现 · 决定在审查中作出",
   "plugins.triage.tasks.review.findings.other": "{count} 条发现 · 决定在审查中作出",
