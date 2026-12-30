@@ -1755,7 +1755,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.export`
 
-**Export document file** — Save a document into the invoking session’s workspace, or download it on the answering client. Text documents are written as Markdown, other files as they are. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.
+**Export document file** — Save the latest or a selected retained version into the invoking session’s workspace or on the answering client. Client text downloads use Markdown, HTML, or the document’s source code extension. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -1768,7 +1768,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactId` (text): Document — Document to download on the answering client, or to write into a workspace.
 - `destination` (text): Destination — Use client to download on the answering client, retaining its platform file chooser.
 - `fileName` (text): Download name — Optional answering-client file name; otherwise the current document title is used.
-- `reference` (json): File revision — Optional exact binary reference from a document revision. Omit to download the current file.
+- `bodyVersion` (number): Saved version — Exact retained body version to export. The latest version is used by default.
+- `reference` (json): File revision — Optional exact binary reference. When a body version is selected, the reference must match its file.
 - `path` (text): Workspace path — Workspace-relative destination of the file, name and extension included.
 - `overwrite` (boolean): Overwrite — Allow replacing an existing workspace file.
 - `portable` (json): Portable document — Role or Launch-profile document to save on the answering client.
@@ -7354,6 +7355,19 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `input.groupBy` (json): Group by
 - `input.path` (json): Path
 - `input.attribution` (json): Attribution
+- `input.testId` (json): Test id
+- `input.round` (json): Round
+- `input.allocationRevision` (json): Allocation revision
+- `input.enrollmentStartsAt` (json): Enrollment starts at
+- `input.enrollmentEndsAt` (json): Enrollment ends at
+- `input.evidenceEndsAt` (json): Evidence ends at
+- `input.state` (json): State
+- `input.mode` (json): Mode
+- `input.versions` (json): Versions
+- `input.goal` (json): Goal
+- `input.furtherGoals` (json): Further goals
+- `input.limits` (json): Limits
+- `input.gaps` (json): Gaps
 
 ## `deployments.environments.controller.set`
 
@@ -21226,6 +21240,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workflowRunId` (text): Workflow run id
 - `sourceSessionId` (text): Source session id
 - `updated` (json): Updated
+- `sourceSessionIds` (text_list): Source session ids
 - `scope` (select): Scope
 - `reviewIds` (text_list): Review ids
 - `spaceId` (text): Space id
