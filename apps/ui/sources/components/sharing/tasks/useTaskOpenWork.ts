@@ -62,6 +62,8 @@ export function useTaskOpenWork(input: JoinInput & Readonly<{
 }>) {
     const { askIdentity, offeredBy, choices, taskRef } = input;
     const join = useVisibleTaskJoin(input);
+    const latestJoin = React.useRef(join);
+    latestJoin.current = join;
     const selection = React.useRef<object | null>(null);
     const [read, setRead] = React.useState<{ ask: AskIdentity; state: ReadState } | null>(null);
     const [result, setResult] = React.useState<{
@@ -72,18 +74,19 @@ export function useTaskOpenWork(input: JoinInput & Readonly<{
     const state: OpenWorkState = observed.kind === 'ready' && start
         ? { kind: 'ready', preview: observed.preview, start } : observed.kind === 'ready' ? OFF : observed;
 
-    async function choose(agentId: string | null): Promise<void> {
+    /** Changes only with the ask or the agents on offer: the page reads again whenever it does. */
+    const choose = React.useCallback(async (agentId: string | null): Promise<void> => {
         const selected = agentId === null ? undefined : choices.find(choice => choice.agentId === agentId);
         if (!selected || !askIdentity || !offeredBy) {
             selection.current = null;
-            join.cancelPreview();
+            latestJoin.current.cancelPreview();
             setRead(null);
             return;
         }
         const ticket = {};
         selection.current = ticket;
         setRead({ ask: askIdentity, state: { kind: 'reading' } });
-        const preview = await join.preview(selected.target);
+        const preview = await latestJoin.current.preview(selected.target);
         if (selection.current !== ticket) return;
         if (preview.kind === 'ready') {
             const targetKey = buildBackendTargetKeyV2(preview.preview.target);
@@ -93,7 +96,7 @@ export function useTaskOpenWork(input: JoinInput & Readonly<{
             setRead({ ask: askIdentity, state: preview.kind === 'noUsableComputer'
                 ? { kind: 'noComputer', readiness: preview.readiness } : preview });
         }
-    }
+    }, [askIdentity, choices, offeredBy]);
 
     async function take(): Promise<OpenWorkResult> {
         if (!askIdentity || observed.kind !== 'ready' || (!offeredBy && !(result?.ask === askIdentity && result.pendingAsker !== null))) {

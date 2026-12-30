@@ -113,6 +113,7 @@ function Asked(props: TaskPersonViewProps) {
     const ready = openAgentId !== null && state.kind === 'ready' ? state : null;
     const followers = ready ? props.followersOf(ready.preview) : null;
     const canTake = openAgentId === null || ready?.preview.take.kind === 'allowed';
+    const needsEdit = ready?.preview.take.kind === 'refused';
     const settle = React.useRef<(kind: 'take' | 'decline') => void>(() => {});
     settle.current = kind => {
         setPressed(kind); setFailed(false); setRefused(null);
@@ -129,11 +130,11 @@ function Asked(props: TaskPersonViewProps) {
     const { onSharing } = props.work;
     React.useLayoutEffect(() => {
         const failure = failed ? t('sessionWork.cameBack.person.notSaved') : refused ? readRefusal(refused)
-            : ready?.preview.take.kind === 'refused' ? t('sessionWork.cameBack.person.needsEdit') : null;
+            : needsEdit ? t('sessionWork.cameBack.person.needsEdit') : null;
         const shared = refused && 'session' in refused ? refused.session : null;
         onFoot(<AnswerFoot pressed={pressed} failure={failure} canTake={canTake} onPress={kind => settle.current(kind)}
             onSharing={shared ? () => onSharing(shared) : undefined} />);
-    }, [canTake, failed, onFoot, onSharing, pressed, ready, refused]);
+    }, [canTake, failed, needsEdit, onFoot, onSharing, pressed, refused]);
     React.useLayoutEffect(() => () => onFoot(null), [onFoot]);
     return <View testID="task-person:asked" style={styles.asked}>
         {byline}
