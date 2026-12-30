@@ -13,6 +13,7 @@ export type OpenSessionListMoveSheetParams = Readonly<{
     runtime: EntityDragDropRuntime;
     prepareSource: () => SessionListMoveSheetSource | null;
     composerOnly?: boolean;
+    signal?: AbortSignal;
     /** Limits the sheet to the destinations one operation offers (a list's own Move to section). */
     includeDestination?: (destination: Readonly<{ targetId: string; destination?: unknown }>) => boolean;
     folderChoices?: SessionListFolderMoveChoices;
@@ -25,6 +26,7 @@ export function useSessionListMoveSheet(): UseSessionListMoveSheetResult {
     const openMoveSheet = React.useCallback(async (params: OpenSessionListMoveSheetParams) => {
         let source: SessionListMoveSheetSource | null = null;
         try {
+            if (params.signal?.aborted) return null;
             source = params.prepareSource();
             if (!source) {
                 Modal.alert(t('sessionsList.moveToFolder'), t('sessionsList.moveSheetEmpty'));
@@ -38,15 +40,18 @@ export function useSessionListMoveSheet(): UseSessionListMoveSheetResult {
                 if (open.length === 1) return await params.runtime.perform(sourceId, open[0]!.targetId, open[0]!.destination);
             }
             const { SessionListMoveSheet } = await import('./SessionListMoveSheet');
+            if (params.signal?.aborted) return null;
             return await new Promise<EntityDropOutcomeV1 | null>(resolve => {
                 let settled = false;
                 let modalId: string | null = null;
                 const settle = (outcome: EntityDropOutcomeV1 | null) => {
                     if (settled) return;
                     settled = true;
+                    params.signal?.removeEventListener('abort', cancel);
                     if (modalId) Modal.hide(modalId);
                     resolve(outcome);
                 };
+                const cancel = () => settle(null);
                 modalId = Modal.show({ component: SessionListMoveSheet,
                     chrome: { kind: 'card', title: params.composerOnly ? t('entityDragDrop.composer.mentionInComposer') : t('sessionsList.moveSheetTitle', { item: params.sourceLabel }) },
                     closeOnBackdrop: true, onRequestClose: () => settle(null),
@@ -54,6 +59,8 @@ export function useSessionListMoveSheet(): UseSessionListMoveSheetResult {
                         includeDestination: params.includeDestination, folderChoices: params.folderChoices,
                         searchPlaceholder: params.searchPlaceholder, onComplete: settle, onCancel: () => settle(null) },
                 });
+                params.signal?.addEventListener('abort', cancel, { once: true });
+                if (params.signal?.aborted) cancel();
             });
         } catch (error) {
             Modal.alert(t('common.error'), error instanceof HappyError ? error.message : t('errors.unknownError'));
