@@ -2882,12 +2882,21 @@ describe('captured Account Action response decoding', () => {
         expect(JSON.stringify(requesterPolicy)).not.toContain('pc_other');
     });
 
-    it.each(['detached', 'attached'] as const)('delivers the App-selected model to the daemon for a guest Review (%s)', async scope => {
+    it.each([
+        ['detached', 'e2ee', 'e2ee', 'matching', null],
+        ['attached', 'e2ee', 'e2ee', 'matching', null],
+        ['attached', 'plain', 'e2ee', 'matching', null],
+        ['attached', 'e2ee', 'plain', 'matching', null],
+        ['attached', 'plain', 'plain', 'matching', null],
+        ['attached', 'e2ee', 'e2ee', 'missing', 'installation_key_unbound'],
+        ['attached', 'e2ee', 'e2ee', 'different', 'installation_key_mismatch'],
+        ['attached', 'e2ee', 'e2ee', 'unopened', 'installation_key_unbound'],
+    ] as const)('sends a guest Review to the selected model or refuses it before dispatch (%s, %s owner, %s guest, %s key)', async (scope, ownerMode, guestMode, key, refusal) => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
-        const captured = await captureEncryptedActionHome(secret, 1);
-        if (!captured) throw new Error('Expected captured encrypted Account');
+        const captured = guestMode === 'e2ee' ? await captureEncryptedActionHome(secret, 1) : account;
+        if (!captured) throw new Error('Expected the guest Account');
         const machineId = 'machine-1';
         const { mkdtemp, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
@@ -2915,23 +2924,52 @@ describe('captured Account Action response decoding', () => {
             installationXWingPublicKey, installationXWingKeySignature: signMachineInstallationXWingKeyV1(
                 { installationId, installationXWingPublicKey }, installationPrivateKey), accessClass: 'full' as const };
 
-        const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
-        const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
-        const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
-            homeId: binding.serverIdentityId, accountId: binding.accountId, recoverySecret: secret, randomBytes: getRandomBytes,
-        });
-        homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: {
-            ...createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials),
-            signedXWingRecipient, accountScopedWriteV2At: 1,
-        } });
+        if (guestMode === 'e2ee') {
+            const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+            const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+            const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId: binding.serverIdentityId, accountId: binding.accountId, recoverySecret: secret, randomBytes: getRandomBytes,
+            });
+            homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: {
+                ...createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials),
+                signedXWingRecipient, accountScopedWriteV2At: 1,
+            } });
+        }
         const custodian = { accountId: 'custodian' };
         const priorStorage = storage.getState();
         onTestFinished(() => storage.setState(priorStorage, true));
         storage.setState({ profileScope: captured.accountLifetime.scope });
-        storage.getState().applyMachines([createMachineFixture({
-            id: machineId, installationId, storageMode: 'e2ee',
-            metadata: createMachineMetadataFixture({ installationPublicKey: daemonIdentity.publicKey }),
-        })]);
+        const incompatibleAccess = ownerMode === 'e2ee' && guestMode === 'plain';
+        const machineRow = {
+            ...createPlainMachineRowFixture({ id: machineId, accountId: custodian.accountId }),
+            ...(ownerMode === 'plain' ? { dataEncryptionKey: null }
+                : incompatibleAccess ? { dataEncryptionKey: null, metadata: null, daemonState: null } : {}),
+            installationId, installationPublicKey: encodeBase64(installationPublicKey), accessClass: 'full' as const,
+            access: { custodian: { ...custodian, displayName: 'Machine custodian' }, role: 'use' as const,
+                resourceMode: ownerMode,
+                ...(incompatibleAccess ? { accessState: 'refused' as const, reason: 'recipient_encryption_incompatible' as const }
+                    : { accessState: 'ready' as const, sessionStart: 'scoped' as const }) },
+        };
+        if (ownerMode === 'plain') {
+            const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
+            await fetchAndApplyMachines({
+                credentials: captured.credentials, expectedAccountMode: guestMode, encryption: null, machineDataKeys: new Map(),
+                request: async () => Response.json([machineRow]), throwOnError: true,
+                applyMachines: machines => storage.getState().applyMachines(machines),
+            });
+            expect(storage.getState().machines[machineId]).toMatchObject({
+                storageMode: 'plain', availability: { kind: 'available' }, installationPublicKey: encodeBase64(installationPublicKey), isShared: true,
+            });
+        } else if (!incompatibleAccess && key !== 'unopened') {
+            storage.getState().applyMachines([createMachineFixture({
+                id: machineId, installationId, storageMode: 'e2ee',
+                metadata: createMachineMetadataFixture(key === 'missing' ? {} : {
+                    installationPublicKey: key === 'different'
+                        ? encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22)).publicKey, 'base64url')
+                        : daemonIdentity.publicKey,
+                }),
+            })]);
+        }
         const sessionId = 'guest-session';
         if (scope === 'attached') {
             const features = createRootLayoutFeaturesResponse({
@@ -2941,11 +2979,7 @@ describe('captured Account Action response decoding', () => {
             homes.answer(serverId, '/v1/features', { body: features });
             homes.answer(serverId, '/v1/features/authenticated', { body: features });
             homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
-                body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
-                    ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
-                    installationId, installationPublicKey: encodeBase64(installationPublicKey), accessClass: 'full',
-                    access: { custodian: { ...custodian, displayName: 'Machine custodian' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped' },
-                } : null).json(),
+                body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? machineRow : null).json(),
             }) });
         }
         const actionId = REVIEW_START_ACTION_ID_V1;
@@ -2959,21 +2993,21 @@ describe('captured Account Action response decoding', () => {
                 modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'native-review-model' },
                 runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
         };
-        await answerChangedReviewer(secret, { reviewer: changedReviewer });
+        if (guestMode === 'e2ee') await answerChangedReviewer(secret, { reviewer: changedReviewer });
         const settingsVersion = 7;
         await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
-        homes.answer(serverId, '/v2/account/settings', { body: { version: settingsVersion, content: { t: 'encrypted',
-            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+        const settings = { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } } };
+        homes.answer(serverId, '/v2/account/settings', { body: { version: settingsVersion, content: guestMode === 'e2ee'
+            ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
-                payload: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } } },
-            }) } } });
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: settings,
+            }) } : { t: 'plain', v: settings } } });
         homes.answer(serverId, authorizationPath, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-review-proof',
                 binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
-                    accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
-                    restrictedReviewStartCodec: true,
+                    accountEncryptionMode: guestMode, custodianAccountId: custodian.accountId,
+                    ...(guestMode === 'e2ee' ? { restrictedReviewStartCodec: true } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
                 installationRecipient,
@@ -2985,7 +3019,14 @@ describe('captured Account Action response decoding', () => {
         const accountSnapshotResult = vi.fn();
         homes.answer(serverId, actionPath, { select: async body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the Home-admitted encrypted Review');
+            if (!executionAuthorization) throw new Error('Expected the Home-admitted Review');
+            if (guestMode === 'plain') {
+                expect(executionAuthorization.binding).toMatchObject({
+                    accountId: root.accountId, custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain',
+                });
+                expect(envelope).toMatchObject({ v: 1, input });
+                return { body: { v: 1, actionId, requestId: root.requestId, execution: { ok: true, result } } };
+            }
             try {
                 const { executeExternalAction } = await import('../../../../cli/src/daemon/externalActions/executeExternalAction');
                 const { testAccountActionCustody } = await import('../../../../cli/src/rpc/handlers/externalAction.testkit');
@@ -3000,7 +3041,7 @@ describe('captured Account Action response decoding', () => {
                 });
                 onTestFinished(snapshots.dispose);
                 const machineAdmission = { actorAccountId: root.accountId, custodianAccountId: custodian.accountId,
-                    machineId, installationId, role: 'use' as const, encryptionMode: 'e2ee' as const };
+                    machineId, installationId, role: 'use' as const, encryptionMode: ownerMode };
                 const signal = new AbortController().signal;
                 const reply = await executeExternalAction({
                     actionId, envelope, executionAuthorization, currentMachineId: machineId, currentInstallationId: installationId,
@@ -3047,7 +3088,7 @@ describe('captured Account Action response decoding', () => {
                     } },
                 });
                 expect(ownerCredentials).not.toHaveBeenCalled();
-                if (reply.kind !== 'response') throw new Error(`Action did not reach provider preparation: ${JSON.stringify(reply)}`);
+                if (reply.kind !== 'response') throw new Error('Review did not reach provider preparation');
                 return { body: reply.response };
             } catch (error) {
                 if (error instanceof Error) console.warn('fixture relay failure', {
@@ -3066,11 +3107,24 @@ describe('captured Account Action response decoding', () => {
                 binding: root, input, authority: 'present_user',
                 machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey, custodian },
             });
+        if (incompatibleAccess) {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: 'admission_unavailable', effectAttempted: false });
+            expect(homes.requestsFor(authorizationPath)).toHaveLength(0);
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+            return;
+        }
         expect(homes.requestsFor(authorizationPath), JSON.stringify(dispatched)).toHaveLength(1);
+        if (refusal) {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: refusal, effectAttempted: false });
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+            expect(reachedReader).not.toHaveBeenCalled();
+            return;
+        }
         expect(homes.requestsFor(actionPath), JSON.stringify(dispatched)).toHaveLength(1);
+        expect(dispatched).toEqual({ ok: true, result });
+        if (guestMode === 'plain') return;
         expect(reachedReader, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
         expect(accountSnapshotResult.mock.calls).toEqual([]);
-        expect(dispatched).toEqual({ ok: true, result });
         if (scope === 'attached') {
             expect(received).toHaveBeenCalledExactlyOnceWith(sessionId, input.reviewers[0].modelSelection);
         } else {

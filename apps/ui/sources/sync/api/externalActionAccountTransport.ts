@@ -407,15 +407,17 @@ export async function executeOriginalAccountRequesterOperation(params: Readonly<
         : withActionAccountRequestSignal(account, params.signal, signal => read(account.request, signal));
 }
 
-/** The reader's opened Machine content for the installation sealer; a Machine it cannot open stays Home-vouched. */
-export function readOpenedExecutorKeyPin(account: LazyActionAccountContext, machineId: string) {
-    return readOpenedExecutorKeyPinForScope(account.accountLifetime.scope, machineId);
+/** Read the installation pin from opened Machine content. Plain content leaves the key Home-vouched. */
+export function readOpenedExecutorKeyPin(account: LazyActionAccountContext, machineId: string, requireOpenedContent = false) {
+    return readOpenedExecutorKeyPinForScope(account.accountLifetime.scope, machineId, requireOpenedContent);
 }
 
-export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | null, machineId: string) {
-    if (!areServerAccountScopesEqual(storage.getState().profileScope, scope)) return undefined;
-    const machine = storage.getState().machines[machineId];
-    if (!machine?.metadata || machine.availability?.kind === 'locked' || !machine.storageMode) return undefined;
+export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | null, machineId: string, requireOpenedContent = false) {
+    const { profileScope, machines } = storage.getState();
+    const machine = areServerAccountScopesEqual(profileScope, scope) ? machines[machineId] : undefined;
+    if (!machine?.metadata || machine.availability?.kind === 'locked' || !machine.storageMode) {
+        return requireOpenedContent ? null : undefined;
+    }
     return readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.storageMode,
         installationPublicKey: machine.metadata.installationPublicKey });
 }
@@ -2828,8 +2830,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
-                        : readOpenedExecutorKeyPin(account, root.machineId)
-                            ?? (encryptedReviewStart && !root.restrictedTarget && installationRecipient?.accessClass === 'full' ? null : undefined),
+                        : readOpenedExecutorKeyPin(account, root.machineId,
+                            encryptedReviewStart && !root.restrictedTarget && installationRecipient?.accessClass === 'full'),
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),
                     ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
