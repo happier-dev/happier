@@ -241,7 +241,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             inputSchema: AnalyticsViewUpdateInputV1Schema,
             resultSchema: AnalyticsViewUpdateResultV1Schema,
             run(input: AnalyticsViewUpdateInputV1, context: PluginInvocationContext) {
-                return updateAnalyticsView(context, input);
+                return updateAnalyticsView(context, input, queryReadAction);
             },
         },
         [ANALYTICS_VIEW_ACTION_IDS.hostedConsent]: {

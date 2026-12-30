@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import { SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
@@ -29,7 +29,7 @@ export const definitionRead = SAVED_DATABASE_QUERY_READ_ACTION_V1;
 export const sourceRefusalCode = 'collection_unavailable';
 
 export async function createRegisteredWorkbenchFixture(
-    refs: readonly SavedDatabaseQueryRefV1[],
+    refs: readonly (SavedDatabaseQueryRefV1 & { definition?: Pick<SavedDatabaseQueryV1, 'sql' | 'parameters'> })[],
     grants: { queryViewers: readonly string[]; connectionViewers: readonly string[] },
     series?: readonly Readonly<{ period: string; total: number }>[],
     declaresRange: boolean | 'ordinary' | 'text' = true,
@@ -42,7 +42,7 @@ export async function createRegisteredWorkbenchFixture(
     const { collection: connectionRows } = createWorkbenchAccountCollectionFixture({
         definition: databaseConnections, pluginId: plugin.manifest.id,
     });
-    for (const ref of refs) {
+    for (const { definition, ...ref } of refs) {
         await queryRows.put({ rowId: ref.rowId, body: {
             ...ref, queryId: 'orders', label: 'Recent orders', connectionRef,
             sql: series ? `SELECT period, total FROM daily_orders
@@ -61,7 +61,7 @@ export async function createRegisteredWorkbenchFixture(
                 { name: 'from', defaultValue: { type: 'integer', value: '1' } },
                 { name: 'to', defaultValue: { type: 'integer', value: '4096' } },
             ],
-            visibility: 'private',
+            ...definition, visibility: 'private',
         }, events: [] }, { expectedRevision: 'absent' });
     }
     await connectionRows.put({
@@ -87,11 +87,13 @@ export async function createRegisteredWorkbenchFixture(
         `);
     } finally { database.close(); }
 
+    const withdrawnQueries = new Set<string>();
     // The test Home attests an addressed row and its grant for this exact requester.
     function accountStorage(accountId: string): PluginAccountStorageScope {
         const queries = { ...queryRows, sharing: { ...queryRows.sharing,
             async get(address: { ownerAccountId: string; rowId: string }) {
-                const row = address.ownerAccountId === ownerAccountId && grants.queryViewers.includes(accountId)
+                const row = address.ownerAccountId === ownerAccountId && grants.queryViewers.includes(accountId) &&
+                    !withdrawnQueries.has(address.rowId)
                     ? await queryRows.get(address.rowId) : undefined;
                 if (!row) throw new PluginError({ code: sourceRefusalCode });
                 return { ...row, ownerAccountId, access: 'view' as const };
@@ -132,6 +134,9 @@ export async function createRegisteredWorkbenchFixture(
         kit.invokeAction(localId, input, invocation(accountId, sessionId));
     return {
         readSecretsFor,
+        withdrawSharedQuery(ref: SavedDatabaseQueryRefV1) {
+            withdrawnQueries.add(ref.rowId);
+        },
         observeDefinition(input: JsonValue, invalidate: PluginActionReadInvalidation, accountId: string, sessionId?: string) {
             return kit.observeAction(definitionRead.localId, input, invalidate, invocation(accountId, sessionId));
         },

@@ -696,10 +696,26 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         let artifactWrites = 0;
         let savedRevision = revision;
         const artifactWatchers = new Set<() => void>();
-        const workbench = await createRegisteredWorkbenchFixture([savedQuery, repinnedSource.savedQuery], {
-            queryViewers: [surface.accountId, 'second-viewer', 'agent-account', 'refused'],
-            connectionViewers: ['second-viewer', 'agent-account'],
+        const marketQuery = { ...savedQuery, rowId: 'orders:5', revision: 5 };
+        const reorderedQuery = { ...savedQuery, rowId: 'orders:6', revision: 6 };
+        const newestQuery = { ...savedQuery, rowId: 'orders:7', revision: 7 };
+        const namedParameters = (fields: readonly string[], defaults: readonly string[]) => ({
+            sql: `SELECT '2026-01-01' AS period, 10 AS total, ${fields.map(field => `:${field} AS ${field}`).join(', ')}`,
+            parameters: fields.map((name, index) => ({ name, defaultValue: { type: 'text' as const, value: defaults[index]! } })),
         });
+        const grants = {
+            queryViewers: [surface.accountId, 'second-viewer', 'agent-account', 'refused'],
+            connectionViewers: [surface.accountId, 'second-viewer', 'agent-account'],
+        };
+        const workbench = await createRegisteredWorkbenchFixture([
+            savedQuery, repinnedSource.savedQuery,
+            { ...marketQuery, definition: namedParameters(['market', 'segment', 'obsolete'], ['US', 'all', 'old']) },
+            { ...reorderedQuery, definition: namedParameters(['segment', 'channel', 'market'], ['all', 'web', 'US']) },
+            { ...newestQuery, definition: {
+                sql: 'SELECT :market AS market, :locale AS locale',
+                parameters: [{ name: 'market', defaultValue: { type: 'text', value: 'CA' } }, { name: 'locale' }],
+            } },
+        ], grants);
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         function bindRequester(accountId: string, sessionId?: string) {
             const signal = new AbortController().signal;
@@ -958,6 +974,57 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 viewId: artifactId, sourceKind: 'database-query', dimensions: [],
                 sourceRevision: repinnedSource.savedQuery.revision, observedAtMs,
             });
+
+            const chart = { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } };
+            const textValues = (...values: string[]) => values.map(value => ({ type: 'text' as const, value }));
+            const repinChart = (savedQuery: SavedDatabaseQueryRefV1, parameters?: ReturnType<typeof textValues>) => update({
+                presentation: chart, source: { kind: 'database-query', savedQuery },
+                ...(parameters === undefined ? {} : { parameters }),
+            });
+            await workbench.verify(newestQuery);
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            await repinChart(reorderedQuery);
+
+            await resource.read({ ...coldOpen,
+                context: { kind: 'surface', mountInstanceKey: 'board-market-reopened', launchInput: { artifactId } },
+            });
+            expect(statementRequests.at(-1)).toMatchObject({
+                accountId: 'second-viewer', input: { savedQuery: reorderedQuery, parameters: textValues('retail', 'web', 'FR') },
+            });
+            const reopenChart = () => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId },
+                bindRequester('agent-account', 'agent-session'));
+            const renderedValues = (...values: string[]) => ({
+                result: {
+                    ok: true, provenance: { savedQuery: reorderedQuery },
+                    results: [{ rows: [{ cells: [...textValues('2026-01-01'), { type: 'integer', value: '10' }, ...textValues(...values)] }] }],
+                },
+            });
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'web', 'FR'));
+            await expect(repinChart(newestQuery)).rejects.toMatchObject({ code: 'database_saved_query_parameter_missing' });
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'web', 'FR'));
+
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            await repinChart(reorderedQuery, []);
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('all', 'web', 'US'));
+
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            const writesBeforeRefusal = artifactWrites;
+            grants.connectionViewers = grants.connectionViewers.filter(accountId => accountId !== surface.accountId);
+            await expect(repinChart(reorderedQuery)).rejects.toMatchObject({ code: 'database_saved_query_parameter_missing' });
+            expect(artifactWrites).toBe(writesBeforeRefusal);
+            await expect(reopenChart()).resolves.toMatchObject({
+                result: { ok: true, provenance: { savedQuery: marketQuery } },
+            });
+            await repinChart(reorderedQuery, textValues('retail', 'store', 'FR'));
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'store', 'FR'));
+
+            await repinChart(marketQuery, textValues('DE', 'business', 'discard me'));
+            workbench.withdrawSharedQuery(marketQuery);
+            await expect(workbench.invoke(definitionRead, marketQuery, surface.accountId))
+                .rejects.toMatchObject({ code: sourceRefusalCode });
+            await expect(workbench.invoke(definitionRead, reorderedQuery, surface.accountId)).resolves.toMatchObject(reorderedQuery);
+            await repinChart(reorderedQuery, textValues('business', 'partner', 'DE'));
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('business', 'partner', 'DE'));
         } finally {
             try { await kit.dispose(); }
             finally { await workbench.dispose(); }

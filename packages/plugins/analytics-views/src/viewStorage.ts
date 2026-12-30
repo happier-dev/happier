@@ -107,14 +107,49 @@ async function writeAnalyticsView(
     return updated;
 }
 
+async function inheritRepinnedViewParameters(
+    context: ViewStorageContext,
+    queryReadAction: PluginContributionRef,
+    previous: SavedDatabaseQueryRefV1,
+    target: SavedDatabaseQueryRefV1,
+    values: readonly DatabaseValueV1[],
+): Promise<DatabaseValueV1[]> {
+    const result = await context.services.actions.execute(queryReadAction,
+        { chartParametersFrom: previous, chartParametersTo: target }, { signal: context.signal });
+    if (isPluginActionApprovalRequestCreated(result)) {
+        throw new PluginError({ code: 'analytics_view_source_approval_required', details: result });
+    }
+    const { chartParameterSources, parameters } = result as SavedDatabaseQueryReadResultV1;
+    if (parameters.length > 0 && chartParameterSources === undefined) {
+        throw new PluginError({ code: 'database_saved_query_parameter_missing' });
+    }
+    const inherited = parameters.map((_, index) => {
+        const previousIndex = chartParameterSources?.[index];
+        return previousIndex == null ? undefined : values[previousIndex];
+    });
+    const lastOverride = inherited.findLastIndex(value => value !== undefined);
+    return parameters.map(({ defaultValue }, index) => {
+        const value = inherited[index] ?? defaultValue;
+        if (value === undefined) throw new PluginError({ code: 'database_saved_query_parameter_missing' });
+        return value;
+    }).slice(0, lastOverride + 1);
+}
+
 export async function updateAnalyticsView(
     context: PluginInvocationContext,
     input: AnalyticsViewUpdateInputV1,
+    queryReadAction: PluginContributionRef,
 ): Promise<AnalyticsViewUpdateResultV1> {
     const { artifactId, expectedRevision, ...definition } = input;
-    const current = await readAnalyticsView(context, artifactId);
-    const parameters = definition.parameters ?? (definition.source.kind === 'database-query' ? current.parameters : undefined);
-    const executableChanged = !pluginJsonValuesEqual(current.source, definition.source) ||
+    const current = await readPinnedAnalyticsView(context, { artifactId, revision: expectedRevision });
+    const sourceChanged = !pluginJsonValuesEqual(current.source, definition.source);
+    let parameters = definition.parameters;
+    if (parameters === undefined && current.source.kind === 'database-query' && definition.source.kind === 'database-query') {
+        parameters = sourceChanged && current.parameters?.length
+            ? await inheritRepinnedViewParameters(context, queryReadAction, current.source.savedQuery, definition.source.savedQuery, current.parameters)
+            : current.parameters;
+    }
+    const executableChanged = sourceChanged ||
         !pluginJsonValuesEqual(current.parameters ?? [], parameters ?? []);
     const { hostedDataViewId } = current;
     // The Artifact owner invalidates the hosted row in the same transaction as the body write.

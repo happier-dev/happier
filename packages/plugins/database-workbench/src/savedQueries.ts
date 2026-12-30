@@ -213,7 +213,13 @@ const queryAction = {
 
 const chartRevisionReadInput = defineProtocolObject({ preferLatestVerifiedFor: SavedDatabaseQueryRefV1Schema }, closed);
 const editRevisionReadInput = defineProtocolObject({ preferLatestForEditing: SavedDatabaseQueryRefV1Schema }, closed);
-const readQueryInput = defineProtocolUnion([SavedDatabaseQueryRefV1Schema, chartRevisionReadInput, editRevisionReadInput]);
+const chartParameterComparisonInput = defineProtocolObject({
+    chartParametersFrom: SavedDatabaseQueryRefV1Schema,
+    chartParametersTo: SavedDatabaseQueryRefV1Schema,
+}, closed);
+const readQueryInput = defineProtocolUnion([
+    SavedDatabaseQueryRefV1Schema, chartRevisionReadInput, editRevisionReadInput, chartParameterComparisonInput,
+]);
 type ReadQueryInput = ReturnType<typeof readQueryInput.parse>;
 
 function isChartRevisionRead(input: ReadQueryInput): input is ReturnType<typeof chartRevisionReadInput.parse> {
@@ -260,6 +266,26 @@ async function latestQueryRevision(
     return selected;
 }
 
+async function projectChartRevision(
+    previous: SavedDatabaseQueryV1,
+    revision: AssembledRevision,
+    context: AccountDataContext,
+): Promise<SavedDatabaseQueryReadResultV1> {
+    const result = projectSavedDatabaseQuery(revision);
+    const current = revision.value;
+    if (previous.parameters.length === 0 || current.parameters.length === 0) return result;
+    // A chart still opens when its connection can't be read; its fields then start from the query's defaults.
+    const engine = await admitConnection({ kind: 'connection', ...current.connectionRef }, 'read', connectionActionContext(context))
+        .then(({ value }) => value?.engine, () => undefined);
+    context.signal.throwIfAborted();
+    if (!engine) return result;
+    const previousKeys = savedQueryParameterKeys(previous.sql, engine, previous.parameters.length);
+    const previousPositions = new Map(previousKeys.flatMap((key, index) => key === undefined ? [] : [[key, index] as const]));
+    const chartParameterSources = savedQueryParameterKeys(current.sql, engine, current.parameters.length)
+        .map(key => key === undefined ? null : previousPositions.get(key) ?? null);
+    return { ...result, chartParameterSources };
+}
+
 export const readSavedDatabaseQueryAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.read', fallback: 'Read saved database query' },
@@ -274,20 +300,16 @@ export const readSavedDatabaseQueryAction = {
         if (isChartRevisionRead(read)) {
             const admitted = await readRevisionForRequester(read.preferLatestVerifiedFor, context);
             const { revision } = await latestQueryRevision(admitted, context.signal, 'verified');
-            const result = projectSavedDatabaseQuery(revision);
-            const previous = admitted.revision.value;
-            const current = revision.value;
-            if (previous.revision === current.revision || previous.parameters.length === 0 || current.parameters.length === 0) return result;
-            // A chart still opens when its connection can't be read; its fields then start from the query's defaults.
-            const engine = await admitConnection({ kind: 'connection', ...current.connectionRef }, 'read', connectionActionContext(context))
-                .then(({ value }) => value?.engine, () => undefined);
-            context.signal.throwIfAborted();
-            if (!engine) return result;
-            const previousKeys = savedQueryParameterKeys(previous.sql, engine, previous.parameters.length);
-            const previousPositions = new Map(previousKeys.flatMap((key, index) => key === undefined ? [] : [[key, index] as const]));
-            const chartParameterSources = savedQueryParameterKeys(current.sql, engine, current.parameters.length)
-                .map(key => key === undefined ? null : previousPositions.get(key) ?? null);
-            return { ...result, chartParameterSources };
+            return admitted.revision.value.revision === revision.value.revision
+                ? projectSavedDatabaseQuery(revision)
+                : projectChartRevision(admitted.revision.value, revision, context);
+        }
+        if ('chartParametersFrom' in read) {
+            const [previous, current] = await Promise.all([
+                readRevisionForRequester(read.chartParametersFrom, context),
+                readRevisionForRequester(read.chartParametersTo, context),
+            ]);
+            return projectChartRevision(previous.revision.value, current.revision, context);
         }
         if (isEditRevisionRead(read)) {
             const { collection, accountId } = queryAccount(context);
@@ -303,8 +325,8 @@ export const readSavedDatabaseQueryAction = {
     },
     async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: AccountDataContext) {
         const read = input as ReadQueryInput;
-        // Editors take a snapshot when opened. Only exact revision readers subscribe.
-        if (isChartRevisionRead(read) || isEditRevisionRead(read)) return { dispose() {} };
+        // Editors and comparisons take snapshots. Only single exact revision readers subscribe.
+        if (isChartRevisionRead(read) || isEditRevisionRead(read) || 'chartParametersFrom' in read) return { dispose() {} };
         const { collection, row } = await readRevisionForRequester(read, context);
         return collection.watch({ kind: 'row', rowId: row.rowId }, () => invalidate());
     },
