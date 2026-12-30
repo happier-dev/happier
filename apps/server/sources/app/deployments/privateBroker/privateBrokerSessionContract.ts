@@ -13,6 +13,7 @@ export const BROKER_SESSIONS_PATH = '/v1/broker/sessions';
 const id = z.string().check(z.minLength(1));
 const target = { startOperationId: id, sessionId: id };
 const turn = { turnId: id, agentTurnId: id };
+export const privateBrokerStartedTurnSchema = z.strictObject({ ...turn, providerSessionId: id });
 const startRetryRead = z.strictObject({ previousJob: BrokerJobV1Schema });
 
 const sendProof = { operationId: z.uuid(), pressDigest: id };
@@ -32,6 +33,12 @@ export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('stop'), ...target, turnId: id }),
     z.strictObject({ kind: z.literal('take-up'), ...target, turn: z.strictObject({
         ...turn, providerStopAccepted: z.optional(z.literal(true)),
+        transcriptCheckpoint: z.optional(z.strictObject({
+            assistant: z.optional(z.string()),
+            closedAssistant: z.optional(z.string()),
+            reasoning: z.optional(z.string()),
+            tools: z.optional(z.array(z.strictObject({ callId: id, status: z.enum(['running', 'completed']) }))),
+        })),
     }) }),
     z.strictObject({ kind: z.literal('read'), ...target, after: z.nullable(z.string()), retainedTurn: z.optional(z.strictObject(turn)),
         startRetry: z.optional(startRetryRead) }),
@@ -45,7 +52,8 @@ export const privateBrokerStartRetryReadSchema = z.strictObject({
     ok: z.literal(true),
     result: z.nullable(z.discriminatedUnion('state', [
         z.strictObject({ state: z.literal('admitted'), operationId: z.uuid(), job: BrokerJobV1Schema }),
-        z.strictObject({ state: z.enum(['started', 'uncertain']), operationId: z.uuid() }),
+        z.strictObject({ state: z.literal('started'), operationId: z.uuid(), turn: z.optional(privateBrokerStartedTurnSchema) }),
+        z.strictObject({ state: z.literal('uncertain'), operationId: z.uuid() }),
         z.strictObject({ state: z.literal('refused'), operationId: z.uuid(), failure: ActionExecuteFailureSchema }),
     ])),
 });

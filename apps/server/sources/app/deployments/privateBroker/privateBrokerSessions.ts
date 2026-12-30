@@ -33,9 +33,11 @@ import { openBrokerNdjson } from './privateBrokerNdjson';
 import type { createBrokerEntryRenewal } from './privateBrokerEntryRenewal';
 import { createPrivateBrokerCloudSend } from './privateBrokerCloudSend';
 import { bindPrivateBrokerCloudInvocation, openPrivateBrokerCloudRuntime, reportBrokerCloudCleanupFailure } from './openPrivateBrokerCloudRuntime';
-import { privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema,
+import {
+    privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema,
     privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema, privateBrokerStartRetryAdmissionSchema,
-    type privateBrokerSessionAcceptedSchema } from './privateBrokerSessionContract';
+    privateBrokerStartedTurnSchema, type privateBrokerSessionAcceptedSchema,
+} from './privateBrokerSessionContract';
 import type { admitBrokerPress, readBrokerSignedPressDigest, registerPrivateBrokerJobRoutes } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
@@ -47,6 +49,7 @@ const startRecord = z.strictObject({
         identity: z.custom<PluginContributionIdentityV1>(value => PluginContributionIdentityV1Schema.safeParse(value).success),
         descriptor: RuntimeDescriptorV1Schema,
         providerSessionId: z.string(), configuration: AgentSessionConfigurationSnapshotV1Schema,
+        firstTurn: z.optional(z.omit(privateBrokerStartedTurnSchema, { providerSessionId: true })),
     }),
 });
 type StartRecord = z.output<typeof startRecord>['result'];
@@ -311,7 +314,13 @@ export function createPrivateBrokerSessions(
         const scope = previous.cloud_start;
         if (previous.digest !== digest || scope?.homeId !== homeId || scope.sessionId !== sessionId
             || scope.accountId !== requester.accountId) return brokerUnavailable();
+        function started(operationId: string, record: StartRecord) {
+            return { state: 'started', operationId, ...(record.firstTurn
+                ? { turn: { ...record.firstTurn, providerSessionId: record.providerSessionId } } : {}) } as const;
+        }
         if (!scope.retriedBy) {
+            const settled = startRecord.safeParse(previous.result);
+            if (settled.success) return { ok: true, result: started(operationId, settled.data.result) } as const;
             // Home can have adopted this Retry just before it stopped, leaving it unclaimed.
             const current = scope.retryOf && privateBrokerStartRetryAdmissionSchema.safeParse(previous.result);
             return { ok: true, result: current && current.success
@@ -328,8 +337,9 @@ export function createPrivateBrokerSessions(
         if (failure.success && failure.data.effectAttempted === false) {
             return { ok: true, result: { state: 'refused', operationId: scope.retriedBy, failure: failure.data } } as const;
         }
-        const state = startRecord.safeParse(replacement.result).success ? 'started' : 'uncertain';
-        return { ok: true, result: { state, operationId: scope.retriedBy } } as const;
+        const settled = startRecord.safeParse(replacement.result);
+        return { ok: true, result: settled.success
+            ? started(scope.retriedBy, settled.data.result) : { state: 'uncertain', operationId: scope.retriedBy } } as const;
     }
 
     return async function handle(request: FastifyRequest, reply: FastifyReply) {
@@ -471,7 +481,12 @@ export function createPrivateBrokerSessions(
                     const record = { kind: 'cloud-session' as const, homeId, sessionId, accountId: proof.requester.accountId,
                         entryDigest: entry.pinned_digest, descriptor, identity: selection.identity, configuration };
                     const providerSessionId = selection.selection.launch.kind === 'resume' ? selection.selection.launch.providerSessionId : undefined;
+                    let firstTurn: StartRecord['firstTurn'];
                     const connection = await openConnection(operationId, stream, { ...record, providerSessionId }, entry, agent, event => {
+                        const observation = event.event;
+                        if (observation.kind === 'turn-start' && observation.turnId === input.turnId && observation.agentTurnId) {
+                            firstTurn = { turnId: observation.turnId, agentTurnId: observation.agentTurnId };
+                        }
                         // Publish the first-input rejection after settling the operation that enables a Retry.
                         if (rejectedEvent) return;
                         if (event.event.kind === 'input-rejected' && event.event.inputIds.includes(input.inputId)) rejectedEvent = event;
@@ -483,7 +498,7 @@ export function createPrivateBrokerSessions(
                     if (!accepted.ok) return accepted;
                     const retainedId = connection.readProviderSessionId();
                     if (!retainedId) return brokerUncertain();
-                    return { ok: true, result: { ...record, providerSessionId: retainedId } };
+                    return { ok: true, result: { ...record, providerSessionId: retainedId, ...(firstTurn ? { firstTurn } : {}) } };
                 },
             }).then(async outcome => {
                 if (outcome.ok && !open.has(operationId)) {

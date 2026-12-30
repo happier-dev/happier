@@ -43,7 +43,6 @@ export function createHomeCloudPublication(params: Readonly<{
     reportPublicationFailure(error: unknown): void;
     publishTurnProgress(progress: SessionTurnProgressV1 | null): Promise<void>;
     reopensRetainedSession: boolean;
-    checkpointDirectStreams: boolean;
     signal: AbortSignal;
     protectProviderContent(value: unknown, omitUnfinishedTail?: boolean): unknown;
     readAdmittedRequester(): HomeCloudRequester | undefined;
@@ -74,9 +73,8 @@ export function createHomeCloudPublication(params: Readonly<{
         bind(runtime: HomeCloudRuntime) {
             const runtimeMessageDeltaBridge = createKeyedStreamedTranscriptBridge({
                 provider, createSessionForStream: () => session,
-                // Direct foreground streams can adopt the same open row when Home takes the turn up.
-                durableCommitsRequireExplicitEnable: args => !params.checkpointDirectStreams
-                    || !args.foregroundTurnId || args.messageId !== undefined,
+                // Foreground streams can adopt the same open row when Home takes the turn up.
+                durableCommitsRequireExplicitEnable: args => !args.foregroundTurnId || args.messageId !== undefined,
             }, input => createStreamedTranscriptWriter(input, {
                 createEphemeralSendFailure: reason => ({ accepted: false, epoch: 0, reason }),
                 normalizeEphemeralSendOutcome: outcome => hasAcceptedEphemeralSendOutcome(outcome)
@@ -189,7 +187,6 @@ export function createHomeCloudPublication(params: Readonly<{
                     });
                 },
                 async restoreTurnTranscript({ turnId, agentTurnId }: Readonly<{ turnId: string; agentTurnId: string }>) {
-                    if (!params.checkpointDirectStreams) return;
                     const { open, closed, tools } = await readHomeCloudTranscriptCheckpoints(publisher, turnId, signal);
                     for (const checkpoint of Object.values(open)) {
                         const channel = checkpoint.kind === 'assistant' ? 'assistant' : 'reasoning';

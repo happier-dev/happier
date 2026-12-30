@@ -19,6 +19,7 @@ import {
     TeamCredentialDirectMaterialUpsertResponseV1Schema,
     teamCredentialDirectMaterialPathV1,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { isRecord } from '@happier-dev/plugin-sdk';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -32,7 +33,7 @@ import {
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -45,6 +46,7 @@ import { registerSessionReadBatchRoute } from '@/app/api/routes/session/register
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
+import { eventRouter } from '@/app/events/eventRouter';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -56,6 +58,7 @@ import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOri
 import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/registerTeamCredentialResourceRoutes';
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
+import { decodeSessionMessageContentFromStorage } from '@/storage/sessionMessageContent';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -66,7 +69,8 @@ import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } f
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
-import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
+import { readBrokerNdjson } from './privateBrokerNdjson';
+import { BROKER_SESSIONS_PATH, privateBrokerSessionAcceptedSchema, privateBrokerSessionEventSchema } from './privateBrokerSessionContract';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
@@ -78,6 +82,9 @@ vi.setConfig({ testTimeout: 180_000 });
 
 it('streams, resumes, and stops a signed Home Cloud Session using credentials held only by its Broker', () =>
     exerciseBrokerCloudSession('e2ee'));
+
+it.each(['full replay', 'suffix only'] as const)('keeps Broker Cloud text and tools ordered after Home restarts with %s', transcriptReplay =>
+    exerciseBrokerCloudSession('e2ee', undefined, transcriptReplay));
 
 it('recovers Broker Cloud after failed immediate take-up by Send, Open, and Stop', () =>
     exerciseBrokerCloudSession('e2ee', { outageOnly: true }));
@@ -91,18 +98,22 @@ it('delivers signed pictures on Start and on a waiting Send', () =>
 it('delivers the Session selection signed by the App on Send through the Broker', () =>
     exerciseBrokerCloudSession('e2ee', { sessionChoice: true }));
 
+it('holds a chosen effort when only the App model catalog is unavailable', () =>
+    exerciseBrokerCloudSession('e2ee', { sessionChoice: 'catalog_unavailable' }));
+
 const firstDeliveryScenarios = [
     'lost_admission_press', 'lost_admission_open', 'offered_options', 'before_start',
     'withdrawn_after_admission', 'replaced_after_admission', 'changed_launch',
-    'picture_refusal', 'lost_receipt', 'twice', 'concurrent', 'restart_home', 'restart_broker', 'expired_before_broker',
+    'picture_refusal', 'lost_receipt', 'lost_original_acceptance', 'twice', 'concurrent', 'restart_home', 'restart_broker', 'expired_before_broker',
 ] as const;
 
 it.each(firstDeliveryScenarios)('settles first-message delivery after %s', firstDelivery =>
     exerciseBrokerCloudSession('e2ee', { pictures: true, firstDelivery }));
 
 async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
-    verifyAllow?: true; outageOnly?: true; pictures?: true; sessionChoice?: true; firstDelivery?: typeof firstDeliveryScenarios[number];
-}) {
+    verifyAllow?: true; outageOnly?: true; pictures?: true; sessionChoice?: true | 'catalog_unavailable';
+    firstDelivery?: typeof firstDeliveryScenarios[number];
+}, transcriptReplay?: 'full replay' | 'suffix only') {
     const outageOnly = options?.outageOnly === true;
     const uncertainChoiceText = 'Cursor received this message but its receipt was lost';
     const origin = 'https://cloud-broker.example.test';
@@ -167,6 +178,10 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const providerSessionId = 'bc-00000000-0000-0000-0000-000000000001';
             const posts: unknown[] = [];
             const providerPaths: string[] = [];
+            const openingText = 'I will inspect the project. ';
+            const unfinishedText = 'All tests ';
+            const suffixText = 'pass.';
+            let transcriptStreams = 0;
             const releaseRetryProvider = Promise.withResolvers<void>();
             const reachedRetryProvider = Promise.withResolvers<void>();
             const lostAdmission = options?.firstDelivery === 'lost_admission_open' || options?.firstDelivery === 'lost_admission_press';
@@ -265,6 +280,25 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     }
                     if (url.pathname.endsWith('/stream')) {
                         const frame = (type: string, value: unknown) => 'event: ' + type + '\ndata: ' + JSON.stringify(value) + '\n\n';
+                        if (transcriptReplay && runId === 'run-1') {
+                            const headers = { 'content-type': 'text/event-stream' };
+                            const prefix = frame('assistant', { text: openingText })
+                                + frame('tool_call', { callId: 'inspect', name: 'read_file', status: 'completed',
+                                    args: { path: 'README.md' }, result: { success: { content: '# Project' } } })
+                                + frame('assistant', { text: unfinishedText });
+                            if (++transcriptStreams > 1) {
+                                return new Response((transcriptReplay === 'full replay' ? prefix : '')
+                                    + frame('assistant', { text: suffixText })
+                                    + frame('result', { runId, status: 'FINISHED', text: openingText + unfinishedText + suffixText }), { headers });
+                            }
+                            return new Response(new ReadableStream<Uint8Array>({
+                                start(controller) {
+                                    const signal = init?.signal;
+                                    controller.enqueue(new TextEncoder().encode(prefix));
+                                    signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+                                },
+                            }), { headers });
+                        }
                         const release = outageOnly || options?.pictures || options?.sessionChoice ? heldRecoveryReplies.get(runId ?? '')
                             : runId === 'run-3' ? releaseThirdReply.promise : undefined;
                         if (release || (!outageOnly && !options?.sessionChoice && (runId === 'run-4' || runId === 'run-51' || runId === 'run-52' || runId === 'run-54'))) return new Response(new ReadableStream({
@@ -289,7 +323,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         return new Response(frame('status', { runId, status: 'RUNNING' }) + frame('assistant', { text: answer })
                             + frame('result', { runId, status: 'FINISHED', text: answer }), { headers: { 'content-type': 'text/event-stream' } });
                     }
-                    if (outageOnly && heldRecoveryReplies.has(runId ?? '') && finishedWithoutStream !== runId) {
+                    if ((transcriptReplay && runId === 'run-1')
+                        || (outageOnly && heldRecoveryReplies.has(runId ?? '') && finishedWithoutStream !== runId)) {
                         return Response.json({ id: runId, agentId: providerSessionId, status: 'RUNNING' });
                     }
                     if (url.pathname.endsWith('/runs/' + runId)) return Response.json({ id: runId, agentId: providerSessionId, status: 'FINISHED', result: answer });
@@ -330,6 +365,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             let checkBrokerSelectionDigest = false;
             let corruptNextPicture = options?.firstDelivery === 'picture_refusal';
             let corruptedPictureResponse: unknown;
+            let cutOriginalAcceptance = options?.firstDelivery === 'lost_original_acceptance';
+            const originalAcceptance = Promise.withResolvers<string>();
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
                 const url = new URL(String(target));
                 expect(url.origin).toBe(origin);
@@ -382,6 +419,23 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     if (request?.kind === 'attach') failedAttaches += 1;
                     throw error;
                 });
+                if (cutOriginalAcceptance && url.pathname === BROKER_SESSIONS_PATH
+                    && new Headers(init?.headers).get('content-type') === 'application/octet-stream') {
+                    cutOriginalAcceptance = false;
+                    expect(response.ok).toBe(true);
+                    let acceptedInput: string | undefined;
+                    for await (const frame of readBrokerNdjson(response.body!)) {
+                        const event = privateBrokerSessionEventSchema.safeParse(frame);
+                        if (event.success && event.data.event.kind === 'input-accepted') acceptedInput = event.data.event.inputIds[0];
+                        if (privateBrokerSessionAcceptedSchema.safeParse(frame).success) {
+                            if (!acceptedInput) throw new Error('Expected the Broker to accept the original input before its durable receipt');
+                            originalAcceptance.resolve(acceptedInput);
+                            // The receipt was durable before this cut. Home gets it, but no input or turn observations.
+                            return new Response(JSON.stringify(frame) + '\n', { headers: response.headers });
+                        }
+                    }
+                    throw new Error('Expected the Broker to settle the original Start');
+                }
                 if (willCorruptPicture && !options?.firstDelivery) corruptedPictureResponse = await response.clone().json();
                 if (request?.kind === 'stop') brokerStopReplies.push(await response.clone().json());
                 traffic.push({ kind: request?.kind, path: url.pathname, status: response.status, ...(response.ok ? {} : { failure: await response.clone().text() }) });
@@ -426,6 +480,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 const sendPath = `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}`;
                 const receivedSends: unknown[] = [];
                 const pendingEdits: unknown[] = [];
+                let appModelListUnavailable = false;
+                let failedAppModelReads = 0;
                 let sendHome = app;
                 app.addHook('preHandler', async request => {
                     if (request.url === sendPath) receivedSends.push(request.body);
@@ -449,6 +505,10 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         async request(input, init) {
                             const url = new URL(String(input));
                             const modelListRoute = options?.sessionChoice && url.pathname === `/v1/actions/${AGENT_MODELS_LIST_ACTION_ID_V1}`;
+                            if (modelListRoute && appModelListUnavailable) {
+                                failedAppModelReads += 1;
+                                return Response.json({ error: 'invalid_request', code: 'target_unavailable' }, { status: 409 });
+                            }
                             const sessionRoute = options?.sessionChoice && /^\/v[1-5]\/sessions(?:\/|$)/.test(url.pathname);
                             if (url.pathname !== '/v4/connect/qualified/credential' && url.pathname !== sendPath && !sessionRoute && !modelListRoute
                                 && url.pathname !== HOME_BROKER_PERMISSIONS_PATH_V1
@@ -697,6 +757,44 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     };
                     const startReply = await app.inject(startRequest);
                     expect(startReply.json(), startReply.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
+
+                    if (options.firstDelivery === 'lost_original_acceptance') {
+                        try {
+                            const localId = await originalAcceptance.promise;
+                            const operationId = startJob.press.request.operationId;
+                            const receipt = await storage.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [operationId]);
+                            expect(receipt.rows).toEqual([expect.objectContaining({ result: {
+                                ok: true, result: expect.objectContaining({ sessionId, providerSessionId }),
+                            } })]);
+                            expect(posts).toHaveLength(1);
+                            release.resolve();
+                            const pendingUrl = `/v2/sessions/${sessionId}/pending`;
+                            await vi.waitFor(async () => {
+                                expect((await app.inject({ method: 'GET', url: pendingUrl, headers })).json().pending,
+                                    JSON.stringify({ traffic, observations, providerPaths })).toEqual([]);
+                                expect(await db.sessionMessage.count({ where: { sessionId, localId, acceptedTurnKind: 'newTurn' } })).toBe(1);
+                                expect(JSON.stringify(await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } })))
+                                    .toContain('reply from Broker for run-1');
+                                expect(await db.sessionTurn.findMany({ where: { sessionId }, select: { agentTurnId: true, status: true } }))
+                                    .toEqual([{ agentTurnId: 'run-1', status: 'completed' }]);
+                            }, { timeout: 5000 });
+                            await publisher.close();
+                            const reopenedPublisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                            try {
+                                const opened = await app.inject({ method: 'POST', url: '/v1/actions/' + SESSION_OPEN_ACTION_ID_V1,
+                                    headers, payload: { v: 1, requestId: randomUUID(), input: { sessionId, intent: 'resume' } } });
+                                expect(opened.json(), opened.body).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                                expect((await app.inject({ method: 'GET', url: pendingUrl, headers })).json().pending).toEqual([]);
+                                expect(await db.sessionMessage.count({ where: { sessionId, localId, acceptedTurnKind: 'newTurn' } })).toBe(1);
+                                expect(posts).toHaveLength(1);
+                            } finally {
+                                await reopenedPublisher.close();
+                            }
+                        } finally {
+                            release.resolve();
+                        }
+                        return;
+                    }
 
                     if (options.firstDelivery) {
                         const { sync } = await import('../../../../../ui/sources/sync/sync');
@@ -1015,6 +1113,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     }
                     return;
                 }
+                const transcriptPushes = transcriptReplay ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
+                if (transcriptPushes) onTestFinished(() => { transcriptPushes.mockRestore(); });
                 const signedStart = await prepareInstalledBrokerPress(authority, {
                     brokerId, actionId, sessionId, entries: [selected], proofLifetimeMs, input,
                 });
@@ -1028,6 +1128,61 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 expect((await start()).json()).toMatchObject({ execution: { ok: true, result: { sessionId } } });
                 await vi.waitFor(() => expect(posts, JSON.stringify(traffic)).toEqual([expect.objectContaining({ prompt: { text: 'Start on the Broker' } })]));
                 expect(started.body).not.toContain('cursor-private-boundary-key');
+                if (transcriptReplay) {
+                    const readAgentRows = async () => (await db.sessionMessage.findMany({
+                        where: { sessionId }, orderBy: { seq: 'asc' }, select: { content: true, contentBytes: true, localId: true },
+                    })).flatMap(row => {
+                        const content = decodeSessionMessageContentFromStorage(row);
+                        if (content.t !== 'plain' || !isRecord(content.v) || content.v.role !== 'agent'
+                            || !isRecord(content.v.content) || !isRecord(content.v.content.data)) return [];
+                        const data = content.v.content.data;
+                        const value = data.type === 'message' ? data.message
+                            : data.type === 'tool-call' ? data.name : data.type === 'tool-result' ? data.output : undefined;
+                        return value === undefined ? [] : [{ localId: row.localId, type: data.type, value }];
+                    });
+                    const readTurns = () => db.sessionTurn.findMany({
+                        where: { sessionId }, select: { turnId: true, agentTurnId: true, status: true },
+                    });
+                    const openingRows = [
+                        { type: 'message', value: openingText },
+                        { type: 'tool-call', value: 'read_file' },
+                        { type: 'tool-result', value: { content: '# Project' } },
+                    ];
+                    const withoutIds = (rows: Awaited<ReturnType<typeof readAgentRows>>) => rows.map(({ type, value }) => ({ type, value }));
+                    await vi.waitFor(() => {
+                        const pushedUnfinished = transcriptPushes?.mock.calls.some(([{ payload }]) =>
+                            payload.type === 'transcript-stream-segment' && payload.sessionId === sessionId
+                            && JSON.stringify(payload.message).includes(unfinishedText));
+                        expect(pushedUnfinished).toBe(true);
+                    }, { timeout: 5000 });
+                    const beforeRestart = await vi.waitFor(async () => {
+                        const rows = await readAgentRows();
+                        expect(withoutIds(rows)).toEqual([...openingRows, { type: 'message', value: unfinishedText }]);
+                        return rows;
+                    }, { timeout: 5000 });
+                    const [running] = await readTurns();
+                    expect(running).toMatchObject({ agentTurnId: 'run-1', status: 'in_progress' });
+
+                    await publisher.close();
+                    expect(await readTurns()).toEqual([running]);
+                    const restartedHome = createAuthenticatedTestApp({ authentication: 'real' });
+                    const restartedPublisher = startHomeCloudPublisherHost(restartedHome, createSessionPublisherPresence());
+                    try {
+                        await vi.waitFor(async () => expect(await readTurns())
+                            .toEqual([{ ...running, status: 'completed' }]), { timeout: 5000 });
+                        const afterRestart = await readAgentRows();
+                        expect(withoutIds(afterRestart)).toEqual([
+                            ...openingRows, { type: 'message', value: unfinishedText + suffixText },
+                        ]);
+                        expect(afterRestart.map(({ localId }) => localId)).toEqual(beforeRestart.map(({ localId }) => localId));
+                        expect(transcriptStreams).toBe(2);
+                        expect(posts).toHaveLength(1);
+                    } finally {
+                        await restartedPublisher.close();
+                        await restartedHome.close();
+                    }
+                    return;
+                }
                 const readTranscript = async () => JSON.stringify(await db.sessionMessage.findMany({
                     where: { sessionId }, orderBy: { seq: 'asc' }, select: { content: true },
                 }));
@@ -1073,14 +1228,17 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         });
                         expect(committed).toMatchObject({ ok: true });
                     }
-                    async function sendChoice(account: DeviceAccount, message: string, localId = randomUUID()) {
+                    async function submitChoice(account: DeviceAccount, message: string, localId: string) {
                         const current = await readMetadata();
                         const input = { sessionId, localId, message };
-                        const result = await executeAccountHomeCloudAction({
+                        return executeAccountHomeCloudAction({
                             account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: localId, sessionEncryptionMode: 'plain',
                             ownerMetadata: current.ownerEnvelope.v, sessionMetadata: projectMetadata(current), personAuthoredInApp: true,
                             input,
                         });
+                    }
+                    async function sendChoice(account: DeviceAccount, message: string, localId = randomUUID()) {
+                        const result = await submitChoice(account, message, localId);
                         expect(result, JSON.stringify({ traffic, providerPaths, observations })).toMatchObject({ ok: true });
                     }
                     async function waitForReply(run: number) {
@@ -1099,6 +1257,40 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     try {
                         await vi.waitFor(async () => expect((await readMetadata()).ownerEnvelope.v.runtime?.sessionModesV2)
                             .toMatchObject({ availableModes: expect.arrayContaining([expect.objectContaining({ id: 'agent' })]) }));
+                        if (options.sessionChoice === 'catalog_unavailable') {
+                            await choose('plan', 'low');
+                            await sendChoice(firstApp, 'Send with the available catalog');
+                            await waitForReply(2);
+                            expectPrompt('Send with the available catalog', 'plan', 'low');
+
+                            await choose('agent', 'high', 'broker-model', true);
+                            const { resetDynamicModelProbeCacheForTests } = await import(
+                                '../../../../../ui/sources/sync/domains/models/dynamicModelProbeCache'
+                            );
+                            resetDynamicModelProbeCacheForTests();
+                            appModelListUnavailable = true;
+                            const text = 'Keep this input until the chosen effort can be verified';
+                            const localId = randomUUID();
+                            const beforeSend = receivedSends.length;
+                            const held = await submitChoice(firstApp, text, localId);
+                            expect(failedAppModelReads).toBe(1);
+                            if (held.ok) await waitForReply(3);
+                            expect(posts.slice(2)).toEqual([]);
+                            expect(receivedSends).toHaveLength(beforeSend);
+                            expect(held).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false });
+
+                            appModelListUnavailable = false;
+                            await sendChoice(firstApp, text, localId);
+                            await waitForReply(3);
+                            expect(posts).toHaveLength(3);
+                            expectPrompt(text, 'agent', 'high');
+                            expect(receivedSends.at(-1)).toMatchObject({ input: { sessionSelection: { options: {
+                                [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'high', updatedAtMs: expect.any(Number) },
+                            } } } });
+                            const request = receivedSends.at(-1) as { input: { sessionSelection: { options: Record<string, unknown> } } };
+                            expect(request.input.sessionSelection.options).not.toHaveProperty('unoffered-option');
+                            return;
+                        }
                         await choose('plan', 'low');
                         await choose('agent', 'high', 'second-model');
                         heldRecoveryReplies.set('run-2', release.promise);

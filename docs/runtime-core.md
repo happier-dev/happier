@@ -1468,7 +1468,8 @@ The CLI, Session-to-Session requests, and Workflow steps share that outcome.
 When Home takes up a running Cursor Cloud turn, it restores open transcript
 rows from the shared writer's checkpoints. Cursor uses the already committed
 text and tools to skip replayed events and trim a cumulative final result.
-The shared transcript projector continues to close text rows at tool calls.
+For Broker-backed Sessions, Home sends the retained checkpoint with the take-up
+request. The shared transcript projector continues to close text rows at tool calls.
 
 When a Cursor Cloud run ends, Home uses the same run-usage reader as the
 computer host and sends available token counts to Session usage ingest for
@@ -1496,10 +1497,19 @@ For Broker-held credentials, the private `/v1/broker/sessions` route opens the
 vendor runtime for the lifetime of the response. A retained Start binds the
 vendor Session to the Home Session. The Broker masks credential text before
 streaming observations, and Home publishes them through its Session owners.
+When the Start stream closes before input acceptance reaches Home, Home can
+recover the exact turn from the Broker’s committed Start and attach to it.
+A replacement Start still requires a proven failure before the vendor effect.
+Use matching Home and Broker 0.3 builds for Start recovery and transcript
+take-up. An earlier Start record without a vendor turn ID leaves input
+custody uncertain after stream loss.
 
-Broker-backed Cloud Sessions accept text input. A Workflow follow-up needs a
-signed Send admission before Home queues it. The Broker resolves the Session's
-current credential before a waiting Send starts. A reply already running can
+Broker-backed Cloud Sessions accept text input. Before signing a Send with
+explicit model options, the App checks the options against the model catalog.
+If the catalog is unavailable, the App reports the failure and keeps the input
+available to retry. A Workflow follow-up needs a signed Send admission before
+Home queues it. The Broker resolves the Session's current credential before a
+waiting Send starts. A reply already running can
 finish after credential withdrawal. Editing or removing Pending input changes
 the Home queue. If the Broker already admitted the Send, it can still execute
 the original text. After restoring a Broker database from backup, reconcile

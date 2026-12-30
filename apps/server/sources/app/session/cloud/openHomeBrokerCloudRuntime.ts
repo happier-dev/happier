@@ -8,7 +8,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionModesSnapshot, AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { BrokerNdjsonProtocolError, BROKER_NDJSON_CONTENT_TYPE, readBrokerNdjson } from '@/app/deployments/privateBroker/privateBrokerNdjson';
-import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionConfigurationRefusalSchema, privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionSendAcceptedSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
+import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionConfigurationRefusalSchema, privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionSendAcceptedSchema, privateBrokerStartRetryReadSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
 import { encodeBrokerBinaryHeader } from '@/app/deployments/privateBroker/privateBrokerBinaryBody';
 import { openPrivateBrokerResponse, submitPrivateBrokerRequest, submitPrivateBrokerStreamBody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
@@ -70,9 +70,36 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
         let cause: 'connectionLost' | 'protocolError' = 'connectionLost';
         let refusalCode: string | undefined;
         let definitelyNotStarted = false;
-        void read().catch(error => {
+        const readFailure = (error: unknown) => {
             if (error instanceof BrokerNdjsonProtocolError) cause = 'protocolError';
-        }).finally(() => {
+        };
+        void read(request).catch(readFailure).then(async () => {
+            if (request.kind !== 'start' || reportedFirstInput || refusalCode || signal.aborted || cause !== 'connectionLost') return;
+            // A committed Start can outlive the stream that reported its acceptance. Read the
+            // exact signed operation and observe its existing turn through an ordinary attach.
+            const recovered = await exchange({ kind: 'read', ...target, after: null, startRetry: { previousJob: request.job } },
+                privateBrokerStartRetryReadSchema);
+            if (!recovered.ok || recovered.result?.state !== 'started' || recovered.result.operationId !== startOperationId
+                || recovered.result.turn?.turnId !== request.turnId) return;
+            const { providerSessionId, turnId, agentTurnId } = recovered.result.turn;
+            await read({ kind: 'attach', ...target }, () => {
+                const stamp = () => ({ sessionId, sequence: sequence + 1, emittedAtMs: Date.now() });
+                publish({ ...stamp(), kind: 'provider-session-id', providerSessionId });
+                publish({ ...stamp(), kind: 'input-accepted', inputIds: [request.inputId], delivery: { kind: 'newTurn', turnId } });
+                reportedFirstInput = true;
+                takeUpCloudTurn({ turnId, agentTurnId });
+                // A fresh Broker connection has its own sequence. Continue the
+                // current Home stream after the recovered custody observations.
+                const sequenceOffset = sequence;
+                return (event: AgentSessionRuntimeEvent): AgentSessionRuntimeEvent => {
+                    const continued = { ...event, sequence: sequenceOffset + event.sequence };
+                    // Take-up normally reports a provider-origin turn. The durable
+                    // Start ties this exact turn to the original host input.
+                    return continued.kind === 'turn-start' && continued.turnId === turnId && continued.agentTurnId === agentTurnId
+                        ? { ...continued, startedBy: 'host' } : continued;
+                };
+            });
+        }).catch(readFailure).finally(() => {
             const diagnostic = refusalCode ? { code: refusalCode, severity: 'error' } as const
                 : admitted && cause === 'connectionLost' ? { code: HOME_BROKER_REPLY_STREAM_LOST, severity: 'warning' } as const : undefined;
             ready.resolve(unavailable(refusalCode ?? 'broker_operation_outcome_uncertain'));
@@ -93,9 +120,10 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
         }).catch(() => undefined);
         return await ready.promise;
 
-        async function read() {
-            const body = pictures?.length ? pictureBody(request, pictures, effectSignal ?? signal) : undefined;
-            const submitted = await openPrivateBrokerResponse(BROKER_SESSIONS_PATH, request, signal, undefined, undefined, body);
+        async function read(open: SessionRequest, onAdmitted?: () => (event: AgentSessionRuntimeEvent) => AgentSessionRuntimeEvent) {
+            let mapObservation: ReturnType<NonNullable<typeof onAdmitted>> | undefined;
+            const body = open.kind === 'start' && pictures?.length ? pictureBody(open, pictures, effectSignal ?? signal) : undefined;
+            const submitted = await openPrivateBrokerResponse(BROKER_SESSIONS_PATH, open, signal, undefined, undefined, body);
             if (!submitted.ok) {
                 refusalCode = submitted.body.errorCode;
                 return;
@@ -120,7 +148,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
                         && (observation.kind === 'input-rejected' || observation.kind === 'input-accepted' || observation.kind === 'input-custody-unknown')) {
                         reportedFirstInput = true;
                     }
-                    publish(observation);
+                    publish(mapObservation?.(observation) ?? observation);
                     continue;
                 }
                 const readingAsked = privateBrokerSessionReadingSchema.safeParse(value);
@@ -131,6 +159,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
                 if (privateBrokerSessionAcceptedSchema.safeParse(value).success) {
                     admitted = true;
                     ready.resolve({ status: 'admitted' });
+                    mapObservation = onAdmitted?.();
                     continue;
                 }
                 const refusal = ActionExecuteFailureSchema.safeParse(value);
@@ -148,6 +177,14 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
 
     const exchange = <T extends z.ZodMiniType>(request: SessionRequest, resultSchema: T, effectSignal = signal) =>
         submitPrivateBrokerRequest(BROKER_SESSIONS_PATH, request, resultSchema, AbortSignal.any([signal, effectSignal]));
+    function takeUpCloudTurn(turn: Parameters<NonNullable<AgentSessionRuntime['takeUpCloudTurn']>>[0]) {
+        mapInvocation = AsyncLocalStorage.snapshot();
+        takingUp = exchange({ kind: 'take-up', ...target, turn }, privateBrokerSessionAcceptedSchema).then(result => {
+            if (!result.ok && !signal.aborted) publish({ kind: 'runtime-ended', sessionId, sequence: sequence + 1,
+                emittedAtMs: Date.now(), cause: 'connectionLost', retryable: true, diagnostic: { code: result.errorCode, severity: 'error' } });
+        });
+    }
+
     if (!params.starting) {
         activeRead = stream({ kind: 'attach', ...target });
         const opened = await activeRead;
@@ -225,13 +262,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             }), options?.signal);
             return result.ok ? result.result : unavailable(result.errorCode);
         },
-        takeUpCloudTurn(turn) {
-            mapInvocation = AsyncLocalStorage.snapshot();
-            takingUp = exchange({ kind: 'take-up', ...target, turn }, privateBrokerSessionAcceptedSchema).then(result => {
-                if (!result.ok && !signal.aborted) publish({ kind: 'runtime-ended', sessionId, sequence: sequence + 1,
-                    emittedAtMs: Date.now(), cause: 'connectionLost', retryable: true, diagnostic: { code: result.errorCode, severity: 'error' } });
-            });
-        },
+        takeUpCloudTurn,
     };
     return runtime;
 }

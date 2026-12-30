@@ -90,7 +90,6 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         reportPublicationFailure: params.reportCleanupFailure,
         publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
         reopensRetainedSession: prepared.providerSessionId !== undefined,
-        checkpointDirectStreams: !brokerStartOperationId,
         provider: identity.agentId,
         signal,
         protectProviderContent: brokerStartOperationId ? value => value : invocationServices.protectProviderContent,

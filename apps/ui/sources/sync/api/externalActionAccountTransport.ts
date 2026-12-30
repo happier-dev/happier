@@ -1236,7 +1236,14 @@ export async function readHomeCloudSendOptions(
         ? cached : await discoverHomeCloudModels({ ...discovery, account, signal: currentSignal });
     account.assertCurrent();
     currentSignal.throwIfAborted();
-    if (catalog?.kind !== 'success' || catalog.errorUpdatedAt !== undefined || catalog.value.unavailable) return {};
+    if (catalog?.kind !== 'success' || catalog.errorUpdatedAt !== undefined || catalog.value.unavailable) {
+        const cause = catalog?.failureCause;
+        throw createActionExecuteFailureError({
+            ...failure(catalog?.errorCode ?? cause?.code ?? 'target_unavailable'),
+            effectAttempted: false,
+            ...(cause?.actionCause ? { failureCause: cause.actionCause } : {}),
+        });
+    }
     // The Home can write Session metadata. Use it for values and timestamps only.
     const modelOptions = getModelOptionsForSession(discovery.agentId, null, {
         preflight: catalog.value, preflightTargetKey: discovery.targetKey, currentTargetKey: discovery.targetKey,

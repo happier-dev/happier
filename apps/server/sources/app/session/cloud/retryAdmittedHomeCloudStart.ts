@@ -104,7 +104,7 @@ async function recoverRetainedStart(params: OpenStart, retained: RetainedStart, 
     if (readOnlyUnlessAdmitted && (!reply.ok || reply.result?.state !== 'admitted')) return false;
     if (!reply.ok) throw new PluginError({ code: reply.errorCode, message: reply.error, effectAttempted: reply.effectAttempted });
     if (!reply.result) return false;
-    if (reply.result.state === 'started') return true;
+    if (reply.result.state === 'started') return reply.result.operationId !== retained.job.press.request.operationId;
     if (reply.result.state === 'refused') {
         const { errorCode, error, effectAttempted } = reply.result.failure;
         throw new PluginError({ code: errorCode, message: error, effectAttempted });

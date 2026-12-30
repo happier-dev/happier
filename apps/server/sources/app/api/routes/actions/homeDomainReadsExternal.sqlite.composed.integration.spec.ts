@@ -2298,7 +2298,6 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const publisher = { ...placement, publisherGeneration: active.publisherGeneration };
         const publication = createHomeCloudPublication({
             publisher, agentId: 'cursor', provider: 'cursor', signal: new AbortController().signal,
-            checkpointDirectStreams: true,
             reopensRetainedSession: false, protectProviderContent: value => value,
             readAdmittedRequester: () => ({
                 accountId, requestId: sessionId, authentication: createPresentUserSessionAccessAuthentication(),
