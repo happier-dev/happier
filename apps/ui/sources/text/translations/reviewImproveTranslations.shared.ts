@@ -16,7 +16,11 @@ export type ReviewImproveCopy = Readonly<{
     limit: string;
     /** The rounds are used up and something is left. */
     openAfterRounds: (params: { count: number; rounds: number }) => string;
+    /** The rounds are used up and the person left what was open as it is. */
+    nothingOpen: string;
     goneInRound: Round;
+    /** An accepted finding while the next round's fix is made. */
+    beingFixed: string;
     newFinding: string;
     leftAsIs: string;
     leftForLater: string;

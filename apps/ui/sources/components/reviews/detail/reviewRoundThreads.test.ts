@@ -17,6 +17,15 @@ it('follows each finding from the round that found it to the one that no longer 
     ['a', 1, 'gone 2'], ['c', 1, 'gone 2'], ['e', 1, 'left'], ['b', 2, 'open'], ['d', 3, 'new']]);
 });
 
+it('says which findings the next fix takes while it is made', () => {
+  const comments = [seenIn('a', 1), seenIn('b', 1, 2), seenIn('c', 2), seenIn('d', 1, 2)];
+  const row = (rowId: string, decision: 'accept' | 'reject' | 'undecided') => ({ rowId, finding: { title: rowId }, decision });
+  const threads = projectReviewRoundThreads({ reviewId: 'r', rounds: [round(1), round(2)], fixing: true,
+    rows: [row('a', 'accept'), row('b', 'accept'), row('c', 'undecided'), row('d', 'reject')], commentById: new Map(comments.map(comment => [comment.id, comment])) });
+  // Only an accepted finding is fixed; one nobody decided on stays what it is.
+  expect(Object.fromEntries(threads.map(({ rowId, state }) => [rowId, state.kind]))).toEqual({ a: 'gone', b: 'fixing', c: 'new', d: 'left' });
+});
+
 it('keeps a marked fix distinct from a reviewer no longer reporting it', () => {
   const comment = seenIn('f', 1, 2, 3);
   const threads = projectReviewRoundThreads({

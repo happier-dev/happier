@@ -58,9 +58,10 @@ export function projectReviewImproveGlance(state: ReviewImproveState, input: Rea
 }>): ReviewDetailGlance {
   if (state === 'working') return { sentence: t('reviewImprove.working', { name: input.worker }), tone: 'quiet', live: true,
     facts: [t('reviewImprove.nextRound', { round: input.roundOrdinal + 1 }), t('reviewImprove.earlierResult')] };
-  const sentence = state === 'limit' ? input.openCount ? t('reviewImprove.openAfterRounds', { count: input.openCount, rounds: input.roundOrdinal }) : t('reviewImprove.limit') : state === 'stopped' ? t('reviewImprove.stopped')
+  const sentence = state === 'limit' ? input.openCount === null ? t('reviewImprove.limit') : input.openCount === 0 ? t('reviewImprove.nothingOpen')
+    : t('reviewImprove.openAfterRounds', { count: input.openCount, rounds: input.roundOrdinal }) : state === 'stopped' ? t('reviewImprove.stopped')
     : state === 'failed' ? t('reviewImprove.fixFailed') : formatReviewImproveEnd({ kind: 'decision', value: state })!;
-  return { sentence, tone: state === 'failed' ? 'failed' : reviewImproveLeftWork(state) && state !== 'stopped' ? 'attention' : 'quiet',
+  return { sentence, tone: state === 'failed' ? 'failed' : reviewImproveLeftWork(state) && state !== 'stopped' && !(state === 'limit' && input.openCount === 0) ? 'attention' : 'quiet',
     facts: [...(input.openCount && state !== 'limit' ? [t('reviewImprove.stillOpen', { count: input.openCount })] : []),
       t('reviewImprove.lastChecked', { round: input.roundOrdinal }),
       ...(input.unfinishedNames.length ? [t('reviewWalkthrough.detail.reviewersDidntFinish', {

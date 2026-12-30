@@ -1103,6 +1103,8 @@ it('finds the fix that goes on from the limit after reopening and offers nothing
     const page = await openImproveReview('continued-review', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT }, [IMPROVE_CONTINUATION]: { state: 'running' } });
     try {
         await page.says(t('reviewImprove.nextRound', { round: 2 }));
+        await page.says(t('reviewImprove.beingFixed'));
+        expect(page.screen.findHostByTestId('review-detail:thread:open-finding')).not.toBeNull();
         expect(page.screen.findHostByTestId('review-detail:another-round')).toBeNull();
         expect(page.handOverDisabled()).toBeNull();
         // The Home tells every open page when a Run ends; this one changed nothing, so its own round never began.

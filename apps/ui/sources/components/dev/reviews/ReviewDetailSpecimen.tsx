@@ -41,7 +41,7 @@ import { ReviewWalkCardLink } from '@/components/reviews/oneByOne/ReviewWalkCard
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ReviewFindingCodeCorner } from '@/components/reviews/finding/ReviewFindingBody';
-import { ReviewLimitReached, type ReviewWayOn } from '@/components/reviews/detail/ReviewLimitReached';
+import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from '@/components/reviews/detail/ReviewLimitReached';
 import type { ReviewRoundThread } from '@/components/reviews/detail/reviewRoundThreads';
 import { ReviewOneByOne } from '@/components/reviews/oneByOne/ReviewOneByOne';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -348,9 +348,11 @@ const retryNothing = () => Promise.resolve();
 
 /** A Review that fixes and reviews again, between its rounds and where it stopped (lab `dwLoop`). */
 const IMPROVE_SCENES: Readonly<Record<string, ReviewImproveState>> = {
-  'improve-working': 'working', 'improve-limit': 'limit', 'improve-unchanged': 'unchanged_work', 'improve-nothing': 'nothing_confirmed', 'improve-fixed': 'confirmed_findings_fixed', 'improve-stopped': 'stopped', 'improve-failed': 'failed', 'improve-unread': 'limit',
+  'improve-working': 'working', 'improve-limit': 'limit', 'improve-unchanged': 'unchanged_work', 'improve-nothing': 'nothing_confirmed', 'improve-fixed': 'confirmed_findings_fixed', 'improve-stopped': 'stopped', 'improve-failed': 'failed', 'improve-unread': 'limit', 'improve-left': 'limit',
 };
 
+/** The scenes that follow the findings through four rounds. */
+const improveKeepsRounds = (scene: string) => IMPROVE_SCENES[scene] === 'limit' || IMPROVE_SCENES[scene] === 'working';
 const LIMIT_THREADS: readonly ReviewRoundThread[] = [
   { rowId: 'gone-1', title: 'Saving twice keeps the older settings', from: 1, state: { kind: 'gone', round: 2 } },
   { rowId: 'gone-2', title: 'The sheet closes while it still saves', from: 1, state: { kind: 'gone', round: 3 } },
@@ -358,6 +360,8 @@ const LIMIT_THREADS: readonly ReviewRoundThread[] = [
   { rowId: 'f2', title: 'Focus is lost after the second open', from: 3, state: { kind: 'open' } },
   { rowId: 'left-1', title: 'The hint text could be shorter', from: 1, state: { kind: 'left' } },
 ];
+const FIXING_THREADS = LIMIT_THREADS.map((thread): ReviewRoundThread => thread.state.kind === 'open' ? { ...thread, state: { kind: 'fixing' } } : thread);
+const LEFT_THREADS = LIMIT_THREADS.map((thread): ReviewRoundThread => thread.state.kind === 'open' ? { ...thread, state: { kind: 'left' } } : thread);
 const limitWaysOn = (unread: boolean): readonly ReviewWayOn[] => [
   { id: 'again', testID: 'again', icon: 'arrows-clockwise', title: t('reviewImprove.anotherRound'), line: t('reviewImprove.anotherRoundLine', { name: 'Claude', count: 2 }), onPress: () => undefined },
   { id: 'give', testID: 'give', icon: 'arrow-right', title: t('reviewImprove.giveAway'), line: t('reviewImprove.giveAwayLine'), disabled: unread, onPress: () => undefined },
@@ -390,7 +394,7 @@ export function ReviewDetailSpecimen(
   const rounds = React.useMemo(
     () =>
       IMPROVE_SCENES[scene]
-        ? (scene === 'improve-limit' || scene === 'improve-unread' ? [1, 2, 3, 4] : [1, 2]).map(round => ({ ...roundOf(round, 'waiting'), groups: roundOf(round, 'waiting').groups.slice(0, 1) }))
+        ? (improveKeepsRounds(scene) ? [1, 2, 3, 4] : [1, 2]).map(round => ({ ...roundOf(round, 'waiting'), groups: roundOf(round, 'waiting').groups.slice(0, 1) }))
         : scene === 'round2'
         ? [roundOf(1, 'submitted'), roundOf(2, 'waiting', true)]
         : [roundOf(1, scene === 'newround' || scene === 'newround-saved' ? 'submitted' : 'waiting')],
@@ -554,12 +558,15 @@ export function ReviewDetailSpecimen(
           onSelect: openNewRound,
         },
       ]}
-      glanceAction={improve === 'limit' ? <ReviewLimitReached threads={LIMIT_THREADS} rounds={rounds.map(round => round.ordinal)} waysOn={limitWaysOn(scene === 'improve-unread')} onOpen={() => undefined} />
-        : improve ? <View style={styles.links}>
+      glanceAction={improve === 'limit' ? <ReviewLimitReached threads={scene === 'improve-left' ? LEFT_THREADS : LIMIT_THREADS} rounds={rounds.map(round => round.ordinal)} waysOn={scene === 'improve-left' ? [] : limitWaysOn(scene === 'improve-unread')} onOpen={() => undefined} />
+        : improve ? <>
+        {improve === 'working' ? <ReviewRoundThreads threads={FIXING_THREADS} rounds={rounds.map(round => round.ordinal)} nextRound={5} onOpen={() => undefined} /> : null}
+        <View style={styles.links}>
         <TextLinkButton size="meta" label={t('reviewImprove.openWorker', { name: 'Claude' })} onPress={() => undefined} />
         {reviewImproveLeftWork(improve) ? <TextLinkButton size="meta" label={t('reviewImprove.handOver')} disabled={scene === 'improve-unread'} onPress={() => undefined} /> : null}
-      </View> : null}
-      glance={improve ? projectReviewImproveGlance(improve, { worker: 'Claude', roundOrdinal: rounds.at(-1)!.ordinal, openCount: improve === 'limit' ? 2 : pending + accepted, unfinishedNames: ['CodeRabbit'] })
+        </View>
+        </> : null}
+      glance={improve ? projectReviewImproveGlance(improve, { worker: 'Claude', roundOrdinal: rounds.at(-1)!.ordinal, openCount: scene === 'improve-left' ? 0 : improve === 'limit' ? 2 : pending + accepted, unfinishedNames: ['CodeRabbit'] })
         : scene === 'running' ? {
         sentence: t('reviewWalkthrough.detail.glanceRunning'),
         tone: 'quiet',

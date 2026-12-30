@@ -130,7 +130,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { useSessionSelector, useWorkflowRun } from '@/sync/store/hooks';
 import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
 import { useReviewImproveRun } from './useReviewImproveRun';
-import { ReviewLimitReached, type ReviewWayOn } from './ReviewLimitReached';
+import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from './ReviewLimitReached';
 import { isOpenReviewFinding } from '../finding/reviewFindingRoots';
 import { projectReviewRoundThreads } from './reviewRoundThreads';
 import { projectReviewImproveGlance, projectReviewImproveState, reviewImproveLeftWork } from './reviewImprove';
@@ -1179,8 +1179,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   [comments.status, comments.cursor, findings.rows]);
   const openCount = openThreadIds?.length ?? null;
   const limitReached = improve === 'limit' && round ? openCount : null;
-  const limitThreads = React.useMemo(() => improve === 'limit' && record
-    ? { threads: projectReviewRoundThreads({ reviewId: record.reviewId, rounds: record.rounds, rows: findings.rows, commentById }),
+  const roundThreads = React.useMemo(() => (improve === 'limit' || improve === 'working') && record
+    ? { threads: projectReviewRoundThreads({ reviewId: record.reviewId, rounds: record.rounds, rows: findings.rows, commentById, fixing: improve === 'working' }),
       rounds: record.rounds.map(item => item.ordinal) } : null,
   [improve, record, findings.rows, commentById]);
   const glance = React.useMemo(
@@ -1656,12 +1656,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
-      glanceAction={limitReached !== null && limitThreads ? <ReviewLimitReached {...limitThreads} waysOn={waysOn} onOpen={openComment} /> : improve ? <View style={styles.failedActions}>
+      glanceAction={limitReached !== null && roundThreads ? <ReviewLimitReached {...roundThreads} waysOn={waysOn} onOpen={openComment} /> : improve ? <>
+        {improve === 'working' && roundThreads ? <ReviewRoundThreads {...roundThreads} nextRound={lastOrdinal + 1} onOpen={openComment} /> : null}
+        <View style={styles.failedActions}>
         {openWorker ? <TextLinkButton size="meta" testID="review-detail:improve-worker"
           label={t('reviewImprove.openWorker', { name: workerName })} onPress={openWorker} /> : null}
         {handOver && reviewImproveLeftWork(improve) ? <TextLinkButton size="meta" testID="review-detail:improve-hand-over" disabled={improveRunRead.unknown}
           label={t('reviewImprove.handOver')} onPress={() => { void handOver(); }} /> : null}
-      </View> : round?.state === 'failed' ? <View style={styles.failedActions}>
+        </View>
+      </> : round?.state === 'failed' ? <View style={styles.failedActions}>
         {failedSignInRoute ? <ReviewerSignInLink testID="review-detail:failed-sign-in" route={failedSignInRoute} /> : null}
         {changeStoppedEngine ? <TextLinkButton size="meta" testID="review-detail:failed-change-model"
           label={t('reviewWalkthrough.detail.chooseAnotherModel')} onPress={changeStoppedEngine} /> : null}

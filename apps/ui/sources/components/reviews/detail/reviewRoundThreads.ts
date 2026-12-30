@@ -7,7 +7,7 @@ import type { ReviewFindingDecision } from '@/components/sessions/reviews/findin
 /** One finding across the rounds: where it was first reported, and where it is gone or how it stands in the last one. */
 export type ReviewRoundThread = Readonly<{
   rowId: string; title: string; from: number;
-  state: Readonly<{ kind: 'gone'; round: number }> | Readonly<{ kind: 'fixed' | 'left' | 'later' | 'new' | 'open' }>;
+  state: Readonly<{ kind: 'gone'; round: number }> | Readonly<{ kind: 'fixed' | 'left' | 'later' | 'new' | 'open' | 'fixing' }>;
 }>;
 
 export function projectReviewRoundThreads(input: Readonly<{
@@ -15,6 +15,8 @@ export function projectReviewRoundThreads(input: Readonly<{
   rounds: readonly Pick<ReviewArtifactBodyV1['rounds'][number], 'ordinal' | 'state' | 'reviewerIds' | 'comparisonCapture' | 'reviewerEngineIds' | 'reviewerAgentIds'>[];
   rows: readonly Readonly<{ rowId: string; finding: Readonly<{ title: string }>; decision: ReviewFindingDecision | 'undecided'; fixed?: boolean }>[];
   commentById: ReadonlyMap<string, ReviewCommentV1>;
+  /** The next round's fix is being made; it takes the accepted findings that are still open. */
+  fixing?: boolean;
 }>): readonly ReviewRoundThread[] {
   const last = input.rounds.at(-1)?.ordinal ?? 1;
   return input.rows.map((row): ReviewRoundThread => {
@@ -28,6 +30,7 @@ export function projectReviewRoundThreads(input: Readonly<{
     return { rowId: row.rowId, title: row.finding.title, from,
       state: gone ? { kind: 'gone', round: gone.ordinal } : row.fixed ? { kind: 'fixed' }
         : row.decision === 'reject' ? { kind: 'left' } : row.decision === 'defer' ? { kind: 'later' }
+          : input.fixing && row.decision === 'accept' ? { kind: 'fixing' }
           : from === last && last > 1 ? { kind: 'new' } : { kind: 'open' } };
   }).sort((a, b) => a.from - b.from);
 }
