@@ -10,7 +10,7 @@ import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 
-import { isArtifactTextDocument, readArtifactBodyText, readArtifactCodeLanguage } from './artifactBrowserModel';
+import { isArtifactTable, isArtifactTextDocument, readArtifactBodyText, readArtifactCodeLanguage } from './artifactBrowserModel';
 import { artifactDocumentMarkdown } from './artifactCodeLanguage';
 import { ArtifactBinaryBody } from './ArtifactBinaryBody';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
@@ -18,6 +18,7 @@ import { ArtifactWidgetBody } from './ArtifactWidgetBody';
 import { ArtifactPassageSelection, type ArtifactPassageMargin } from './ArtifactPassageSelection';
 import { showArtifactPassageRefineSheet } from './ArtifactPassageRefineSheet';
 import { ArtifactProseBody } from './ArtifactProseBody';
+import { ArtifactTableBody } from './ArtifactTableBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 
 /** Dispatch the opened body through its one kind-specific renderer. */
@@ -62,6 +63,7 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} writableRevision={writableRevision} />;
     const body = typeof artifact.body === 'string' ? artifact.body : '';
     const text = readArtifactBodyText(artifact, body);
+    if (isArtifactTable(artifact) && isArtifactTextDocument(artifact)) return <ArtifactTableBody text={text} />;
     const language = readArtifactCodeLanguage(artifact);
     // A code document's fence is presentation, never a selectable Doc passage; nor is a structured kind's body, or the text inside an envelope.
     if (language || text !== body || artifact.bodyVersion === undefined || typeof artifact.body !== 'string' || !isArtifactTextDocument(artifact)) {

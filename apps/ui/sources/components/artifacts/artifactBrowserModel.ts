@@ -38,7 +38,7 @@ import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templ
 import { buildBotTemplateDraftAddress } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
-import { resolveArtifactCodeLanguage } from './artifactCodeLanguage';
+import { isArtifactTableDocument, resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
 
 /**
@@ -90,7 +90,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
 }
 
 /** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
+export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'table' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
 
 /** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
@@ -101,10 +101,11 @@ const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBr
     [ASSET_PACK_ARTIFACT_KIND_V1, 'assetPack'],
 ]);
 
-export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): ArtifactViewKind {
+export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact & Partial<Pick<DecryptedArtifact, 'provenance'>>): ArtifactViewKind {
     const header = artifact.rawHeader ?? artifact.header;
     const kind = VIEW_ONLY_KINDS.get(header?.kind) ?? classifyArtifactBrowserKind(artifact) ?? 'document';
-    return kind === 'document' && isArtifactHtmlHeaderV1(header) ? 'page' : kind;
+    if (kind !== 'document') return kind;
+    return isArtifactHtmlHeaderV1(header) ? 'page' : isArtifactTable(artifact) ? 'table' : kind;
 }
 
 /** Where opening an artifact goes: its kind's own page, else the Artifacts view. */
@@ -165,9 +166,14 @@ export function isArtifactTextDocument(artifact: Pick<ArtifactBrowserArtifact, '
     return readArtifactBinaryKind(artifact) === null && artifactKindIsTextDocumentV1((artifact.rawHeader ?? artifact.header)?.kind);
 }
 
-/** Whether everyone who reads this document can comment on its passages: prose, not a page or a code file. */
+/** Whether this text document is a table of values (.csv, .tsv), and is read as one. */
+export function isArtifactTable(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title'> & Partial<Pick<DecryptedArtifact, 'provenance'>>): boolean {
+    return isArtifactTableDocument({ mime: artifact.rawHeader?.mime ?? artifact.header?.mime, path: artifact.provenance?.source?.path, title: artifact.title });
+}
+
+/** Whether everyone who reads this document can comment on its passages: prose, not a page, a table or a code file. */
 export function isArtifactProseDocument(artifact: Parameters<typeof isArtifactTextDocument>[0] & Parameters<typeof readArtifactCodeLanguage>[0]): boolean {
-    return !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) && !readArtifactCodeLanguage(artifact) && isArtifactTextDocument(artifact);
+    return !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) && !readArtifactCodeLanguage(artifact) && !isArtifactTable(artifact) && isArtifactTextDocument(artifact);
 }
 
 /**

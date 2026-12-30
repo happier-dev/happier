@@ -95,7 +95,7 @@ export function useMarkdownTableLayout(headers: readonly string[], rows: readonl
     }, [fontScale, headers, rows]);
 }
 
-function useColumnStyles(layout: MarkdownTableLayout): readonly ViewStyle[] {
+export function useMarkdownTableColumnStyles(layout: MarkdownTableLayout): readonly ViewStyle[] {
     const previousStylesRef = React.useRef<readonly ViewStyle[] | null>(null);
     return React.useMemo(() => {
         const previous = previousStylesRef.current;
@@ -141,7 +141,7 @@ type MarkdownTableRowsProps = MarkdownTableContent & Readonly<{
 export const MarkdownTableHeaderRow = React.memo(function MarkdownTableHeaderRow(props: MarkdownTableRowsProps & Readonly<{
     style?: StyleProp<ViewStyle>;
 }>) {
-    const columnStyles = useColumnStyles(props.layout);
+    const columnStyles = useMarkdownTableColumnStyles(props.layout);
     const hasRows = props.rows.length > 0;
     return (
         <View style={[styles.row, styles.headerRow, !hasRows && styles.rowLast, props.style]}>
@@ -171,7 +171,7 @@ export const MarkdownTableHeaderRow = React.memo(function MarkdownTableHeaderRow
     && (prev.rows.length === 0) === (next.rows.length === 0)
 ));
 
-const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Readonly<{
+export const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Readonly<{
     row: readonly string[];
     rowIndex: number;
     isLastRow: boolean;
@@ -203,7 +203,7 @@ const MarkdownTableBodyRow = React.memo(function MarkdownTableBodyRow(props: Rea
 });
 
 export const MarkdownTableBodyRows = React.memo(function MarkdownTableBodyRows(props: MarkdownTableRowsProps) {
-    const columnStyles = useColumnStyles(props.layout);
+    const columnStyles = useMarkdownTableColumnStyles(props.layout);
     const columnCount = props.headers.length;
     const lastRowIndex = props.rows.length - 1;
     return (

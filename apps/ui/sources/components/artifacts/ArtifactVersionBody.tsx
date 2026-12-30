@@ -9,11 +9,13 @@ import { t } from '@/text';
 import { ArtifactBinaryBody } from './ArtifactBinaryBody';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactProseBody } from './ArtifactProseBody';
+import { ArtifactTableBody } from './ArtifactTableBody';
+import { isArtifactTable } from './artifactBrowserModel';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 
 /** One version's body in History, drawn as its kind is drawn on its page: a page as a page, a file in its viewer. */
 export function ArtifactVersionBody(props: Readonly<{
-    artifact: Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'header' | 'rawHeader'>;
+    artifact: Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'header' | 'rawHeader' | 'provenance'>;
     bodyVersion: number;
     body: ArtifactBodyV1;
     readBytes: React.ComponentProps<typeof ArtifactBinaryBody>['readBytes'];
@@ -30,7 +32,7 @@ export function ArtifactVersionBody(props: Readonly<{
     if (isArtifactHtmlHeaderV1(header)) return <ArtifactHtmlBody artifactId={artifact.id} headerVersion={artifact.headerVersion}
         bodyVersion={bodyVersion} body={body} name={artifact.title || t('artifacts.untitled')} readPreview={readPreview} />;
     if (typeof body === 'string') return <ArtifactReadOnlyPreview artifact={{ ...artifact, bodyVersion, body }}>
-        <ArtifactProseBody markdown={body} />
+        {isArtifactTable(artifact) ? <ArtifactTableBody text={body} /> : <ArtifactProseBody markdown={body} />}
     </ArtifactReadOnlyPreview>;
     return <ArtifactBinaryBody artifactId={artifact.id} reference={body} bodyVersion={bodyVersion} name={artifact.title || t('artifacts.untitled')}
         officeWordReview={artifact.rawHeader?.officeWordReview}

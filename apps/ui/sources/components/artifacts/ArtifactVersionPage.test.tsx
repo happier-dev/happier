@@ -86,6 +86,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     returns?: Readonly<{ earlier: string; later: string }>;
     render?: (serverId: string) => React.ReactElement;
     page?: boolean;
+    mime?: string;
 }>) {
     const provenance = (sessionId: string, bodyVersion: number) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
@@ -97,7 +98,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     const retainedSource = input.returns ? await provenance(input.returns.earlier, 2) : undefined;
     const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
-        header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update',
+        header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update', ...(input.mime ? { mime: input.mime } : {}),
             ...(input.returns ? { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'session', id: input.returns.later } } } : {}) }),
         ...(input.returns ? { provenance: await provenance(input.returns.earlier, 3) } : {}),
         body: encodePlainArtifactStoredContent({ body: input.v3 }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
@@ -243,6 +244,41 @@ describe('An Artifact opened at the version its link names', () => {
         expect(screen.findByTestId('artifact:earlierVersion')).toBeNull();
         await screen.pressByTestIdAsync('artifact:more.trigger');
         await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:edit')).not.toBeNull());
+        await screen.unmount();
+    });
+});
+
+describe('A saved .csv', () => {
+    const row = (index: number) => `"Mug, no. ${index}",${index}.50`;
+    const csv = (rows: number, name = 'Item') => [`${name},Price`, ...Array.from({ length: rows }, (_, index) => row(index + 1))].join('\n');
+
+    it('is a table in its newest version and in an earlier one, and says so', async () => {
+        const { screen } = await openVersion({ v2: csv(2, 'Old item'), v3: csv(3), bodyVersion: 3, mime: 'text/csv' });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:table')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Mug, no. 3');
+        expect(screen.getTextContent()).not.toContain('"Mug');
+        expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.kind.table'));
+        await screen.unmount();
+        await act(async () => { await disposeHome?.(); disposeHome = undefined; });
+        const { screen: earlier } = await openVersion({ v2: csv(2, 'Old item'), v3: csv(3), mime: 'text/csv' });
+        await waitForHomeGovernance(() => expect(earlier.findByTestId('artifact:table')).not.toBeNull());
+        expect(earlier.getTextContent()).toContain('Old item');
+        expect(earlier.getTextContent()).toContain('Mug, no. 2');
+        await earlier.unmount();
+    });
+
+    it('draws only a part of the rows of a long file', async () => {
+        const { screen } = await openVersion({ v2: csv(1), v3: csv(20_000), bodyVersion: 3, mime: 'text/csv' });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:table-rows')).not.toBeNull());
+        expect(screen.findByTestId('artifact:table-rows')?.props.data).toHaveLength(20_000);
+        expect(screen.getTextContent()).not.toContain('Mug, no. 20000');
+        await screen.unmount();
+    });
+
+    it('stays text when a quote in it never ends', async () => {
+        const { screen } = await openVersion({ v2: csv(1), v3: 'Item,Note\nMug,"never closed', bodyVersion: 3, mime: 'text/csv' });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('never closed'));
+        expect(screen.findByTestId('artifact:table')).toBeNull();
         await screen.unmount();
     });
 });

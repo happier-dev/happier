@@ -7,6 +7,7 @@ import type { ArtifactBrowserKind, ArtifactBrowserKindFilter, ArtifactViewKind }
 export const ARTIFACT_KIND_ICONS: Readonly<Record<ArtifactViewKind, IconName>> = {
     document: 'file-text',
     page: 'browsers',
+    table: 'table',
     pdf: 'file-text',
     image: 'image',
     file: 'file',
@@ -29,6 +30,7 @@ export function artifactKindLabel(kind: ArtifactViewKind): string {
     switch (kind) {
         case 'document': return t('artifacts.browser.kindOne.document');
         case 'page': return t('sessionWork.cameBack.kind.page');
+        case 'table': return t('sessionWork.cameBack.kind.table');
         case 'pdf': return t('files.kind.pdf');
         case 'image': return t('files.kind.image');
         case 'file': return t('files.kind.binary');
