@@ -4264,6 +4264,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     rootRecordId = rootAtStart.id;
     const runCancelCleanup = initial.run.hasCleanup === true && rootAtStart.lifecycle === 'cancel_requested';
     if (runCancelCleanup) durableStore.cancelCleanup = true;
+    // Settling reads it, also where a failed recovery settles before the Run goes on.
+    let answerRecording: Parameters<NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['retainAnswerRecording']>>[0] | undefined;
+    const discardAnswerRecording = () => answerRecording?.dispose();
     let discussionPublicationPending = false;
     if (recoveryFailure) {
       const root = await durableStore.readByLogicalInvocation(rootRecordId);
@@ -4334,8 +4337,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     });
     const claimSandboxLifetime = new AbortController();
     let runSandbox: Awaited<ReturnType<OpenWorkflowRunSandbox>> | undefined;
-    let answerRecording: Parameters<NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['retainAnswerRecording']>>[0] | undefined;
-    const discardAnswerRecording = () => answerRecording?.dispose();
     claim.signal?.addEventListener('abort', discardAnswerRecording, { once: true });
     try {
     if (placement?.kind === 'machine' && placement.configuredSandbox && !claim.creationSetupFailure) {
