@@ -720,11 +720,12 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
     const keyId = 'fixture-workos-wrapping-key';
     const clientId = 'client_in_this_form';
     const apiKey = 'sk_app_form_only';
-    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
-        v: 1, brokerId, homeId, homeOrigin: serverUrl, callbackUrl: 'https://workos-broker.test/v1/broker/oauth/callback',
+    const brokerPin = {
+        v: 1 as const, brokerId, homeId, homeOrigin: serverUrl, callbackUrl: 'https://workos-broker.test/v1/broker/oauth/callback',
         appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000,
         wrappingKey: { keyId, publicKey: encodeBase64(recipient.publicKey, 'base64url') },
-    } });
+    };
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: brokerPin });
     try {
         const serverId = await harness.addHome({ name: 'WorkOS Home', serverUrl, accountId,
             currentAccount: true, accountEncryptionMode: 'plain', serverIdentityId: homeId, teamsEnabled: true });
@@ -937,7 +938,7 @@ it('saves a WorkOS key through its Home Broker and opens only the portal answer 
             press: { request: { actionId: WORKOS_BROKER_ACTIONS.bindDirectory, entries: [{ entryDigest: permission.entryDigest }] } },
         });
 
-        config.mockReturnValue({});
+        config.mockReturnValue({ happierCloudBrokerPin: { ...brokerPin, homeOrigin: 'https://other-home.test' } });
         await expect(homeOperations.setHomeSettings({ scope, expectedRevision: settingsBefore.revision, currentSettings: settingsBefore,
             values: { WORKOS_CLIENT_ID: clientId }, secrets: { WORKOS_API_KEY: { replace: apiKey } },
         })).resolves.toMatchObject({ kind: 'failed', failure: { code: 'workos_platform_unavailable' } });
