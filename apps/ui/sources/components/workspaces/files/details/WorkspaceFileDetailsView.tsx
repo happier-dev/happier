@@ -405,10 +405,8 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
             destination: receipt.resource.destination,
             ...(receipt.resource.instanceKey === undefined ? {} : { instanceKey: receipt.resource.instanceKey }),
             tabKey: receipt.tabKey,
-            title: resolvePluginSurfaceDestinationLabel(
-                input.selected.candidate.placement,
-                input.localizePluginText,
-            ),
+            // The tab names its file; the viewer switch in the header names the viewer.
+            title: input.originalBuiltinTab.title,
         }),
         {
             intent: detailsTabIntent(input.originalBuiltinTabState),

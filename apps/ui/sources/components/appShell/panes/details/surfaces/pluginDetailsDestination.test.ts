@@ -455,6 +455,8 @@ describe('pluginDetailsDestination', () => {
         expect.soft(Object.keys(details.tabsByKey)).toEqual([first.key, second.key]);
         const returnToFirst = applySetActiveDetailsTab(details, first.key);
         expect(returnToFirst.groupsById[returnToFirst.focusedGroupId!]?.activeTabKey).toBe(first.key);
+        expect(returnToFirst.tabsByKey[first.key]?.title).toBe('a.cast');
+        expect(returnToFirst.tabsByKey[second.key]?.title).toBe('b.cast');
 
         const restored = migrateLegacyDetailsWorkspaceState(serializeDetailsWorkspaceState(returnToFirst));
         expect(restored.tabsByKey).toEqual({

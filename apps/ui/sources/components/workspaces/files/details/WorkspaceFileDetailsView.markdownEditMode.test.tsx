@@ -320,7 +320,7 @@ beforeEach(() => {
     openableContentViewerState.settingsVersion = 7;
 });
 
-function createOpenableContentViewerHost(): WorkspaceFileOpenableContentViewerHost {
+function createOpenableContentViewerHost(filePath = 'README.txt'): WorkspaceFileOpenableContentViewerHost {
     const binding = normalizePluginUiDestinationBindingV1({
         pluginId: 'plugin.preview',
         destinationId: 'text-viewer',
@@ -360,16 +360,16 @@ function createOpenableContentViewerHost(): WorkspaceFileOpenableContentViewerHo
     };
     const details = {
         tab: {
-            key: 'file:README.txt',
+            key: `file:${filePath}`,
             kind: 'workspace-file',
-            title: 'README.txt',
-            resource: { filePath: 'README.txt' },
+            title: filePath,
+            resource: { filePath },
             isPreview: true,
             isPinned: false,
         },
         descriptor: {
             surfaceId: 'workspace-file',
-            resourceKey: 'file:README.txt',
+            resourceKey: `file:${filePath}`,
             scope: {
                 kind: 'project',
                 workspaceRefId: 'workspace:srv1:m1:/workspace',
@@ -651,16 +651,25 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         }
     });
 
-    it('stages the selected viewer with an opaque binding before replacing the built-in details tab', async () => {
+    it.each(['a.cast', 'b.cast'])('keeps the original %s file title when the selected viewer replaces the details tab', async filePath => {
         const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
-        const host = createOpenableContentViewerHost();
+        const host = createOpenableContentViewerHost(filePath);
+        const tabKey = host.details.tab.key;
         editorState.isEditingFile = false;
         selectTextViewerInSettings();
+        openableContentViewerState.stat.mockResolvedValue({
+            status: 'ready',
+            contentClass: 'text',
+            mimeType: 'text/plain',
+            extension: '.cast',
+            sizeBytes: 5,
+            revision: 'workspace-file:5:1',
+        });
         const screen = await renderScreen(
             <WorkspaceFileDetailsView
                 scopeId="workspace:srv1:m1:/workspace"
                 scope={{ serverId: 'srv1', machineId: 'm1', rootPath: '/workspace' }}
-                filePath="README.txt"
+                filePath={filePath}
                 sessionIdForAugmentation={null}
                 openableContentViewer={host}
             />,
@@ -674,7 +683,7 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             expect(openableContentViewerState.stage).toHaveBeenCalledTimes(1);
             const stageInput = openableContentViewerState.stage.mock.calls[0]?.[0];
             expect(openableContentViewerState.stage).toHaveBeenCalledWith(expect.objectContaining({
-                tabKey: 'file:README.txt',
+                tabKey,
                 targetKind: 'project',
                 scopedLaunchFacts: {
                     serverId: 'srv1',
@@ -689,10 +698,11 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
                 }),
             }));
             expect(openableContentViewerState.replaceTab).toHaveBeenCalledWith(
-                'file:README.txt',
+                tabKey,
                 expect.objectContaining({
-                    key: 'file:README.txt',
+                    key: tabKey,
                     kind: 'plugin-details-destination',
+                    title: filePath,
                     resource: { pluginId: 'plugin.preview', localId: 'text-viewer' },
                 }),
                 { intent: 'preview', restoreSourceOnRehydrate: true },
@@ -701,10 +711,11 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
             openableContentViewerState.replaceTab.mockClear();
             stageInput.unavailableFallback({ details: host.details });
             expect(openableContentViewerState.replaceTab).toHaveBeenCalledWith(
-                'file:README.txt',
+                tabKey,
                 expect.objectContaining({
                     kind: 'workspace-file',
-                    resource: { filePath: 'README.txt' },
+                    title: filePath,
+                    resource: { filePath },
                 }),
                 { intent: 'preview' },
             );
