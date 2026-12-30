@@ -23,6 +23,7 @@ import type { ApprovalStaleReason, ReportApprovalOriginStale } from '../../appro
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { isHomeAuthorizationRefusalCauseV1 } from '../externalActionAuthorizationRefusalPhase.js';
 import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
+import type { ActionFailureCauseV1 } from '../actionFailureCauseV1.js';
 import { RpcError } from '../../rpc/errors.js';
 import { originalPersonAwaitsLiveResult } from '../actionApprovalPolicy.js';
 import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, SessionMessageSendResultV1Schema, type SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
@@ -62,13 +63,20 @@ export function buildApprovalSessionResultMessage(artifactId: string, request: A
   return JSON.stringify({ artifactId, actionId: isTargetApproval(request) ? request.qualifiedActionId : request.actionId, ...result });
 }
 
+function withApprovalDeliveryFailureCode(cause: ActionFailureCauseV1, errorCode: string): ActionFailureCauseV1 {
+  // The unknown sentinel is a closed variant. A verified delivery code makes this a known cause.
+  return 'kind' in cause
+    ? { phase: 'approval.result.delivery', errorClass: cause.errorClass, errorCode, httpStatus: cause.httpStatus }
+    : { ...cause, errorCode };
+}
+
 function readSignedOutDeliveryRefusal(failure: ActionExecuteFailure) {
   const { AGENT_SIGNED_OUT } = SPAWN_SESSION_ERROR_CODES;
   const detail = normalizeSpawnSessionErrorDetail(readRecord(failure.details).errorDetail);
   if (failure.errorCode !== AGENT_SIGNED_OUT && failure.failureCause?.errorCode !== AGENT_SIGNED_OUT
     && readSpawnSessionRefusalCode(detail) !== AGENT_SIGNED_OUT) return null;
   const refusal = rejectUnavailableSessionInputV1('approval.result.delivery', failure);
-  return { ...refusal, failureCause: { ...refusal.failureCause, errorCode: AGENT_SIGNED_OUT },
+  return { ...refusal, failureCause: withApprovalDeliveryFailureCode(refusal.failureCause, AGENT_SIGNED_OUT),
     ...(failure.effectAttempted === false ? { effectAttempted: false as const } : {}) };
 }
 
@@ -88,7 +96,7 @@ export function projectApprovalResultDeliveryV1(response: unknown, localId: stri
       if (readSpawnSessionRefusalCode(send.data.startFailure) === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
         const refusal = rejectUnavailableSessionInputV1('approval.result.delivery', send.data.startFailure);
         return { status: 'held', localId: send.data.localId, code: refusal.code,
-          failureCause: { ...refusal.failureCause, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT } };
+          failureCause: withApprovalDeliveryFailureCode(refusal.failureCause, SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) };
       }
       return { status: send.data.status, localId: send.data.localId };
     }
@@ -96,10 +104,12 @@ export function projectApprovalResultDeliveryV1(response: unknown, localId: stri
       // The sender settled the admitted input after the Session failed to start.
       const refusal = rejectUnavailableSessionInputV1('approval.result.delivery', send.data.errorDetail);
       const spawnCode = readSpawnSessionRefusalCode(send.data.errorDetail);
+      const cause = refusal.failureCause;
+      const causeCode = 'kind' in cause ? null : cause.errorCode;
       const errorCode = spawnCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT
         ? spawnCode
-        : refusal.failureCause.errorCode ?? readActionErrorCodeV1({ code: spawnCode }) ?? send.data.code;
-      return { ...refusal, failureCause: { ...refusal.failureCause, errorCode } };
+        : causeCode ?? readActionErrorCodeV1({ code: spawnCode }) ?? send.data.code;
+      return { ...refusal, failureCause: withApprovalDeliveryFailureCode(cause, errorCode) };
     }
   }
   const failure = ActionExecuteResultSchema.safeParse(response);

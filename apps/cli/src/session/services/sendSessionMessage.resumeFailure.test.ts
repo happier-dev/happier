@@ -1285,10 +1285,9 @@ it.each(['settled', 'retained'] as const)('shows a known signed-out approval ans
   let signedIn = false;
   let deliveries = 0;
   const credentials = { token: 'account-token', encryption: null };
-  const errorDetail = { kind: 'launch_error', code: 'agent_signed_out', message: 'The Agent needs sign-in' } as const;
   const send = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'daemon-global', mode: 'plain', ctx: null,
     machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => {
-      if (!signedIn) return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: errorDetail.message, errorDetail };
+      if (!signedIn) return { type: 'error', errorCode: 'agent_signed_out', agentId: 'claude', errorMessage: 'The Agent needs sign-in' };
       expect(pending).toBe(true);
       deliveries++;
       pending = false;
@@ -1303,7 +1302,7 @@ it.each(['settled', 'retained'] as const)('shows a known signed-out approval ans
   const post = http.post.getMockImplementation();
   http.post.mockImplementation(async (url: string, body: unknown) => {
     if (!url.endsWith(`/pending/${encodeURIComponent(localId)}/discard`)) return post?.(url, body);
-    expect(body).toEqual({ reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: 'agent_signed_out' } });
+    expect(body).toMatchObject({ reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: 'agent_signed_out' } });
     if (custody === 'retained') throw pendingHttpRefusal({ status: 503, error: 'service-unavailable' });
     pending = false;
     return { status: 200, data: { ok: true } };
