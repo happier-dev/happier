@@ -394,6 +394,10 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
         if (request.action === 'agents.backends.list' || request.action === 'projects.list') {
             throw new PluginError({ code: 'unavailable', retryable: false });
         }
+        // An open issue reads the host's Happier Tasks to name the linked ones. This Account has none.
+        if (request.action === 'tasks.internal.list') {
+            return { status: 'ok', scope: { accountId: 'account-a', serverId: 'home-a' }, undoneOrder: [], completedOrder: [], todos: [] };
+        }
         if (request.action === TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1) {
             const input = TriageReadTaskOriginErrorInputV1Schema.parse(request.input);
             return { v: 1, originError: await readTaskOriginError({ entryRef: input.entryRef, collections }) };
