@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionNativeHomeService, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { expect, vi } from 'vitest';
@@ -41,24 +41,38 @@ type PiChatGptBinding = Omit<NonNullable<Awaited<ReturnType<
 
 async function openNativeSession(
   agent: 'claude' | 'pi', sessionId: string, cwd: string, piOpeningInput?: PiOpeningInput, piChatGptBinding?: PiChatGptBinding,
+  claude?: { launchEnv: Record<string, string>; nativeHome: AgentSessionNativeHomeService },
 ) {
   const identity = { plugin: { id: `happier.agent.${agent}`, version: '0.0.0' }, agent: { id: agent } };
   const signal = new AbortController().signal;
   if (agent === 'claude') {
     const exec = createSdkExecFixture();
-    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const base = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const ctx = claude ? { ...base, agentRuntime: { ...base.agentRuntime, nativeHome: claude.nativeHome } } : base;
+    const launchEnv = claude?.launchEnv ?? {};
     const operations = createClaudeAgentSdkTurnOperations({
-      ctx, directory: cwd, launchEnv: {}, permissionMode: 'default', initialProviderSessionId: providerSessionId, happierSessionId: sessionId,
+      ctx, directory: cwd, launchEnv, permissionMode: 'default', initialProviderSessionId: providerSessionId, happierSessionId: sessionId,
     });
     const context = { ...identity, signal, session: { id: sessionId, services: {
       activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
     } } } as unknown as AgentSessionRuntimeContext;
     const session = createClaudeNativeSessionRuntimeFromOperations(operations,
-      { kind: 'resume', sessionId, cwd, providerSessionId }, context);
+      { kind: 'resume', sessionId, cwd, providerSessionId, launchEnvironment: { values: launchEnv, unset: [] } }, context);
     return {
       session, context,
       countPrompts: () => exec.written.filter(row => (row as { type?: unknown } | null)?.type === 'user').length,
+      countClaudeSpawns: () => exec.spawnClient.mock.calls.length,
+      async answer() {
+        await exec.emit({ type: 'result', subtype: 'success', is_error: false, session_id: providerSessionId, result: 'Done' });
+      },
       async refuse(response: { status: number; body: string; resetAtMs: number | null }) {
+        if (response.status === 401) {
+          await exec.emit({ type: 'assistant', error: 'authentication_failed', api_error_type: 'authentication_error',
+            api_error_status: 401, message: { role: 'assistant', content: [{ type: 'text', text: response.body }] } });
+          await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: providerSessionId,
+            errors: [`401 ${response.body}`] });
+          return;
+        }
         await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: providerSessionId,
           errors: [response.resetAtMs === null ? `${response.status} ${response.body}`
             : `Claude AI usage limit reached|${Math.floor(response.resetAtMs / 1000)}`] });
@@ -131,6 +145,7 @@ export async function startModelSourcePoolAppSession(params: {
   catalogEntry: SessionLoopLifecycleParams['agentCatalogEntry'];
   piOpeningInput?: PiOpeningInput;
   piChatGptBinding?: PiChatGptBinding;
+  claudeNativeHome?: AgentSessionNativeHomeService;
   environment?: Record<string, string>;
   appliedTeamModel?: NonNullable<ReturnType<NonNullable<SessionLoopLifecycleParams['hookRuntime']['readAppliedTeamCredentialModel']>>>;
   readFailureEvidence: SessionBrokerApplicationEvidence['readFailureEvidence'];
@@ -146,7 +161,8 @@ export async function startModelSourcePoolAppSession(params: {
       { ...params.piOpeningInput.input, userMessageSeq: promptCount }, { permissionMode: 'default' },
     );
   }
-  const native = await openNativeSession(agent, sessionId, cwd, params.piOpeningInput, params.piChatGptBinding);
+  const native = await openNativeSession(agent, sessionId, cwd, params.piOpeningInput, params.piChatGptBinding,
+    params.claudeNativeHome ? { launchEnv: params.environment ?? {}, nativeHome: params.claudeNativeHome } : undefined);
   if (agent === 'pi') {
     // The stand-in Home acknowledges each transcript row so the resumed turn can settle.
     let committedSequence = 0;
@@ -180,7 +196,14 @@ export async function startModelSourcePoolAppSession(params: {
   const stop = await ready.promise;
   let failedCount = 0;
   let completedCount = 0;
+  const answerTurn = async () => {
+    await native.answer();
+    completedCount += 1;
+    await expect.poll(() => mutations.mock.calls.filter(([row]) => row.action === 'complete').length).toBe(completedCount);
+  };
   return {
+    countClaudeSpawns: () => native.countClaudeSpawns?.() ?? 0,
+    answerTurn,
     readActiveTurnId: () => runtime.readActiveTurnAdmissionWitness?.()?.turnId ?? null,
     async prompt(input: { text: string; localId: string }) {
       promptCount += 1;
@@ -195,12 +218,7 @@ export async function startModelSourcePoolAppSession(params: {
       if (!failed || failed.action !== 'fail') throw new Error('Expected the App Session failure');
       return failed.issue;
     },
-    async answerPiTurn() {
-      if (!native.answer) throw new Error('Expected the Pi stand-in');
-      await native.answer();
-      completedCount += 1;
-      await expect.poll(() => mutations.mock.calls.filter(([row]) => row.action === 'complete').length).toBe(completedCount);
-    },
+    answerPiTurn: answerTurn,
     async dispose() {
       stop();
       await running;

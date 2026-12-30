@@ -239,14 +239,15 @@ export function readConnectedServiceRuntimeFailureFromDiagnostic(
   return sanitizeConnectedServiceRuntimeFailureClassification(providerFailure);
 }
 
+export type ConnectedServiceFailureSelection =
+  | Pick<Extract<ConnectedServiceChildSelection, { kind: 'profile' }>, 'kind' | 'serviceId' | 'profileId' | 'credentialRevision'>
+  | Pick<Extract<ConnectedServiceChildSelection, { kind: 'group' }>, 'kind' | 'serviceId' | 'groupId' | 'activeProfileId' | 'credentialRevision'>
+    & Readonly<{ generation: number | null }>;
+
 /** Bind terminal usage or sign-in evidence to the exact account this runtime admitted. */
 export function classifySelectedConnectedServiceRuntimeFailure(
   diagnostic: unknown,
-  selections: Iterable<
-    Pick<Extract<ConnectedServiceChildSelection, { kind: 'profile' }>, 'kind' | 'serviceId' | 'profileId' | 'credentialRevision'>
-    | Pick<Extract<ConnectedServiceChildSelection, { kind: 'group' }>, 'kind' | 'serviceId' | 'groupId' | 'activeProfileId' | 'credentialRevision'>
-      & Readonly<{ generation: number | null }>
-  >,
+  selections: Iterable<ConnectedServiceFailureSelection>,
   agentServiceIds: readonly ConnectedAccountServiceKey[],
   options?: Readonly<{ allowScopedSignInRefusal?: boolean }>,
 ): ConnectedServiceRuntimeFailureClassification | null {
@@ -281,7 +282,7 @@ export function classifySelectedConnectedServiceRuntimeFailure(
     }
     return declared;
   }
-  if (declared && (declared.kind !== 'usage_limit' || declared.profileId !== null || declared.groupId !== null
+  if (declared && (declared.kind !== 'usage_limit' || declared.groupId !== null
     || declared.connectedServiceRecovery === 'unavailable')) return declared;
   const usage = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details.usageLimit);
   if (!usage.success || usage.data.limitCategory !== 'usage_limit') return declared;
@@ -293,7 +294,10 @@ export function classifySelectedConnectedServiceRuntimeFailure(
     ?? (agentServiceIds.length === 1 ? agentServiceIds[0] : undefined);
   if (!serviceId || !agentServiceIds.includes(serviceId)) return declared;
   const [selection, ambiguous] = Array.from(selections).filter(selection => selection.serviceId === serviceId);
-  if (!selection || ambiguous) return declared;
+  if (!selection || ambiguous
+    || (declared?.profileId && (declared.serviceId !== serviceId
+      || declared.profileId !== (selection.kind === 'group' ? selection.activeProfileId : selection.profileId)))
+    || (declared?.expectedCredentialRevision && declared.expectedCredentialRevision !== selection.credentialRevision)) return declared;
   // Terminal text describes the failure but cannot prove the selected member's current allowance.
   const requiresQuotaReading = limit.quotaScope === 'unknown'
     || (details.usageLimitEvidence === 'terminal_text'

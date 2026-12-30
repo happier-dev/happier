@@ -1,4 +1,3 @@
-import { buildUsageLimitDetailsFromRuntimeAuthClassification } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { randomUUID } from 'node:crypto';
 import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead } from '../activity/helperQuietDeadline';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
@@ -93,7 +92,11 @@ import { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedTo
 import { createRepositoryCheckpointPromptLifecycle } from '@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle';
 import { repositoryCheckpointPhaseUnavailable } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { notifyDaemonConnectedServiceRuntimeAuthFailure, notifyDaemonConnectedServiceTurnLifecycle } from '@/daemon/controlClient';
-import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import {
+  classifySelectedConnectedServiceRuntimeFailure,
+  readConnectedServiceRuntimeFailureFromDiagnostic,
+  type ConnectedServiceFailureSelection,
+} from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { readRuntimeAuthRecoveryDeferredRestartReason } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
@@ -290,6 +293,7 @@ export type SessionLoopLifecycleParams = Readonly<{
   ) => Promise<HostedSessionModelTransitionResult>;
   inputConsumer?: SessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   readActiveModelSelection?: () => SessionModelRef;
+  readAppliedConnectedAccount?: () => ConnectedServiceFailureSelection | null;
   isActiveModelAccountPooled?: () => boolean;
   readArmedModelSelection?: () => SessionModelRef | null;
   commitRouteModelTransitionDivider?: (
@@ -887,21 +891,56 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : findCatalogEntry(params.policyAgentId);
       const declaredServiceIds = readDeclaredCatalogConnectedAccountServiceIds(catalogEntry);
       const selections = readConnectedServiceChildSelectionsFromEnv(environment);
-      const brokeredModel = params.hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'brokered';
+      const teamModel = params.hookRuntime.readAppliedTeamCredentialModel?.();
+      const brokeredModel = teamModel?.deliveryMode === 'brokered';
       const parsed = connectedModel && !params.scopedRequester ? null : classifySelectedConnectedServiceRuntimeFailure(
         event.diagnostic,
         selections?.values() ?? [],
         declaredServiceIds,
         { allowScopedSignInRefusal: params.scopedRequester === true && !connectedModel && !brokeredModel },
       );
-      // Publish the admitted account on the failed turn that also supplies the daemon report.
+      const cause = initialIssue.failureCause;
+      const signInFailure = initialIssue.source === 'auth_error'
+        && (cause?.failureReason === 'authentication_required' || cause?.failureReason === 'auth_expired'
+          || cause?.failureReason === 'refresh_failed');
       const usageLimit = initialIssue.usageLimit;
-      const connectedService = usageLimit && parsed?.kind === 'usage_limit' && (parsed.profileId !== null || parsed.groupId !== null)
-        ? buildUsageLimitDetailsFromRuntimeAuthClassification(parsed, usageLimit, initialIssue.failureCause)?.connectedService
-        : null;
-      const issue = usageLimit && connectedService
-        ? { ...initialIssue, usageLimit: { ...usageLimit, connectedService } }
-        : initialIssue;
+      const limitFailure = initialIssue.source === 'usage_limit' && usageLimit != null;
+      let issue = initialIssue;
+      if (signInFailure || limitFailure) {
+        const admitted = params.readAppliedConnectedAccount?.();
+        // Native Agents can provide identity captured when they sent the request.
+        // A pool may already be on a different member by the time the Turn fails.
+        const nativeModel = !activeModel || ('source' in activeModel
+          ? activeModel.source === 'native' : activeModel.providerConnectionId === null);
+        const reported = nativeModel ? readConnectedServiceRuntimeFailureFromDiagnostic(event.diagnostic) : null;
+        const eligible = !signInFailure || (!params.scopedRequester && !teamModel
+          && !environment[HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]);
+        let connectedService: NonNullable<SessionRuntimeIssueV1['usageLimit']>['connectedService'];
+        if (eligible && reported?.profileId && declaredServiceIds.includes(reported.serviceId)
+          && reported.connectedServiceRecovery !== 'unavailable'
+          && (signInFailure ? reported.kind === 'auth_expired' || reported.kind === 'refresh_failed' : reported.kind === 'usage_limit')) {
+          const groupId = reported.groupId ?? (limitFailure && parsed?.kind === 'usage_limit'
+            && parsed.serviceId === reported.serviceId && parsed.profileId === reported.profileId ? parsed.groupId : null);
+          connectedService = { serviceId: reported.serviceId, profileId: reported.profileId, groupId };
+        } else if (eligible && admitted) {
+          connectedService = {
+            serviceId: admitted.serviceId,
+            profileId: admitted.kind === 'group' ? admitted.activeProfileId : admitted.profileId,
+            groupId: admitted.kind === 'group' ? admitted.groupId : null,
+          };
+        } else if (limitFailure && parsed?.kind === 'usage_limit' && (parsed.profileId !== null || parsed.groupId !== null)) {
+          // An Agent that names no account of its own ran on the one this Session was started with.
+          connectedService = { serviceId: parsed.serviceId, profileId: parsed.profileId, groupId: parsed.groupId };
+        }
+        const serviceId = usageLimit?.connectedService?.serviceId ?? reported?.serviceId ?? admitted?.serviceId;
+        if (usageLimit || connectedService) {
+          issue = { ...initialIssue, usageLimit: {
+            ...(usageLimit ?? { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual' }),
+            ...(connectedService ? { connectedService }
+              : serviceId ? { connectedService: { serviceId, profileId: null, groupId: null } } : {}),
+          } };
+        }
+      }
       // A lent sign-in may have been renewed on the person's device even
       // when the Agent has no in-place recovery for this refusal.
       const reportsScopedSignInRefusal = params.scopedRequester && parsed?.groupId === null
@@ -946,7 +985,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const requestAuthFailure = isRequestAuthFailure(issue);
         const brokerLimit = issue.teamCredential?.reasonCode === 'team_credential_usage_limit';
         const usageLimit = issue.usageLimit;
-        const account = usageLimit?.connectedService;
+        // Sign-in attribution is for Turn readers. Recovery uses its original evidence.
+        const reference = (signInFailure && issue.source === 'auth_error' ? initialIssue.usageLimit : usageLimit)?.connectedService;
+        const account = reference && (reference.profileId !== null || reference.groupId !== null) ? reference : null;
         if (connectedModel && !requestAuthFailure && !brokerLimit && !reportsScopedSignInRefusal) return;
         if (brokerLimit || (!account && ((connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)))) {
           try {
@@ -1019,10 +1060,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         }
         return deferredRestart;
       };
-      const cause = initialIssue.failureCause;
-      const nativeSignInRefused = !brokeredModel && !connectedModel && initialIssue.source === 'auth_error'
-        && (cause?.failureReason === 'authentication_required' || cause?.failureReason === 'auth_expired'
-          || cause?.failureReason === 'refresh_failed');
+      const nativeSignInRefused = !brokeredModel && !connectedModel && signInFailure;
       return {
         issue,
         ...(nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),

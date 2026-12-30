@@ -286,7 +286,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID,
         materialized,
         'OPENAI_API_KEY',
-      ), service: openAiBinding.service };
+      ), account: openAiBinding.account };
     }
 
     if (anthropicRequestAuthBinding) {
@@ -304,7 +304,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
           materialized,
           CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.environmentKey,
         );
-        directAccountCredentials.anthropic = { key: setupToken, service: anthropicRequestAuthBinding.service };
+        directAccountCredentials.anthropic = { key: setupToken, account: anthropicRequestAuthBinding.account };
       } catch (error) {
         if (
           !isPluginError(error)
@@ -326,7 +326,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         OPEN_CODE_ANTHROPIC_API_KEY_PURPOSE_ID,
         materialized,
         'ANTHROPIC_API_KEY',
-      ), service: anthropicBinding.service };
+      ), account: anthropicBinding.account };
     }
 
     for (const row of OPEN_CODE_NATIVE_ACCOUNT_DESCRIPTORS) {
@@ -347,7 +347,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         }
         context.signal?.throwIfAborted();
         Object.assign(nativeEnvironment, result.env, { [fileEnvironmentKey]: path });
-        directAccountCredentials['google-vertex'] = { service: binding.service };
+        directAccountCredentials['google-vertex'] = { account: binding.account };
         continue;
       }
       if (!key?.trim()) throw new Error(`OpenCode ${purpose} did not materialize ${row.nativeEnvironmentAuth.key}`);
@@ -355,7 +355,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       const provider = openCodeAccountProviders(row).find(provider => provider === selectedModel?.providerID) ?? row.provider;
       const baseURL = 'baseURLKey' in row.nativeEnvironmentAuth ? result.env[row.nativeEnvironmentAuth.baseURLKey] : undefined;
       if ('baseURLKey' in row.nativeEnvironmentAuth && !baseURL?.trim()) throw new Error(`OpenCode ${purpose} did not materialize its native endpoint`);
-      directAccountCredentials[provider] = { key, service: binding.service, ...(baseURL ? { baseURL } : {}) };
+      directAccountCredentials[provider] = { key, account: binding.account, ...(baseURL ? { baseURL } : {}) };
     }
 
     let requestAuthEnvironment: Awaited<ReturnType<typeof materializeOpenCodeAuthEnvironment>> | undefined;
@@ -401,7 +401,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         })
       : request;
 
-    function projectNativeAccountFailure<Event extends AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1>(event: Event): Event {
+    function projectNativeAccountFailure<Event extends AgentSessionRuntimeEvent | AgentExecutionRunConversationEventV1>(event: Event, includeTurnAccount = false): Event {
       if (disposed || context.signal?.aborted || !qualifiedAuth
         || (event.kind !== 'turn-failed' && event.kind !== 'runtime-ended' && event.kind !== 'input-rejected'
           && event.kind !== 'input-custody-unknown' && event.kind !== 'input-delivery-failed')) return event;
@@ -410,16 +410,26 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       const evidence = diagnostic.details.nativeProviderFailure;
       const usageLimit = diagnostic.details.usageLimit;
       if (!isRecord(usageLimit) || !isRecord(evidence) || !isOpenCodeNativeProvider(evidence.providerId)) return event;
-      const service = qualifiedAuth.nativeAccountServicesByProvider[evidence.providerId];
-      if (!service) return event; // Proxy slots already report exact failures at their request-auth leaf.
+      const account = qualifiedAuth.nativeAccountsByProvider[evidence.providerId];
+      if (!account) return event; // Proxy slots already report exact failures at their request-auth leaf.
+      const serviceId = buildQualifiedPluginContributionKey(account.service);
+      const accountQuota = includeTurnAccount && event.kind === 'turn-failed'
+        && usageLimit.limitCategory === 'usage_limit' && usageLimit.quotaScope === 'account';
       return { ...event, ['issue' in event ? 'issue' : 'diagnostic']: { ...diagnostic, details: {
         ...diagnostic.details, usageLimit: {
-          ...usageLimit, connectedService: { serviceId: buildQualifiedPluginContributionKey(service), profileId: null, groupId: null },
+          ...usageLimit, connectedService: { serviceId, profileId: null, groupId: null },
         },
+        ...(accountQuota ? { runtimeAuthClassification: {
+          kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+          serviceId, profileId: account.accountId, groupId: null,
+          resetsAtMs: typeof usageLimit.resetAtMs === 'number' ? usageLimit.resetAtMs : null,
+          retryAfterMs: typeof usageLimit.retryAfterMs === 'number' ? usageLimit.retryAfterMs : null,
+          source: 'structured_provider_error',
+        } } : {}),
       } } };
     }
     const hasDirectAccountSource = qualifiedAuth
-      && Object.keys(qualifiedAuth.nativeAccountServicesByProvider).length > 0;
+      && Object.keys(qualifiedAuth.nativeAccountsByProvider).length > 0;
 
     return Object.freeze({
       request: preparedRequest,
@@ -431,7 +441,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
         || bindingEntries.some(([purpose, binding]) => binding !== null && changedPurposes.has(purpose)),
       bindSession(session) {
         let sessionDisposed = false;
-        const watch: AgentSessionRuntime['watch'] = listener => session.watch(event => listener(projectNativeAccountFailure(event)));
+        const watch: AgentSessionRuntime['watch'] = listener => session.watch(event => listener(projectNativeAccountFailure(event, true)));
         const preparedSession: AgentSessionRuntime = {
           ...session,
           watch: hasDirectAccountSource ? watch : session.watch,

@@ -42,7 +42,9 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import { createSessionModelTransitionCoordinator } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildCodexCloudAuthFile } from '../../auth/services/openai/cloud/authFile.js';
+import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { SessionRuntimeIssueV1Schema, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectAgentExternalSessionSourceToCodex } from '../../surfaces/sessions/external/models.js';
 import { CodexExternalTranscriptSourceUnavailableError, pageCodexExternalSessionTranscript } from '../../surfaces/sessions/external/transcriptSource.js';
 
@@ -782,6 +784,59 @@ describe('native Codex attachment preparation', () => {
       upstream: { protocol: 'openai-responses', normalizedUrl: 'https://gateway.example.test/v1', credential: 'apiKey' },
       materialization: { v: 1, kind: 'engineConfig', engineConfig: { v: 1, modelProvider: 'ollama', config: {} } },
     } });
+  });
+
+  it.each([
+    { connection: 'connected account', bound: true, reason: 'auth_expired' },
+    { connection: 'native sign-in', bound: false, reason: 'authentication_required' },
+  ] as const)('distinguishes a 401 for a $connection', async ({ bound, reason }) => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const profileId = 'fixture-profile';
+    await withFixture(async ({ runtime, emitNotification }) => {
+      await runtime.updateConfig?.({ modelId: 'fixture-model' });
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'actual-happier-session');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      const admission = await session.send({
+        inputIds: ['sign-in-input'], input: { text: 'Reply briefly' },
+        delivery: { kind: 'newTurn', turnId: 'sign-in-turn' },
+      });
+      expect(admission, JSON.stringify(admission)).toMatchObject({ status: 'admitted' });
+
+      emitNotification('turn/completed', { threadId: 'fresh-thread', turn: {
+        id: 'provider-turn-1', status: 'failed',
+        error: {
+          codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+          message: 'Missing authentication in header. Bearer PRIVATE_BODY',
+        },
+      } });
+
+      const failed = await vi.waitFor(() => {
+        const failed = events.find(event => event.kind === 'turn-failed' && event.turnId === 'sign-in-turn');
+        expect(readSessionRuntimeFailureCause(failed?.diagnostic)).toMatchObject({ failureReason: reason, httpStatus: 401 });
+        return failed;
+      });
+      const classification = readConnectedServiceRuntimeFailureFromDiagnostic(failed?.diagnostic);
+      if (bound) expect(classification).toMatchObject({ kind: 'auth_expired', serviceId, profileId, groupId: null });
+      else expect(classification).toMatchObject({ profileId: null, groupId: null });
+      await session.dispose();
+    }, bound ? {
+      processEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
+        { kind: 'profile', serviceId, profileId, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' },
+      ]) },
+      connectedAccountService: service,
+      accountRead: () => ({ account: { type: 'chatgpt', planType: 'plus' } }),
+      runtimeAuthHost: {
+        nativeHome: { root: '/fixture', readFiles: async () => ({ 'auth.json': new TextEncoder().encode(JSON.stringify(
+          buildCodexCloudAuthFile({ accessToken: 'PRIVATE_ACCESS', idToken: null, accountId: 'fixture-account',
+            lastRefreshIso: '2026-10-26T00:00:00.000Z' }),
+        )) }) },
+        refreshRuntimeAuth: async () => ({ status: 'refreshed', result: {
+          accessToken: 'PRIVATE_ACCESS', providerAccountId: 'fixture-account',
+        } }),
+      },
+    } : {});
   });
 
   it('carries a native sign-in refusal as a failed turn without an assistant reply', async () => {

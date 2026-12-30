@@ -299,7 +299,7 @@ import { logger } from '@/ui/logger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { classifySelectedConnectedServiceRuntimeFailure, type ConnectedServiceFailureSelection } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { bindHostedSessionActiveRuns, bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPlacedSessionWorkspaceSource } from '@/workspaces/source/placedSessionWorkspaceSource';
 import { bindHostedSessionStop } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
@@ -2660,6 +2660,24 @@ async function runHostedSessionRuntime(
       ? { isMediatorContributionCurrent: config.isMediatorContributionCurrent }
       : {}),
   });
+  const readAppliedConnectedAccount = (): ConnectedServiceFailureSelection | null => {
+    const activeTarget = modelTransitionCoordinator?.readActiveTarget();
+    const purposeTarget = activeTarget?.connectedAccountBinding?.target;
+    const providerSource = activeTarget?.providerBinding?.source;
+    return providerSource?.kind === 'connected_account'
+      ? purposeTarget?.kind === 'group' ? {
+          kind: 'group' as const,
+          serviceId: buildQualifiedPluginContributionKey(purposeTarget.service),
+          groupId: purposeTarget.groupId,
+          activeProfileId: providerSource.account.accountId,
+          generation: null,
+        } : purposeTarget?.kind === 'account' ? {
+          kind: 'profile' as const,
+          serviceId: buildQualifiedPluginContributionKey(providerSource.account.service),
+          profileId: providerSource.account.accountId,
+        } : null
+      : null;
+  };
   const { registerProviderAcceptedEffect, observeProviderInputOutcome, clearAcceptedEffects } = createSessionProviderInputOutcomeBinding({
     getTarget: () => session,
     retireRejectedTurn: (sessionId, turnId) => runtimeOpts.startedBy === 'daemon'
@@ -2667,23 +2685,8 @@ async function runHostedSessionRuntime(
       : undefined,
     prepareRejectedInputSettlement: (sessionId, outcome, markerRetirement) => {
       if (!markerRetirement) return;
-      const activeTarget = modelTransitionCoordinator?.readActiveTarget();
-      const purposeTarget = activeTarget?.connectedAccountBinding?.target;
-      const providerSource = activeTarget?.providerBinding?.source;
+      const admitted = readAppliedConnectedAccount();
       const selections = new Map(readConnectedServiceChildSelectionsFromEnv(sessionEnvironment));
-      const admitted = providerSource?.kind === 'connected_account'
-        ? purposeTarget?.kind === 'group' ? {
-            kind: 'group' as const,
-            serviceId: buildQualifiedPluginContributionKey(purposeTarget.service),
-            groupId: purposeTarget.groupId,
-            activeProfileId: providerSource.account.accountId,
-            generation: null,
-          } : purposeTarget?.kind === 'account' ? {
-            kind: 'profile' as const,
-            serviceId: buildQualifiedPluginContributionKey(providerSource.account.service),
-            profileId: providerSource.account.accountId,
-          } : null
-        : null;
       const classification = classifySelectedConnectedServiceRuntimeFailure(
         outcome.diagnostic,
         admitted ? [admitted, ...Array.from(selections.values()).filter(selection => selection.serviceId !== admitted.serviceId)]
@@ -5367,6 +5370,7 @@ async function runHostedSessionRuntime(
         }),
       inputConsumer: inputConsumer ?? undefined,
       readActiveModelSelection: () => modelTransitionCoordinator!.readEffectiveModelSelection(),
+      readAppliedConnectedAccount,
       isActiveModelAccountPooled: () => modelTransitionCoordinator?.readActiveTarget().connectedAccountBinding?.target.kind === 'group',
       readArmedModelSelection: () => modelTransitionCoordinator!.readArmedSelection(),
       commitRouteModelTransitionDivider: (localId, change, signal) =>
