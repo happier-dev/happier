@@ -9494,10 +9494,13 @@ export async function verifyExternalActionMachineRpcExecution(
             || (request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL))) return refuse('resolved_target');
     // The source installation signs Abort or a control switch. Home routes it to the target's current publisher.
     // A Session's Stop may name another Session; a person's own control names only the Session it was issued for.
+    const namesBoundSession = binding.target.kind === 'session'
+        && request.method.slice(0, separator) === binding.target.sessionId;
+    const isCredentialTurnCancel = 'grant' in binding && binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1;
     const isSignedControl = 'authentication' in binding
-        && (binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1 && binding.sessionActionOrigin !== undefined
-            || binding.sessionActionOrigin === undefined && isPersonSignedSessionControlActionIdV1(binding.actionId)
-                && binding.target.kind === 'session' && request.method.slice(0, separator) === binding.target.sessionId);
+        ? binding.actionId === SESSION_TURN_CANCEL_ACTION_ID_V1 && binding.sessionActionOrigin !== undefined
+            || binding.sessionActionOrigin === undefined && isPersonSignedSessionControlActionIdV1(binding.actionId) && namesBoundSession
+        : isCredentialTurnCancel && namesBoundSession;
     const controlSessionId = isSignedControl && separator > 0
         && execution.effectActionId === binding.actionId
         && sessionRule?.actionId === binding.actionId && sessionRule.routeToSessionOwnerDaemon

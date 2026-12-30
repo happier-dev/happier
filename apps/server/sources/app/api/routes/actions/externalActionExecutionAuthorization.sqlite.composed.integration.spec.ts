@@ -27903,6 +27903,9 @@ describe("external Action execution authorization", () => {
         const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: granted.id,
             accountId, createdByAccountId: outsider.id, accessLevel: 'edit' } });
+        await db.machine.update({ where: { id: source.machineId }, data: { active: true, lastActiveAt: new Date(),
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         const childMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey } });
         const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: outsider.id,
@@ -27936,7 +27939,9 @@ describe("external Action execution authorization", () => {
         });
         const resolvePublisher = (input: Readonly<{ accountId: string; sessionId: string }>) =>
             resolveCurrentSessionMachineFromServer({ io, presence, ...input });
-        const { app } = await createApp(fixture.team.id, false, resolvePublisher);
+        let relay: ExternalActionDaemonDispatcher | undefined;
+        const { app } = await createApp(fixture.team.id, false, resolvePublisher,
+            (request, options) => relay!(request, options), false, registerAccountApiTokenManagementRoutes);
         const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const actionId = 'session.turn.cancel';
         const target = { kind: 'machine' as const, machineId: source.machineId };
@@ -28020,6 +28025,75 @@ describe("external Action execution authorization", () => {
             expect(cancelled).not.toHaveBeenCalled();
             expect(await request(packet(unrelated.id, own))).toMatchObject({ ok: true });
             expect(cancelled.mock.calls).toEqual([[unrelated.id]]);
+
+            cancelled.mockClear();
+            const { buildEmbedParentGrantV1, EmbedConfigV1Schema } = await import('@happier-dev/protocol/embed');
+            const { XWING_DRAFT11_PUBLIC_KEY_BYTES } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1');
+            const { connect } = await import('../../../../../../../packages/sdk/src/index.js');
+            const origin = 'https://embed.test';
+            const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
+                organization: { folderId: null, tagIds: [] }, style: null });
+            const embed = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(accountId, 'Test Embed'), embedConfig,
+                grant: buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false, models: null,
+                    permissionModes: null, sites: [origin], create: null }, embedConfig) });
+            const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+            const sdk = connect({ endpoint, token: embed.token });
+            try {
+                const frame = await sdk.embed.createCredential({ sessionId: unrelated.id, expiresInSeconds: 900,
+                    embedPublicKey: Buffer.alloc(XWING_DRAFT11_PUBLIC_KEY_BYTES).toString('base64url') });
+                const frameToken = frame.token;
+                const visitorEnvelope = { ...fixture.envelope, requestId: crypto.randomUUID(),
+                    target: { kind: 'session' as const, sessionId: unrelated.id }, input: { sessionId: unrelated.id } };
+                const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${frameToken}`, origin },
+                    payload: { v: 1, machineId: source.machineId, envelope: visitorEnvelope } });
+                expect(minted.statusCode).toBe(200);
+                const visitor = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                expect(visitor.binding).toMatchObject({ accountId, target: visitorEnvelope.target, credentialId: expect.any(String) });
+                const { completeActionResult } = await import('../../../../../../../packages/protocol/src/actions/executor/resultProjection.js');
+                const wrongPacket = packet(lead.id, visitor);
+                const wrong = await request(wrongPacket);
+                const wrongResult = wrong.ok ? await socketRpcCodec.decodeResult({ mode: 'plain' }, wrong, wrongPacket.requestId) : wrong;
+                expect.soft(completeActionResult(wrongResult, { treatReturnedErrorEnvelopeAsFailure: true }))
+                    .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+                expect.soft(cancelled).not.toHaveBeenCalled();
+                const direct = await request(packet(unrelated.id, visitor));
+                expect.soft(direct).toMatchObject({ ok: true });
+                expect.soft(cancelled.mock.calls).toEqual([[unrelated.id]]);
+                cancelled.mockClear();
+
+                let chooseWrongPublisher = false;
+                relay = createExternalActionDaemonDispatcher({ io, sessionPublisherPresence: presence,
+                    forwardRpc: async ({ callParams }) => {
+                        // Replace the daemon network hop, then route its signed native call to the real receiver.
+                        const action = callParams as ExternalActionDaemonDispatchRequest;
+                        const root = action.executionAuthorization;
+                        if (!root || action.envelope.v !== 1) throw new Error('Expected a signed plain Action');
+                        expect.soft(root.binding).toMatchObject({ accountId, target: visitorEnvelope.target,
+                            credentialId: Reflect.get(visitor.binding, 'credentialId') });
+                        const signed = packet(chooseWrongPublisher ? lead.id : unrelated.id, root);
+                        const ack = await request(signed);
+                        const decoded = ack.ok ? await socketRpcCodec.decodeResult({ mode: 'plain' }, ack, signed.requestId) : ack;
+                        const execution = completeActionResult(decoded ?? { requested: true }, { treatReturnedErrorEnvelopeAsFailure: true });
+                        return { ok: true, result: createExternalActionDaemonDispatchResponse(prepareExternalActionResponseEnvelopeV1({
+                            v: 1, actionId, requestId: action.envelope.requestId, execution,
+                        })) };
+                    } });
+                const stop = () => app.inject({ method: 'POST', url: '/v1/actions/session.turn.cancel',
+                    headers: { authorization: `Bearer ${frameToken}`, origin },
+                    payload: { v: 1, target: visitorEnvelope.target, input: visitorEnvelope.input } });
+                const accepted = await stop();
+                expect.soft(accepted.statusCode, accepted.body).toBe(200);
+                expect.soft(accepted.json()).toMatchObject({ execution: { ok: true, result: { requested: true } } });
+                expect.soft(cancelled.mock.calls).toEqual([[unrelated.id]]);
+
+                chooseWrongPublisher = true;
+                const refused = await stop();
+                expect.soft(refused.statusCode, refused.body).toBe(200);
+                expect.soft(refused.json()).toMatchObject({ execution: { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN } });
+                expect.soft(cancelled.mock.calls).toEqual([[unrelated.id]]);
+            } finally { await sdk.close(); }
 
             const control = await mint(app, fixture, 'session.control.switch', { ...fixture.envelope, requestId: crypto.randomUUID(),
                 target: { kind: 'session', sessionId: unrelated.id }, input: { sessionId: unrelated.id, to: 'remote' } }, terminal);
