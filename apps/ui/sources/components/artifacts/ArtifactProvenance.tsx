@@ -15,6 +15,7 @@ import { useWorkspaceFileOpener, type WorkspaceFileOpenTarget } from '@/componen
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useMachineDisplayNamesById, useSessionDisplayNameSource, useWorkspaceRefsSelector } from '@/sync/store/hooks';
@@ -33,9 +34,12 @@ export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: str
 }
 
 /** The session and machine names a provenance names, from the store's narrow display projections. */
-function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
+function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
     const sessionId = provenance === null ? returned?.by.sessionId ?? null : 'sessionId' in provenance ? provenance.sessionId : null;
     const source = useSessionDisplayNameSource(sessionId ?? '');
+    const homeId = serverId ?? source?.serverId;
+    useSessionContentDemand(sessionId && homeId ? [{ sessionId, serverId: homeId }] : [],
+        { tag: 'artifacts.provenanceSession', hydrate: 'unsettled', contentDemand: 'list-display' });
     const isSessionVisible = useSessionRecordingVisibility();
     const identityVisible = sessionId === null || isSessionVisible({ sessionId, serverId: source?.serverId });
     const machineId = provenance?.machineId ?? null;
@@ -71,7 +75,7 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
 });
 
 function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; returned: ArtifactReturnedV1 | null; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
-    const names = useProvenanceNames(props.provenance, props.returned);
+    const names = useProvenanceNames(props.provenance, props.returned, props.serverId);
     const sessionId = names.sessionId;
     const router = useRouter();
     return <ProvenanceText icon="chat-circle" session={names.session} machine={names.machine}
