@@ -1087,6 +1087,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "Работает на "}${machine} другого пользователя`,
         scopedSignIn: ({ machine }: { machine: string }) => `Happier выдаёт ${machine} вход, который работает только для этого сеанса.`,
         scopedRunSignIn: ({ machine }: { machine: string }) => `Happier выдаёт ${machine} вход, который работает только для этого запуска рабочего процесса.`,
+        keptScheduleSignIn: ({ machine }: { machine: string }) => `${machine} получает сохранённый запуск, когда наступает время по расписанию. Ваш вход в Happier и ключ вашей учётной записи туда не передаются.`,
         fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `${retention === 'trigger' ? `Копия этого workflow, ваш вход в Happier и ИИ-аккаунты, которые используют его шаги, хранятся на ${machine}, пока вы не выключите триггер.` : `Ваш вход в Happier хранится на ${machine}, ${retention === 'run' ? 'пока выполняется этот workflow' : 'пока идёт этот сеанс'}.`} Люди с доступом к терминалу или агенту там могут использовать его для доступа к вашему аккаунту Happier.`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} и все, кто может войти на ${machine}, видят там файлы и вывод этого сеанса.`,
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `Владелец и все, кто может войти на ${machine}, видят там файлы и вывод этого сеанса.`,

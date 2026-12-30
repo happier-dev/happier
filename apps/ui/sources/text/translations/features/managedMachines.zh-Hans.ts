@@ -1086,6 +1086,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "在"}其他人的 ${machine}${nameOnly ? "" : " 上运行"}`,
         scopedSignIn: ({ machine }: { machine: string }) => `Happier 会为 ${machine} 提供仅适用于此会话的登录凭据。`,
         scopedRunSignIn: ({ machine }: { machine: string }) => `Happier 会为 ${machine} 提供仅适用于此次工作流运行的登录凭据。`,
+        keptScheduleSignIn: ({ machine }: { machine: string }) => `到了计划的时间，${machine} 会收到已保存的启动内容。它不会获得你的 Happier 登录凭据或账户密钥。`,
         fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `${retention === 'trigger' ? `在你关闭触发器之前，此工作流的副本、你的 Happier 登录凭据以及其步骤使用的 AI 账户会保存在 ${machine} 上。` : `${retention === 'run' ? '此工作流运行期间' : '此会话运行期间'}，你的 Happier 登录凭据会存储在 ${machine} 上。`}在那里拥有终端或代理访问权限的人可能会用它访问你的 Happier 账户。`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} 以及任何能登录 ${machine} 的人都可以在那里看到此会话的文件和输出。`,
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `其所有者以及任何能登录 ${machine} 的人都可以在那里看到此会话的文件和输出。`,
