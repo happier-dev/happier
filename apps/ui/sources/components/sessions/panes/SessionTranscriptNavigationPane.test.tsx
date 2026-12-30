@@ -190,9 +190,10 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.findByTestId('nav-load-earlier')).toBeNull();
     });
 
-    it('offers a retry when the transcript history cannot be loaded yet', async () => {
+    it('keeps waiting for a transcript page already in flight and offers a retry if it fails', async () => {
         paging.hasEarlier = true;
-        paging.loadOlder.mockResolvedValueOnce({ loaded: 0, hasMore: true, status: 'not_ready' });
+        const page = createDeferred<{ loaded: number; hasMore: boolean; status: 'retryable_error' }>();
+        paging.loadOlder.mockResolvedValueOnce({ loaded: 0, hasMore: true, status: 'in_flight', pending: page.promise });
         paging.loadOlder.mockImplementationOnce(async () => {
             paging.hasEarlier = false;
             return { loaded: 0, hasMore: false, status: 'no_more' };
@@ -201,6 +202,8 @@ describe('SessionTranscriptNavigationPane', () => {
         const screen = await renderScreen(<SessionTranscriptNavigationPane sessionId="session-1" testIDPrefix="nav" />);
 
         await screen.pressByTestIdAsync('nav-load-earlier');
+        expect(screen.findByTestId('nav-load-earlier')?.props.disabled).toBe(true);
+        await act(async () => page.resolve({ loaded: 0, hasMore: true, status: 'retryable_error' }));
         expect(screen.findByTestId('nav-load-earlier-error')).toBeTruthy();
         await screen.pressByTestIdAsync('nav-load-earlier');
         expect(screen.findByTestId('nav-load-earlier-error')).toBeNull();

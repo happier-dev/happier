@@ -70,10 +70,12 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
         setEarlierStatus('loading');
         const request = useProjectedHistory
             ? requestEarlierProjectedHistory(true)
-            : sync.loadOlderMessagesForkAware(sessionId).then((result) => result.status);
+            : sync.loadOlderMessagesForkAware(sessionId).then(async (result) => (
+                result.status === 'in_flight' && result.pending ? (await result.pending).status : result.status
+            ));
         fireAndForget(
             request.then((status) => {
-                setEarlierStatus(status === 'error' || status === 'not_ready' ? 'error' : 'idle');
+                setEarlierStatus(status === 'error' || status === 'not_ready' || status === 'retryable_error' ? 'error' : 'idle');
             }, (error) => {
                 setEarlierStatus('error');
                 throw error;

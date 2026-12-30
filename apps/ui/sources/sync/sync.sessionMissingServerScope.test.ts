@@ -1459,6 +1459,49 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(orderedTexts).toEqual(['older', 'latest']);
     });
 
+    it.each(['hosted', 'direct'] as const)('reports an active %s older page and keeps its cursor available after failure', async (source) => {
+        const sessionId = `older_page_retry_${source}`;
+        const session = source === 'direct' ? createDirectSession(sessionId) : { ...createSession(sessionId), encryptionMode: 'plain' as const };
+        storage.getState().applySessions([session]);
+        const { sync } = await import('./sync');
+        const internals = sync as unknown as { fetchMessages: (id: string) => Promise<void> };
+        const started = createDeferred<void>();
+        const response = createDeferred<never>();
+        const holdOlderPage = () => {
+            started.resolve();
+            return response.promise;
+        };
+        if (source === 'hosted') {
+            const latest = { id: 'm2', seq: 2, localId: null, createdAt: 2,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'latest' } } } };
+            const older = { ...latest, id: 'm1', seq: 1 };
+            requestMock
+                .mockResolvedValueOnce(Response.json({ messages: [latest], hasMore: true, nextBeforeSeq: 2 }))
+                .mockImplementationOnce(holdOlderPage)
+                .mockResolvedValueOnce(Response.json({ messages: [older], hasMore: false, nextBeforeSeq: null }));
+        } else {
+            const latest = { id: 'm2', createdAtMs: 2, raw: { role: 'user', content: { type: 'text', text: 'latest' } } };
+            const older = { ...latest, id: 'm1', createdAtMs: 1 };
+            machineDirectSessionTranscriptPageMock
+                .mockResolvedValueOnce({ ok: true, items: [latest], nextCursor: 'older', tailCursor: 'tail', hasMore: true })
+                .mockImplementationOnce(holdOlderPage)
+                .mockResolvedValueOnce({ ok: true, items: [older], nextCursor: null, hasMore: false });
+        }
+        await internals.fetchMessages(sessionId);
+        const origin = sync.loadOlderMessages(sessionId);
+        await started.promise;
+        const observer = await sync.loadOlderMessagesForkAware(sessionId);
+        response.reject(new Error('temporary transport failure'));
+        const failed = await origin;
+
+        expect(failed).toEqual({ loaded: 0, hasMore: true, status: 'retryable_error' });
+        if (observer.status !== 'in_flight') throw new Error('Expected to observe the active older page');
+        await expect(observer.pending).resolves.toEqual(failed);
+        expect(sync.getSessionTranscriptHasOlder(sessionId)).toBe(true);
+        await expect(sync.loadOlderMessagesForkAware(sessionId)).resolves.toEqual({ loaded: 1, hasMore: false, status: 'no_more' });
+        expect(sync.getSessionTranscriptHasOlder(sessionId)).toBe(false);
+    });
+
     it('replaces a direct transcript when older paging reports a discontinuity', async () => {
         const sessionId = 'direct_session_discontinuity';
         storage.getState().applySessions([createDirectSession(sessionId)]);
