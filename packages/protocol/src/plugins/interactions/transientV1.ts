@@ -491,7 +491,10 @@ export type InteractionTransientRequestNormalizationV1 =
   | Readonly<{ ok: true; value: InteractionTransientRequestV1 }>
   | Readonly<{ ok: false; code: 'invalid_interaction_request' }>;
 
-/** Normalize a validated author form without manufacturing plugin custody. */
+/**
+ * Normalize a validated author form without manufacturing plugin custody.
+ * A question needs an answer unless its author says it is optional (`required: false`).
+ */
 export function normalizeInteractionTransientQuestionsV1(request: InteractionTransientQuestionsAuthorRequestV1): Readonly<{
   kind: 'questions'; title?: string; questions: InteractionTransientQuestionV1[];
 }> {
@@ -500,8 +503,8 @@ export function normalizeInteractionTransientQuestionsV1(request: InteractionTra
     ...(request.title === undefined ? {} : { title: request.title }),
     questions: request.questions.map((question): InteractionTransientQuestionV1 => (
       question.type === 'text'
-        ? { ...question, required: question.required ?? false }
-        : { ...question, required: question.required ?? false, allowCustom: question.allowCustom ?? false,
+        ? { ...question, required: question.required ?? true }
+        : { ...question, required: question.required ?? true, allowCustom: question.allowCustom ?? false,
             choices: question.choices.map((choice) => ({ ...choice, label: choice.label ?? choice.id })) }
     )),
   };

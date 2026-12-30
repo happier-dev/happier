@@ -496,6 +496,21 @@ describe('transient interaction contract', () => {
     })).toEqual({ ok: false, code: 'invalid_interaction_answer' });
   });
 
+  it.each([
+    [undefined, { ok: false, code: 'invalid_interaction_answer' }],
+    [false, { ok: true }],
+  ] as const)('asks for an answer unless the author says the question is optional (required: %s)', (required, expected) => {
+    const optional = required === undefined ? {} : { required };
+    const normalized = normalizeInteractionTransientRequestV1({ kind: 'questions', questions: [
+      { id: 'reply', prompt: 'What should I say?', type: 'singleChoice', ...optional, choices: [{ id: 'new', label: 'Send a new one' }] },
+      { id: 'why', prompt: 'Why?', type: 'text', ...optional },
+    ] }, stamp);
+    if (!normalized.ok) throw new Error('Expected admitted questions');
+    expect(validateInteractionTransientSettlementV1(normalized.value, {
+      requestId: normalized.value.requestId, kind: 'questions', status: 'answered', answers: {},
+    })).toEqual(expected);
+  });
+
   it('rejects approval persistence that the stamped request did not authorize', () => {
     const onceOnly = InteractionTransientRequestV1Schema.parse({
       ...stamp,

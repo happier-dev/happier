@@ -143,7 +143,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                 {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
             </View>}
 
-            <View style={styles.preview}>
+            <View style={[styles.preview, chrome === 'card' ? styles.previewCard : null]}>
                 <PresentedQuestionRequest.Provider value={presentedQuestion}>
                     <LazyToolInlineBody
                         mode="timeline"
@@ -265,5 +265,9 @@ const styles = StyleSheet.create((theme) => ({
     preview: {
         paddingHorizontal: theme.space.s12,
         paddingBottom: theme.space.s12,
+    },
+    // The body's last section brings the room to the card's edge.
+    previewCard: {
+        paddingBottom: 0,
     },
 }));

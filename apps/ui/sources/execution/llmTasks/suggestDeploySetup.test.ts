@@ -263,8 +263,8 @@ it('reads one catalog for a question round and reuses it for the answered run', 
     if (first.kind !== 'questions') throw new Error(JSON.stringify(first));
     // The step presents canonical questions: author defaults are filled once, and an unlabelled choice reads as its id.
     expect(first.questions.questions).toEqual([
-        { id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: false },
-        { id: 'size', type: 'singleChoice', prompt: 'How big?', required: false, allowCustom: false,
+        { id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: true },
+        { id: 'size', type: 'singleChoice', prompt: 'How big?', required: true, allowCustom: false,
             choices: [{ id: 'small', label: 'small' }] },
     ]);
     expect(await suggestDeploySetup({ serverId: 'home', description: 'Bakery', catalog: first.catalog, answers, note: 'Keep it simple' }))

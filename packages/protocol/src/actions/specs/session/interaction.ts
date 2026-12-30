@@ -589,7 +589,7 @@ function createSessionInteractionActionSpecs() {
         { value: 'decision', label: 'Decision' }, { value: 'blocked', label: 'Blocked' },
       ] },
       { path: 'title', title: 'Title', widget: 'text' },
-      { path: 'questions', title: 'Questions', widget: 'json', description: 'Set picture on a choice or question, or page on a question. Use { artifactId, bodyVersion, description } with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.' },
+      { path: 'questions', title: 'Questions', widget: 'json', description: 'A question needs an answer unless you set required: false. Set picture on a choice or question, or page on a question. Use { artifactId, bodyVersion, description } with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.' },
       { path: 'assumption', title: 'Continue-mode assumption', widget: 'text', prompt: 'A few words that finish “Continuing with …”, for example “server totals”.' },
       { path: 'recommendation', title: 'Recommendation', widget: 'text' },
       { path: 'reason', title: 'Reason', widget: 'text' },

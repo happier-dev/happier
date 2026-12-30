@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { HappierFieldBoxHeightScope } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text, TextInput } from '@/components/ui/text/Text';
@@ -100,7 +101,9 @@ export const QuestionOwnAnswerField = React.forwardRef<React.ComponentRef<typeof
   onSubmitKey(): boolean;
 }>>(function QuestionOwnAnswerField(props, ref) {
   const { question } = props;
+  const { rt } = useUnistyles();
   return (
+    <HappierFieldBoxHeightScope heightPx={rt.breakpoint === 'xs' || rt.breakpoint === 'sm' ? 36 : 38}>
     <View style={styles.footAnswer} onTouchStart={(event) => event.stopPropagation()}>
       <FieldTextInput
         ref={ref}
@@ -114,6 +117,7 @@ export const QuestionOwnAnswerField = React.forwardRef<React.ComponentRef<typeof
         editable={props.canInteract}
       />
     </View>
+    </HappierFieldBoxHeightScope>
   );
 });
 
@@ -344,6 +348,8 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('heading'),
     color: theme.colors.text.primary,
     marginBottom: -theme.space.s2,
+    // Two short lines instead of one long line and a last word (lab story 6).
+    ...(Platform.OS === 'web' ? ({ textWrap: 'balance' } as object) : null),
   },
   wordsAlone: {
     gap: theme.space.s8,
