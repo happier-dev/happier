@@ -3,6 +3,21 @@ type NoteFacts = { title: string; note: string };
 type ReaderFacts = { names: string; count: number };
 type CheckedFacts = { name: string; n: number };
 
+const personInEnglish = {
+    asksYou: ({ name }: { name: string }) => `${name} asks you`, lineFor: ({ name }: { name: string }) => `A line for ${name}`, ifYouLike: 'If you like',
+    seesLine: ({ name }: { name: string }) => `${name} sees this line, and then your result. Nothing else.`,
+    seesNoLine: ({ name }: { name: string }) => `${name} sees that you’re on it, and then your result. Nothing else.`, who: 'Who does it for you?', agents: 'Agents',
+    people: 'People', you: 'You', agentDoes: ({ agent }: { agent: string }) => `Your ${agent} does it`, where: 'On your computer, you pay',
+    agentWhere: 'On your computer, with your account', byHand: 'You do it by hand', nobodyElse: 'Nobody else works on it', notNow: 'Not now', takeIt: 'Take it',
+    notSaved: 'That didn’t go through. Your line is still here.', notAnswered: ({ name }: { name: string }) => `${name} hasn’t answered yet`,
+    decides: ({ name }: { name: string }) => `${name} decides whether to take it, and how.`, writeTo: ({ name }: { name: string }) => `Write to ${name}`,
+    onIt: ({ name }: { name: string }) => `${name} is on it`, youOnIt: 'You’re on it', onlyResult: 'Only the result comes back', onlyYouSee: 'Only you see how you do it',
+    gaveBack: ({ name }: { name: string }) => `${name} can’t take it now`, cameBack: 'What came back', from: ({ name }: { name: string }) => `from ${name}`,
+    said: ({ line }: { line: string }) => `“${line}”`, noticeAsked: ({ name }: { name: string }) => `${name} asks you to take a Task`,
+    noticeTaken: ({ name }: { name: string }) => `${name} took your Task`, noticeGaveBack: ({ name }: { name: string }) => `${name} can’t take your Task now`,
+    getsEdit: 'Gets “Can edit”', getsTask: 'Gets the Task, with “Can edit”', cantOpenYet: 'Can’t open this Task yet',
+};
+
 /** What came back (one part, used wherever a result is shown small): what a result is, how it opens, why a file wasn't kept. */
 type CameBackCopy = Readonly<{
     open: Readonly<{ page: string; picture: string; document: string; table: string; file: string; link: string }>;
@@ -15,6 +30,8 @@ type CameBackCopy = Readonly<{
     /** A file an older worker only named: it opens while that computer answers. */
     onWorkersComputer: string;
     notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; tooLarge: string; other: string }>;
+    /** A Task given to a person: they are asked, answer, and give it back. */
+    person: Readonly<typeof personInEnglish>;
     /** Somebody Responsible for a colleague's Task works on their own and gives one version back to it. */
     toTask: Readonly<{
         ownTitle: string; ownBody: string; ownNote: string; ownOpen: string; ownNoteNotPosted: (facts: NoteFacts) => string;
@@ -49,20 +66,7 @@ export const cameBackTranslations = {
             tooLarge: 'Not kept. It’s too large to send back. It’s still on the worker’s computer.',
             other: 'Not kept. Ask the worker to send it again.',
         },
-        person: {
-            asksYou: ({ name }: { name: string }) => `${name} asks you`, lineFor: ({ name }: { name: string }) => `A line for ${name}`, ifYouLike: 'If you like',
-            seesLine: ({ name }: { name: string }) => `${name} sees this line, and then your result. Nothing else.`,
-            seesNoLine: ({ name }: { name: string }) => `${name} sees that you’re on it, and then your result. Nothing else.`, who: 'Who does it for you?', agents: 'Agents',
-            people: 'People', you: 'You', agentDoes: ({ agent }: { agent: string }) => `Your ${agent} does it`, where: 'On your computer, you pay',
-            agentWhere: 'On your computer, with your account', byHand: 'You do it by hand', nobodyElse: 'Nobody else works on it', notNow: 'Not now', takeIt: 'Take it',
-            notSaved: 'That didn’t go through. Your line is still here.', notAnswered: ({ name }: { name: string }) => `${name} hasn’t answered yet`,
-            decides: ({ name }: { name: string }) => `${name} decides whether to take it, and how.`, writeTo: ({ name }: { name: string }) => `Write to ${name}`,
-            onIt: ({ name }: { name: string }) => `${name} is on it`, youOnIt: 'You’re on it', onlyResult: 'Only the result comes back', onlyYouSee: 'Only you see how you do it',
-            gaveBack: ({ name }: { name: string }) => `${name} can’t take it now`, cameBack: 'What came back', from: ({ name }: { name: string }) => `from ${name}`,
-            said: ({ line }: { line: string }) => `“${line}”`, noticeAsked: ({ name }: { name: string }) => `${name} asks you to take a Task`,
-            noticeTaken: ({ name }: { name: string }) => `${name} took your Task`, noticeGaveBack: ({ name }: { name: string }) => `${name} can’t take your Task now`,
-            getsEdit: 'Gets “Can edit”', getsTask: 'Gets the Task, with “Can edit”', cantOpenYet: 'Can’t open this Task yet',
-        },
+        person: personInEnglish,
         toTask: {
             ownTitle: 'Work on my own', ownBody: 'Your Session stays private. Only what you return goes to this Task.', ownNote: 'Add a note to the Task (optional)', ownOpen: 'Open composer',
             ownNoteNotPosted: ({ title, note }: NoteFacts) => `Your note on “${title}” wasn’t posted: “${note}”`,
