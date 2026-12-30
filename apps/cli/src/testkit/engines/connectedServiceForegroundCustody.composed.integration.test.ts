@@ -1,15 +1,20 @@
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { expect, it, vi } from 'vitest';
 
 import {
     createSessionRunnerRestartAdmission,
     prepareSessionRunnerRestartAdmission,
+    requestSessionProviderInputAdmission,
 } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import type { SessionProviderInputConsumer } from '@/agent/runtime/session/input/_types';
 import { createConnectedServiceSwitchDeferralQueue } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
 import { waitForSessionRunnerChildTurns } from '@/daemon/plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 
@@ -19,14 +24,17 @@ import { openSession } from './host';
 it.each([
     'right after the queue take', 'preparing the native write', 'during the native handover', 'after provider acceptance',
     'generation blocked before observation', 'generation blocked during observation', 'preparation parked during observation',
-    'three messages waiting', 'messages arriving every 700 ms', 'caller disappears at the boundary',
+    'three messages waiting', 'messages arriving every 700 ms', 'manual account choice with messages waiting',
+    'caller disappears at the boundary', 'next-turn input arriving after an accepted choice',
 ] as const)(
     'replaces a runner once without losing or overtaking foreground input (%s)',
     async phase => {
         const generationBlocked = phase === 'generation blocked before observation' || phase === 'generation blocked during observation';
         const preparationParked = phase === 'preparation parked during observation';
         const accountChangeNeeded = generationBlocked || preparationParked;
-        const waitingChange = phase === 'three messages waiting' || phase === 'messages arriving every 700 ms'
+        const lateNextTurn = phase === 'next-turn input arriving after an accepted choice';
+        const manualChoice = phase === 'manual account choice with messages waiting' || lateNextTurn;
+        const waitingChange = phase === 'three messages waiting' || phase === 'messages arriving every 700 ms' || manualChoice
             || phase === 'caller disappears at the boundary';
         const streaming = phase === 'messages arriving every 700 ms';
         const callerDisappears = phase === 'caller disappears at the boundary';
@@ -45,25 +53,43 @@ it.each([
                 let third: string | undefined;
                 let fourth: string | undefined;
                 let fourthQueuedLocally = false;
+                let observeCompletingTurn = false;
+                let terminalReceiptSeen = false;
+                const returnTerminalReceipt = createDeferred();
                 const fixture = await home.createSession('1', {
                     enqueueViaAccountHttp: true, metadata: { path: engine.cwd },
-                    async deliverSocketReply({ event, response }) {
+                    async deliverSocketReply({ event, request, response }) {
                         if (phase === 'right after the queue take' && event === 'pending-materialize-next'
                             && third && (response as { message?: { localId?: string } } | undefined)?.message?.localId === third) {
                             claimObserved = true;
+                        }
+                        if (observeCompletingTurn && event === 'session-turn-mutation'
+                            && (request as { action?: string }).action === 'complete') {
+                            terminalReceiptSeen = true;
+                            await returnTerminalReceipt.promise;
                         }
                         return response;
                     },
                 });
                 const { sessionId } = fixture;
+                if (lateNextTurn) {
+                    const rawSettings = { sessionPendingQueueDrainMode: 'drain_all' };
+                    setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
+                        settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+                        scopeKey: resolveAccountSettingsScopeKeyForToken(fixture.token) });
+                }
                 const pid = process.pid;
                 const trackingKey = legacyPidSessionTrackingKey(pid);
                 const tracked: TrackedSession = { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
                     processCommandHash: 'first-runner', processStartTimeMs: 1 };
                 let receiving: ReturnType<typeof createSessionRunnerRestartAdmission> | undefined;
+                let drainPending: SessionProviderInputConsumer<unknown, unknown>['drainPending'] | undefined;
+                const parked = createDeferred();
+                let waitingForGate = false;
                 const first = await openSession({
                     ...engine,
-                    onRunnerRestartAdmission: handler => { receiving = handler; },
+                    onRunnerRestartAdmission: (handler, drain) => { receiving = handler; drainPending = drain; },
+                    onPausedRunnerInput: () => { if (waitingForGate) parked.resolve(); },
                     ...(accountChangeNeeded ? { beforeInputMetadataRefresh: async () => {
                         if (engine.vendor.prompts.map(prompt => prompt.text).join(',') !== '1,2') return;
                         await pause('3');
@@ -84,7 +110,13 @@ it.each([
                     action: 'enforce', reason: 'generation_pending', epochId: 'generation-1',
                     serviceId: 'happier.agent.claude/claude-subscription', groupId: 'pool',
                 });
-                if (!receiving) throw new Error('Missing receiving runner admission');
+                const clear = () => requestSessionProviderInputAdmission({
+                    action: 'clear', epochId: 'generation-1',
+                    serviceId: 'happier.agent.claude/claude-subscription', groupId: 'pool',
+                    callRpc: (method, request) => fixture.client.rpcHandlerManager.invokeLocal(method, request),
+                });
+                if (!receiving || !drainPending) throw new Error('Missing receiving runner admission');
+                const drain = drainPending;
                 const lifetime = new AbortController();
                 const signalGate = createDeferred();
                 let signalEntered = false;
@@ -94,11 +126,14 @@ it.each([
                 let decisionObserved = false;
                 void firstDecision.promise.then(() => { decisionObserved = true; });
                 const signals: string[][] = [];
-                const waiting = waitingChange ? ['3', '4', '5'] : ['3', '4', '5', '6', '7'];
+                const waiting = lateNextTurn ? ['3'] : waitingChange ? ['3', '4', '5'] : ['3', '4', '5', '6', '7'];
                 let arrivals: Promise<void> | undefined;
+                let parkedDrain: ReturnType<typeof drain> | undefined;
+                let enforcementSettled = false;
                 let firstAttempt: string | undefined;
                 const later: string[] = [];
-                const prompts = () => engine.vendor.prompts.map(prompt => prompt.text);
+                const steer = 'Keep the active turn going';
+                const prompts = () => engine.vendor.prompts.map(prompt => prompt.text).filter(text => text !== steer);
                 const answer = async (message: string) => {
                     await vi.waitFor(() => expect(prompts().at(-1)).toBe(message), { timeout: 5_000 });
                     await engine.vendor.say('Answer ' + message);
@@ -106,9 +141,9 @@ it.each([
                 };
                 try {
                     await answer('1');
-                    await fixture.enqueueOwnerInput('2');
+                    const second = await fixture.enqueueOwnerInput('2');
                     await vi.waitFor(() => expect(prompts()).toEqual(['1', '2']), { timeout: 5_000 });
-                    third = await fixture.enqueueOwnerInput('3');
+                    if (!lateNextTurn) third = await fixture.enqueueOwnerInput('3');
                     for (const text of waiting.slice(1)) later.push(await fixture.enqueueOwnerInput(text));
                     [fourth] = later;
                     if (!waitingChange) await answer('2');
@@ -132,7 +167,7 @@ it.each([
                     if (phase === 'generation blocked before observation') await expect(enforce()).resolves.toEqual({ status: 'enforced' });
                     replacement = requestPlannedRunnerRestart({
                         sessionId, tracked, reason: 'soft_threshold',
-                        deferral: { kind: 'connected_service_switch', source: 'automatic', policy: 'defer_until_turn_boundary',
+                        deferral: { kind: 'connected_service_switch', source: manualChoice ? 'manual' : 'automatic', policy: 'defer_until_turn_boundary',
                             target: { serviceId: 'happier.agent.claude/claude-subscription', profileId: 'profile-b', groupId: 'pool', generation: 1 },
                             turnDeferralQueue: queue, signal: lifetime.signal },
                         restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[trackingKey, tracked]]),
@@ -154,10 +189,19 @@ it.each([
                                 return result;
                             },
                         }),
-                        ...(phase === 'during the native handover' || phase === 'after provider acceptance' ? {
+                        ...(waitingChange || phase === 'during the native handover' || phase === 'after provider acceptance' ? {
                             waitForChildTurns: (signal, admission, acknowledgeBoundary) => waitForSessionRunnerChildTurns({
                                 signal, admission, acknowledgeBoundary, readRuns: async () => ({ runs: [] }),
                                 assertSessionProcessCurrent: async () => {}, readForegroundActivity: () => null,
+                                ...(waitingChange ? { holdInput: async () => {
+                                    waitingForGate = true;
+                                    parkedDrain = drain({ abortSignal: signal });
+                                    await parked.promise;
+                                    const rows = await fixture.readPending();
+                                    expect(rows.find(row => row.localId === third)).toMatchObject({ status: 'queued', deliveryState: null });
+                                    await expect(enforce()).resolves.toEqual({ status: 'enforced' });
+                                    enforcementSettled = true;
+                                } } : {}),
                             }),
                         } : {}),
                         requestSignal: async request => {
@@ -187,6 +231,18 @@ it.each([
                         proceed.resolve();
                     }
                     if (waitingChange) {
+                        if (lateNextTurn) {
+                            await new Promise(resolve => setTimeout(resolve, 1_000));
+                            third = await fixture.enqueueOwnerInput('3');
+                            await drain({ abortSignal: lifetime.signal, togetherWithLocalId: second });
+                            expect((await fixture.readPending()).find(row => row.localId === third),
+                                'the next turn must stay at Home while the old account is answering').toMatchObject({
+                                status: 'queued', deliveryState: null,
+                            });
+                            await fixture.enqueueOwnerInput(steer, undefined, undefined, { v: 1, kind: 'steer_now' });
+                            await vi.waitFor(() => expect(engine.vendor.steers).toEqual([steer]));
+                            await engine.vendor.reachToolBoundary();
+                        }
                         if (streaming) {
                             arrivals = (async () => {
                                 for (const text of ['6', '7', '8', '9']) {
@@ -197,13 +253,25 @@ it.each([
                             })();
                             await vi.waitFor(() => expect(waiting).toContain('6'));
                         }
+                        if (lateNextTurn) observeCompletingTurn = true;
                         await answer('2');
+                        if (lateNextTurn) {
+                            await vi.waitFor(() => expect(terminalReceiptSeen).toBe(true), { timeout: 5_000 });
+                            await drain({ abortSignal: lifetime.signal });
+                            expect((await fixture.readPending()).find(row => row.localId === third),
+                                'the next turn must stay at Home while the terminal receipt is returning').toMatchObject({
+                                status: 'queued', deliveryState: null,
+                            });
+                            returnTerminalReceipt.resolve();
+                        }
+                        await vi.waitFor(() => expect(enforcementSettled, 'generation enforcement must finish while receiving admission is closed').toBe(true), { timeout: 5_000 });
                         if (callerDisappears) {
                             await vi.waitFor(() => expect(signalEntered || prompts().length > 2).toBe(true), { timeout: 8_000 });
                             expect(prompts()).toEqual(['1', '2']);
                             lifetime.abort();
                             signalGate.resolve();
                             await expect(replacement).resolves.toMatchObject({ signaled: false });
+                            await clear();
                             for (const text of waiting) await answer(text);
                             expect(prompts()).toEqual(['1', '2', ...waiting]);
                             return;
@@ -252,13 +320,19 @@ it.each([
                     proceed.resolve();
                     lifetime.abort();
                     signalGate.resolve();
+                    returnTerminalReceipt.resolve();
+                    parked.resolve();
                     await arrivals?.catch(() => undefined);
                     await replacement?.catch(() => undefined);
+                    await parkedDrain;
                     fixture.client.prepareForClose();
                     await (closing ?? first.dispose());
                     await fixture.close();
                 }
-            } finally { await home.close(); }
+            } finally {
+                if (lateNextTurn) resetActiveAccountSettingsSnapshotForTests();
+                await home.close();
+            }
         }, false, {
             ...(phase === 'preparing the native write' || phase === 'right after the queue take' ? { beforePromptWrite: pause } : {}),
             ...(phase === 'during the native handover' ? { beforePromptRead: pause } : {}),

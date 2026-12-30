@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import type { Metadata, UserMessage } from '@/api/types';
-import type { RuntimeActivitySnapshotTail } from '@/api/session/sessionClientPort';
+import type { MaterializeNextPendingOptions, RuntimeActivitySnapshotTail } from '@/api/session/sessionClientPort';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
 import { combinePermissionModeQueuedPrompts } from '@/agent/runtime/permissions/queuedPrompt';
@@ -1072,7 +1072,7 @@ describe('createSessionProviderInputConsumer', () => {
       session: {
         waitForMetadataUpdate: async () => false,
         shouldAttemptPendingMaterialization: () => true,
-        materializeNextPendingMessageSafely: vi.fn(async () => {
+        materializeNextPendingMessageSafely: async options => options!.runAdmittedMaterialization!(async () => {
           materializationStarted();
           await materializationPaused;
           queue.pushIsolateAndClear('claimed X', { id: 'mode' });
@@ -1104,11 +1104,13 @@ describe('createSessionProviderInputConsumer', () => {
     const firstStarted = new Promise<void>((resolve) => {
       observeFirst = resolve;
     });
-    const materializeNextPendingMessageSafely = vi.fn(async () => {
-      observeFirst();
-      await firstPaused;
-      return { type: 'no_pending' as const };
-    });
+    const materializeNextPendingMessageSafely = vi.fn(async (options?: MaterializeNextPendingOptions) =>
+      options!.runAdmittedMaterialization!(async () => {
+        observeFirst();
+        await firstPaused;
+        return { type: 'no_pending' as const };
+      }),
+    );
     const consumer = createDrainConsumer({
       waitForMetadataUpdate: async () => false,
       shouldAttemptPendingMaterialization: () => true,

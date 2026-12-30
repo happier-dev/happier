@@ -66,6 +66,10 @@ export type PendingMaterializationDiagnosticPhase =
 export type MaterializeNextPendingOptions = {
   /** The local consumer can withdraw a claim attempt waiting for runner replacement. */
   admissionSignal?: AbortSignal;
+  /** Apply consumer eligibility and count claim work only after receiving admission opens. */
+  runAdmittedMaterialization?: (
+    claim: (scope?: 'foreground_turn') => Promise<MaterializeNextPendingResult>,
+  ) => Promise<MaterializeNextPendingResult>;
   reconcileWhenEmpty?: 'force' | 'throttled' | 'skip';
   togetherTurn?: Readonly<{ localId: string; signal: AbortSignal }>;
   deliveryTiming?: PendingMaterializationDeliveryTiming;

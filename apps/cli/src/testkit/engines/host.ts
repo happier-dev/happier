@@ -31,6 +31,7 @@ import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/Exe
 import type { StoredCredentials } from '@/persistence';
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import type { DrainPendingOptions, DrainPendingResult } from '@/agent/runtime/session/input/_types';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { ApiSessionClient } from '@/api/session/sessionClient';
@@ -427,7 +428,11 @@ type EngineSessionConversation = EngineConversation & {
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
 export async function openSession(
   engine: SimulatedEngine & {
-    onRunnerRestartAdmission?: (handler: ReturnType<typeof createSessionRunnerRestartAdmission>) => void;
+    onRunnerRestartAdmission?: (
+      handler: ReturnType<typeof createSessionRunnerRestartAdmission>,
+      drainPending: (options?: DrainPendingOptions) => Promise<DrainPendingResult>,
+    ) => void;
+    onPausedRunnerInput?: () => void;
     onRunnerInputQueue?(queue: ReturnType<typeof createPermissionModeQueueState>['messageQueue']): void;
     onAgentState?(state: AgentState): void;
     beforeInputMetadataRefresh?(): Promise<void>;
@@ -688,19 +693,19 @@ export async function openSession(
     reconcileWhenEmpty: 'skip',
     refreshBeforeQueuedBatch: false,
   }) : undefined;
-  if (engine.onRunnerRestartAdmission) {
+  if (engine.onRunnerRestartAdmission && inputConsumer) {
     const restartRpc = homeSession?.client.rpcHandlerManager ?? createRpcHandlerManager({
       scopePrefix: session.sessionId, encryptionMode: 'plain', encryptionVariant: 'dataKey',
       encryptionKey: new Uint8Array(32), logger: () => undefined,
     });
     const restartAdmission = createSessionRunnerRestartAdmission(() => restartRpc, {
-      readHoldCurrent: async () => true,
+      readHoldCurrent: async () => { engine.onPausedRunnerInput?.(); return true; },
       observeForegroundInputBoundary: inputConsumer?.observeForegroundInputBoundary,
     });
     if (inputConsumer && homeSession) registerSessionProviderInputAdmissionRpc({
       consumer: inputConsumer, rpcHandlerRegistrar: restartRpc, runnerRestartAdmission: restartAdmission,
     });
-    engine.onRunnerRestartAdmission(restartAdmission);
+    engine.onRunnerRestartAdmission(restartAdmission, inputConsumer.drainPending);
   }
   const restoreHttp = homeSession ? () => undefined : installEmptyProjectAccountRowsHttpBoundary();
   const registry = await pluginReloadController.acquireRuntimeRegistry({

@@ -6504,9 +6504,9 @@ export async function startDaemonSessionControlRuntime(
             ...options,
           });
         }), undefined, signal);
-    } catch {
+    } catch (error) {
       if (!signal.aborted) logger.debug('[DAEMON RUN] Planned restart child activity unavailable', {
-        sessionId, code: 'child_run_activity_unavailable',
+        sessionId, code: 'child_run_activity_unavailable', error: error instanceof Error ? error.message : String(error),
       });
       return 'activity_observation_unavailable';
     }

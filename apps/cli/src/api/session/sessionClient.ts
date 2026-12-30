@@ -6848,9 +6848,10 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}): Promise<MaterializeNextPendingResult> {
-        return await this.materializeForegroundPending(
-            () => this.interactionApi.materializeNextPendingMessageSafely(opts), opts.admissionSignal,
-        ) ?? { type: 'no_pending' };
+        return await this.materializeForegroundPending(() => {
+            const claim = (scope?: 'foreground_turn') => this.interactionApi.materializeNextPendingMessageSafely(opts, scope);
+            return opts.runAdmittedMaterialization ? opts.runAdmittedMaterialization(claim) : claim();
+        }, opts.admissionSignal) ?? { type: 'no_pending' };
     }
 
     bindExecutionRunPendingInput(options: ExecutionRunPendingInputBinding): ExecutionRunPendingInputPort {

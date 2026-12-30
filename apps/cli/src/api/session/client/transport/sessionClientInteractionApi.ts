@@ -549,7 +549,7 @@ export type SessionClientInteractionApi = Readonly<{
     listPendingMessageQueueV2LocalIds: () => Promise<string[]>;
     peekPendingMessageQueueV2Count: () => Promise<number>;
     reconcilePendingQueueState: (opts?: { force?: boolean }) => Promise<boolean>;
-    materializeNextPendingMessageSafely: (opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
+    materializeNextPendingMessageSafely: (opts?: MaterializeNextPendingOptions, scope?: 'foreground_turn') => Promise<MaterializeNextPendingResult>;
     materializeNextExecutionRunPendingMessageSafely: (target: ExecutionRunPendingMaterialization, opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
     popPendingMessage: () => Promise<boolean>;
 }>;
@@ -688,7 +688,9 @@ export function createSessionClientInteractionApi(
         }
     };
 
-    const runMaterializeNextPendingMessageInner = async (opts: MaterializeNextPendingOptions = {}, target?: ExecutionRunPendingMaterialization): Promise<{
+    const runMaterializeNextPendingMessageInner = async (
+        opts: MaterializeNextPendingOptions = {}, target?: ExecutionRunPendingMaterialization, scope?: 'foreground_turn',
+    ): Promise<{
         didMaterialize: boolean;
         result: MaterializeNextPendingResult;
     }> => {
@@ -739,6 +741,8 @@ export function createSessionClientInteractionApi(
             reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, phase);
         };
         if (contractResult.pendingInput === 'released_server_v0_2_1') {
+            // This Home cannot distinguish a steer from the next ordinary turn.
+            if (scope === 'foreground_turn') return { didMaterialize: false, result: { type: 'no_pending' } };
             try {
                 const result = await runSupervisedRequest({
                     supervisor,
@@ -774,9 +778,9 @@ export function createSessionClientInteractionApi(
             : deps.resolvePendingClaimDeliveryTiming?.(opts.deliveryTiming) ?? opts.deliveryTiming;
         const togetherTurn = (contractResult.pendingInputProtocolVersion ?? 0) >= PENDING_INPUT_PROTOCOL_VERSION_V8
             && !target && !retainedContextLocalIds.length && opts.togetherTurn?.signal.aborted === false
-            && deps.allowTogetherPendingDrain?.() ? opts.togetherTurn : undefined;
+            && scope !== 'foreground_turn' && deps.allowTogetherPendingDrain?.() ? opts.togetherTurn : undefined;
         let togetherRunOpeningLocalId: string | undefined;
-        let materializeResult: PendingQueueMaterializeNextResult;
+        let materializeResult: PendingQueueMaterializeNextResult | null;
         let targetAuthorAccountId: string | null = null;
         let claimCustodyLocalIds: readonly string[] = [];
         const blockedBeforeClaimLocalIds = deps.readBlockedPendingProviderInputLocalIds?.() ?? [];
@@ -807,6 +811,10 @@ export function createSessionClientInteractionApi(
                         targetAuthorAccountId = result.authorAccountId;
                         return result;
                     }
+                    const foregroundState = deps.getPendingClaimForegroundState();
+                    // The terminal projection can become ready before the restart boundary receives
+                    // its receipt. A pass admitted for the current turn cannot open another one.
+                    if (scope === 'foreground_turn' && foregroundState === 'ready') return null;
                     const pendingQueueState = deps.getPendingQueueState();
                     const custody = retainedContextLocalIds.length ? undefined : deps.readPendingClaimCustody?.();
                     claimCustodyLocalIds = custody?.custodyLocalIds ?? [];
@@ -818,7 +826,7 @@ export function createSessionClientInteractionApi(
                         knownPendingVersion: pendingQueueState.known ? pendingQueueState.pendingVersion : undefined,
                         deliveryStateOptIn: true,
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
-                        foregroundState: deps.getPendingClaimForegroundState(),
+                        foregroundState,
                         ...(togetherTurn ? { togetherWithLocalId: togetherTurn.localId } : {}),
                         ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds,
                             ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}) } } : {}),
@@ -853,6 +861,7 @@ export function createSessionClientInteractionApi(
         if (!hasCurrentContractAuthority()) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
+        if (!materializeResult) return { didMaterialize: false, result: { type: 'no_pending' } };
         if (claimCustodyLocalIds.length && materializeResult.custodyDeliveryStatuses) {
             await deps.applyPendingCustodyDeliveryStatuses?.(claimCustodyLocalIds, materializeResult.custodyDeliveryStatuses);
         }
@@ -924,7 +933,7 @@ export function createSessionClientInteractionApi(
                 });
                 if (settled.status === 'rejected' && settled.code === 'session_input_cancelled' && hasCurrentContractAuthority()) {
                     // This claim is gone. Keep draining inputs already waiting behind it.
-                    return runMaterializeNextPendingMessageInner(opts);
+                    return runMaterializeNextPendingMessageInner(opts, target, scope);
                 }
                 return { didMaterialize: false, result: { type: 'retryable_transport' } };
             }
@@ -1498,7 +1507,7 @@ export function createSessionClientInteractionApi(
             return await reconcile;
         },
 
-        async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}) {
+        async materializeNextPendingMessageSafely(opts: MaterializeNextPendingOptions = {}, scope?: 'foreground_turn') {
             const supervisorState = deps.getSessionConnectionSupervisor()?.getState();
             if (supervisorState?.phase === 'auth_failed') {
                 return { type: 'deferred', reason: 'supervisor_auth_failed' };
@@ -1559,7 +1568,7 @@ export function createSessionClientInteractionApi(
                 }
             }
 
-            const inner = await runMaterializeNextPendingMessageInner(materializeOpts);
+            const inner = await runMaterializeNextPendingMessageInner(materializeOpts, undefined, scope);
             return inner.result;
         },
 
