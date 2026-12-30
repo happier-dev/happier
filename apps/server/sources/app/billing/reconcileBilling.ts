@@ -26,7 +26,7 @@ import { hasCompletedPolarCheckoutSubscription, findAccountPolarCheckoutOrder, i
 import { isIdentifiedBackupVaultOrder, isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, readPolarOrderChargedPeriod, readPolarSubscriptionPayment, resolvePolarBillingProductKind, POLAR_SUPPORTER_PRODUCT_KIND, type PolarAccountPlanRenewalFacts } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
-import { hasRevenueCatPurchaseReceiptInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
+import { hasRevenueCatPurchaseReceiptInTx, hasRevenueCatTransferredPlanGrantInTx, recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
     removeRevokedPolarReferralCredits,
@@ -557,8 +557,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     periodTransfer = { from, at };
                 }
                 if (revenueCat.supporter.earned || (from && revenueCat.supporter.revoked)) {
-                    const purchasedAt = purchase?.startedAt?.getTime();
-                    const firstPurchasedAt = purchase?.firstStartedAt?.getTime() ?? purchasedAt;
+                    const purchasedAt = purchase?.startedAt;
+                    const firstPurchasedAt = purchase?.firstStartedAt ?? purchasedAt;
                     for (const source of verifiedSources) {
                         if (source.facts.supporter.earned) continue;
                         const moved = await transferSupporterRecordInTx(tx, source.id, destination.id, {
@@ -581,11 +581,15 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                                             productId: standalonePurchase.productId,
                                         });
                                 }
-                                return source.id === from
-                                    && prior.kind === "plan" && restored.kind === "plan"
-                                    && grantedAt !== undefined && firstPurchasedAt !== undefined && purchasedAt !== undefined
-                                    && (grantedAt === firstPurchasedAt || grantedAt === purchasedAt)
-                                    && restored.grantedAt?.getTime() === purchasedAt;
+                                if (source.id !== from || prior.kind !== "plan" || restored.kind !== "plan"
+                                    || !purchase || !prior.grantedAt || !purchasedAt || !firstPurchasedAt
+                                    || restored.grantedAt?.getTime() !== purchasedAt.getTime()) return false;
+                                if (grantedAt === firstPurchasedAt.getTime() || grantedAt === purchasedAt.getTime()) return true;
+                                return firstPurchasedAt < prior.grantedAt && prior.grantedAt < purchasedAt
+                                    && hasRevenueCatTransferredPlanGrantInTx(tx, {
+                                        accountId: source.id, productId: purchase.productId,
+                                        grantAt: prior.grantedAt, latestPurchaseAt: purchasedAt,
+                                    });
                             },
                         });
                         if (moved) {

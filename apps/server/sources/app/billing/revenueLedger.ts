@@ -574,7 +574,9 @@ export async function recordRevenueCatEvent(
                 kind: { in: ['refund', 'refund_reversed'] } };
             const correction = await tx.billingRevenueEntry.findFirst({ where: pending, select: { id: true } });
             if (correction && await findRevenueCatPurchaseInTx(tx, transaction, occurredAt) === id) {
-                await tx.billingRevenueEntry.updateMany({ where: pending, data: { relatedEntryId: id } });
+                await tx.billingRevenueEntry.updateMany({
+                    where: pending, data: { relatedEntryId: id, accountId: entry.accountId },
+                });
                 correctedPurchaseId = id;
             }
         } else if (!correctedPurchaseId && (relatedEntryId || (purchaseTime && !entry.providerPurchasedAt))) {
@@ -592,6 +594,12 @@ export async function recordRevenueCatEvent(
                 where: { id: correctedPurchaseId },
                 select: { accountId: true, nativeReferralChain: true, featureKey: true, corrections: latestNativeCorrection },
             });
+            // Once matched, the correction belongs to the charge's payer, including an erased payer.
+            if (!isPurchase && purchase && entry.accountId !== purchase.accountId) {
+                await tx.billingRevenueEntry.update({
+                    where: { id }, data: { accountId: purchase.accountId }, select: { id: true },
+                });
+            }
             if (purchase?.corrections[0]?.kind === 'refund') {
                 await revokeUnusedReferralRewardsForOrderInTx(tx, correctedPurchaseId);
                 return { kind: 'revoke', orderId: correctedPurchaseId };
@@ -635,6 +643,29 @@ const latestNativeCorrection = {
     take: 1,
     select: { kind: true },
 } satisfies NonNullable<Prisma.BillingRevenueEntrySelect['corrections']>;
+
+/**
+ * Match a middle grant and the destination's selected Store period to charges paid by
+ * the signed transfer's predecessor. The selected period may have since been refunded.
+ */
+export async function hasRevenueCatTransferredPlanGrantInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    productId: string;
+    grantAt: Date;
+    latestPurchaseAt: Date;
+}>): Promise<boolean> {
+    const receipts = await tx.billingRevenueEntry.findMany({
+        where: {
+            accountId: input.accountId, provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE,
+            grossCents: { gt: 0 }, featureKey: input.productId,
+            occurredAt: { in: [input.grantAt, input.latestPurchaseAt] },
+        },
+        select: { occurredAt: true, corrections: latestNativeCorrection },
+    });
+    const paidGrant = receipts.some(receipt => receipt.occurredAt.getTime() === input.grantAt.getTime()
+        && receipt.corrections[0]?.kind !== 'refund');
+    return paidGrant && receipts.some(receipt => receipt.occurredAt.getTime() === input.latestPurchaseAt.getTime());
+}
 
 export type RevenueCatSubscriptionReceiptRange = Readonly<{
     productId: string;

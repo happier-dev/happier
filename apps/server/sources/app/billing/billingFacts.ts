@@ -85,6 +85,8 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
 export type PaidPlan = NonNullable<PaidSubscriptionFacts["plan"]>;
 export type DerivedPaidPlans = Readonly<{ plans: readonly PaidPlan[]; endedAt: Date | null }>;
 
+type RevenueCatPaidPlan = PaidPlan & Readonly<{ productId: string }>;
+
 /** Somebody who pays for two plans at once is one subscriber: the highest plan counts, from its first start. */
 export function pickPaidSubscription(paid: readonly DerivedPaidPlans[], planOrder: readonly string[]): PaidSubscriptionFacts {
     const plan = paid.flatMap(({ plans }) => plans).reduce<PaidPlan | null>((current, candidate) => {
@@ -186,7 +188,7 @@ export function deriveRevenueCatFacts(
     options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefunds?: readonly RevenueCatSupporterRefund[] }> = {},
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
-    paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[];
+    paid: DerivedPaidPlans & { plans: readonly RevenueCatPaidPlan[] }; refundedPaidPlans: readonly RevenueCatPaidPlan[];
     standaloneSupporterPurchase: StoreSupporterPurchase | null;
     refundedStandaloneSupporterPurchaseDates: readonly number[];
     queue: Readonly<{ livePlanSubscriptionCount: number; cancelling: boolean; cancelAt: string | null }>;
@@ -208,8 +210,8 @@ export function deriveRevenueCatFacts(
     }
     let cancelling = false;
     let cancelAt: Date | null = null;
-    const paidPlans: PaidPlan[] = [];
-    const refundedPaidPlans: PaidPlan[] = [];
+    const paidPlans: RevenueCatPaidPlan[] = [];
+    const refundedPaidPlans: RevenueCatPaidPlan[] = [];
     let standaloneSupporterPurchase: StoreSupporterPurchase | null = null;
     const refundedStandaloneSupporterPurchaseDates: number[] = [];
     const paidEnds: (Date | null)[] = [];
@@ -295,7 +297,7 @@ export function deriveRevenueCatFacts(
             if (!live) paidEnds.push(ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt);
             if (ownPurchase.period_type !== "trial" && (live || ownPurchase.refunded_at)) {
                 const purchases = live ? paidPlans : refundedPaidPlans;
-                purchases.push({ planId: kind, startedAt: new Date(ownPurchase.purchase_date),
+                purchases.push({ planId: kind, productId: entitlement.product_identifier, startedAt: new Date(ownPurchase.purchase_date),
                     firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
             }
         }
