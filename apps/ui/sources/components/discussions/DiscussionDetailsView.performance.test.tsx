@@ -2572,6 +2572,45 @@ it.each([
     await screen.unmount();
 });
 
+it('names the invited Crew in the thread when its name arrives after the line', async () => {
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { buildCrewArtifactHeaderV1 } = await import('@happier-dev/protocol/sessions/crews/crewArtifactV1');
+    const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { serverId, repository, roster, setRoster, fixture, newMessage } = await prepareLongDiscussion(undefined, { signedInActions: true });
+    const crew = { name: 'Shop crew', lead: { rowId: 'lead', as: 'session' as const, label: 'Lead', job: 'Run it' }, members: [] };
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+    store.replaceStoredRow({ id: 'shop', ownerAccountId: 'alice', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    const crewsRead = createDeferred<void>();
+    homes.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        await crewsRead.promise;
+        const { pathname, search } = new URL(request.url);
+        const response = await store.handle(pathname + search, { method: 'GET' });
+        return { status: response!.status, body: await response!.json() };
+    } });
+    setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: [{
+        participant: { kind: 'model', participantSlotId: 'lead' }, invitedByAccountId: 'alice', sessionId: null,
+        launch: { kind: 'crew_member', crewId: 'shop', crewRowId: 'lead',
+            display: { name: 'Lead', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        answerPolicy: 'when_addressed', createdAt: 3, crewInvitation: true,
+    }] }));
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
+        await flushHookEffects();
+        fixture.messages.push(newMessage(301));
+        await act(async () => { await repository.refreshMessages('committed-thread'); });
+        const line = () => screen.getTextContent(screen.findByTestId('session-discussion-crew-invited-lead')!);
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-crew-invited-lead')).not.toBeNull());
+        expect(line()).not.toContain('Shop crew');
+        crewsRead.resolve();
+        await vi.waitFor(() => expect(line()).toContain('Shop crew'));
+    } finally { crewsRead.resolve(); await screen.unmount(); }
+});
+
 it('says on a phone how many take part and who can read it', async () => {
     const { t } = await import('@/text');
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
