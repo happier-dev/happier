@@ -2683,6 +2683,7 @@ export const de: TranslationStructure = {
             clearRecent: "Letzte entfernen",
             dismiss: "Ausblenden",
             followUpNeedsAttention: "Session erstellt; die Einrichtung braucht Aufmerksamkeit",
+            taskAlreadyClaimed: "Jemand arbeitet bereits an dieser Aufgabe. Es wurde nichts gesendet.",
             observation: {
                 reconnecting: "Verbindung wird wiederhergestellt",
                 unavailable: "Status nicht verfügbar",
@@ -9479,6 +9480,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         selectWorkingDirectoryTitle: 'Ordner wählen',
         /** An empty composer opened from an item names it. */
         seededInputPlaceholder: ({ subject }: { subject: string }) => `Frage zu „${subject}“ stellen oder sagen, was zu tun ist…`,
+        taskInstructionsDefault: 'Mach das und zeig mir das Ergebnis.',
+        taskInputPlaceholder: ({ agent }: { agent: string }) => `Was soll ${agent} mit dieser Aufgabe tun?`,
         recipeComposerTitle: "Wo soll es laufen?",
         recipeComposerMachineNotReady: "Gerade offline oder nicht für Sessions eingerichtet. Das Rezept behält diesen Rechner.",
         recipeComposerNoEligibleAgents: "Auf diesem Rechner kann kein verfügbarer Agent ausgeführt werden.",

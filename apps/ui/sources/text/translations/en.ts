@@ -9897,6 +9897,8 @@ const enNewSession = {
   selectWorkingDirectoryTitle: 'Choose a folder',
   /** An empty composer opened from an item names it. */
   seededInputPlaceholder: ({ subject }: { subject: string }) => `Ask about “${subject}”, or say what to do…`,
+  taskInstructionsDefault: 'Do this and show me what came out.',
+  taskInputPlaceholder: ({ agent }: { agent: string }) => `What should ${agent} do with this task?`,
   recipeComposerTitle: "Where should it run?",
   recipeComposerMachineNotReady: "Offline or not set up for sessions right now. The recipe keeps this Machine.",
   recipeComposerNoEligibleAgents: "No eligible agents can run on this Machine.",

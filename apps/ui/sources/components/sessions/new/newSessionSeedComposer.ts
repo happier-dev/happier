@@ -206,10 +206,12 @@ export function seedAndOpenNewSession(params: Readonly<{
             },
         }] : []),
     ];
+    const prompt = seed.prompt ?? (seed.taskComposer === 'instructions' ? t('newSession.taskInstructionsDefault') : undefined);
     const seededDraftId = (params.seedDraft ?? seedNewSessionDraftV1)({
         seed: {
             ...(seed.actionDefault === undefined ? {} : { actionDefault: seed.actionDefault }),
             ...(seed.creationReview === undefined ? {} : { creationReview: seed.creationReview }),
+            ...(seed.taskComposer === undefined ? {} : { taskComposer: true as const }),
             ...(postCreateAction && pluginId ? {
                 postCreateAction: {
                     intent: postCreateAction,
@@ -226,7 +228,7 @@ export function seedAndOpenNewSession(params: Readonly<{
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),
-            ...(seed.prompt === undefined ? {} : { prompt: { text: seed.prompt, mode: 'replace' as const } }),
+            ...(prompt === undefined ? {} : { prompt: { text: prompt, mode: 'replace' as const } }),
             ...(seed.profileId === undefined ? {} : { profileId: seed.profileId }),
             ...(seed.crewId === undefined ? {} : { crewId: seed.crewId }),
             ...(params.teamModelSeed ?? (seed.agentTarget === undefined ? {} : { agentTarget: seed.agentTarget })),

@@ -23,8 +23,64 @@ describe('Session start host-control preparation', () => {
         entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-created') },
         sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId },
         resolvedReferences: { status: 'resolved' },
-        take: { expectedVersion: 4 },
+        taskVersion: 4,
     } as const;
+
+    it.each([
+        { name: 'Task Add instructions', entry: taskEntry, mode: 'review', taskComposer: 'instructions', prompt: undefined },
+        { name: 'Task Add instructions through a typed handoff', entry: { ...taskEntry, requestedTask: 'fix' },
+            mode: 'review', taskComposer: 'instructions', prompt: undefined },
+        { name: 'Task with configured instructions', entry: taskEntry, mode: 'review', taskComposer: 'instructions',
+            prompt: 'Check the cache first.', configuredPrompt: 'Check the cache first.' },
+        { name: 'issue Add instructions', entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }) },
+            mode: 'review', taskComposer: undefined, prompt: 'Fix this.' },
+        { name: 'pull request Add instructions', entry: request, mode: 'review', taskComposer: undefined, prompt: 'Fix this.' },
+    ] as const)('opens $name with the right draft input', async (scenario) => {
+        const { entry, mode, taskComposer, prompt } = scenario;
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const action = applyTriageActionLaunchModeV1(entry.action, mode)!;
+            if (action.target.kind !== 'agent') throw new Error('Expected a configured Agent action');
+            const configuredPrompt = 'configuredPrompt' in scenario ? {
+                status: 'resolved' as const, invocationId: 'check-cache', text: scenario.configuredPrompt,
+            } : undefined;
+            owner.getSnapshot().start({
+                ...entry,
+                action: configuredPrompt === undefined ? action : {
+                    ...action, target: { ...action.target, promptInvocationId: configuredPrompt.invocationId },
+                },
+                resolvedReferences: { status: 'resolved', prompt: configuredPrompt },
+            });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.taskComposer).toBe(taskComposer);
+            expect(seed?.prompt).toBe(prompt);
+            expect(seed?.postCreateAction?.input).toHaveProperty('entryRef', entry.entryRef);
+            const claim = seed?.postCreateAction?.input as { take?: unknown } | undefined;
+            expect(claim?.take).toEqual(taskComposer === undefined ? undefined : { expectedVersion: 4 });
+            expect(seed?.attachments).toHaveLength(1);
+        } finally { owner.dispose(); }
+    });
+
+    it('opens Ask on a Happier Task with its reference and without seeded text', async () => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const ask = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'ask')!;
+            owner.getSnapshot().start({ ...taskEntry, action: ask });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.taskComposer).toBe('question');
+            expect(seed?.prompt).toBeUndefined();
+            expect(seed?.postCreateAction?.input).not.toHaveProperty('take');
+            expect(seed?.attachments).toHaveLength(1);
+        } finally { owner.dispose(); }
+    });
 
     it.each([
         { workspaceMode: 'reference_only', name: 'retries the same Crew member and claim after uncertain delivery' },
@@ -34,6 +90,7 @@ describe('Session start host-control preparation', () => {
         const chosen = {
             ...taskEntry,
             action: { ...taskEntry.action, workspaceMode },
+            take: { expectedVersion: 4 },
             settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/test/workspace' } },
             crew: { crewId: 'release-crew', crewRowId: 'check-imports' },
         } as const;

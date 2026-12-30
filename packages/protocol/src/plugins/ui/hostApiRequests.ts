@@ -1021,6 +1021,8 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
 export const PluginUiNewSessionSeedV1Schema = lazyZodSchema(() => z.safeExtend(SessionAuthoringOpenSeedV1Schema, {
   postCreateAction: z.optional(PluginUiNewSessionPostCreateActionV1Schema),
   creationReview: z.optional(PluginUiNewSessionCreationReviewV1Schema),
+  /** Present the Task question, with editable default instructions when requested and no prompt was provided. */
+  taskComposer: z.optional(z.enum(['instructions', 'question'])),
   /** The calling plugin's own skills this Session needs. The host qualifies each local id with the caller's plugin. */
   skills: z.optional(z.readonly(z.array(asProtocolZod(PluginContributionLocalIdSchema)).check(z.minLength(1)))),
 }));

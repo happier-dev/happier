@@ -234,7 +234,7 @@ import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/c
 import { readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDraftLaunchCurrentness, retainSessionDraftHomePictureStart } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { flushSessionDraftLocally, getSessionComposerDraftSnapshot, getSessionDraftSnapshot, readSessionDraftLaunchCurrentness, retainSessionDraftHomePictureStart } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { managedCreationThrownFailure, matchesManagedCreationRequest, readManagedHomeCreationProgress, runManagedMachineCreation, settleEarlierManagedCreation, usesManagedHomeCreationRow, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
@@ -400,6 +400,11 @@ type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
 /** Names what failed. A start nobody could confirm keeps the title for that. */
 function startFailureTitle(code: string): Readonly<{ title?: string }> {
     return isActionOutcomeUnknownErrorCodeV1(code) ? {} : { title: t('session.startFailure.title') };
+}
+
+function resolvePostCreateFollowUpMessage(error: unknown): string {
+    const fallback = t('inbox.actionOperations.followUpNeedsAttention');
+    return resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true, outcomeUnknownMessage: fallback });
 }
 
 function isNewSessionLaunchBackgroundable(
@@ -1058,6 +1063,9 @@ export function useCreateNewSession(params: Readonly<{
             : undefined;
         const beforeFirstMessage = submittedPostCreateAction && 'intent' in submittedPostCreateAction
             && submittedPostCreateAction.intent.beforeFirstMessage === true;
+        const submittedComposer = beforeFirstMessage && submittedDraftScope && submittedDraftId
+            ? getSessionComposerDraftSnapshot(submittedDraftScope, { kind: 'newSession', draftId: submittedDraftId })?.composer
+            : undefined;
         const deliverDeferredFirstMessage = async (input: Readonly<{
             sessionId: string;
             serverId: string;
@@ -1161,7 +1169,7 @@ export function useCreateNewSession(params: Readonly<{
             if (beforeFirstMessage) input.signal.throwIfAborted();
             if (!failureCode || input.signal.aborted) return prerequisite;
             const message = [
-                t('inbox.actionOperations.followUpNeedsAttention'),
+                resolvePostCreateFollowUpMessage({ errorCode: failureCode }),
                 failureMessage,
                 formatActionFailureDetails({ code: failureCode, context: { requestId: actionRequestId ?? null } }),
             ].filter(Boolean).join('\n');
@@ -1171,6 +1179,9 @@ export function useCreateNewSession(params: Readonly<{
                     error: message }, actionRequestId);
                 if (input.sessionAlreadyCreated && !isActionOutcomeUnknownErrorCodeV1(failureCode)) {
                     createdSessionPrerequisiteRefusal = { session: { ...input.scope, sessionId: input.sessionId }, failure };
+                    preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
+                        scope: input.scope, sessionId: input.sessionId, draftText: submittedPrompt, composer: submittedComposer,
+                    });
                 }
                 throw failure;
             }
@@ -1950,7 +1961,7 @@ export function useCreateNewSession(params: Readonly<{
                 return true;
             }
             showStartFailure({
-                reason: t('inbox.actionOperations.followUpNeedsAttention'),
+                reason: resolvePostCreateFollowUpMessage(failure),
                 code: failure.errorCode, requestId: failure.requestId, failureCause: failure.failureCause,
                 context: readSafeFailureDetails(failure.details),
                 recovery,
@@ -2244,7 +2255,7 @@ export function useCreateNewSession(params: Readonly<{
                                             startTask.released = true;
                                         } catch (error) {
                                             const failure = normalizeActionExecutorThrownError(error);
-                                            const message = t('inbox.actionOperations.followUpNeedsAttention');
+                                            const message = resolvePostCreateFollowUpMessage(failure);
                                             actionOperationStore.markFollowUpNeedsAttention({ ...executionAccountScope, requestId: attempt.attemptId, message });
                                             launchDialogs.alert(t('common.error'), [message,
                                                 formatActionFailureDetails({ code: failure.errorCode, context: { requestId: failure.requestId ?? null } }),
@@ -3906,7 +3917,7 @@ export function useCreateNewSession(params: Readonly<{
                             accountId: executionAccountScope.accountId,
                             requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                                 ?? launchAttempt.attemptId,
-                            message: t('inbox.actionOperations.followUpNeedsAttention'),
+                            message: resolvePostCreateFollowUpMessage(postSpawnFollowUpError),
                         });
                     }
                     const retryFailureClassification = classifyCurrentPostSpawnFailure(postSpawnFollowUpError);

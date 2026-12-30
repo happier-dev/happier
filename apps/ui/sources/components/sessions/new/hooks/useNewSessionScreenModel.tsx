@@ -5506,7 +5506,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requestMachineForSend = createAdmission.asksForMachine ? onOpenAddMachine : undefined;
     const awaitsAgent = createAdmission.awaitsAgent === true;
     const asksForModel = createAdmission.asksForModel === true;
-    const canSend = canCreate || requestMachineForSend !== undefined || awaitsAgent || asksForModel;
+    const taskComposer = scopedPersistedDraft?.taskComposer === true;
+    const subscribeTaskText = React.useCallback((listener: () => void) =>
+        taskComposer ? promptStore.subscribe(listener) : () => {}, [promptStore, taskComposer]);
+    const readRequiredTaskText = React.useCallback(() => !taskComposer || promptStore.getHasText(), [promptStore, taskComposer]);
+    const hasRequiredTaskText = React.useSyncExternalStore(subscribeTaskText, readRequiredTaskText, readRequiredTaskText);
+    const canSend = hasRequiredTaskText && (canCreate || requestMachineForSend !== undefined || awaitsAgent || asksForModel);
     const openRequiredModelPicker = React.useCallback(() => requestComposerPicker('model'), [requestComposerPicker]);
     const [heldSubmission, setHeldSubmission] = React.useState<Readonly<{ options: Parameters<typeof handleCreateSession>[0] }> | null>(null);
     const submitSession = React.useCallback<typeof handleCreateSession>(async (options) => {
@@ -6434,7 +6439,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;
     }, [checkoutCreationDraft, checkoutChipModel, displayedMachineHomeDir]);
 
-    return { sessionStartComposerSources, ...buildNewSessionScreenVariantModel({
+    const taskInputPlaceholder = taskComposer ? t('newSession.taskInputPlaceholder', { agent: agentLabel }) : undefined;
+    return { sessionStartComposerSources, taskInputPlaceholder, ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
             inheritedConsequence: inheritedTeamVisibility?.notice },
         spaceMembership: organizationPlacementState.spaceMembership,

@@ -1020,6 +1020,11 @@ function canonicalSeedInstruction(
         : undefined;
 }
 
+export function usesTriageDefaultFixInstructionV1(action: TriageActionV1): boolean {
+    return action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1
+        && canonicalSeedInstruction(action.actionId, action.target) !== undefined;
+}
+
 /**
  * Validate one action. The same rules run for a stored value and for an incoming
  * draft, so an action that could not be written cannot be read back either.

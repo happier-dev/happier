@@ -107,7 +107,7 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     // A host that fixes part of the creation (the embed's new chat) narrows this same composer.
     const creationProfile = useNewSessionHostCreationProfile();
     const simpleProps = model.variant === 'simple' ? model.simpleProps : null;
-    const inputPlaceholder = props.inputPlaceholder;
+    const inputPlaceholder = model.taskInputPlaceholder ?? props.inputPlaceholder;
     // An embedding page's placeholder rides the composer's own input; the props keep their identity. A Bot draft
     // keeps its own identity (name, face, picker) wherever it opens, embedded or on its route.
     const botCreation = model.botCreation;

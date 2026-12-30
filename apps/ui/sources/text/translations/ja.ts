@@ -3070,6 +3070,7 @@ export const ja: TranslationStructure = {
             clearRecent: "最近の項目を消去",
             dismiss: "閉じる",
             followUpNeedsAttention: "セッションを作成しました。セットアップの確認が必要です",
+            taskAlreadyClaimed: "このタスクにはすでに取り組んでいる人がいます。何も送信されませんでした。",
             observation: {
                 reconnecting: "再接続中",
                 unavailable: "状態を取得できません",
@@ -9831,6 +9832,8 @@ localTailscale: {
     selectWorkingDirectoryTitle: 'フォルダーを選択',
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `「${subject}」について質問、または指示を入力…`,
+    taskInstructionsDefault: 'これを実行して、結果を見せてください。',
+    taskInputPlaceholder: ({ agent }: { agent: string }) => `このタスクについて、${agent} に何をしてほしいですか？`,
     recipeComposerTitle: "どこで実行しますか？",
     recipeComposerMachineNotReady: "現在オフラインか、セッション用に設定されていません。レシピはこのマシンを保持します。",
     recipeComposerNoEligibleAgents: "このマシンで実行できるエージェントはありません。",

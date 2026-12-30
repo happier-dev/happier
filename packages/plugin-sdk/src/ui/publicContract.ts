@@ -334,6 +334,8 @@ export type PluginUiNewSessionSeedV1 = DeepReadonly<{
     actionDefault?: PluginUiNewSessionActionDefaultV1;
     /** Press-specific copy shown if the host asks the person to confirm Session creation. */
     creationReview?: ProtocolPluginUiOpenNewSessionRequestV1['creationReview'];
+    /** Use the chosen Agent in the Task question. Instructions seed editable text unless a prompt is provided. */
+    taskComposer?: ProtocolPluginUiOpenNewSessionRequestV1['taskComposer'];
     /** Local ids of this plugin's own skills to include in the Session. The person can still remove them. */
     skills?: readonly string[];
     sessionName?: string;

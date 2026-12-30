@@ -2904,6 +2904,7 @@ export const zhHans: TranslationStructure = {
             clearRecent: "清除最近记录",
             dismiss: "关闭",
             followUpNeedsAttention: "会话已创建，但设置需要处理",
+            taskAlreadyClaimed: "已经有人在处理这项任务。没有发送任何内容。",
             observation: {
                 reconnecting: "正在重新连接",
                 unavailable: "状态不可用",
@@ -9235,6 +9236,8 @@ export const zhHans: TranslationStructure = {
     selectWorkingDirectoryTitle: '选择文件夹',
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `询问“${subject}”，或说明要做什么…`,
+    taskInstructionsDefault: '完成这项任务，并让我看看结果。',
+    taskInputPlaceholder: ({ agent }: { agent: string }) => `你希望 ${agent} 怎么处理这项任务？`,
     recipeComposerTitle: "在哪里运行？",
     recipeComposerMachineNotReady: "当前离线或尚未设置用于会话。配方会保留这台机器。",
     recipeComposerNoEligibleAgents: "没有符合条件的代理可在这台机器上运行。",

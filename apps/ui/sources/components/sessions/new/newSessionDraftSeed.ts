@@ -97,6 +97,7 @@ export type NewSessionDraftSeedV1 = Readonly<{
     intro?: NewSessionDraftIntroV1;
     actionDefault?: NewSessionDraft['actionDefault'];
     creationReview?: NewSessionDraft['creationReview'];
+    taskComposer?: NewSessionDraft['taskComposer'];
     postCreateAction?: NewSessionDraft['postCreateAction'];
     sessionName?: NewSessionDraft['sessionName'];
     initialSessionFacts?: NewSessionDraft['initialSessionFacts'];
@@ -143,6 +144,7 @@ export function newSessionDraftSeedDeclaresChangeV1(seed: NewSessionDraftSeedV1)
     return seed.intro !== undefined
         || seed.actionDefault !== undefined
         || seed.creationReview !== undefined
+        || seed.taskComposer !== undefined
         || seed.postCreateAction !== undefined
         || seed.sessionName !== undefined
         || seed.spaceMembership !== undefined
@@ -216,6 +218,7 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
         ...(input.seed.intro === undefined ? {} : { intro: input.seed.intro }),
         ...(input.seed.actionDefault === undefined ? {} : { actionDefault: input.seed.actionDefault }),
         ...(input.seed.creationReview === undefined ? {} : { creationReview: input.seed.creationReview }),
+        ...(input.seed.taskComposer === undefined ? {} : { taskComposer: input.seed.taskComposer }),
         ...(input.seed.postCreateAction === undefined ? {} : { postCreateAction: input.seed.postCreateAction }),
         ...(input.seed.sessionName === undefined ? {} : { sessionName: input.seed.sessionName }),
         ...(input.seed.spaceMembership === undefined ? {} : { spaceMembership: input.seed.spaceMembership }),

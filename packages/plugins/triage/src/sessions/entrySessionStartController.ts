@@ -68,6 +68,7 @@ import {
     isTriageActionConfigurationCoherentV1,
     requiresTriageActionInstructionV1,
     type TriageActionV1,
+    usesTriageDefaultFixInstructionV1,
 } from '../settings/actions.js';
 import {
     projectTriageMatchedPlacementCandidatesV1,
@@ -1079,9 +1080,10 @@ export function createTriageEntrySessionStartController(
                 const preferences = references.profile?.preferences;
                 const permissionMode = request.requestedTask === 'investigate'
                     ? request.investigationDefaults?.permissionMode : undefined;
-                const promptText = request.orchestrationPrompt ?? request.handoverText ?? resolveTriageActionInstructionV1(
+                const authoredPrompt = request.orchestrationPrompt ?? request.handoverText ?? references.prompt?.text ?? null;
+                const promptText = resolveTriageActionInstructionV1(
                     action,
-                    references.prompt?.text ?? null,
+                    authoredPrompt,
                     request.requestedTask === undefined ? undefined : { task: request.requestedTask, context: 'entry' },
                 );
                 const deliveryText = promptText === null || promptText.trim() === '' ? undefined : promptText;
@@ -1161,7 +1163,10 @@ export function createTriageEntrySessionStartController(
                     && action.target.kind === 'agent' && action.target.delivery === 'compose';
                 const take = composes || request.comparisonDestination !== undefined || request.orchestrationPrompt !== undefined
                     ? undefined : planTriageEntryTaskTakeV1(request.action, request);
-                if (take === null) {
+                // The composer sends later, so its draft carries the take of a Happier Task.
+                const composerTake = composes && isInternalTaskReferenceV1(request.entryRef)
+                    ? planTriageEntryTaskTakeV1(request.action, request) : undefined;
+                if (take === null || composerTake === null) {
                     setPhase(unavailable('dispatch'));
                     return;
                 }
@@ -1218,9 +1223,15 @@ export function createTriageEntrySessionStartController(
                     // The host composer owns ordinary Agent authoring and delivery,
                     // including a Start whose Agent or placement is unsettled.
                     setPhase(CHOOSING);
+                    const taskIntent = composes && isInternalTaskReferenceV1(request.entryRef)
+                        ? readTriageActionIntentV1(action) : undefined;
+                    const taskComposer = taskIntent === 'fix' ? 'instructions' : taskIntent === 'ask' ? 'question' : undefined;
+                    const useTaskDefault = taskComposer === 'instructions' && usesTriageDefaultFixInstructionV1(action)
+                        && authoredPrompt === null && (request.requestedTask === undefined || request.requestedTask === 'fix');
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
-                        entries: [request], linkEntry: request, promptText, profileId: action.profileId,
-                        ...(request.take !== undefined && 'expectedVersion' in request.take ? { take: request.take } : {}),
+                        entries: [request], linkEntry: request, promptText: useTaskDefault ? null : promptText,
+                        taskComposer, profileId: action.profileId,
+                        ...(composerTake !== undefined && 'expectedVersion' in composerTake ? { take: composerTake } : {}),
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
                         ...(request.comparisonDestination === undefined
                             ? { creationReview: triageSessionCreationReviewV1(action) }

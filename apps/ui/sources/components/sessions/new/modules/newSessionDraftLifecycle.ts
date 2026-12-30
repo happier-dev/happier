@@ -19,6 +19,7 @@ import {
     writeExistingSessionDraft,
     writeSessionDraftLocalSupplement,
     type ExistingSessionDraftPatch,
+    type SessionComposerDraftSnapshot,
     type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
@@ -62,13 +63,19 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     scope: ServerAccountScope | null | undefined;
     sessionId: string;
     draftText: string;
+    composer?: SessionComposerDraftSnapshot['composer'];
 }>): void {
-    const draftText = params.draftText.trim();
-    if (!draftText || !params.scope) return;
+    const composer = params.composer;
+    const composerText = composer?.text.value;
+    const authoredText = params.draftText.trim();
+    const draftText = typeof composerText === 'string' && composerText.trim() === authoredText ? composerText : authoredText;
+    const mentions = draftText === composerText && Array.isArray(composer?.mentions.value) ? composer.mentions.value : undefined;
+    const attachments = Array.isArray(composer?.attachments.value) ? composer.attachments.value : undefined;
+    if ((!draftText && !attachments?.length) || !params.scope) return;
     writeExistingSessionDraft({
         scope: params.scope,
         sessionId: params.sessionId,
-        patch: { text: draftText },
+        patch: { text: draftText, mentions, attachments },
         materializationIntent: 'seeded',
     });
 }

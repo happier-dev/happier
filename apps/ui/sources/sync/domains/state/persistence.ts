@@ -170,6 +170,8 @@ export interface NewSessionDraft {
     openedSetup?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftOpenedSetupV1;
     actionDefault?: PluginUiNewSessionActionDefaultV1;
     creationReview?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedV1['creationReview'];
+    /** Local presentation of the Task's editable message. */
+    taskComposer?: true;
     postCreateAction?: Readonly<{
         intent: NonNullable<import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedV1['postCreateAction']>;
         pluginId: string;

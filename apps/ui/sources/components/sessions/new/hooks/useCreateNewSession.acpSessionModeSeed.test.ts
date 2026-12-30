@@ -283,9 +283,11 @@ async function createHarness() {
         details: { reviewDigest: 'a'.repeat(43), review: { actionArgs: input, preview: { kind: 'session_spawn' } } } };
     }
     const result = await sessionSpawnNewRpcSpy(input);
-    if (result.type === 'success') createdSessions.set(result.sessionId,
-      createPlainSessionCurrentProjectionRecordFixture({ id: result.sessionId,
-        metadata: { path: '/tmp', host: 'test-machine', machineId: result.executionTarget.machineId } }));
+    if (result.type === 'success') createdSessions.set(result.sessionId, {
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: result.sessionId,
+        metadata: { path: '/tmp', host: 'test-machine', machineId: result.executionTarget.machineId } }),
+      ...(currentHarnessOptions?.taskPendingInput ? { active: true, activeAt: fixedServerNowMs, pendingCount: 0, pendingVersion: 0 } : {}),
+    });
     return result;
   };
   const { apiSocket } = await import('@/sync/api/session/apiSocket');
@@ -935,18 +937,21 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
-    'docked-task', 'docked-task-conflict', 'docked-task-conflict-handoff', 'docked-task-hold', 'docked-task-lost-reply',
+    'docked-task', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
     const docked = scenario.startsWith('docked-');
     const task = scenario.startsWith('docked-task');
     const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } =
       await setupHarness(task ? { taskPendingInput: true } : undefined);
-    const handoff = scenario === 'docked-task-conflict-handoff' ? {
+    const handoff = scenario === 'docked-task-claimed-handoff' ? {
       reachedTake: createDeferred<void>(), finishTake: createDeferred<void>(),
     } : undefined;
-    const competingTake = scenario === 'docked-task-conflict' || handoff !== undefined;
-    const takeRefusal = competingTake ? 'task_version_conflict'
+    const competingTake = scenario === 'docked-task-conflict';
+    const alreadyClaimed = scenario === 'docked-task-claimed' || handoff !== undefined;
+    const takeRefusal = alreadyClaimed ? 'task_claimed' : competingTake ? 'task_version_conflict'
       : scenario === 'docked-task-hold' ? 'on_hold' : undefined;
+    const refusalLine = alreadyClaimed ? 'inbox.actionOperations.taskAlreadyClaimed'
+      : scenario === 'docked-task-hold' ? 'plugins.triage.tasks.hold.startDisabled' : 'inbox.actionOperations.followUpNeedsAttention';
     const editedRequest = 'The edited Task request';
     const refused = scenario === 'refused' || scenario === 'docked-refused';
     const plain = scenario === 'docked-plain';
@@ -1189,11 +1194,15 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
       } else if (plain) open({ prompt: 'Address this entry' });
       else {
+        const { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
         const authoring = {
-          entries: [],
+          entries: competingTake ? [{ entryRef,
+            sourceInstance: { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 },
+            presentation: { label: 'The Task' },
+          }] : [],
           linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, ...(task ? {} : { sourceInstance: configured.instance }) },
           ...(task ? { take: { expectedVersion: competingTake ? 3 : 4,
-            replaceAttempt: { sessionId: 'earlier-session' } } } : {}),
+            ...(!alreadyClaimed ? { replaceAttempt: { sessionId: 'earlier-session' } } : {}) } } : {}),
           ...(scenario === 'docked-walkthrough' ? {
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' } as const,
           } : {}),
@@ -1269,7 +1278,30 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const hook = await renderHook(() => useCreateNewSession(params as never), docked ? {
         wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
       } : undefined);
+      const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+      const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+      const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+      const parsed = ingestPluginManifestV2(manifest);
+      const attachmentCatalog = Object.fromEntries((parsed.ok ? parsed.manifest.contributes.composerAttachments : []).map(definition => {
+        const id = manifest.id + '/' + definition.id;
+        return [id, { id, pluginId: manifest.id, identity: { pluginId: manifest.id, localId: definition.id },
+          occurrenceId: 'triage-release', definition, valueValidator: compilePluginJsonSchema(definition.valueSchema) }];
+      }));
+      const composer = competingTake ? await renderHook(() => useNewSessionComposerDocument({
+        draftId, draftScope, promptStore: params.promptStore, scopeKey: draftId,
+        persistedAttachments: [],
+        persistedAttachmentSeeds: readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.composerAttachmentSeeds,
+        composerAttachmentEntriesById: attachmentCatalog,
+        canSubmitRef: React.useRef(true), isSubmitting: false,
+      })) : undefined;
       try {
+        if (composer) {
+          await vi.waitFor(() => expect(composer.getCurrent().attachmentRowItems).toMatchObject([{ label: 'The Task' }]));
+          act(() => { params.promptStore.setPrompt(editedRequest); });
+          expect(composer.getCurrent().captureSubmissionSnapshot()).toMatchObject({
+            text: editedRequest, attachments: [{ value: { entryRef }, availability: { status: 'ready' } }],
+          });
+        }
         nativeSpawnReview.respond = reviewCopy !== undefined;
         const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
         if (handoff) newSessionBackgroundLaunches.resetForTests();
@@ -1312,6 +1344,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               const status = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession: router.push, openDraft }));
               try {
                 const failure = status.getCurrent();
+                expect(failure?.text.split('\n')[0]).toBe(refusalLine);
                 expect(failure?.text).toContain(takeRefusal);
                 expect(failure?.secondaryAction?.testID).toBe('new-session-start-failure-open-session');
                 await act(async () => { failure?.secondaryAction?.onPress(); });
@@ -1328,6 +1361,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               return;
             }
             const failure = hook.getCurrent().startFailureLine;
+            expect(failure?.text).toBe(refusalLine);
             expect(failure?.action?.testID).toBe('new-session-start-failure-open-session');
             failure?.secondaryAction?.onPress();
             expect(modalAlertSpy.mock.lastCall?.join(' ')).toContain(takeRefusal);
@@ -1336,6 +1370,53 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               `/session/sess_new?serverId=${encodeURIComponent(scope.serverId)}`,
             ));
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+            if (competingTake) {
+              const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } =
+                await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+              const { createExistingSessionComposerDocumentOwner } = await import('../../composer/existingSessionComposerDocumentOwner');
+              const { buildStructuredInputMetaOverrides } = await import('@/components/sessions/agentInput/structuredInputMentions');
+              const { submitSessionUserMessage } = await import('@/sync/domains/session/input/submitSessionUserMessage');
+              const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+              const { storage } = await import('@/sync/domains/state/storageStore');
+              const { sync } = await import('@/sync/syncEngine');
+              const address = { kind: 'session' as const, sessionId: 'sess_new' };
+              await sync.ensureSessionVisibleForMessageRoute(address.sessionId, { serverId: scope.serverId, hydrateMessages: false });
+              await flushSessionDraftLocally({ scope, address });
+              await reloadSessionDraftFromLocalPersistence({ scope, address });
+              const { document } = createExistingSessionComposerDocumentOwner({ scope, ref: address }).read();
+              expect(document).toMatchObject({ text: editedRequest, composerAttachments: [
+                { presentation: { label: 'The Task' }, value: { entryRef } },
+              ] });
+              expect(admittedMessages).toEqual([]);
+              const takeCount = invocations.length;
+              const session = storage.getState().sessions[address.sessionId];
+              if (!session) throw new Error('Expected the opened Session from Home');
+              // The standalone Action's Home credential is outside this Session draft fixture.
+              // Use the ordinary Send owner with a test boundary for the remote Pending write.
+              const enqueue = vi.fn(async () => ({ accepted: true, localId: 'recovered-task-message' }));
+              const submitted = await submitSessionUserMessage({ ...createSyncBackedSubmitPort(), enqueuePendingMessage: enqueue }, {
+                session, sessionId: address.sessionId, serverId: scope.serverId, accountLifetime,
+                text: document.text, metaOverrides: buildStructuredInputMetaOverrides({
+                  text: document.text, mentions: document.structuredInputMentions, composerAttachments: document.composerAttachments,
+                }), configuredMode: 'server_pending', requestedAction: { v: 1, kind: 'enqueue' },
+                sessionInactiveResumePolicy: 'manual', resumeCapabilityOptions: {},
+              });
+              expect(submitted).toMatchObject({
+                type: 'wake_pending',
+                persistence: 'pending',
+                localId: 'recovered-task-message',
+              });
+              expect(invocations).toHaveLength(takeCount);
+              expect(taskRows.get('todo.task-1')?.version).toBe(4);
+              expect(admittedMessages).toEqual([]);
+              expect(enqueue).toHaveBeenCalledExactlyOnceWith(address.sessionId, editedRequest, undefined,
+                expect.objectContaining({ happierStructuredInputV1: expect.objectContaining({ composerAttachments: [
+                  expect.objectContaining({
+                    presentation: expect.objectContaining({ label: 'The Task' }),
+                    value: expect.objectContaining({ entryRef }),
+                  }),
+                ] }) }), expect.objectContaining({ serverId: scope.serverId }));
+            }
           } else {
             expect(taskRows.get('todo.task-1')?.version).toBe(5);
             expect(admittedMessages, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
@@ -1420,6 +1501,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(notice?.[1]).toContain(linkRequestId);
         }
       } finally {
+        await composer?.unmount();
         await hook.unmount();
       }
     } finally {

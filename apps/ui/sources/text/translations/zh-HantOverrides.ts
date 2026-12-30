@@ -3206,6 +3206,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             clearRecent: "清除最近記錄",
             dismiss: "關閉",
             followUpNeedsAttention: "工作階段已建立，但設定需要處理",
+            taskAlreadyClaimed: "已經有人在處理這項任務。沒有傳送任何內容。",
             observation: {
                 reconnecting: "正在重新連線",
                 unavailable: "狀態無法使用",
@@ -8109,6 +8110,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     actionDefault: newSessionActionDefaultTranslations['zh-Hant'],    terminalHostUnavailableTitle: '終端宿主無法使用',
+    taskInstructionsDefault: '完成這項任務，並讓我看看結果。',
+    taskInputPlaceholder: ({ agent }: { agent: string }) => `你希望 ${agent} 怎麼處理這項任務？`,
     terminalHostUnavailableBody: ({ host }: { host: string }) => `請在此機器上安裝或更新 ${host} 並重新啟動其伺服器，或選擇其他終端宿主。草稿已保留。`,
     modelMissingFromCatalogMessage: ({ model }: { model: string }) => `Codex 的模型清單中沒有 CLI 設定中指定的 ${model}。請選擇清單中的模型，或在所選裝置上更新 Codex。`,
     folder: folderlessSessionTranslations.zhHant.composer,

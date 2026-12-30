@@ -175,6 +175,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(authoringOrigin.success ? { authoringOrigin: authoringOrigin.data } : {}),
         ...(actionDefault.success ? { actionDefault: actionDefault.data } : {}),
         ...(creationReview.success ? { creationReview: creationReview.data } : {}),
+        ...(localState?.taskComposer === true ? { taskComposer: true } : {}),
         ...(postCreateAction?.success ? { postCreateAction: postCreateAction.data } : {}),
         ...(spaceMembership.success ? { spaceMembership: spaceMembership.data } : {}),
         ...(attachments.length > 0 ? { composerAttachments: attachments } : {}),
@@ -375,6 +376,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         // Action name and launch edits are committed by their leaf control.
         actionDefault: live?.actionDefault ?? input.draft.actionDefault,
         creationReview: live?.creationReview,
+        taskComposer: live?.taskComposer,
         // What a Send took out of the continued Session is written by it alone; an absent field is no write.
         continuedSession: undefined,
         // The post-create checkpoint consumes this seed field. Autosave cannot restore it.

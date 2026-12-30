@@ -99,6 +99,8 @@ export type NewSessionScreenModel =
             projectRead: ReturnType<typeof import('@/hooks/projects/useProjectSessionDefaults').useProjectSessionDefaults>;
             unavailableDefaults?: import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').ProjectSessionDefaultsGetOutputV1['unavailableDefaults'];
         }>;
+        /** Agent-specific placeholder for a Task's editable message. */
+        taskInputPlaceholder?: string;
         /** Sources for the setup shown in the plain New Session composer. */
         sessionStartComposerSources?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1;
         /** Editable local draft context; presentation is supplied by the creation host. */

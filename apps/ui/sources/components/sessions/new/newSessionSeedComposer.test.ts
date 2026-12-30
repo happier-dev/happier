@@ -59,6 +59,27 @@ describe('seedAndOpenNewSession', () => {
         expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ agentTarget, modelSelection });
     });
 
+    it.each([
+        ['instructions', undefined, 'Do this and show me what came out.'],
+        ['instructions', 'Check the cache first.', 'Check the cache first.'],
+        ['question', undefined, ''],
+    ] as const)('seeds the editable Task %s and keeps edits when reopened (%s)', (taskComposer, prompt, initial) => {
+        const handoff = {
+            seed: { taskComposer, ...(prompt === undefined ? {} : { prompt }) }, scope,
+            isCurrent: () => true, createDraftId: () => draftId, navigateToNewSession: () => {},
+        };
+
+        expect(seedAndOpenNewSession(handoff).kind).toBe('opened');
+        const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } });
+        expect(owner.read().document.text).toBe(initial);
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.taskComposer).toBe(true);
+        for (const text of ['Check the cached logs after deployment.', '']) {
+            owner.replaceDocument({ ...owner.read().document, text });
+            expect(seedAndOpenNewSession({ ...handoff, reuseDraftId: draftId }).kind).toBe('opened');
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ input: text, taskComposer: true });
+        }
+    });
+
     it('gives the Session the calling plugin’s own skills before the draft opens', () => {
         let atNavigation: ReturnType<typeof readNewSessionDraftFromRepository> = null;
         const handoff = { seed: { prompt: 'Fix this finding', skills: ['site-audit'] }, scope, isCurrent: () => true,

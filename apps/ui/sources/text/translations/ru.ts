@@ -2925,6 +2925,7 @@ export const ru: TranslationStructure = {
             clearRecent: "Очистить недавние",
             dismiss: "Скрыть",
             followUpNeedsAttention: "Сессия создана; настройка требует внимания",
+            taskAlreadyClaimed: "Кто-то уже работает над этой задачей. Ничего не отправлено.",
             observation: {
                 reconnecting: "Переподключение",
                 unavailable: "Статус недоступен",
@@ -9256,6 +9257,8 @@ export const ru: TranslationStructure = {
     selectWorkingDirectoryTitle: 'Выберите папку',
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `Спросите о «${subject}» или скажите, что сделать…`,
+    taskInstructionsDefault: 'Сделайте это и покажите мне результат.',
+    taskInputPlaceholder: ({ agent }: { agent: string }) => `Что агенту ${agent} нужно сделать с этой задачей?`,
     recipeComposerTitle: "Где запустить?",
     recipeComposerMachineNotReady: "Сейчас офлайн или не настроена для сессий. Рецепт сохраняет эту машину.",
     recipeComposerNoEligibleAgents: "На этой машине нет подходящих агентов.",

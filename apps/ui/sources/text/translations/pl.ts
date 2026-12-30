@@ -2924,6 +2924,7 @@ export const pl: TranslationStructure = {
             clearRecent: "Wyczyść ostatnie",
             dismiss: "Ukryj",
             followUpNeedsAttention: "Utworzono sesję; konfiguracja wymaga uwagi",
+            taskAlreadyClaimed: "Ktoś już pracuje nad tym zadaniem. Nic nie zostało wysłane.",
             observation: {
                 reconnecting: "Ponowne łączenie",
                 unavailable: "Stan niedostępny",
@@ -9367,6 +9368,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     selectWorkingDirectoryTitle: 'Wybierz folder',
     /** An empty composer opened from an item names it. */
     seededInputPlaceholder: ({ subject }: { subject: string }) => `Zapytaj o „${subject}” lub napisz, co zrobić…`,
+    taskInstructionsDefault: 'Zrób to i pokaż mi wynik.',
+    taskInputPlaceholder: ({ agent }: { agent: string }) => `Co ${agent} ma zrobić z tym zadaniem?`,
     recipeComposerTitle: "Gdzie ma działać?",
     recipeComposerMachineNotReady: "Obecnie offline lub nieskonfigurowana do sesji. Przepis zachowuje tę maszynę.",
     recipeComposerNoEligibleAgents: "Żaden dostępny agent nie może działać na tej maszynie.",

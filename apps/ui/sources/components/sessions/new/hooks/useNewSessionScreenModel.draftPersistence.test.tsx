@@ -1895,6 +1895,40 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await screen.unmount();
     });
 
+    it('requires text in a Task composer and follows the selected Agent', async () => {
+        useRealDraftRepository.value = true;
+        const scope = activeServerAccountScopeState.value;
+        if (!scope) throw new Error('Expected the signed-in Account');
+        const adapter = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const draftId = 'c03a2d21-7d7e-473f-b1d5-35acc447aef9';
+        adapter.writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: '', taskComposer: true, selectedMachineId: persistedDraft.selectedMachineId,
+            selectedPath: persistedDraft.selectedPath, selectedProfileId: null, selectedSecretId: null,
+            agentType: 'claude', agentTarget: agentTarget('claude'), permissionMode: 'yolo',
+            updatedAt: persistedDraft.updatedAt,
+        } });
+        const mounted = await renderNewSessionScreenModel(() => {}, { draftId });
+        await settleNewSessionScreenModel();
+        const composer = () => {
+            const model = mounted.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the Task composer');
+            return model.simpleProps;
+        };
+        expect(composer().canCreate).toBe(false);
+        expect(composer().agentLabel).toBe('Claude');
+        expect(mounted.getCurrent().taskInputPlaceholder).toBe('newSession.taskInputPlaceholder(agent=Claude)');
+        await act(async () => { composer().setSessionPrompt('Read the logs.'); });
+        expect(composer().canCreate).toBe(true);
+        await act(async () => { composer().setSessionPrompt('   '); });
+        expect(composer().canCreate).toBe(false);
+
+        await act(async () => { composer().onAgentPickerSelect?.('agent:happier.agent.codex/codex'); });
+        await settleNewSessionScreenModel();
+        expect(composer().agentLabel).toBe('Codex');
+        expect(mounted.getCurrent().taskInputPlaceholder).toBe('newSession.taskInputPlaceholder(agent=Codex)');
+        expect(composer().canCreate).toBe(false);
+    });
+
     it('keeps real repository keystrokes in the composer leaf and reads live launch text', async () => {
         useRealDraftRepository.value = true;
         const adapter = await vi.importActual<typeof import('@/components/sessions/composer/newSessionDraftRepositoryAdapter')>(

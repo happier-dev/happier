@@ -2926,6 +2926,7 @@ export const ca: TranslationStructure = {
             clearRecent: "Esborra les recents",
             dismiss: "Descarta",
             followUpNeedsAttention: "Sessió creada; la configuració necessita atenció",
+            taskAlreadyClaimed: "Algú ja està treballant en aquesta tasca. No s’ha enviat res.",
             observation: {
                 reconnecting: "S’està tornant a connectar",
                 unavailable: "Estat no disponible",
@@ -8976,6 +8977,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         selectWorkingDirectoryTitle: 'Tria una carpeta',
         /** An empty composer opened from an item names it. */
         seededInputPlaceholder: ({ subject }: { subject: string }) => `Pregunta sobre «${subject}» o digues què cal fer…`,
+        taskInstructionsDefault: 'Fes-ho i mostra’m el resultat.',
+        taskInputPlaceholder: ({ agent }: { agent: string }) => `Què hauria de fer ${agent} amb aquesta tasca?`,
         recipeComposerTitle: "On s’ha d’executar?",
         recipeComposerMachineNotReady: "Fora de línia o sense configurar per a sessions ara mateix. La recepta conserva aquesta màquina.",
         recipeComposerNoEligibleAgents: "Cap agent disponible pot executar-se en aquesta màquina.",
