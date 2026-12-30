@@ -1926,6 +1926,80 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
+    it.each(["admit", "accepted-snapshot.resolve"] as const)("treats a future catalog origin as absent at the signed %s route", async operation => {
+        const seeded = await seed();
+        const { accountId, machineId } = seeded;
+        const installationId = await readMachineInstallationId(machineId);
+        const keyPair = tweetnacl.sign.keyPair();
+        await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const accountWitness = await accountCurrentness(accountId);
+        const prepareRequest = async () => {
+            if (operation === "admit") {
+                const runId = randomUUID();
+                return { operation, runId, publisherMachineId: machineId, machineId, origin: { kind: "direct" },
+                    accountCurrentness: accountWitness, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId }) };
+            }
+            const automation = await createAutomation({ accountId, input: { automationId: randomUUID(), name: "Catalog workflow", enabled: true,
+                executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" }),
+                assignments: [{ machineId, enabled: true, priority: 0 }], triggers: [] } });
+            const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now: new Date(),
+                cause: { kind: "manual", invokedAt: Date.now() } }));
+            if (admitted.kind !== "admitted") throw new Error("Expected real Automation admission");
+            const runId = admitted.run.id;
+            const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000 });
+            if (!claimed.run || claimed.run.id !== runId) throw new Error("Expected the admitted Automation claim");
+            return { operation, runId, automationId: automation.id, publisherMachineId: machineId,
+                expectedAttempt: claimed.run.attempt, expectedRevision: claimed.run.revision, accountCurrentness: accountWitness,
+                definitionEnvelope: claimed.run.executionInputEnvelope, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, automationId: automation.id }) };
+        };
+        const path = "/v3/automations/runs/workflow-storage";
+        const logs: string[] = [];
+        const { app, headers } = await createReviewStorageApp(accountId, "present_user", line => { logs.push(line); });
+        const send = (payload: Record<string, unknown>, body = payload) => app.inject({ method: "POST", url: path, payload,
+            headers: { ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                createSignedPluginInstallationPublisherHeader({ keyPair, machineId, installationId, path, body }) } });
+        const list = (request: object) => app.inject({ method: "POST", url: path, headers,
+            payload: { operation: "list", request, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
+        const knownOrigin = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+        const futureOrigin = "builtin:future-catalog-starter";
+        const outcome = operation === "admit" ? "kind" : "disposition";
+        try {
+            const known = await prepareRequest();
+            const knownResponse = await send({ ...known, starterOrigin: knownOrigin });
+            expect(knownResponse.statusCode, knownResponse.body).toBe(200);
+            expect(knownResponse.json()).toMatchObject({ [outcome]: "created", run: { id: known.runId } });
+
+            const ordinary = await prepareRequest();
+            const future = { ...ordinary, starterOrigin: futureOrigin };
+            const created = await send(future);
+            expect(created.statusCode, created.body).toBe(200);
+            expect(created.json()).toMatchObject({ [outcome]: "created", run: { id: ordinary.runId } });
+            expect(created.json().run).not.toHaveProperty("starterOrigin");
+            expect(created.body).not.toContain(futureOrigin);
+            await expect(db.automationRun.findUniqueOrThrow({ where: { id: ordinary.runId },
+                select: { starterOrigin: true } })).resolves.toEqual({ starterOrigin: null });
+
+            const replayed = await send(ordinary);
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json()).toMatchObject({ [outcome]: "existing", run: { id: ordinary.runId } });
+            expect(replayed.json().run).not.toHaveProperty("starterOrigin");
+            expect((await send(future, ordinary)).statusCode).toBe(401);
+            expect((await send({ ...ordinary, starterOrigin: 42 })).statusCode).toBe(400);
+            expect((await send({ ...future, extra: true })).statusCode).toBe(400);
+
+            const unfiltered = await list({});
+            expect(unfiltered.statusCode, unfiltered.body).toBe(200);
+            expect(unfiltered.json().runs).toContainEqual(expect.objectContaining({ id: ordinary.runId }));
+            expect(unfiltered.body).not.toContain(futureOrigin);
+            const filtered = await list({ starterOrigin: knownOrigin });
+            expect(filtered.statusCode, filtered.body).toBe(200);
+            expect(filtered.json().runs).toEqual([expect.objectContaining({ id: known.runId, starterOrigin: knownOrigin })]);
+        } finally {
+            await app.close();
+        }
+        expect(logs.join("")).not.toContain(futureOrigin);
+    });
+
     it("finds accepted experiment origins through the authorized Run list and keeps encrypted titles private", async () => {
         const { id: accountId } = await createEnrolledE2eeFixtureAccount();
         const { id: machineId } = await db.machine.create({ data: {
