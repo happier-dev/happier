@@ -539,14 +539,15 @@ it.each(['direct', 'brokered'] as const)('opens A, B and A again for the same re
 
 it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as const)("reopens the %s's %s Team model with Restricted access from the retained start", async (person, deliveryMode) => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
-  const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url') + '.signature';
+  const tokenFor = (claims: object) => 'e30.' + Buffer.from(JSON.stringify({ sub: 'custodian', ...claims })).toString('base64url') + '.signature';
+  const credentials = { token: tokenFor({}), encryption: null };
   const opened: Record<string, unknown>[] = [];
   const offer = (resourceId: string, modelId: string) => ({
     resources: [{ id: resourceId, providerModels: [{ selection: { modelId } }] }], nextCursor: null,
   });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
     reattachedFromDiskMarker: true,
-    credentials: { token, encryption: null },
+    credentials,
     additionalPluginIds: ['happier.provider.cliproxyapi'],
     openTeamCredentialProviderBinding: async input => {
       opened.push({ lent: input.lentDirectMaterial, signIn: input.providerSettingsOperationContext,
@@ -637,7 +638,8 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     const sent = AxiosHeaders.from(headers as never);
     return { bearer: sent.get('Authorization'), start: sent.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER), signed: Boolean(sent.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) };
   };
-  const signedByThisComputer = { bearer: 'Bearer ' + token, start: 'signed-start', signed: true };
+  const signedByThisComputer = { get bearer() { return 'Bearer ' + credentials.token; }, start: 'signed-start', signed: true };
+  let offeredToSignIn: string[] | undefined;
   let directTurnRead: 'granted' | 'withdrawn' | undefined;
   const signedTurnReads: string[] = [];
   const catalogReadsDuringSend: string[] = [];
@@ -658,7 +660,7 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
       ...(recorded ? { acceptedTeamCredentialBinding: recorded } : {}) }, accessKey: { machineEnvelope: machineEnvelope && encodeBase64(machineEnvelope) }, restrictedRuntimeAdmission: { v: 1 } } };
   });
   let storedGrants: NonNullable<typeof grant>[] = [];
-  let withheld: { subject: Omit<NonNullable<typeof grant>, 'sealedContent'>; reason: 'access_removed' | 'disabled' | 'resource_changed' }[] = [];
+  let withheld: { subject: Omit<NonNullable<typeof grant>, 'sealedContent'>; reason: 'access_removed' | 'disabled' | 'resource_changed' | 'binding_missing' }[] = [];
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
     if (String(url).endsWith('/v1/sessions/' + h.sessionId + '/machine-secret-grants')) {
@@ -684,6 +686,10 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     const list = path === TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list'];
     const discover = path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
     if (!list && !discover) return post(url, body, options);
+    if (offeredToSignIn) {
+      expect(signedAs(options?.headers)).toMatchObject({ bearer: 'Bearer ' + credentials.token, signed: false });
+      return { status: 200, data: { resources: offeredToSignIn.flatMap(id => offer(id, 'team-model').resources), nextCursor: null, failures: [] } };
+    }
     expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
     if (directTurnRead) catalogReadsDuringSend.push(path);
     expect(body).toMatchObject({ sessionId: h.sessionId, executionMachineId: 'machine',
@@ -760,14 +766,30 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     storedGrants = [replacementGrant];
     await expect(open(replacement.resourceId, 'replacement-model')).resolves.toMatchObject({ ok: true });
     expect(opened.at(-1)?.lent).toEqual(replacement);
-    // A Run stays open on the model the Session left. The Home holds only the new key, and names the old sharing once it's withdrawn.
+    // A Run stays open on the model the Session left. The Home holds only the new key, and names the old sharing with its state.
     const askForRun = (resourceId: string) => h.dispatch({ kind: 'execution_run.model_withdrawal.read_v1', model: { resourceId, teamId: 'team' } });
-    await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: null } });
     const { sealedContent: _leftSecret, ...left } = grant;
+    withheld = [{ subject: left, reason: 'binding_missing' }];
+    await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: null } });
     withheld = [{ subject: left, reason: 'access_removed' }];
     await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: 'team' } });
     await expect(askForRun(replacement.resourceId)).resolves.toMatchObject({ ok: true, result: { credentialScope: null } });
     withheld = [];
+    if (person === 'owner') {
+      // The owner's sign-in can have opened a sharing that was never lent to the Session, so it says whether that one is still there.
+      offeredToSignIn = ['resource'];
+      await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: null } });
+      offeredToSignIn = [];
+      await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: 'team' } });
+      offeredToSignIn = undefined;
+      credentials.token = tokenFor({ sid: 'installed-sign-in', provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId: homeServerIdentityId, machineId: 'machine', installationId } });
+    }
+    // Deleted by whoever shared them, neither is named any more: the Run's model, and the Session's own.
+    await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: 'team' } });
+    storedGrants = [];
+    await expect(askForRun(replacement.resourceId)).resolves.toMatchObject({ ok: true, result: { credentialScope: 'team' } });
+    credentials.token = tokenFor({});
 
     recorded = binding;
     storedGrants = [grant];

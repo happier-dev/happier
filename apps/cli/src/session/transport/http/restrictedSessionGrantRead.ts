@@ -78,17 +78,23 @@ async function readInstalledRestrictedSessionGrantEnvelopes(input: InstalledRest
   return result.data;
 }
 
-/** Home's refusal for an already lent Direct share. No ciphertext needs to be opened for Send. */
+/**
+ * Home's refusal for already lent Direct shares. No ciphertext needs to be opened for Send. Home names every share this Session
+ * was lent, also one it left; `unnamed` ones were deleted by whoever shared them, or never lent to it.
+ */
 export async function readWithdrawnInstalledSessionGrants(
   input: InstalledRestrictedSessionGrantReader,
   resourceIds: ReadonlySet<string>,
   timeoutMs: number,
-): Promise<'team' | 'personal' | null> {
+): Promise<Readonly<{ withdrawn: 'team' | 'personal' | null; unnamed: readonly string[] }> | null> {
   const result = await readInstalledRestrictedSessionGrantEnvelopes(input, timeoutMs);
   if (!result || 'refusal' in result) return null;
   const withdrawn = result.withheld?.find(({ subject, reason }) => subject.credential.kind === 'teamCredential'
     && resourceIds.has(subject.credential.resourceId) && reason === 'access_removed');
-  return withdrawn?.subject.credential.kind === 'teamCredential' ? withdrawn.subject.credential.teamId ? 'team' : 'personal' : null;
+  const named = new Set([...result.grants, ...result.withheld?.map(({ subject }) => subject) ?? []]
+    .flatMap(({ credential }) => credential.kind === 'teamCredential' ? [credential.resourceId] : []));
+  return { withdrawn: withdrawn?.subject.credential.kind === 'teamCredential' ? withdrawn.subject.credential.teamId ? 'team' : 'personal' : null,
+    unnamed: [...resourceIds].filter(id => !named.has(id)) };
 }
 
 /**

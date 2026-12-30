@@ -465,12 +465,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     for (const row of rows) {
         const grant = storedSessionGrant(row);
         if (!grant) {
-            // The Session uses another model since. Only a withdrawn sharing is still named; its key is gone from here.
+            // The Session uses another model since; the key is gone from here. A sharing without a row here was deleted, or never lent.
             const left = row.teamCredentialResourceId !== null && !row.contentEnvelope ? storedSessionSubject(row) : null;
             if (left?.credential.kind !== 'teamCredential') continue;
             const current = await validateExistingSessionTeamCredentialResourceInTx(tx, { sessionId: target.sessionId,
                 accountId: actorAccountId, resourceId: left.credential.resourceId, deliveryMode: 'direct', qualifiedAtAdmission: true });
-            if (!current.ok && current.reason === 'access_removed') withheld.push({ subject: left, reason: current.reason });
+            withheld.push({ subject: left, reason: current.ok ? 'binding_missing' : current.reason });
             continue;
         }
         const project = grant.credential.kind === 'startProject' ? grant.credential.workspaceRef : undefined;

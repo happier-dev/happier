@@ -16378,7 +16378,10 @@ export async function startDaemonSessionControlRuntime(
             const home = bootstrap ? { token: bootstrap.credentials.token,
               serverId: bootstrap.attribution.serverId, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl }
               : { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
-            return { home, restricted, accountRuntime: requester
+            // Otherwise this Session uses directly only what was lent to it.
+            const opensWithSignIn = Boolean(bootstrap) || (!belongsToAnotherAccount
+              && readRestrictedMachineCredentialScope(params.credentials.token) === undefined);
+            return { home, restricted, opensWithSignIn, accountRuntime: requester
               ?? (!belongsToAnotherAccount ? params.sessionConnectedAccountProcessRuntime : undefined) };
           };
           /** For the Session's next message with everything it uses directly; for a Run's next message with that Run's own model. */
@@ -16398,9 +16401,14 @@ export async function startDaemonSessionControlRuntime(
             if (access.restricted) {
               const signed = await readScopedSessionHomeAuthority({ token: params.credentials.token, serverId: params.serverId,
                 serverHttpBaseUrl: params.serverBaseUrl }, access.restricted);
-              return signed ? await signed.readWithdrawnDirectGrants(
+              const lent = signed && await signed.readWithdrawnDirectGrants(
                 sessionId, new Set(resources.keys()), resolveConnectedServicesServerApiTimeoutMs(), context.signal,
-              ) : null;
+              );
+              if (!lent || lent.withdrawn) return lent?.withdrawn ?? null;
+              for (const resourceId of [...resources.keys()]) if (!lent.unnamed.includes(resourceId)) resources.delete(resourceId);
+              const [deleted] = resources.values();
+              if (!deleted) return null;
+              if (!access.opensWithSignIn) return deleted.teamId ? 'team' : 'personal';
             }
             return await readWithdrawnDirectResources(access.home, { resources: resources.values(), machineId: params.machineId, signal: context.signal });
           };

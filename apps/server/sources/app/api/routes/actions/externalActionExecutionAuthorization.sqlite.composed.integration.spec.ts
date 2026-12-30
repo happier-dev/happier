@@ -234,6 +234,7 @@ import { verifyExternalActionMachineRpcExecution, verifyCurrentExternalActionPri
 import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import { db, getActivePrismaRuntime, initDbSqlite, shutdownDbClient } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { deleteTeamCredentialResourceInTx } from "@/app/teams/credentials/resourceDelete";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -5516,7 +5517,7 @@ describe("external Action execution authorization", () => {
                         const resourceIds = new Set([resource.id, input.credentialTeam.resource.id]);
                         const timeoutMs = resolveConnectedServicesServerApiTimeoutMs();
                         try {
-                            await expect(signed.readWithdrawnDirectGrants(sessionId, resourceIds, timeoutMs)).resolves.toBeNull();
+                            await expect(signed.readWithdrawnDirectGrants(sessionId, resourceIds, timeoutMs)).resolves.toMatchObject({ withdrawn: null, unnamed: expect.not.arrayContaining([resource.id]) });
                             if (teamId === null) {
                                 await db.teamCredentialAccountGrant.delete({
                                     where: { resourceId_accountId: { resourceId: resource.id, accountId: recipient.id } },
@@ -5526,7 +5527,7 @@ describe("external Action execution authorization", () => {
                                     where: { resourceId_teamMembershipId: { resourceId: resource.id, teamMembershipId: membership.id } },
                                 });
                             }
-                            await expect(signed.readWithdrawnDirectGrants(sessionId, resourceIds, timeoutMs)).resolves.toBe(input.directGrant.scope);
+                            await expect(signed.readWithdrawnDirectGrants(sessionId, resourceIds, timeoutMs)).resolves.toMatchObject({ withdrawn: input.directGrant.scope });
                             expect(reads).toEqual(Array(2).fill({ path: `/v1/sessions/${sessionId}/machine-secret-grants`, status: 200 }));
                         } finally {
                             axios.interceptors.response.eject(captureReads);
@@ -6339,16 +6340,25 @@ describe("external Action execution authorization", () => {
                 const withdrawn = SessionSecretGrantResultV1Schema.parse(afterWithdrawal.json());
                 if (!withdrawn.ok) throw new Error(withdrawn.error);
                 expect(withdrawn.grants.map(({ credential }) => credential.kind)).not.toContain('teamCredential');
-                expect(withdrawn.withheld).toEqual([expect.objectContaining({ reason: 'access_removed', subject: expect.objectContaining({
+                expect(withdrawn.withheld).toHaveLength(2);
+                expect(withdrawn.withheld).toContainEqual({ reason: 'access_removed', subject: expect.objectContaining({
                     credential: { kind: 'teamCredential', teamId: next.teamId, resourceId: next.id, resourceRevision: next.revision },
-                }) })]);
+                }) });
                 // The Session left the first model, still shared until now. A Run that began on it hears of its withdrawal too.
+                expect(withdrawn.withheld).toContainEqual({ reason: 'binding_missing', subject: expect.objectContaining({ credential }) });
                 await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id, teamMembershipId: team.memberships[0]!.id } });
                 const both = SessionSecretGrantResultV1Schema.parse((await move.readGrants(sessionId, authorization)).json());
                 if (!both.ok) throw new Error(both.error);
                 expect(both.withheld).toHaveLength(2);
                 expect(both.withheld).toContainEqual({ reason: 'access_removed', subject: expect.objectContaining({ credential }) });
                 expect(both.grants.map(({ credential: { kind } }) => kind)).not.toContain('teamCredential');
+                // Deleted instead of withdrawn: nothing names it any more, so the computer counts it as withdrawn.
+                await expect(inTx(tx => deleteTeamCredentialResourceInTx(tx, { actorAccountId: custodian.id, resourceId: resource.id,
+                    expectedRevision: resource.revision, authentication: { authenticationAuthority: 'present_user' } }))).resolves.toEqual({ ok: true });
+                const deleted = SessionSecretGrantResultV1Schema.parse((await move.readGrants(sessionId, authorization)).json());
+                if (!deleted.ok) throw new Error(deleted.error);
+                expect([...deleted.grants, ...deleted.withheld?.map(({ subject }) => subject) ?? []].map(({ credential }) => credential))
+                    .not.toContainEqual(expect.objectContaining({ resourceId: resource.id }));
             } finally { await app.close(); }
         });
 

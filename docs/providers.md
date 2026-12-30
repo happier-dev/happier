@@ -1975,7 +1975,10 @@ does (`access_removed`); the running turn and a steer into it go on. This also
 holds after the Session changed to another model, and for a Run without a Session,
 where the Run's own requester asks. When a Session with Restricted access leaves a
 directly shared model, the Home drops the sealed key and keeps the grant's row, so
-its installed read still names that sharing once it's withdrawn. A key that was
+its installed read still names that sharing with its state. A directly shared model
+that this read doesn't name was deleted, or was opened with a sign-in that this
+computer holds. That sign-in is then asked; without one it counts as withdrawn.
+A key that was
 already opened works at the vendor until its owner replaces it there.
 Agent-native child definitions retain their Agent's own model rules.
 
