@@ -168,7 +168,7 @@ export function createPluginSurfaceLocalHostHandlers(
                 showViewCheckSheet({ artifactId: resource.artifactId, name: resource.name });
                 return null;
             }
-            if (resource.kind === 'artifact' && 'presentation' in resource) {
+            if (resource.kind === 'artifact' && 'presentation' in resource && resource.presentation === 'share') {
                 const scope = input.deviceScope;
                 if (!scope || !input.executeAction) return unavailable('plugin_surface_resource_open_unavailable');
                 const { artifactId, projectSourceId } = resource;
