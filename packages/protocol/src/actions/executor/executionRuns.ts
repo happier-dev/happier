@@ -12,7 +12,7 @@ import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProvid
 import { readRecord, isRecord, hasOwn } from '../../inputs/inputRecords.js';
 import { resolveExecutionBackendTargetSelectionForValue } from '../resolveActionBackendTargetSelection.js';
 import { buildBackendTargetKey } from '../../backends/targets/backendTargetRef.js';
-import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
+import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, withExecutionRunStartFailureDetails, type ExecutionRunStartResponse } from '../../execution/runs/responseSchemas.js';
 import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import type { ActionExecuteFailure } from './types.js';
@@ -768,7 +768,7 @@ export async function fanoutStarts(params: Readonly<{
   return results;
 }
 
-export function readCompleteExecutionRunStartIdentity(result: unknown) {
+export function readCompleteExecutionRunStartIdentity(result: unknown): ExecutionRunStartResponse | null {
   const record = readRecord(result);
   const wrapperClaimsFailure = record.ok === false;
   const candidates = hasOwn(record, 'data')
