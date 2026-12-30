@@ -17,13 +17,20 @@ import { WorkStandstillNote } from './WorkStandstillNote';
 import { SaveWorkAsTasksContext } from './WorkRowEnd';
 import { WorkStopsProvider } from './workStops';
 
-const boundary = vi.hoisted(() => ({ stop: vi.fn(), goOn: vi.fn(), confirm: vi.fn() }));
+const boundary = vi.hoisted(() => ({ stop: vi.fn(), goOn: vi.fn(), confirm: vi.fn(), line: vi.fn() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     spies: { confirm: boundary.confirm } }).module);
 // The call that leaves for the Home. Which Sessions are asked, and what their answers become, stay real.
 vi.mock('@/components/sessions/actions/sessionActionExecution', () => ({ executeSessionLifecycleAction: boundary.stop, executeSessionAction: boundary.goOn }));
+
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+    createFrontDoorActionExecute: () => async (action: string) => ({ ok: true, result: action === 'session.open' ? { status: 'opened' } : { status: 'accepted', localId: 'go-on' } }) }));
+// The line that leaves for the lead's chat.
+vi.mock('@/sync/api/session/sessionMessageInvocationApi', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/api/session/sessionMessageInvocationApi')>(), persistSessionEventMessage: boundary.line }));
 
 type Bucket = 'working' | 'needsYou' | 'recent';
 const address = { serverId: 'home', expectedAccountId: 'person' } as const;
@@ -44,8 +51,12 @@ const initial = storage.getState();
 beforeEach(() => {
     boundary.stop.mockReset().mockResolvedValue({ success: true });
     boundary.confirm.mockReset().mockResolvedValue(true);
-    boundary.goOn.mockReset().mockResolvedValue({ success: true });
+    boundary.goOn.mockReset().mockImplementation(async ({ target, context }) => ({ success: await context.operations.resumeSession(target.sessionId) }));
+    boundary.line.mockReset().mockResolvedValue(undefined);
 });
+/** What was written into the lead's chat, and whom each line names. */
+const lines = () => boundary.line.mock.calls.map(([{ sessionId, data }]) =>
+    [sessionId, data.sessionWorkEventV1.kind, ...data.sessionWorkEventV1.helpers.map((helper: { sessionId?: string }) => helper.sessionId)]);
 afterEach(() => { storage.setState(initial, true); standardCleanup(); });
 
 const STOPPED: WorkItem['status'] = { state: 'stopped', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Stopped' };
@@ -107,6 +118,7 @@ it('stops nothing when the person cancels', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'working' }]);
     await crew.press();
     expect(boundary.stop).not.toHaveBeenCalled();
+    expect(lines()).toEqual([]);
 });
 
 it('counts only who works, and is gone when only the lead does', async () => {
@@ -157,6 +169,7 @@ it('names the one that could not be stopped, and why, in its own row', async () 
 });
 
 it('goes on with everyone from the heading once all stand still', async () => {
+    boundary.stop.mockResolvedValue({ success: true, stopped: true });
     const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }], RESUMABLE);
     await crew.press();
     await crew.end(['lead', 'builder', 'writer']);
@@ -167,12 +180,13 @@ it('goes on with everyone from the heading once all stand still', async () => {
     expect(crew.screen.findHostByTestId('session-crew-go-on:builder')).toBeNull();
     await crew.screen.pressByTestIdAsync('session-crew-go-on');
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead', 'writer']);
+    expect(lines()).toEqual([['lead', 'stopped_all'], ['lead', 'went_on_all']]);
 });
 
 it('keeps asking for the one that never answered, and goes on with the others', async () => {
     boundary.stop.mockImplementation(async (_action: string, id: string) => {
         if (id === 'writer') throw new Error('connection lost');
-        return { success: true };
+        return { success: true, stopped: true };
     });
     const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }], RESUMABLE);
     await crew.press();
@@ -180,6 +194,7 @@ it('keeps asking for the one that never answered, and goes on with the others', 
     expect(crew.screen.getTextContent()).toContain(t('stepIn.goOnOthers'));
     await crew.screen.pressByTestIdAsync('session-crew-go-on');
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead']);
+    expect(lines()).toEqual([['lead', 'stopped_all'], ['lead', 'went_on_all', 'writer']]);
     boundary.stop.mockClear();
     await crew.screen.pressByTestIdAsync('session-work-stop-again:writer');
     expect(stopped().map(([, id]) => id)).toEqual(['writer']);
@@ -232,6 +247,7 @@ it('offers one helper a person stopped earlier to go on while the others work', 
     expect(crew.screen.findHostByTestId('session-crew-standstill')).toBeNull();
     await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId)).toEqual(['builder']);
+    expect(lines()).toEqual([['lead', 'went_on', 'builder']]);
 });
 
 it('leaves a lead that was stopped alone to its own chat', async () => {

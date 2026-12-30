@@ -9,6 +9,7 @@ import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
 import { pendingQueuePath } from './pendingQueuePath';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { persistSessionTranscriptMessage } from '@happier-dev/session-core/messages';
+import type { AgentEvent } from '@happier-dev/session-core/raw';
 import { SessionMessageInvocationV1Schema, deriveSessionMessageInvocationLocalIdV1,
     readSessionMessageInvocationV1, type SessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -192,7 +193,37 @@ async function readSourceInvocation(context: SourceTranscriptContext, sessionId:
     return { invocation, text: event.message };
 }
 
-/** A transcript edit, never a user input: the existing event role cannot enter Pending admission. */
+/** One event row: the event role cannot enter Pending admission, so it never starts or tells an agent. */
+async function persistSourceEvent(context: SourceTranscriptContext, sessionId: string, localId: string, data: AgentEvent) {
+    const { authority, guard, encryption, mode } = context;
+    const persisted = await persistSessionTranscriptMessage({
+        sessionEncryptionMode: mode,
+        request: async (path, init) => {
+            guard.check();
+            const response = await authority.request(path, { ...init, signal: guard.signal }, { retry: 'none' });
+            guard.check();
+            return response;
+        },
+        ...(encryption ? { encryptRawRecord: async (raw: unknown) => {
+            guard.check(); const sealed = await encryption.encryptRaw(raw); guard.check(); return sealed;
+        } } : {}),
+    }, { sessionId, localId, createdAt: Date.now(), messageRole: 'event',
+        rawRecord: { role: 'agent', content: { type: 'event', id: localId, data } } });
+    guard.check();
+    return persisted;
+}
+
+/** A line the App writes into a Session's transcript, once for its `localId`. */
+export async function persistSessionEventMessage(input: SourceTranscriptScope & Readonly<{
+    localId: string; data: Extract<AgentEvent, { type: 'message' }>;
+}>): Promise<void> {
+    await withSourceTranscript(input, async context => {
+        if (await readSourceRow(context, input.sessionId, input.localId)) return;
+        await persistSourceEvent(context, input.sessionId, input.localId, input.data);
+    });
+}
+
+/** A transcript edit, never a user input. */
 export async function persistSessionMessageInvocation(input: Readonly<{
     scope: ServerAccountScope; sessionId: string; text: string; invocation: SessionMessageInvocationV1;
     isCurrent: () => boolean;
@@ -200,7 +231,6 @@ export async function persistSessionMessageInvocation(input: Readonly<{
     const invocation = SessionMessageInvocationV1Schema.parse(input.invocation);
     const localId = deriveSessionMessageInvocationLocalIdV1(invocation.localId);
     return withSourceTranscript(input, async context => {
-        const { authority, guard, encryption, mode } = context;
         const previous = await readSourceInvocation(context, input.sessionId, invocation.localId);
         if (previous && (previous.text !== input.text || previous.invocation.reply !== invocation.reply
             || !sameStrictJsonValue(normalizeSessionTargetV1(previous.invocation.target), normalizeSessionTargetV1(invocation.target), { omitUndefinedObjectMembers: true }))) {
@@ -217,22 +247,8 @@ export async function persistSessionMessageInvocation(input: Readonly<{
                 return next && (row.immediate.status === 'rejected' || row.immediate.status === 'outcomeUnknown')
                     ? { ...row, immediate: next.immediate } : row;
             }) } : invocation;
-        const persisted = await persistSessionTranscriptMessage({
-            sessionEncryptionMode: mode,
-            request: async (path, init) => {
-                guard.check();
-                const response = await authority.request(path, { ...init, signal: guard.signal }, { retry: 'none' });
-                guard.check();
-                return response;
-            },
-            ...(encryption ? { encryptRawRecord: async (raw: unknown) => {
-                guard.check(); const sealed = await encryption.encryptRaw(raw); guard.check(); return sealed;
-            } } : {}),
-        }, { sessionId: input.sessionId, localId, createdAt: Date.now(), messageRole: 'event',
-            rawRecord: { role: 'agent', content: { type: 'event', id: localId, data: {
-                type: 'message', message: input.text, sessionMessageInvocationV1: presentation,
-            } } } });
-        guard.check();
-        return persisted;
+        return persistSourceEvent(context, input.sessionId, localId, {
+            type: 'message', message: input.text, sessionMessageInvocationV1: presentation,
+        });
     });
 }

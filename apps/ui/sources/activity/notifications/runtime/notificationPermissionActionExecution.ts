@@ -6,6 +6,7 @@ import { resolveNotificationSavedHome } from '../resolveNotificationSavedHome';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isNotificationExecutionAction, markNotificationResponseHandled,
     type NotificationPermissionActionOptions, type NotificationPermissionActionContext, type NotificationPermissionExecutionOutcome } from './notificationPermissionActions';
 
@@ -83,6 +84,8 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
                     await deliver();
                 }
             })(), aborted]);
+            if (question) fireAndForget(import('@/sync/ops/sessions/sessionWorkEvents').then(({ recordHelperWorkEvent }) =>
+                recordHelperWorkEvent({ kind: 'answered', sessionId, serverId: binding.scope.serverId, requestId })), { tag: 'notificationAnswer.workEvent' });
             if (!issued) return { status: 'not_sent' };
             return { status: 'confirmed', settlement: { ...binding.scope, sessionId, turnId, requestId,
                 ...(stamp.data === undefined ? {} : { requestCreatedAt: stamp.data }),

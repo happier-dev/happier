@@ -24,6 +24,7 @@ import { readSessionPresentationControl } from '@/sync/domains/session/listing/s
 import { getStorage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
@@ -118,7 +119,7 @@ export function describeGoOnFailure(outcome: WorkGoOnOutcome | undefined): strin
 }
 
 /** One agent of a Stop all that never confirmed it. While it is asked again, `asking` holds. */
-export type SilentWorkAgent = Readonly<{ key: string; name: string; sinceMs: number; asking: boolean }>;
+export type SilentWorkAgent = Readonly<{ key: string; name: string; sessionId?: string; sinceMs: number; asking: boolean }>;
 
 /** What a Stop all left behind, from its own answers, until everyone of it goes on again. */
 export type WorkStandstill = Readonly<{
@@ -245,7 +246,7 @@ function readWorkStandstill(input: Readonly<{
     const silent = members.flatMap(({ key, item, record, view }): SilentWorkAgent[] => {
         const asking = record.unansweredSinceMs !== undefined && isBeingStopped(record);
         return view?.kind === 'no_answer' || (view && asking)
-            ? [{ key, name: readWorkAgentName(lead, item), sinceMs: record.unansweredSinceMs ?? record.atMs, asking }] : [];
+            ? [{ key, name: readWorkAgentName(lead, item), ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}), sinceMs: record.unansweredSinceMs ?? record.atMs, asking }] : [];
     });
     if (members.some(({ key, record }) => isBeingStopped(record) && !silent.some(agent => agent.key === key))) return null;
     const leadRecord = records.get(leadKey);
@@ -312,7 +313,16 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         const row = currentRows.current.get(key);
         return binding?.isCurrent() && lead && row ? readSelectedWorkStopTarget(row, lead) : null;
     }, [binding, lead]);
-    const stop = React.useCallback((targets: readonly SelectedWorkStopTarget[]) => {
+    /** One line in the lead's chat about what was accepted. The lead itself is no helper of it. */
+    const record = React.useCallback((kind: 'stopped' | 'stopped_all' | 'went_on' | 'went_on_all', keys: readonly string[]) => {
+        if (!binding || !lead) return;
+        const helpers = keys.flatMap(key => {
+            const item = key === readWorkSessionKey(lead.sessionId) ? undefined : currentRows.current.get(key);
+            return item ? [{ name: readWorkAgentName(lead, item), ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}) }] : [];
+        });
+        if (helpers.length > 0 || kind === 'stopped_all' || kind === 'went_on_all') recordSessionWorkEvent({ lifetime: binding, leadSessionId: lead.sessionId, kind, helpers });
+    }, [binding, lead]);
+    const stop = React.useCallback((targets: readonly SelectedWorkStopTarget[], all?: true) => {
         if (!lead) return;
         const asked = targets.flatMap(target => latest.current.get(target.key)?.status === 'pending'
             ? [] : resolveCurrentWorkStopTarget(target, readCurrent(target.key)) ?? []);
@@ -332,7 +342,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             latestGoOn.current = previousGoOn;
             setGoOnOutcomes(previousGoOn);
         }
-        fireAndForget(executeSelectedWorkStop({
+        const stopping = executeSelectedWorkStop({
             targets: asked,
             onOutcome: outcome => {
                 if (!binding?.isCurrent()) return;
@@ -344,8 +354,13 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                 });
                 setRecords(latest.current);
             },
+        });
+        fireAndForget(stopping.then(({ outcomes }) => {
+            const stopped = outcomes.filter(({ status, code }) => status === 'done' || (status === 'pending' && code !== 'approval_request_created'))
+                .map(({ target }) => target.key);
+            if (stopped.length > 0) record(all ? 'stopped_all' : 'stopped', all ? [] : stopped);
         }), { tag: 'WorkStopsProvider.stop' });
-    }, [binding, lead, readCurrent]);
+    }, [binding, lead, readCurrent, record]);
     // An agent that stands still has answered a Stop whose reply was lost. Its next start is no silence.
     React.useEffect(() => {
         const ended = [...latest.current].filter(([key, record]) => record.status === 'unconfirmed' && rows.get(key)?.status.state === 'stopped');
@@ -358,7 +373,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         if (!lead) return;
         const targets = [readWorkSessionKey(lead.sessionId), ...keys].flatMap(key => readCurrent(key) ?? []);
         setStoppedTogether(targets.map(target => target.key));
-        stop(targets);
+        stop(targets, true);
     };
     // What was answered here comes first; a Stop from before a reload is read from the Session it stopped.
     const storedStops = lead ? [...rows.values()].flatMap(item => ownRecords.has(item.key) ? [] : readStoredStop(lead, item) ?? []) : [];
@@ -386,7 +401,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             latestGoOn.current = new Map(latestGoOn.current).set(outcome.target.key, outcome);
             setGoOnOutcomes(latestGoOn.current);
         };
-        return await Promise.all([...new Set(keys)].flatMap(key => {
+        const outcomes = await Promise.all([...new Set(keys)].flatMap(key => {
             if (!latest.current.has(key)) {
                 const stored = readStoredStop(lead, currentRows.current.get(key));
                 if (stored) {
@@ -452,6 +467,12 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                 return outcome;
             })()];
         }));
+        const wentOn = outcomes.filter(({ status }) => status === 'done').map(({ target }) => target.key);
+        if (wentOn.includes(readWorkSessionKey(lead.sessionId))) {
+            // Everybody but those that never confirmed the Stop, or that did not start.
+            record('went_on_all', [...new Set([...(standstill?.silent.map(({ key }) => key) ?? []), ...outcomes.filter(({ status }) => status !== 'done').map(({ target }) => target.key)])]);
+        } else record('went_on', wentOn);
+        return outcomes;
     };
     return (
         <WorkStopsContext.Provider value={{ lead, records, stop, stopAll, stoppingAll, standstill, retryable, retry: keys => stop(retryable(keys)), stoppedHelpers, goOnOutcomes, goOn }}>

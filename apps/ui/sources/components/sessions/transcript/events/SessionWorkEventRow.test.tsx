@@ -1,0 +1,115 @@
+import * as React from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { readSessionWorkEventV1, type SessionWorkEventV1 } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
+
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { storage } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
+
+import { TranscriptEventRow } from './TranscriptEventRow';
+
+const boundary = vi.hoisted(() => ({ persist: vi.fn(), read: vi.fn() }));
+const viewer = vi.hoisted(() => ({ scope: { serverId: 'home', accountId: 'nora' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }));
+const { scope } = viewer;
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+// The write that leaves for the Home.
+vi.mock('@/sync/api/session/sessionMessageInvocationApi', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/api/session/sessionMessageInvocationApi')>(), persistSessionEventMessage: boundary.persist }));
+// Reading a Session and the people the viewer knows are Home reads as well.
+vi.mock('@/sync/sync', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/sync')>(),
+    sync: { ensureSessionVisibleForMessageRoute: boundary.read, acquirePeripheralFeed: () => () => {} } }));
+vi.mock('@/sync/domains/scope/activeServerAccountScope', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>(),
+    getActiveServerAccountScope: () => viewer.scope,
+    captureActiveServerAccountScopeLifetime: () => viewer,
+}));
+
+const initial = storage.getState();
+beforeEach(() => { boundary.read.mockReset().mockResolvedValue({ kind: 'missing' }); boundary.persist.mockReset().mockResolvedValue(undefined); });
+afterEach(() => { storage.setState(initial, true); standardCleanup(); });
+
+const question = (isSecret = false) => ({ completedRequests: { ask: { tool: 'AskUserQuestion', kind: 'user_action', status: 'approved', createdAt: 1, completedAt: 2,
+    questionV1: true, arguments: { questions: [{ id: 'kind', question: 'Which one?', selection: 'text', ...(isSecret ? { isSecret: true } : {}) }] },
+    structuredAnswersV1: { kind: 'Physical   cards only' } } } }) as unknown as Session['agentState'];
+function hold(checkout?: Partial<Session> | null) {
+    storage.setState({ profileScope: scope, sessions: {
+        lead: createSessionFixture({ id: 'lead', serverId: 'home', latestTurnId: 'turn-1' }),
+        ...(checkout === null ? {} : { checkout: createSessionFixture({ id: 'checkout', serverId: 'home', manager: { sessionId: 'lead' } as Session['manager'],
+            metadata: { path: '/work', host: 'runner', summary: { text: 'Checkout', updatedAt: 1 } }, ...checkout }) }),
+    } });
+}
+async function show(event: Omit<SessionWorkEventV1, 'v'>) {
+    const screen = await renderScreen(<TranscriptEventRow event={{ type: 'message', message: 'Somebody did it', sessionWorkEventV1: { v: 1, ...event } }}
+        messageId="line" sessionId="lead" serverId="home" createdAt={1_700_000_000_000} />);
+    await flushHookEffects();
+    return screen;
+}
+const checkout = [{ name: 'Checkout', sessionId: 'checkout' }];
+
+it('writes what happened with a helper into the chat with its lead, and the same answer only under one id', async () => {
+    hold();
+    recordHelperWorkEvent({ kind: 'answered', sessionId: 'checkout', serverId: 'home', requestId: 'ask' });
+    recordHelperWorkEvent({ kind: 'answered', sessionId: 'checkout', serverId: 'home', requestId: 'ask' });
+    await flushHookEffects();
+    const [first, second] = boundary.persist.mock.calls.map(([call]) => call);
+    expect(first).toMatchObject({ sessionId: 'lead', scope });
+    expect(second.localId).toBe(first.localId);
+    expect(readSessionWorkEventV1(first.data)).toEqual({ v: 1, kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    // The answer itself stays in the helper's chat, which others with this one may not be able to open.
+    expect(JSON.stringify(first.data)).not.toContain('Physical');
+});
+
+it('writes nothing for a Session without a lead', async () => {
+    hold();
+    recordHelperWorkEvent({ kind: 'wrote', sessionId: 'lead', serverId: 'home' });
+    await flushHookEffects();
+    expect(boundary.persist).not.toHaveBeenCalled();
+});
+
+it('says "You" to whoever pressed, and reads the answer from the helper’s own chat', async () => {
+    hold({ agentState: question() });
+    const screen = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    expect(screen.getTextContent()).toMatch(/You answered Checkout ?: Physical cards only/);
+});
+
+it('loads the helper it knows only from a list, and then says the answer', async () => {
+    hold({ agentState: null });
+    const row = storage.getState().sessions.checkout!;
+    // What the list told of it is newer than what is held here, which has no answer yet.
+    storage.setState({ sessionListRowsByServerId: { home: { checkout: buildSessionListRenderableFromSession({ ...row, metadataVersion: row.metadataVersion + 1, agentStateVersion: row.agentStateVersion + 1 }) } } } as never);
+    boundary.read.mockImplementation(async () => {
+        hold({ agentState: question(), metadataVersion: row.metadataVersion + 1, agentStateVersion: row.agentStateVersion + 1 });
+        return { kind: 'available', sessionId: 'checkout', serverId: 'home' };
+    });
+    const screen = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    expect(boundary.read).toHaveBeenCalledWith('checkout', expect.objectContaining({ hydrateMessages: false }));
+    expect(screen.getTextContent()).toContain('Physical cards only');
+});
+
+it('keeps a secret answer, and one from a chat this person cannot open, out of the line', async () => {
+    hold({ agentState: question(true) });
+    const secret = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    expect(secret.getTextContent()).toContain('You answered Checkout');
+    expect(secret.getTextContent()).not.toContain('Physical');
+    await secret.unmount();
+    hold(null);
+    const closed = await show({ kind: 'answered', accountId: 'nora', helpers: checkout, requestId: 'ask' });
+    expect(closed.getTextContent()).not.toContain(':');
+});
+
+it('does not call another person "You"', async () => {
+    hold();
+    const screen = await show({ kind: 'stopped', accountId: 'sam', helpers: checkout });
+    expect(screen.getTextContent()).toContain('Another person stopped Checkout');
+    expect(screen.getTextContent()).not.toContain('You');
+});
+
+it('shows the plain sentence of a record it does not know', async () => {
+    const screen = await show({ kind: 'promoted' as SessionWorkEventV1['kind'], accountId: 'nora', helpers: checkout });
+    expect(screen.getTextContent()).toContain('Somebody did it');
+});

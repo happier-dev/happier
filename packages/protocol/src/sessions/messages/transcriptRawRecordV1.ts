@@ -21,6 +21,7 @@ import {
 import { createSessionMessageMetaSchema } from './sessionMessageMeta.js';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
 import { SESSION_EVENT_ACTION_SIDECAR_KEY } from './sessionEventActionV1.js';
+import { readSessionWorkEventV1, SESSION_WORK_EVENT_LOCAL_ID_PREFIX, SESSION_WORK_EVENT_SIDECAR_KEY } from './sessionWorkEventV1.js';
 import type { SessionMessageMeta } from './sessionMessageMeta.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { WorkerUpdateV1Schema, SessionWorkerReportV1Schema, refineWorkerDeliverableResultV1 } from '../relations/workerUpdateV1.js';
@@ -702,6 +703,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       // Its canonical reader validates it without erasing the fallback message.
       [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: z.optional(z.unknown()),
       [SESSION_EVENT_ACTION_SIDECAR_KEY]: z.optional(z.unknown()),
+      [SESSION_WORK_EVENT_SIDECAR_KEY]: z.optional(z.unknown()),
     }),
   z.looseObject({
       type: z.literal('context-compaction'),
@@ -1176,6 +1178,8 @@ export function agentEventAttentionImpact(
   if (readSessionTransitionDivider({ localId, event }) !== null) {
     return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   }
+  // A person's own press is not news to answer.
+  if (readSessionWorkEventV1(event) !== null) return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   if (type === 'connected-service-runtime-auth-recovery') {
     const parsedStatus = ConnectedServiceRuntimeAuthRecoveryTranscriptStatusV1Schema.safeParse(readAgentEventStatus(event));
     return parsedStatus.success && RUNTIME_AUTH_RECOVERY_STATUSES_WITHOUT_USER_ATTENTION.has(parsedStatus.data)
@@ -1188,6 +1192,7 @@ export function agentEventAttentionImpact(
 }
 
 export function agentEventLocalIdAttentionImpact(localId: string | null | undefined): SessionMessageAttentionImpact | null {
+  if (localId?.startsWith(SESSION_WORK_EVENT_LOCAL_ID_PREFIX)) return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   const type = readAgentEventLocalIdType(localId);
   if (type === null || typeof localId !== 'string') return null;
   if (type === 'context-compaction') {

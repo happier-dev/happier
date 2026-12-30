@@ -11,6 +11,7 @@ import { Typography } from '@/constants/Typography';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -78,6 +79,12 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
         }
         return reason === null;
     };
+    /** New work held or allowed: the lead's chat says so once it was accepted. */
+    const hold = async (pieces: readonly WorkPiece[], next: Readonly<{ reason?: string }> | null) => {
+        if (!await write(pieces, next) || !lifetime || !sources) return;
+        recordSessionWorkEvent({ lifetime, leadSessionId: sources.sessionId, kind: next ? 'paused' : 'allowed',
+            helpers: [{ name: props.name, ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}) }] });
+    };
     const paused = held.length > 0;
     const frame = [styles.line, inset === false ? null : styles.inset];
     if (waiting.length === 0) {
@@ -107,7 +114,7 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
         actions: held.length === waiting.length ? NO_ACTIONS : [{
             id: 'pause-new', testID: `session-work-pause:${item.key}`, title: t('stayInCharge.pauseNew'), subtitle: t('stepIn.pause.what'),
             icon: <Icon name="pause" size={18} color={theme.colors.text.primary} />, disabled: busy,
-            onSelect: () => fireAndForget(write(waiting, {}), { tag: 'WorkHelperPause.pause' }),
+            onSelect: () => fireAndForget(hold(waiting, {}), { tag: 'WorkHelperPause.pause' }),
         }],
         line: paused || error ? <View testID={`session-work-paused:${item.key}`} style={frame}>
             {paused ? <View style={styles.row}>
@@ -118,7 +125,7 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
                         accessibilityLabel={t('stepIn.pause.why')} onCommit={value => write(own, { reason: value.trim() })} />
                 </View> : reason ? <Text variant="meta" style={styles.text}>{reason}</Text> : null}
                 <RoundButton testID={`session-work-allow:${item.key}`} size="small" display="secondary" title={t('stayInCharge.allowNew')}
-                    loading={busy} onPress={() => fireAndForget(write(held, null), { tag: 'WorkHelperPause.allow' })} />
+                    loading={busy} onPress={() => fireAndForget(hold(held, null), { tag: 'WorkHelperPause.allow' })} />
             </View> : null}
             {error ? <Text variant="meta" style={styles.error} accessibilityRole="alert">{error}</Text> : null}
         </View> : null,

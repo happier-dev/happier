@@ -13,6 +13,7 @@ import { ActionSessionFanoutResultV1Schema } from '@happier-dev/protocol/actions
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ExistingSessionChangePlan, ExistingSessionChangeStage } from '@happier-dev/protocol/sessions/authoring/existingSessionPlanner';
 import type { createDefaultActionExecutor, UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
+import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { selectedTargetActionFailure } from '@/components/sessions/actions/selectedTargetOutcome';
 
@@ -126,6 +127,7 @@ export async function executeBulkSessionChanges(input: Readonly<{
                 ...(typeof switchedTo === 'string' ? { switchedTo } : {}),
             };
             rows.set(key, row);
+            if (row.state === 'sent' && row.target.runId === undefined) recordHelperWorkEvent({ kind: 'wrote', sessionId: target.sessionId, serverId: target.serverId });
             input.onResult?.(row);
         };
         const targetsByHome = new Map<string, ActionSessionAddressV1[]>();

@@ -6,8 +6,24 @@
 type Name = { name: string };
 type Count = { count: number };
 type Time = { time: string };
+/** Null for the person who reads it. */
+type Who = { who: string | null };
 
 const en = {
+  event: {
+    stoppedAll: ({ who, time }: Who & Time) => `${who ?? 'You'} stopped everything at ${time}`,
+    wentOnAll: ({ who }: Who) => `${who ?? 'You'} said go on. Everybody started where they had stopped`,
+    wentOnWithout: ({ names }: { names: string }) => `Everybody but ${names} went on`,
+    stopped: ({ who, names }: Who & { names: string }) => `${who ?? 'You'} stopped ${names}`,
+    wentOn: ({ names }: { names: string } & Count) => `${names} went on`,
+    paused: ({ names }: { names: string }) => `New work in ${names} is paused`,
+    allowed: ({ who, names }: Who & { names: string }) => `${who ?? 'You'} allowed new work in ${names}`,
+    wrote: ({ who, names }: Who & { names: string }) => `${who ?? 'You'} wrote to ${names}`,
+    answered: ({ who, names }: Who & { names: string }) => `${who ?? 'You'} answered ${names}`,
+    answeredWith: ({ who, names, answer }: Who & { names: string; answer: string }) => `${who ?? 'You'} answered ${names}: ${answer}`,
+    dismissed: ({ who, names }: Who & { names: string }) => `${who ?? 'You'} dismissed the question from ${names}`,
+    notConfirmed: ({ line, names, count }: { line: string; names: string } & Count) => count === 1 ? `${line}. ${names} hasn’t confirmed it` : `${line}. ${names} haven’t confirmed it`,
+  },
   happened: {
     title: 'What happened',
     onDay: ({ day }: { day: string }) => `What happened on ${day}`,
@@ -103,6 +119,20 @@ type StepInTranslation = typeof en;
 export const stepInTranslations = {
   en,
   de: {
+    event: {
+      stoppedAll: ({ who, time }) => `${who === null ? 'Du hast' : `${who} hat`} um ${time} alles angehalten`,
+      wentOnAll: ({ who }) => `${who === null ? 'Du hast' : `${who} hat`} „Weiter“ gesagt. Alle machen dort weiter, wo sie standen`,
+      wentOnWithout: ({ names }) => `Alle außer ${names} machen weiter`,
+      stopped: ({ who, names }) => `${who === null ? 'Du hast' : `${who} hat`} ${names} angehalten`,
+      wentOn: ({ names, count }) => count === 1 ? `${names} macht weiter` : `${names} machen weiter`,
+      paused: ({ names }) => `Neue Arbeit in ${names} ist angehalten`,
+      allowed: ({ who, names }) => `${who === null ? 'Du hast' : `${who} hat`} neue Arbeit in ${names} erlaubt`,
+      wrote: ({ who, names }) => `${who === null ? 'Du hast' : `${who} hat`} an ${names} geschrieben`,
+      answered: ({ who, names }) => `${who === null ? 'Du hast' : `${who} hat`} ${names} geantwortet`,
+      answeredWith: ({ who, names, answer }) => `${who === null ? 'Du hast' : `${who} hat`} ${names} geantwortet: ${answer}`,
+      dismissed: ({ who, names }) => `${who === null ? 'Du hast' : `${who} hat`} die Frage von ${names} verworfen`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} hat es nicht bestätigt` : `${line}. ${names} haben es nicht bestätigt`,
+    },
     happened: {
       title: 'Was geschah',
       onDay: ({ day }) => `Was am ${day} geschah`,
@@ -193,6 +223,20 @@ export const stepInTranslations = {
     writeToLead: 'An die Leitung schreiben',
   },
   es: {
+    event: {
+      stoppedAll: ({ who, time }) => who === null ? `Detuviste todo a las ${time}` : `${who} detuvo todo a las ${time}`,
+      wentOnAll: ({ who }) => who === null ? 'Dijiste que siguieran. Todos continuaron donde se habían detenido' : `${who} dijo que siguieran. Todos continuaron donde se habían detenido`,
+      wentOnWithout: ({ names }) => `Todos menos ${names} siguieron`,
+      stopped: ({ who, names }) => who === null ? `Detuviste a ${names}` : `${who} detuvo a ${names}`,
+      wentOn: ({ names, count }) => count === 1 ? `${names} siguió` : `${names} siguieron`,
+      paused: ({ names }) => `El trabajo nuevo en ${names} está en pausa`,
+      allowed: ({ who, names }) => who === null ? `Permitiste trabajo nuevo en ${names}` : `${who} permitió trabajo nuevo en ${names}`,
+      wrote: ({ who, names }) => who === null ? `Escribiste a ${names}` : `${who} escribió a ${names}`,
+      answered: ({ who, names }) => who === null ? `Respondiste a ${names}` : `${who} respondió a ${names}`,
+      answeredWith: ({ who, names, answer }) => who === null ? `Respondiste a ${names}: ${answer}` : `${who} respondió a ${names}: ${answer}`,
+      dismissed: ({ who, names }) => who === null ? `Descartaste la pregunta de ${names}` : `${who} descartó la pregunta de ${names}`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} no lo ha confirmado` : `${line}. ${names} no lo han confirmado`,
+    },
     happened: {
       title: 'Qué pasó',
       onDay: ({ day }) => `Qué pasó el ${day}`,
@@ -283,6 +327,20 @@ export const stepInTranslations = {
     writeToLead: 'Escribir a quien dirige',
   },
   fr: {
+    event: {
+      stoppedAll: ({ who, time }) => `${who === null ? 'Vous avez' : `${who} a`} tout arrêté à ${time}`,
+      wentOnAll: ({ who }) => `${who === null ? 'Vous avez' : `${who} a`} dit de continuer. Tous ont repris là où ils s’étaient arrêtés`,
+      wentOnWithout: ({ names }) => `Tous sauf ${names} ont continué`,
+      stopped: ({ who, names }) => `${who === null ? 'Vous avez' : `${who} a`} arrêté ${names}`,
+      wentOn: ({ names, count }) => count === 1 ? `${names} a continué` : `${names} ont continué`,
+      paused: ({ names }) => `Le nouveau travail de ${names} est en pause`,
+      allowed: ({ who, names }) => `${who === null ? 'Vous avez' : `${who} a`} autorisé du nouveau travail pour ${names}`,
+      wrote: ({ who, names }) => `${who === null ? 'Vous avez' : `${who} a`} écrit à ${names}`,
+      answered: ({ who, names }) => `${who === null ? 'Vous avez' : `${who} a`} répondu à ${names}`,
+      answeredWith: ({ who, names, answer }) => `${who === null ? 'Vous avez' : `${who} a`} répondu à ${names} : ${answer}`,
+      dismissed: ({ who, names }) => `${who === null ? 'Vous avez' : `${who} a`} écarté la question de ${names}`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} ne l’a pas confirmé` : `${line}. ${names} ne l’ont pas confirmé`,
+    },
     happened: {
       title: 'Ce qui s’est passé',
       onDay: ({ day }) => `Ce qui s’est passé ${day}`,
@@ -373,6 +431,20 @@ export const stepInTranslations = {
     writeToLead: 'Écrire au responsable',
   },
   it: {
+    event: {
+      stoppedAll: ({ who, time }) => `${who === null ? 'Hai' : `${who} ha`} fermato tutto alle ${time}`,
+      wentOnAll: ({ who }) => `${who === null ? 'Hai' : `${who} ha`} detto di continuare. Tutti sono ripartiti da dove si erano fermati`,
+      wentOnWithout: ({ names }) => `Tutti tranne ${names} hanno continuato`,
+      stopped: ({ who, names }) => `${who === null ? 'Hai' : `${who} ha`} fermato ${names}`,
+      wentOn: ({ names, count }) => count === 1 ? `${names} ha continuato` : `${names} hanno continuato`,
+      paused: ({ names }) => `Il nuovo lavoro in ${names} è in pausa`,
+      allowed: ({ who, names }) => `${who === null ? 'Hai' : `${who} ha`} permesso nuovo lavoro in ${names}`,
+      wrote: ({ who, names }) => `${who === null ? 'Hai' : `${who} ha`} scritto a ${names}`,
+      answered: ({ who, names }) => `${who === null ? 'Hai' : `${who} ha`} risposto a ${names}`,
+      answeredWith: ({ who, names, answer }) => `${who === null ? 'Hai' : `${who} ha`} risposto a ${names}: ${answer}`,
+      dismissed: ({ who, names }) => `${who === null ? 'Hai' : `${who} ha`} ignorato la domanda di ${names}`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} non l’ha confermato` : `${line}. ${names} non l’hanno confermato`,
+    },
     happened: {
       title: 'Cos’è successo',
       onDay: ({ day }) => `Cos’è successo ${day}`,
@@ -463,6 +535,20 @@ export const stepInTranslations = {
     writeToLead: 'Scrivi a chi guida',
   },
   pt: {
+    event: {
+      stoppedAll: ({ who, time }) => `${who ?? 'Você'} parou tudo às ${time}`,
+      wentOnAll: ({ who }) => `${who ?? 'Você'} disse para continuar. Todos retomaram de onde tinham parado`,
+      wentOnWithout: ({ names }) => `Todos menos ${names} continuaram`,
+      stopped: ({ who, names }) => `${who ?? 'Você'} parou ${names}`,
+      wentOn: ({ names, count }) => count === 1 ? `${names} continuou` : `${names} continuaram`,
+      paused: ({ names }) => `O trabalho novo em ${names} está em pausa`,
+      allowed: ({ who, names }) => `${who ?? 'Você'} permitiu trabalho novo em ${names}`,
+      wrote: ({ who, names }) => `${who ?? 'Você'} escreveu para ${names}`,
+      answered: ({ who, names }) => `${who ?? 'Você'} respondeu a ${names}`,
+      answeredWith: ({ who, names, answer }) => `${who ?? 'Você'} respondeu a ${names}: ${answer}`,
+      dismissed: ({ who, names }) => `${who ?? 'Você'} descartou a pergunta de ${names}`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} não confirmou` : `${line}. ${names} não confirmaram`,
+    },
     happened: {
       title: 'O que aconteceu',
       onDay: ({ day }) => `O que aconteceu: ${day}`,
@@ -553,6 +639,20 @@ export const stepInTranslations = {
     writeToLead: 'Escrever para quem lidera',
   },
   ca: {
+    event: {
+      stoppedAll: ({ who, time }) => `${who === null ? 'Has' : `${who} ha`} aturat tot a les ${time}`,
+      wentOnAll: ({ who }) => `${who === null ? 'Has' : `${who} ha`} dit que continuessin. Tothom ha seguit on s’havia aturat`,
+      wentOnWithout: ({ names }) => `Tothom menys ${names} ha continuat`,
+      stopped: ({ who, names }) => `${who === null ? 'Has' : `${who} ha`} aturat ${names}`,
+      wentOn: ({ names, count }) => count === 1 ? `${names} ha continuat` : `${names} han continuat`,
+      paused: ({ names }) => `La feina nova a ${names} està en pausa`,
+      allowed: ({ who, names }) => `${who === null ? 'Has' : `${who} ha`} permès feina nova a ${names}`,
+      wrote: ({ who, names }) => `${who === null ? 'Has' : `${who} ha`} escrit a ${names}`,
+      answered: ({ who, names }) => `${who === null ? 'Has' : `${who} ha`} respost a ${names}`,
+      answeredWith: ({ who, names, answer }) => `${who === null ? 'Has' : `${who} ha`} respost a ${names}: ${answer}`,
+      dismissed: ({ who, names }) => `${who === null ? 'Has' : `${who} ha`} descartat la pregunta de ${names}`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} no ho ha confirmat` : `${line}. ${names} no ho han confirmat`,
+    },
     happened: {
       title: 'Què va passar',
       onDay: ({ day }) => `Què va passar ${day}`,
@@ -643,6 +743,20 @@ export const stepInTranslations = {
     writeToLead: 'Escriu a qui dirigeix',
   },
   pl: {
+    event: {
+      stoppedAll: ({ who, time }) => who === null ? `Wszystko zatrzymane przez Ciebie o ${time}` : `${who}: wszystko zatrzymane o ${time}`,
+      wentOnAll: ({ who }) => who === null ? 'Praca wznowiona przez Ciebie. Każdy ruszył od miejsca, w którym stanął' : `${who}: praca wznowiona. Każdy ruszył od miejsca, w którym stanął`,
+      wentOnWithout: ({ names }) => `Wszyscy oprócz ${names} pracują dalej`,
+      stopped: ({ who, names }) => who === null ? `Zatrzymano przez Ciebie: ${names}` : `${who}: zatrzymano ${names}`,
+      wentOn: ({ names, count }) => count === 1 ? `${names} pracuje dalej` : `${names} pracują dalej`,
+      paused: ({ names }) => `Nowa praca w ${names} jest wstrzymana`,
+      allowed: ({ who, names }) => who === null ? `Nowa praca w ${names} znów dozwolona przez Ciebie` : `${who}: nowa praca w ${names} znów dozwolona`,
+      wrote: ({ who, names }) => who === null ? `Twoja wiadomość do ${names}` : `${who}: wiadomość do ${names}`,
+      answered: ({ who, names }) => who === null ? `Twoja odpowiedź dla ${names}` : `${who}: odpowiedź dla ${names}`,
+      answeredWith: ({ who, names, answer }) => who === null ? `Twoja odpowiedź dla ${names}: ${answer}` : `${who}: odpowiedź dla ${names}: ${answer}`,
+      dismissed: ({ who, names }) => who === null ? `Pytanie od ${names} odrzucone przez Ciebie` : `${who}: pytanie od ${names} odrzucone`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} jeszcze tego nie potwierdza` : `${line}. ${names} jeszcze tego nie potwierdzają`,
+    },
     happened: {
       title: 'Co się działo',
       onDay: ({ day }) => `Co się działo: ${day}`,
@@ -733,6 +847,20 @@ export const stepInTranslations = {
     writeToLead: 'Napisz do prowadzącego',
   },
   ru: {
+    event: {
+      stoppedAll: ({ who, time }) => who === null ? `Вы остановили всё в ${time}` : `${who}: всё остановлено в ${time}`,
+      wentOnAll: ({ who }) => who === null ? 'Вы сказали продолжать. Все начали там, где остановились' : `${who}: можно продолжать. Все начали там, где остановились`,
+      wentOnWithout: ({ names }) => `Все, кроме ${names}, продолжили`,
+      stopped: ({ who, names }) => who === null ? `Вы остановили ${names}` : `${who}: остановлено — ${names}`,
+      wentOn: ({ names }) => `${names} снова в работе`,
+      paused: ({ names }) => `Новая работа в ${names} на паузе`,
+      allowed: ({ who, names }) => who === null ? `Вы разрешили новую работу в ${names}` : `${who}: новая работа в ${names} разрешена`,
+      wrote: ({ who, names }) => who === null ? `Вы написали ${names}` : `${who}: сообщение для ${names}`,
+      answered: ({ who, names }) => who === null ? `Вы ответили ${names}` : `${who}: ответ для ${names}`,
+      answeredWith: ({ who, names, answer }) => who === null ? `Вы ответили ${names}: ${answer}` : `${who}: ответ для ${names}: ${answer}`,
+      dismissed: ({ who, names }) => who === null ? `Вы отклонили вопрос от ${names}` : `${who}: вопрос от ${names} отклонён`,
+      notConfirmed: ({ line, names, count }) => count === 1 ? `${line}. ${names} ещё не подтвердил это` : `${line}. ${names} ещё не подтвердили это`,
+    },
     happened: {
       title: 'Что было',
       onDay: ({ day }) => `Что было: ${day}`,
@@ -823,6 +951,20 @@ export const stepInTranslations = {
     writeToLead: 'Написать ведущему',
   },
   ja: {
+    event: {
+      stoppedAll: ({ who, time }) => `${who === null ? 'あなた' : `${who}さん`}が${time}にすべてを止めました`,
+      wentOnAll: ({ who }) => `${who === null ? 'あなた' : `${who}さん`}が再開を伝えました。全員が止まったところから始めました`,
+      wentOnWithout: ({ names }) => `${names}以外は再開しました`,
+      stopped: ({ who, names }) => `${who === null ? 'あなた' : `${who}さん`}が${names}を止めました`,
+      wentOn: ({ names }) => `${names}が再開しました`,
+      paused: ({ names }) => `${names}の新しい作業は一時停止中です`,
+      allowed: ({ who, names }) => `${who === null ? 'あなた' : `${who}さん`}が${names}の新しい作業を許可しました`,
+      wrote: ({ who, names }) => `${who === null ? 'あなた' : `${who}さん`}が${names}にメッセージを書きました`,
+      answered: ({ who, names }) => `${who === null ? 'あなた' : `${who}さん`}が${names}に答えました`,
+      answeredWith: ({ who, names, answer }) => `${who === null ? 'あなた' : `${who}さん`}が${names}に答えました：${answer}`,
+      dismissed: ({ who, names }) => `${who === null ? 'あなた' : `${who}さん`}が${names}の質問を却下しました`,
+      notConfirmed: ({ line, names }) => `${line}。${names}はまだ確認していません`,
+    },
     happened: {
       title: 'これまでの経過',
       onDay: ({ day }) => `${day}の経過`,
@@ -913,6 +1055,20 @@ export const stepInTranslations = {
     writeToLead: 'リーダーに書く',
   },
   'zh-Hans': {
+    event: {
+      stoppedAll: ({ who, time }) => `${who ?? '你'}在 ${time} 停止了所有工作`,
+      wentOnAll: ({ who }) => `${who ?? '你'}说继续。大家都从停下的地方重新开始`,
+      wentOnWithout: ({ names }) => `除 ${names} 外，大家都继续了`,
+      stopped: ({ who, names }) => `${who ?? '你'}停止了 ${names}`,
+      wentOn: ({ names }) => `${names} 继续了`,
+      paused: ({ names }) => `${names} 的新工作已暂停`,
+      allowed: ({ who, names }) => `${who ?? '你'}允许了 ${names} 的新工作`,
+      wrote: ({ who, names }) => `${who ?? '你'}写信给了 ${names}`,
+      answered: ({ who, names }) => `${who ?? '你'}回答了 ${names}`,
+      answeredWith: ({ who, names, answer }) => `${who ?? '你'}回答了 ${names}：${answer}`,
+      dismissed: ({ who, names }) => `${who ?? '你'}忽略了 ${names} 的问题`,
+      notConfirmed: ({ line, names }) => `${line}。${names} 尚未确认`,
+    },
     happened: {
       title: '经过',
       onDay: ({ day }) => `${day}的经过`,
@@ -1003,6 +1159,20 @@ export const stepInTranslations = {
     writeToLead: '写给负责人',
   },
   'zh-Hant': {
+    event: {
+      stoppedAll: ({ who, time }) => `${who ?? '你'}在 ${time} 停止了所有工作`,
+      wentOnAll: ({ who }) => `${who ?? '你'}說繼續。大家都從停下的地方重新開始`,
+      wentOnWithout: ({ names }) => `除 ${names} 外，大家都繼續了`,
+      stopped: ({ who, names }) => `${who ?? '你'}停止了 ${names}`,
+      wentOn: ({ names }) => `${names} 繼續了`,
+      paused: ({ names }) => `${names} 的新工作已暫停`,
+      allowed: ({ who, names }) => `${who ?? '你'}允許了 ${names} 的新工作`,
+      wrote: ({ who, names }) => `${who ?? '你'}寫信給了 ${names}`,
+      answered: ({ who, names }) => `${who ?? '你'}回答了 ${names}`,
+      answeredWith: ({ who, names, answer }) => `${who ?? '你'}回答了 ${names}：${answer}`,
+      dismissed: ({ who, names }) => `${who ?? '你'}略過了 ${names} 的問題`,
+      notConfirmed: ({ line, names }) => `${line}。${names} 尚未確認`,
+    },
     happened: {
       title: '經過',
       onDay: ({ day }) => `${day}的經過`,

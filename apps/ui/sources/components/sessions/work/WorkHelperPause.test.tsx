@@ -11,6 +11,9 @@ import type { SessionWorkSources } from './sessionWorkSources';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 // The call that leaves for the Home.
 const execute = vi.hoisted(() => vi.fn());
+const line = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/api/session/sessionMessageInvocationApi', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/api/session/sessionMessageInvocationApi')>(), persistSessionEventMessage: line }));
 const onOpen = vi.fn();
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => execute,
@@ -18,7 +21,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 installSessionSubagentCommonModuleMocks({
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
 });
-beforeEach(() => { execute.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } }); });
+beforeEach(() => { line.mockReset().mockResolvedValue(undefined); execute.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } }); });
 afterEach(async () => { await standardCleanup(); });
 
 const writer: AgentActivityEntry = {
@@ -56,6 +59,7 @@ async function setup(hold?: Hold) {
     const screen = await renderScreen(<SessionWorkSourcesProvider value={sources}><Row /></SessionWorkSourcesProvider>);
     return { screen, pause: () => pause };
 }
+const lines = () => line.mock.calls.map(([{ sessionId, data }]) => [sessionId, data.sessionWorkEventV1.kind]);
 const written = () => execute.mock.calls.map(([action, input]) => [action, input]);
 const edit = (taskId: string, hold: unknown) => ['tasks.internal.edit', { ownerAccountId: 'nora', taskId, fields: { hold } }];
 const mine = { by: { kind: 'person', accountId: 'nora' } } as const;
@@ -65,6 +69,7 @@ it('holds what a helper has not begun and lets the piece it is on go through', a
     expect(screen.findByTestId('session-work-paused:agent:writer')).toBeNull();
     await act(async () => { pause().actions[0]!.onSelect(); });
     expect(written()).toEqual([edit('Prices', {}), edit('Checkout', {})]);
+    expect(lines()).toEqual([['lead', 'paused']]);
 });
 
 it('takes the reason from whoever paused, and allows all of it again with one press', async () => {
@@ -78,6 +83,8 @@ it('takes the reason from whoever paused, and allows all of it again with one pr
     execute.mockClear();
     await screen.pressByTestIdAsync('session-work-allow:agent:writer');
     expect(written()).toEqual([edit('Prices', null), edit('Checkout', null)]);
+    // The reason alone is no line of its own.
+    expect(lines()).toEqual([['lead', 'allowed']]);
 });
 
 it('shows the reason of somebody else without a field, and keeps the way back after a refusal', async () => {

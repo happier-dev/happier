@@ -51,7 +51,9 @@ import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAcc
 import { describeSessionStopMarker } from './sessionStopMarker';
 import { describeCapabilityNotice, type CapabilityNoticePresentation } from './capabilityNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readSessionWorkEventV1 } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { SessionWorkEventRow } from './SessionWorkEventRow';
 import { useSessionStopRecord } from './useSessionStopRecord';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isOwnerWaitEvent } from './visitorTranscriptRows';
@@ -597,6 +599,8 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         idle={stopRecord.rule === 'idle_sessions'} deemphasized={deemphasized} />;
     if (stopRecord) return <SessionStopMarkerRow event={props.event} sessionId={props.sessionId} serverId={props.serverId}
         at={stopRecord.at} deemphasized={deemphasized} />;
+    const workEvent = readSessionWorkEventV1(props.event);
+    if (workEvent) return <SessionWorkEventRow event={workEvent} serverId={props.serverId} at={props.createdAt ?? 0} />;
 
     // The Agent-transition divider rides the generic `type:'message'` arm so old
     // readers still render its prose. This reader understands the sidecar, and a

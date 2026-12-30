@@ -16,6 +16,22 @@ import type { DecisionHistoryRow, DecisionHistorySession } from './decisionHisto
 
 type Completion = NonNullable<AgentState['completedRequests']>[string];
 
+/** What was answered to a completed question, in the choices' own words; nothing that was typed as a secret. */
+export function readCompletedQuestionAnswer(completion: Completion, isQuestion = true) {
+    const legacyResult = readAskUserQuestionResult(completion.result);
+    const questionInput = isQuestion ? normalizeAskUserQuestionInput(completion.arguments) : null;
+    const secretKeys = new Set(questionInput?.questions.filter(question => question.isSecret).map(question => question.answerKey));
+    // Older records can still hold what was typed as a secret; it goes no further than here.
+    const withoutSecrets = <T,>(record: T): T => (secretKeys.size === 0 || !isRecord(record) ? record
+        : Object.fromEntries(Object.entries(record).filter(([key]) => !secretKeys.has(key))) as T);
+    const values = withoutSecrets(readAskUserQuestionResult(completion.structuredAnswersV1 ?? completion.answers ?? legacyResult?.answers));
+    const details = withoutSecrets(completion.answerDetails ?? legacyResult?.answerDetails);
+    const recordedQuestions = questionInput?.questions.filter(question =>
+        (values && Object.hasOwn(values, question.answerKey)) || (isRecord(details) && Object.hasOwn(details, question.answerKey)));
+    const described = recordedQuestions?.length ? describeRecordedAnswers(recordedQuestions, { answers: values ?? {}, answerDetails: details }) : null;
+    return { questionInput, values, details, described };
+}
+
 export function projectDecisionHistory(sessions: readonly DecisionHistorySession[]): readonly DecisionHistoryRow[] {
     const rows: DecisionHistoryRow[] = [];
     for (const { scope, sessionId, session, projectId, projectName } of sessions) {
@@ -42,18 +58,8 @@ export function projectDecisionHistory(sessions: readonly DecisionHistorySession
             const kind = resolveAgentRequestKind(identity);
             if (kind === 'user_action' && !isStructuredAgentQuestion(identity)) continue;
             const isQuestion = kind === 'user_action';
-            const legacyResult = readAskUserQuestionResult(completion.result);
-            const questionInput = isQuestion ? normalizeAskUserQuestionInput(completion.arguments) : null;
-            const secretKeys = new Set(questionInput?.questions.filter(question => question.isSecret).map(question => question.answerKey));
-            // Older records can still hold what was typed as a secret; it goes no further than here.
-            const withoutSecrets = <T,>(record: T): T => (secretKeys.size === 0 || !isRecord(record) ? record
-                : Object.fromEntries(Object.entries(record).filter(([key]) => !secretKeys.has(key))) as T);
-            const values = withoutSecrets(readAskUserQuestionResult(completion.structuredAnswersV1 ?? completion.answers ?? legacyResult?.answers));
-            const details = withoutSecrets(completion.answerDetails ?? legacyResult?.answerDetails);
+            const { questionInput, values, details, described } = readCompletedQuestionAnswer(completion, isQuestion);
             if (completion.status === 'canceled' && !completion.answeredBy && !values && details == null) continue;
-            const recordedQuestions = questionInput?.questions.filter(question =>
-                (values && Object.hasOwn(values, question.answerKey)) || (isRecord(details) && Object.hasOwn(details, question.answerKey)));
-            const described = recordedQuestions?.length ? describeRecordedAnswers(recordedQuestions, { answers: values ?? {}, answerDetails: details }) : null;
             const actor = completion.answeredBy?.kind === 'automation'
                 ? SessionPermissionDecisionActorV1Schema.safeParse(completion.permissionDecisionActorV1).data : undefined;
             const run = readRunScopedExecutionPermissionRequestIdentity(requestId);
