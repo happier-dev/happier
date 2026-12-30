@@ -3,10 +3,12 @@
 // day in the canteen, join the dots, swapping cards, a paddling pool, a street in your shirt, a phone that is in your hand, and a van that won't move.
 // What the page may say: apps/docs extending/registries.mdx, accounts/public-profiles.mdx and accounts/session-sharing.mdx, the App's own words in
 // apps/ui/sources/text/translations/storeCommunityTranslations.ts, what can be published in packages/protocol/src/artifacts/artifactSharingV1.ts
-// (`storePublishAllowed`: no pets), and CONTRIBUTING.md. No numbers of members, no quotes, no real people; the names are the site's example people.
+// (`storePublishAllowed`: no pets), and CONTRIBUTING.md. No numbers of members; the names are the site's example people, except in the wall of
+// quotes, which is what real people wrote in public (shared/said.js).
 import { DISCORD_INVITE_URL } from '../../data/community';
 import { GITHUB_REPO_URL } from '../../data/downloads';
 import { facts } from '../scenes/markup.js';
+import { SAID, said } from '../shared/said.js';
 import * as canteen from '../scenes/community/canteen.js';
 import * as dots from '../scenes/community/dots.js';
 import * as phone from '../scenes/community/phone.js';
@@ -22,7 +24,7 @@ const ISSUES = `${GITHUB_REPO_URL}/issues`, DISCUSSIONS = `${GITHUB_REPO_URL}/di
 
 export default {
   look: 'scenes',
-  styles: ['scenes', 'stage'],
+  styles: ['scenes', 'stage', 'said'],
 
   hero: {
     layout: 'center',
@@ -109,6 +111,15 @@ export default {
         ['Repair something small', `Docs, tests and small faults: send a pull request right away. For anything bigger, ${a(CONTRIBUTING, 'ask first')}, so nobody works for nothing.`],
         ['Built it with an agent?', 'So do we. Say which one, what you wanted, and what you tried yourself.'],
       ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'said',
+      title: 'What people say.<br>In&nbsp;their&nbsp;own&nbsp;words.',
+      lede: 'They wrote it in public, and every name leads to where it stands. If one of these is yours and you’d rather not be here, write to <a href="mailto:hello@happier.dev">hello@happier.dev</a> and it’s&nbsp;gone.',
+      html: `<div class="said-wall">${Object.keys(SAID).map((who, i) => said(who, { date: true, cls: i ? '' : 'said--first' })).join('')}</div>`,
+      bleed: true,
     },
 
     {

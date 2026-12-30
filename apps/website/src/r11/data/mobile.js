@@ -17,6 +17,7 @@ import * as train from '../scenes/mobile/train.js';
 import * as walk from '../scenes/mobile/walk.js';
 import * as widgets from '../scenes/mobile/widgets.js';
 import { facts } from '../scenes/markup.js';
+import { said } from '../shared/said.js';
 
 const PHONE = { ar: 1179 / 2556 };
 const go = (href, label) => `<a class="ed-quiet" href="${href}">${label} <span aria-hidden="true">→</span></a>`;
@@ -26,7 +27,7 @@ const voicePhone = deviceHTML(PHONE, `<div class="mb-voice">${themed('media/voic
 export default {
   // The look around live scenes, and its styles.
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'said'],
 
   hero: {
     layout: 'center',
@@ -100,7 +101,7 @@ export default {
       id: 'mobile-away',
       title: 'Read the diff<br>from the train.',
       lede: 'Every change your agents make is there to read. Tap a line, say what’s wrong with it, and send all your notes at once.',
-      html: train.html,
+      html: `${train.html}${said('train', { cls: 'said--by' })}`,
       mount: train.mount,
       bleed: true,
     },

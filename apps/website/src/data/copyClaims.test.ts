@@ -52,9 +52,11 @@ import { NAMED_AGENTS } from '../r11/agentRoster';
  * back. And a string that is only wrong once JSX has joined it to its
  * neighbours is invisible to any check that reads the string.
  */
+/** The pages' own words. A person's sentence from the wall of quotes (r11/shared/said.js) is left out: it carries its author and its source, and it may not be reworded. */
 const RENDERED_PAGES: ReadonlyArray<{ path: string; text: string }> = ROUTES.map((route) => ({
     path: route.path,
     text: renderToStaticMarkup(route.render())
+        .replace(/<blockquote cite="https:[^>]*>.*?<\/blockquote>/gs, ' ')
         .replace(/<[^>]+>/g, ' ')
         .replace(/&#x27;|&#39;/g, '’')
         .replace(/&quot;/g, '"')

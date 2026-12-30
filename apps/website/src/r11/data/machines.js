@@ -21,6 +21,7 @@ import * as sand from '../scenes/machines/sand.js';
 import * as start from '../scenes/machines/start.js';
 import * as tape from '../scenes/machines/tape.js';
 import * as visit from '../scenes/machines/visit.js';
+import { said } from '../shared/said.js';
 
 // Verified 2x lab assets already in r11/assets/lab/
 const ISOLATION_PAGE = { lab: 'machines/isolation-page', size: [2880, 1892] };
@@ -135,7 +136,7 @@ export default {
   docs: 'https://docs.happier.dev/machines/sandboxes',
 
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'said'],
 
   hero: {
     layout: 'center',
@@ -174,7 +175,7 @@ export default {
       id: 'topology',
       title: 'All of them, at the same time.',
       lede: 'Quick fixes on your laptop, long test runs on your own server, experiments in a cloud sandbox, and each teammate in their own sandbox on the team server.',
-      html: `${computeTopologyHTML({ id: 'machines-ctp', initial: 'server' })}<p class="ed-more"><a href="/features/servers">Create, secure and update servers →</a><a href="/features/remote-workspaces">Open a folder on a remote computer →</a><a href="/use-cases/old-computers">Give the old laptop a job →</a></p>`,
+      html: `${computeTopologyHTML({ id: 'machines-ctp', initial: 'server' })}<p class="ed-more"><a href="/features/servers">Create, secure and update servers →</a><a href="/features/remote-workspaces">Open a folder on a remote computer →</a><a href="/use-cases/old-computers">Give the old laptop a job →</a></p>${said('lantictac', { cls: 'said--by' })}`,
       mount: mountComputeTopology,
     },
 

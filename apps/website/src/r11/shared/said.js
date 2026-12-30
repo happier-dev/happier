@@ -1,0 +1,53 @@
+// What people said about Happier in public, word for word, in the language they said it in. Used on Home, /community and beside the chapter a sentence is about.
+// The rules: only public posts and store reviews, each linked to where it stands (a store has no address for one review, so its link opens the store's page);
+// spelling as written, `[…]` where words inside or after a sentence are left out; the English is ours and marked as a translation; somebody who works on Happier's code is labelled;
+// nothing from Discord without a yes from the person who wrote it; no photos, no ratings, no invented names or roles. It is one person's opinion, never an
+// endorsement by a company. Compared with the live posts on 30 December 2026, except the two from Reddit, which doesn't let a program read it.
+const APPLE = (country) => `https://apps.apple.com/${country}/app/id6758554297`, PLAY = 'https://play.google.com/store/apps/details?id=dev.happier.app';
+const X = (path) => `https://x.com/${path}`, GITHUB = (path) => `https://github.com/happier-dev/happier/${path}`;
+
+/** `text` as written, `lang` when it isn't English, `en` our translation of it. */
+export const SAID = {
+  theo: { by: 'Theo', role: 'who makes T3 Code', on: 'X', at: '2026-12', href: X('theo/status/2137965232404435035'), text: 'Probably the most technically sound open source ADE (other than t3 of course!)' },
+  lantictac: { by: 'lantictac', on: 'App Store', at: '2026-10', href: APPLE('au'), text: 'The best agent management system I’ve encountered. Works exceptionally well across multiple machines and includes tons of useful features. Great for avoiding model vendor lock-in and allowing different models to work together seamlessly. I can very much recommend it!' },
+  hhh: { by: '@x7WQdjpftT47013', on: 'X', at: '2026-08', href: X('x7WQdjpftT47013/status/2086428633208598529'), lang: 'ja', text: 'Happierおすすめですよ。 GUIで見やすく、Claude codeでもcodexでもOpencodeでも大半のハーネスにネイティブ対応しています。 […] 自分としてはこれが最強だとおもっています。', en: 'I recommend Happier. It’s easy to read, and it natively supports most harnesses, whether Claude code, codex or Opencode. […] For me, it’s the strongest there is.' },
+  k394: { by: 'K394', on: 'App Store', at: '2026-11', href: APPLE('ca'), text: 'I can’t say enough good about Happier… it’s allowed me to do all of my vibe coding and AI projects from anywhere.' },
+  k394switch: { by: 'K394', on: 'App Store', at: '2026-11', href: APPLE('ca'), text: 'I can bounce back and fourth between CC and AGY with a simple click, choose between all the models, and even switch harnesses mid session.' },
+  commute: { by: '@recoast2002', on: 'X', at: '2026-11', href: X('recoast2002/status/2127051789912715656'), lang: 'ja', text: 'happierでのターミナルとスマホのagentセッション同期が神すぎて個人開発のほとんどが通勤で割と進む感じになってきてる。', en: 'The way happier syncs agent sessions between my terminal and my phone is so divine that most of my own projects now move along nicely on my commute.' },
+  haselmond: { by: 'haselmond', on: 'App Store', at: '2026-12', href: APPLE('tr'), text: 'I absolutely love how it keeps everything in sync — sessions, MCP servers, skills, projects, and so much more. […] Exactly what I was looking for. Highly recommended!' },
+  train: { by: '@nuretriever1107', on: 'X', at: '2026-10', href: X('nuretriever1107/status/2105667071300526542'), lang: 'ja', text: '明日新幹線出張での移動の暇つぶしのために、スマホから自宅PCのcodexとclaude codeを操作したくて設定してみたけど、操作感のストレスも全然なく感動した…', en: 'To pass the time on the Shinkansen on tomorrow’s business trip, I wanted to run codex and claude code on my PC at home from my phone. So I set it up, and it feels so free of friction that I was moved…' },
+  unraid: { by: 'rp1989_20', on: 'Reddit', at: '2026-12', href: 'https://www.reddit.com/r/ClaudeCode/comments/1v9s6kp/how_do_you_sync_claude_code_settings_across/19tkzp3xl7mxs/', text: 'I\'ve been using Happier and I\'m really impressed with it so far.' },
+  switching: { by: '@rosehexon', on: 'X', at: '2026-09', href: X('rosehexon/status/2103969973156958304'), lang: 'zh', text: '太狠了，Claude 会话中途换成 Codex，还能接着往下跑。', en: 'This is wild. Swap Claude for Codex in the middle of a session, and it still carries on from there.' },
+  romain: { by: 'Romain L', on: 'Google Play', at: '2026-09', href: PLAY, lang: 'fr', text: 'Fonctionne très bien pour opencode qui tourne sur un vps. L\'application permet d\'avoir accès à la session du terminal depuis le mobile, avec un design très soigné.', en: 'Works very well for opencode running on a vps. The app gives you access to the terminal session from your phone, with a very polished design.' },
+  camping: { by: '@quanruzhuoxiu', on: 'X', at: '2026-03', href: X('quanruzhuoxiu/status/2032764137907118518'), lang: 'zh', text: '人在露营，家里的机器卡在 Claude code limit 如何继续？通过 happier 远程让 Codex 一句话让 Midscene Computer Automation Skill 帮我批量继续！', en: 'I’m out camping, and the machine at home is stuck at the Claude code limit. How do I go on? Through happier, from afar, one sentence to Codex got the Midscene Computer Automation Skill to continue everything for me!' },
+  inception: { by: 'Inception_IV', on: 'Reddit', at: '2026-09', href: 'https://www.reddit.com/r/ClaudeCode/comments/1w8qphl/model_agnostic_harness_setup/p89d81p/', text: 'Happier.dev has been outstanding.' },
+  yannik: { by: 'Yannik Kolbe', on: 'Google Play', at: '2026-10', href: PLAY, lang: 'de', text: 'Habe die App nach dem Video von Niklas runtergeladen und auf meinem VPS alles installiert. Einrichtung ist wirklich easy. App ist ansprechend und hat viele Funktionen.', en: 'Downloaded the app after Niklas’s video and installed everything on my VPS. Setting it up is really easy. The app is appealing and does a lot.' },
+  hazem: { by: 'hazem3500', on: 'GitHub', at: '2026-09', href: GITHUB('issues/455'), text: 'Happier is excellent as a control plane for coding agents (sessions, approvals, terminal, multi-device).' },
+  mcp: { by: '@ai2face', on: 'X', at: '2026-12', href: X('ai2face/status/2129755816966451215'), lang: 'zh', text: '一处配置 MCP 所有机器通用这个太香了，以前每换台设备都要重新配一遍简直折磨。', en: 'Set up MCP in one place and it works on all your machines: so good. Before, every other device meant setting it all up again. Pure torture.' },
+  selfhost: { by: 'kittonmittens.bsky.social', on: 'Bluesky', at: '2026-12', href: 'https://bsky.app/profile/kittonmittens.bsky.social/post/3n4ixlwbpnc2n', text: 'Tried OpenWebUi but switched to happier.dev for a self hosted solution with an iOS app. Been working well for me' },
+  will: { by: '@willwangdev', worksOnIt: true, on: 'X', at: '2026-10', href: X('willwangdev/status/2115810841618755807'), text: 'It\'s a great app for a geek like me and I will even voluntarily broadcast it for free.' },
+  walking: { by: '@king2sh', on: 'X', at: '2026-11', href: X('king2sh/status/2121433075502727335'), lang: 'ja', text: 'happier入れてウォーキングしながらコーディングしてますが、どうですか？ 悪くないですよ。', en: 'I’ve got happier installed and I’m coding while I walk. How about that? It’s not bad.' },
+  oneplace: { by: '@midroid5G', on: 'X', at: '2026-12', href: X('midroid5G/status/2128844271851634705'), lang: 'ar', text: 'بدلاً من فتح عدة نوافذ لمتابعة Claude Code وCodex وOpenCode وغيرها، يجمع Happier وكلاء البرمجة في مركز تحكم واحد، يمكنك الوصول إليه من الهاتف أو الكمبيوتر أو المتصفح', en: 'Instead of opening several windows to follow Claude Code, Codex, OpenCode and others, Happier brings your coding agents together in one control centre, and you reach it from your phone, computer or browser.' },
+  louis: { by: 'Louis Radek', on: 'Google Play', at: '2026-10', href: PLAY, text: 'Really cool app to control your agents on remote machines especially codex.' },
+  fellows: { by: '@richwomanbtc', worksOnIt: true, on: 'X', at: '2026-09', href: X('richwomanbtc/status/2104156801440850287'), lang: 'ja', text: 'こいつ使っててめっちゃ便利なんだけど、同志おらんのかな', en: 'I’m using this thing and it’s super handy. Aren’t there any kindred spirits out there?' },
+  daily: { by: 'roedeske', on: 'GitHub', at: '2026-10', href: GITHUB('issues/601'), text: 'We use Happier daily […]' },
+  brophion: { by: 'Brophion', on: 'App Store', at: '2026-11', href: APPLE('ru'), text: 'Best app ever, kudos to creators' },
+  tinker: { by: '@SincySI', on: 'X', at: '2026-12', href: X('SincySI/status/2136396326975746252'), lang: 'zh', text: '最近发现一个非常值得折腾的开源项目：Happier。', en: 'Recently found an open source project that is really worth tinkering with: Happier.' },
+  krzysztof: { by: 'Krzysztof Maciejewski', on: 'Google Play', at: '2026-12', href: PLAY, text: 'ideal for selfhost multi machine agent Development' },
+  minakoto: { by: 'minakoto00', on: 'GitHub', at: '2026-02', href: GITHUB('discussions/37#discussioncomment-15854685'), text: 'This is truly amazing, really hope this project gets more visibility. Excited about this.' },
+  jacob: { by: 'Jacob-Lasky', worksOnIt: true, on: 'GitHub', at: '2026-10', href: GITHUB('pull/585#issuecomment-6234272148'), text: 'thanks for having such a clear and easy process to contribute! This is a great open source project and I\'m excited to keep using it :)' },
+  oliver: { by: 'Oliver_021', on: 'App Store', at: '2026-10', href: APPLE('jp'), text: 'That is so great, unbelievable' },
+  loveit: { by: 'hellocrazyinc-hue', on: 'GitHub', at: '2026-05', href: GITHUB('issues/174'), text: 'Love the app and updates! Great work team!' },
+};
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const when = (at) => { const [year, month] = at.split('-'); return `${MONTHS[month - 1]} ${year}`; };
+
+/** One person's words. A foreign sentence and its English share one place, so nothing moves when one takes the other's; the switch is a real checkbox
+ *  and needs no script. `date` adds the month (the wall on /community). `n` keeps a switch's name of its own when somebody is quoted twice on a page. */
+export function said(id, { date = false, tag = 'figure', cls = '' } = {}) {
+  const { by, role, worksOnIt, on, at, href, lang, text, en } = SAID[id];
+  const words = `<p class="said__o"${lang ? ` lang="${lang}" dir="auto"` : ''}>${text}</p>${en ? `<p class="said__e">${en}</p>` : ''}`;
+  const who = `<a href="${href}" target="_blank" rel="noopener"><b dir="auto">${by}</b>${role ? `, ${role}` : ''} <span>· ${on}${date ? `, ${when(at)}` : ''}</span></a>${worksOnIt ? '<small>Contributor</small>' : ''}`;
+  return `<${tag} class="said${cls && ` ${cls}`}" data-said="${id}"><blockquote cite="${href}">${words}</blockquote><figcaption>${who}${en ? `<label class="said__t"><input type="checkbox" aria-label="Show ${by}’s words in English"><span>Translate</span><span>Original</span></label>` : ''}</figcaption></${tag}>`;
+}

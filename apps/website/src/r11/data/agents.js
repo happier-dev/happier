@@ -42,6 +42,7 @@ import * as scrub from '../scenes/agents/scrub.js';
 import * as snap from '../scenes/agents/snap.js';
 import * as start from '../scenes/agents/start.js';
 import * as tracks from '../scenes/agents/tracks.js';
+import { said } from '../shared/said.js';
 
 const DESK = [2880, 1840], WINDOW = [2880, 1880];
 const PHONE = [780, 1688];
@@ -242,7 +243,7 @@ export default {
 
   // The look around live scenes, and its styles.
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'said'],
 
   hero: {
     layout: 'center',
@@ -263,7 +264,7 @@ export default {
         ['A recap for the new agent', 'Codex starts with what Claude Code did, so you don’t explain it twice.'],
         ['Its own model and account', 'Codex runs on your ChatGPT pool, Antigravity on your Google account, OpenCode through OpenRouter, each with its own effort.'],
         ['Switch back anytime', 'Claude Code resumes its own native session, not a copy.'],
-      ])}`,
+      ])}${said('k394switch', { cls: 'said--by' })}`,
       mount: knit.mount,
       bleed: true,
     },

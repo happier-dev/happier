@@ -21,6 +21,7 @@ import { html as reviews } from './scenes/reviews.js';
 import { html as ship } from './scenes/ship.js';
 import { html as slack } from './scenes/slack.js';
 import { html as start } from './scenes/start.js';
+import { html as said } from './scenes/said.js';
 import { html as swarm } from './scenes/swarm.js';
 import { html as switchAgent } from './scenes/switch.js';
 import { html as team } from './scenes/team.js';
@@ -75,6 +76,8 @@ const link = (href, text) => `<a href="${href}">${text} ${ARROW}</a>`;
  *  these scenes had, wherever a scene took a section's place, so a link somebody saved still lands on the same subject; `was` holds the ids of parts that went into it.
  *  The order: two scenes with a strong ground of their own never touch, and neither do two in which something breaks. */
 const SCENES = [
+  // Right under the numbers: other people first, then us.
+  { name: 'said', id: 'what-people-say', css: true, html: said, more: link('/community#said', 'Read them all') },
   // You hand something over.
   { name: 'swarm', id: 'together', html: swarm, more: feature('agent-swarms') },
   { name: 'team', id: 'team', css: true, html: team, more: `${feature('teams')} ${link('/enterprise', 'For companies')}` },

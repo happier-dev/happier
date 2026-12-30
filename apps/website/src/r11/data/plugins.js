@@ -23,6 +23,7 @@ import * as stamp from '../scenes/plugins/stamp.js';
 import * as tin from '../scenes/plugins/tin.js';
 import * as towers from '../scenes/plugins/towers.js';
 import * as trips from '../scenes/plugins/trips.js';
+import { said } from '../shared/said.js';
 
 // One bundled plugin per model provider (MiniMax's two regions share one plugin).
 const MODEL_PROVIDER_PLUGINS = MODEL_PROVIDERS.length;
@@ -109,7 +110,7 @@ export default {
 
   // The look around live scenes, and its styles.
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'said'],
 
   hero: {
     layout: 'center',
@@ -170,7 +171,7 @@ export default {
         ['You see why', 'Each session shows what it gets and why, such as “No Postgres in billing”.'],
         ['One machine can differ', 'Change how a server starts on one machine without copying its settings.'],
         ['Tested first', 'Test a server on the target machine before a session needs it.'],
-      ])}`,
+      ])}${said('mcp', { cls: 'said--by' })}`,
       mount: garden.mount,
       bleed: true,
     },

@@ -36,6 +36,7 @@ import * as walls from '../scenes/why/walls.js';
 import * as whale from '../scenes/why/whale.js';
 import * as project from '../scenes/why/window.js';
 import { mountSwitch, switchHTML } from './agents.js';
+import { said } from '../shared/said.js';
 
 const N = AGENTS.length, E = REVIEW_ENGINES.length, P = BUNDLED_PLUGIN_COUNT;
 
@@ -49,7 +50,7 @@ const reason = (id, title, lede, html, mount, { bleed = false } = {}) => ({ type
 
 export default {
   look: 'scenes',
-  styles: ['scenes', 'figures'],
+  styles: ['scenes', 'figures', 'said'],
   /** This page is not in the features catalogue, so it brings its own name, icon and sky. */
   feature: { label: 'Why Happier', icon: 'spark', sky: 'daybreak', palette: 'daybreak' },
 
@@ -67,7 +68,7 @@ export default {
       id: 'reasons',
       title: `${WORD} reasons people switch&nbsp;and&nbsp;stay.`,
       lede: 'From switching agents mid-thread and multi-agent reviews to shared sandboxes, servers you set up yourself and end-to-end encryption. Here is what came out of the car. Press anything.',
-      html: `${unpacked.html(GROUPS)}<p class="wy-with">${N} coding agents and the stack you ship to · ${E} review engines · ${P} built-in plugins · no markup on tokens</p>${wall}${more([['/features', 'Explore all features']])}`,
+      html: `${unpacked.html(GROUPS)}<p class="wy-with">${N} coding agents and the stack you ship to · ${E} review engines · ${P} built-in plugins · no markup on tokens</p>${wall}${said('theo', { cls: 'said--by' })}${more([['/features', 'Explore all features']])}`,
       mount: unpacked.mount,
     },
 

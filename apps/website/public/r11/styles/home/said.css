@@ -1,0 +1,30 @@
+@import url("/r11/styles/shared/said.css");
+/* Home, what people say: one large bubble that stays, and four rows of others drifting by behind it. */
+.sc--said { padding-bottom: clamp(72px, 9vh, 120px); }
+.sc--said .sd { position: relative; display: grid; gap: 16px; margin-top: clamp(40px, 5vh, 60px); }
+.sc--said .sd__r { min-width: 0; overflow: clip; overflow-clip-margin: 2px; touch-action: pan-y; cursor: grab; -webkit-mask: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); mask: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent); }
+.sc--said .sd__r:active { cursor: grabbing; }
+.sc--said .sd__in { display: flex; align-items: stretch; gap: 16px; width: max-content; margin: 0; padding: 1px 0; list-style: none; will-change: transform; user-select: none; }
+.sc--said .sd__in .said { flex: none; width: max-content; min-width: 260px; max-width: 372px; }
+.sc--said .sd__in .said blockquote > p { font-size: 15px; }
+.sc--said .sd__in .said:is([data-said="lantictac"], [data-said="train"], [data-said="oneplace"]) { max-width: 470px; }
+/* The one that stays, over the first two rows. */
+.sc--said .sd__front { position: relative; z-index: 2; grid-area: 1 / 1 / 3 / 2; display: grid; place-items: center; pointer-events: none; }
+.sc--said .sd__r--1 { grid-area: 1 / 1; }
+.sc--said .sd__r--2 { grid-area: 2 / 1; }
+.sc--said .sd__top { width: min(640px, 100% - 2 * var(--gutter)); padding: 34px 40px 22px; gap: 18px; pointer-events: auto; border-radius: 34px; background: #ffd34d; box-shadow: 0 30px 70px -24px rgba(0, 0, 0, .6); --fg: #221a05; --fg-2: #51430f; }
+:root[data-theme="light"] .sc--said .sd__top { box-shadow: 0 26px 60px -26px rgba(80, 60, 0, .5); }
+.sc--said .sd__top { position: relative; }
+.sc--said .sd__top::after { content: ""; position: absolute; left: 64px; top: calc(100% - 1px); width: 40px; height: 30px; background: #ffd34d; clip-path: path("M0 0h40C34 14 20 26 2 30 8 20 8 10 0 0z"); }
+.sc--said .sd__top blockquote > p { font-size: clamp(28px, 2.9vw, 42px); line-height: 1.14; letter-spacing: -.035em; text-wrap: balance; }
+.sc--said .sd__top figcaption { font-size: 16.500px; }
+.sc--said .sd__do { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 28px; }
+.sc--said .sd__do button { display: inline-flex; align-items: center; gap: 9px; height: 42px; padding: 0 16px; border-radius: 12px; font-size: 15px; font-weight: 500; color: var(--fg-2); transition: background .2s, color .2s; }
+.sc--said .sd__do button:hover, .sc--said .sd__do [aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
+.sc--said .sd__do [hidden] { display: none; }
+.sc--said .sd__stop[aria-pressed="false"] .sd__go, .sc--said .sd__stop[aria-pressed="true"] .sd__ii { display: none; }
+/* From here on the first two rows fade before they reach the big one, so nobody's sentence is cut in half. */
+@media (min-width: 820px) { .sc--said :is(.sd__r--1, .sd__r--2) { --e: calc(50% - 320px); -webkit-mask: linear-gradient(90deg, transparent, #000 5%, #000 calc(var(--e) - 60px), transparent var(--e), transparent calc(100% - var(--e)), #000 calc(100% - var(--e) + 60px), #000 95%, transparent); mask: linear-gradient(90deg, transparent, #000 5%, #000 calc(var(--e) - 60px), transparent var(--e), transparent calc(100% - var(--e)), #000 calc(100% - var(--e) + 60px), #000 95%, transparent); } }
+@media (max-width: 819px) { .sc--said :is(.sd__front, .sd__r) { grid-area: auto; } .sc--said .sd__top { width: calc(100% - 2 * var(--gutter)); margin-bottom: 26px; padding: 26px 26px 16px; border-radius: 28px; } .sc--said .sd__top::after { left: 40px; } .sc--said .sd__r--4 { display: none; } .sc--said .sd__in .said.said { max-width: 310px; } }
+/* Nothing moves: every row is pulled along by hand. */
+.sc--said .sd[data-still] .sd__r { overflow-x: auto; touch-action: auto; }

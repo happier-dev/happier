@@ -14,6 +14,7 @@ import * as tree from '../scenes/self-hosting/tree.js';
 import * as walk from '../scenes/self-hosting/walk.js';
 import * as wardrobes from '../scenes/self-hosting/wardrobes.js';
 import * as whistle from '../scenes/self-hosting/whistle.js';
+import { said } from '../shared/said.js';
 
 // 1x exports of a 1440 window. Each crop ends where the app has a gap; none shows a person's or a computer's real name.
 const pane = (id, h, y = 70, rest = {}) => ({ r11: `self-hosting/${id}`, size: [1440, 940], density: 1, crop: [630, y, 630, h], ...rest });
@@ -61,7 +62,7 @@ const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<
 
 export default {
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'said'],
   docs: 'https://docs.happier.dev/self-hosting',
 
   hero: {
@@ -98,7 +99,7 @@ export default {
         ['Back it up', '<code>happier home backup</code> writes a verified archive of everything in it. Anyone who has the archive can read it, so keep it somewhere you trust.'],
         ['Put it back', '<code>happier home restore</code> checks the archive first, and rolls back if anything fails.'],
         ['Move house', '<code>happier home relocate</code> moves it to a new server whenever you like.'],
-      ])}`,
+      ])}${said('selfhost', { cls: 'said--by' })}`,
       mount: jelly.mount,
       bleed: true,
     },
