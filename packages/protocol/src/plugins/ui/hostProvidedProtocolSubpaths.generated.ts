@@ -2820,6 +2820,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/reviews/reviewQualityAggregationV1',
     '@happier-dev/protocol/reviews/reviewQualityPresentationV1',
     '@happier-dev/protocol/reviews/reviewRoundActionsV1',
+    '@happier-dev/protocol/reviews/reviewRoundAddressV1',
     '@happier-dev/protocol/reviews/reviewRoundBindingV1',
     '@happier-dev/protocol/reviews/reviewSessionCoverageV1',
     '@happier-dev/protocol/reviews/reviewStart',
