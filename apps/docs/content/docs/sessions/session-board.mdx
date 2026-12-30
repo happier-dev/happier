@@ -285,6 +285,12 @@ properties the frame already receives; draw chart series with
 crosses the host API. Typed declarative charts and tables remain the first choice
 for plain data.
 
+A page without colours of its own follows the viewer's light or dark theme. A page
+that sets its own colours and says nothing about light and dark is shown as a light
+page on white, in dark mode too. To fit both, use the properties above, or declare
+`color-scheme: light dark` and give both sets of colours (`light-dark()` or
+`@media (prefers-color-scheme: dark)`).
+
 ## Related
 
 - [Working in a session](/sessions) — the rest of the session surface.

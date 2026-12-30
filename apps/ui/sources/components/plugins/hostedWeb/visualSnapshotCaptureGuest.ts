@@ -196,6 +196,8 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
         const schemes = shown.colorScheme === 'normal'
             ? document.querySelector('meta[name="color-scheme" i]')?.content || 'light' : shown.colorScheme;
         root.style.colorScheme = /\bdark\b/.test(schemes) && (preferred === 'dark' || !/\blight\b/.test(schemes)) ? 'dark' : 'light';
+        // The copy has no App theme to take its text colour from.
+        root.style.color = shown.color;
         const transparent = 'rgba(0, 0, 0, 0)';
         if (shown.backgroundColor === transparent && shown.backgroundImage === 'none' && (!document.body
             || (getComputedStyle(document.body).backgroundColor === transparent && getComputedStyle(document.body).backgroundImage === 'none'))) {

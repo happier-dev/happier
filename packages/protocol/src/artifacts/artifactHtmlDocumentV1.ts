@@ -30,6 +30,18 @@ export const ARTIFACT_HTML_SHELL_CSP_V1 = buildArtifactHtmlContentCspV1({ networ
   .replace("object-src 'none'", 'object-src blob:');
 
 const BUNDLE_ORIGIN = 'https://happier-bundle.invalid';
+/** A text or background colour a page sets itself, in a stylesheet or a style attribute. */
+const OWN_COLOR = /(?:^|[;{\s/])(?:color|background(?:-color|-image)?)\s*:(?!\s*(?:inherit|initial|unset|revert|revert-layer|transparent|none|currentcolor)\b)/iu;
+/** What a page says about light and dark: its scheme, a query for the viewer's, or the viewer's own theme colours. */
+const LIGHT_AND_DARK = /color-scheme|light-dark\(|--happier-|<happier-/iu;
+const BOTH_SCHEMES = /\b(?:light\s+dark|dark\s+light)\b/iu;
+/** WebKit takes `light dark` from the system, not from the frame the App themes; only its media queries follow the frame.
+ *  So a page that follows is told which of the two it is, and its own `color-scheme: light dark` takes that answer.
+ *  A data: stylesheet is within every content policy, and `:where` lets any rule of the page win. */
+const FOLLOW_VIEWER_THEME = `<link rel="stylesheet" href="data:text/css,${encodeURIComponent(
+  ':where(:root){--happier-color-scheme:light;color-scheme:var(--happier-color-scheme);color:var(--happier-plugin-color-text,CanvasText)}'
+    + '@media(prefers-color-scheme:dark){:where(:root){--happier-color-scheme:dark}}',
+)}">`;
 const JAVASCRIPT_MIMES = new Set(['text/javascript', 'application/javascript', 'application/ecmascript', 'text/ecmascript']);
 export function isArtifactHtmlGeneratedWorkerPathV1(path: string): boolean {
   return /\.worker-[A-Z0-9]+\.js$/u.test(path);
@@ -390,10 +402,11 @@ function inspectArtifactHtmlDocumentV1(
       const url = doubleUrl ?? singleUrl ?? bareUrl;
       return url === undefined ? match : `url("${assetUrl(url, from)}")`;
     },
-  );
+  ).replace(/(color-scheme\s*:\s*)(?:light\s+dark|dark\s+light)\b/giu, '$1var(--happier-color-scheme,light dark)');
   // Materialize all files once for runtime resource reads as well as static
   // references. Module identities are virtual URLs; maps preserve cycles.
   for (const path of Object.keys(bundle.files)) assetUrl(virtualUrl(path), bundle.entrypoint);
+  let ownColors = Object.entries(bundle.files).some(([path, file]) => file.mime.toLowerCase() === 'text/css' && OWN_COLOR.test(text(path)));
   for (const element of elements) {
     let scriptNonce: string | undefined;
     // The import map already carries every file. A page module imports that copy: its own data: address would
@@ -433,14 +446,20 @@ function inspectArtifactHtmlDocumentV1(
         }
         attribute.value = sources.join(', ');
       }
-      if (attribute.name === 'style') attribute.value = rewriteCss(attribute.value, bundle.entrypoint);
+      if (attribute.name === 'style') {
+        ownColors ||= OWN_COLOR.test(attribute.value);
+        attribute.value = rewriteCss(attribute.value, bundle.entrypoint);
+      }
     }
     if (scriptNonce !== undefined) element.attrs.push({ name: 'nonce', value: scriptNonce });
     if (importedModule !== undefined) {
       setContent(element, `import ${scriptJson(importedModule)};`);
       continue;
     }
-    if (element.tagName === 'style') setContent(element, rewriteCss(content(element), bundle.entrypoint));
+    if (element.tagName === 'style') {
+      ownColors ||= OWN_COLOR.test(content(element));
+      setContent(element, rewriteCss(content(element), bundle.entrypoint));
+    }
     if (element.tagName === 'script' && !attr(element, 'src') && (!attr(element, 'type') || attr(element, 'type')?.toLowerCase() === 'module')) {
       setContent(element, rewriteJavaScript(content(element), bundle.entrypoint).replace(/<\/script/giu, '<\\/script'));
     }
@@ -460,11 +479,15 @@ function inspectArtifactHtmlDocumentV1(
         .replace("worker-src 'none'", `worker-src ${workerSource}`)
         .replace('img-src data:', `img-src ${generatedImageSources}`)
         .replace('connect-src data:', `connect-src ${connectSources}`)}">`;
-  // The page may follow the viewer's light or dark theme: one that styles `prefers-color-scheme` does, one that sets its
-  // own colours keeps them, and the browser's default ink and controls match the theme. An author's own choice stands.
-  const authoredColorScheme = head.childNodes.some(node => 'tagName' in node && node.tagName === 'meta'
+  // A page without colours of its own follows the viewer's light or dark theme. One that sets colours and says nothing
+  // about light and dark is a light page, on white paper, as its author saw it. An author's own choice stands.
+  const authored = head.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'meta'
     && attr(node, 'name')?.toLowerCase() === 'color-scheme');
-  const colorScheme = authoredColorScheme ? '' : '<meta name="color-scheme" content="light dark">';
+  const light = ownColors && !Object.entries(bundle.files).some(([path, file]) => (path === bundle.entrypoint
+    || file.mime.toLowerCase() === 'text/css' || JAVASCRIPT_MIMES.has(file.mime.toLowerCase())) && LIGHT_AND_DARK.test(text(path)));
+  const colorScheme = authored ? (BOTH_SCHEMES.test(attr(authored, 'content') ?? '') ? FOLLOW_VIEWER_THEME : '')
+    : light ? '<meta name="color-scheme" content="light">'
+      : '<meta name="color-scheme" content="light dark">' + FOLLOW_VIEWER_THEME;
   const contentPolicy = `<meta http-equiv="Content-Security-Policy" content="${contentCsp}">`;
   const prefix = parseHtml(`${contentPolicy}${generatedUrlCeiling}${colorScheme}<script type="importmap"></script><script></script>`);
   const prefixHtml = prefix.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'html')!;
