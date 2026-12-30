@@ -162,11 +162,14 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(screen.findByTestId(`session-work-board-card:${given.key}`)?.props.accessibilityLabel).toContain('Busy helper');
         expect(screen.findByTestId('session-work-board-card:session:busy')).toBeNull();
         // The card names whoever has the Task, unless that is the Task's own name again.
-        const { describePieceWork } = await import('./WorkPieceRow');
+        const { describePieceForReaders, describePieceWork } = await import('./WorkPieceRow');
         const busy = projection.sessions;
         expect(given.assignedKey).toBe(busy[0]!.key);
         expect(describePieceWork(given, busy)).toContain('Busy helper');
         expect(describePieceWork({ ...given, title: 'Busy helper' }, busy) ?? '').not.toContain('Busy helper');
+        const named = { ...given, title: 'Busy helper' };
+        expect(describePieceForReaders(given, busy)).toContain('Busy helper');
+        expect(describePieceForReaders(named, busy)).toBe(describePieceForReaders(named, []));
         // Back without a word: the agent's mark never stands alone.
         const back = { ...given, title: 'Busy helper', group: 'ready_for_review' as const };
         expect(describePieceWork(back, projection.sessions.map(({ doing: _doing, steps: _steps, ...worker }) => worker))).toBe('stepIn.notChecked');

@@ -74,7 +74,7 @@ function describePieceDoing(piece: WorkPiece, workers: readonly WorkItem[]): str
 }
 
 export function describePieceForReaders(piece: WorkPiece, workers: readonly WorkItem[]): string {
-    return [t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...workers.map(worker => worker.title)].join(', ');
+    return [t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...workers.map(worker => worker.title).filter(name => name !== piece.title)].join(', ');
 }
 
 /** A piece opens its own page. While somebody on it asks the person something, it leads to that question. */
