@@ -7,7 +7,7 @@ import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/prot
 import { parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1, WorkflowDocumentParseFailureV1Schema, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
-import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
@@ -25,9 +25,9 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { createWorkflowSuiteDraft } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
 import { showAddTestToSuite } from '../suite/AddTestToSuiteSheet';
-import { createRepositoryWorkflowRoute } from '../workflowsRoutes';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
-import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
+import { createRepositoryWorkflowEditorRoute, readRepositoryWorkflowEditorContext, readRepositoryWorkflowEditorSeed,
+    type RepositoryEditorSeed as Seed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useServerScopedMachine } from '@/sync/store/hooks';
@@ -66,12 +66,12 @@ import { describeWorkflowInputRepair } from '../presentation/workflowBlockedReas
 import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
+import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
 import { RepositoryWorkflowSaveBuffers } from '../editor/RepositoryWorkflowSaveBuffers';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 
-type Seed = NonNullable<ReturnType<typeof readRepositoryWorkflowEditorSeed>>;
 type Document = Awaited<ReturnType<typeof getRepositoryWorkflow>>;
 /** `digest: null`: nothing is written yet. */
 type Baseline = Omit<Document, 'document' | 'consent' | 'digest'> & Readonly<{ digest: string | null }> & Partial<Pick<Document, 'document' | 'consent'>>;
@@ -86,11 +86,48 @@ type RepositoryDraftSnapshot = Readonly<{ draft: WorkflowEditorDraft; authored: 
     triggers?: RepositoryTriggerSnapshot }>;
 const readDraftInputs = (draft: WorkflowEditorDraft) => draft.inputs;
 
-export function WorkflowRepositoryEditorRoute(props: Readonly<{ seedId: string; lifetime: ServerAccountScopeLifetime }>) {
+type RepositoryEditorRouteProps = Readonly<{ lifetime: ServerAccountScopeLifetime; onOpenCollection: () => void }>;
+const EMPTY_SUITE = { tests: [] };
+
+type RepositoryEditorAddress = Readonly<{ project: Seed['project']; workflow?: string; contextId?: string }>;
+
+export function WorkflowRepositoryEditorRoute(props: Readonly<{ lifetime: ServerAccountScopeLifetime }>
+    & (Readonly<{ seedId: string }> | RepositoryEditorAddress)) {
+    const openSection = useOpenAppSection();
+    const onOpenCollection = () => openSection('/workflows', true);
+    return 'seedId' in props ? <LegacyRepositoryEditor {...props} onOpenCollection={onOpenCollection} />
+        : <AddressedRepositoryEditor {...props} onOpenCollection={onOpenCollection} />;
+}
+
+function LegacyRepositoryEditor(props: RepositoryEditorRouteProps & Readonly<{ seedId: string }>) {
     const { seed } = useWorkflowEditorDraftSeed(props.seedId, readRepositoryWorkflowEditorSeed, props.lifetime);
-    if (!seed) return <SurfaceStateCard kind="empty" title={t('workflows.loadFailedTitle')} />;
+    if (!seed) return <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" source="unsaved-copy"
+        onOpenCollection={props.onOpenCollection} />;
+    return <WorkflowRepositoryEditorWithLifetime key={props.seedId} seed={seed} {...props} />;
+}
+
+function AddressedRepositoryEditor(props: RepositoryEditorRouteProps & RepositoryEditorAddress) {
+    const { lifetime, contextId, workflow, project: { machineId, directory, workspaceRefId } } = props;
+    const { seed: context } = useWorkflowEditorDraftSeed(contextId ?? null, readRepositoryWorkflowEditorContext, lifetime);
+    const seed = React.useMemo((): Seed => ({
+        project: {
+            machineId, directory,
+            ...(workspaceRefId === undefined ? {} : { workspaceRefId }),
+            ...(context?.sessionPlacement === undefined ? {} : { sessionPlacement: context.sessionPlacement }),
+        },
+        workflow: workflow ?? '',
+        ...(workflow === undefined ? { newSuite: context?.newSuite ?? EMPTY_SUITE } : { debugRun: context?.debugRun }),
+    }), [machineId, directory, workspaceRefId, workflow, context]);
+    if (workflow === undefined && contextId !== undefined && context?.newSuite === undefined) {
+        return <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" source="unsaved-copy"
+            onOpenCollection={props.onOpenCollection} />;
+    }
+    return <WorkflowRepositoryEditorWithLifetime seed={seed} {...props} />;
+}
+
+function WorkflowRepositoryEditorWithLifetime(props: RepositoryEditorRouteProps & Readonly<{ seed: Seed }>) {
     return <WorkflowAccountLifetimeProvider value={props.lifetime}>
-        <WorkflowRepositoryEditor key={props.seedId} seed={seed} lifetime={props.lifetime} />
+        <WorkflowRepositoryEditor {...props} />
     </WorkflowAccountLifetimeProvider>;
 }
 
@@ -100,7 +137,7 @@ function newSuiteBaseline({ tests }: NonNullable<Seed['newSuite']>): Baseline {
         definition: buildWorkflowDefinitionCandidate(createWorkflowSuiteDraft('', tests)) } };
 }
 
-function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: Seed; lifetime: ServerAccountScopeLifetime }>) {
+function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: RepositoryEditorRouteProps & Readonly<{ seed: Seed }>) {
     // A new suite has no file until its first Save names one; from then on this editor is that file's.
     const [createdFile, setCreatedFile] = React.useState<string | null>(null);
     const seed = React.useMemo((): Seed => createdFile === null ? opened : { project: opened.project, workflow: createdFile }, [createdFile, opened]);
@@ -190,10 +227,10 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
                     setSaved(false);
                 }
             }
-            setFailure(resolveRepositoryWorkflowProblem(error));
+            setFailure(resolveRepositoryWorkflowProblem(error, path));
         });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [attempt, creating, lifetime, seed]);
+    }, [attempt, creating, lifetime, path, seed]);
     /** Writes the file when its contents changed. `unchanged` leaves only its triggers to save. */
     const saveFile = async ({ readDraft, compareConflict }: SaveOptions): Promise<Readonly<{ kind: 'saved' | 'unchanged'; workflow: string }> | null> => {
         const unchanged = { kind: 'unchanged' as const, workflow: seed.workflow };
@@ -286,8 +323,8 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
     };
     // The address names the file as soon as nothing here is unsaved, so a reload opens it again.
     React.useEffect(() => {
-        if (createdFile === null || dirty || pending || !seed.project.workspaceRefId) return;
-        router.replace(createRepositoryWorkflowRoute(seed.project.workspaceRefId, createdFile, lifetime.scope.serverId) as never);
+        if (createdFile === null || dirty || pending) return;
+        router.replace(createRepositoryWorkflowEditorRoute({ project: seed.project, workflow: createdFile }, lifetime) as never);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- once per created file; the router's identity is not a reason to go there again
     }, [createdFile, dirty, pending]);
     const [reviewing, setReviewing] = React.useState(false);
@@ -514,8 +551,12 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
                 }} />
                 : <CodeEditor ref={editor} key={attempt} resetKey={seed.workflow} value={yaml} language="yaml"
                     testID="workflow-repository-editor:yaml" readOnly={disabled} onChange={setYaml} />}
-        </View> : failure ? (file.canOpen && seed.project.workspaceRefId ? <RoundButton size="small" display="inverted"
-            title={t('common.edit')} onPress={() => openFile('edit')} /> : null)
+        </View> : failure ? <>
+            <RoundButton size="small" display="inverted" title={t('workflows.openCollection')}
+                onPress={onOpenCollection} testID="workflow-repository-editor:open-collection" />
+            {canOpenFile ? <RoundButton size="small" display="inverted"
+                title={t('common.edit')} onPress={() => openFile('edit')} /> : null}
+        </>
             : <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />}
     </View>;
 }

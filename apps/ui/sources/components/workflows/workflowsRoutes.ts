@@ -15,10 +15,6 @@ export function createDataViewScheduleRoute(view: Readonly<{ artifactId: string;
 export function createProjectSuiteRoute(projectSourceId: string, serverId: string) {
     return { pathname: WORKFLOWS_NEW_ROUTE, params: { purpose: 'suite', serverId, projectSourceId } } as const;
 }
-/** One Workflow file of a Project's folder; the address holds no path, so it opens again after a reload. */
-export function createRepositoryWorkflowRoute(projectSourceId: string, workflow: string, serverId: string) {
-    return { pathname: WORKFLOWS_NEW_ROUTE, params: { serverId, projectSourceId, workflow } } as const;
-}
 /** One observed event, read in the main pane beside the column or pushed on a phone. */
 export function createWorkflowEventRoute(eventKey: string): `/workflows/events/${string}` {
     return `${WORKFLOWS_EVENTS_ROUTE}/${encodeURIComponent(eventKey)}`;

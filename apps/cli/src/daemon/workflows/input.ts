@@ -5,6 +5,7 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/proto
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import type { WORKFLOW_TEST_EVENT_VALUE_MISSING } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
@@ -26,6 +27,7 @@ export type { WorkflowJsonValue } from './workflowValues';
 
 export type WorkflowInputResolutionErrorCode =
   | 'missing_reference'
+  | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING
   | 'referenced_step_did_not_run'
   | 'invalid_reference_scope'
   | 'invalid_condition'
@@ -148,6 +150,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
   metricSeriesSeasonalities?: readonly WorkflowSeriesCondition['seasonality'][];
   stepFailure?: Readonly<{ reason?: string; failureCause?: ActionFailureCauseV1 }>;
   triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
+  missingTriggerEventValueCode?: typeof WORKFLOW_TEST_EVENT_VALUE_MISSING;
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{
     index: number;
@@ -286,7 +289,7 @@ export async function resolveWorkflowValueReference(
     }
     case 'trigger_event': {
       const value = readWorkflowTriggerEventValueV1(runtime.triggerEventValues, reference);
-      if (value === undefined) throw new WorkflowInputResolutionError('missing_reference');
+      if (value === undefined) throw new WorkflowInputResolutionError(runtime.missingTriggerEventValueCode ?? 'missing_reference');
       return value;
     }
     case 'result': {

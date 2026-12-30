@@ -1060,8 +1060,10 @@ describe('editor workflow composer', () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the active Account');
         const checkout = { id: 'shop-checkout', machineId: 'repository-machine', rootPath: '/repository' };
-        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ ...checkout, projectKey: 'shop', serverId: appliedHome.serverId,
-            label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const row = { ...checkout, projectKey: 'shop', serverId: appliedHome.serverId,
+            label: null, createdAtMs: 1, lastOpenedAtMs: null };
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [row,
+            { ...row, id: 'other-checkout', rootPath: '/other-repository' }] });
         const digests = new Map([...files.keys()].map(workflow => [workflow, 'a'.repeat(64)]));
         const receipt = (workflow: string) => ({ workflow, path: workflow.slice('repo:'.length), digest: digests.get(workflow)!, consent: 'review_required' });
         const writes: { workflow: string; expectedHash: string | null }[] = [];
@@ -1072,7 +1074,16 @@ describe('editor workflow composer', () => {
                 execute: (_input, { target }) => { atProject(target); return { definitions: [], repoWorkflows: [...files].map(([workflow, document]) => ({
                     ...receipt(workflow), status: 'available', title: document.title, purpose: document.definition.purpose })) }; } }),
             await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.get',
-                execute: async (input, { target }) => { atProject(target); const { workflow } = input as { workflow: string }; const document = files.get(workflow)!;
+                failure: result => result === null ? { errorCode: 'source_unavailable', error: 'source_unavailable' } : null,
+                execute: async (input, { target }) => {
+                    if (target.kind === 'machine' && target.project?.directory === '/other-repository') {
+                        const document = repositoryTest('Sibling sign in');
+                        return { ...receipt(repositorySignIn), document, yaml: await serializeWorkflowDocumentYamlV1(document) };
+                    }
+                    atProject(target);
+                    const { workflow } = input as { workflow: string };
+                    const document = files.get(workflow);
+                    if (!document) return null;
                     return { ...receipt(workflow), document, yaml: await serializeWorkflowDocumentYamlV1(document) }; } }),
             await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.update',
                 execute: async (input, { target }) => {
@@ -1096,19 +1107,25 @@ describe('editor workflow composer', () => {
         let place: Address = { pathname: '/workflows/new', params: {} };
         function EditorAtAddress() {
             const [address, setAddress] = React.useState(place);
-            const open = (next: unknown) => { place = next as Address; setAddress(place); };
+            const open = (next: unknown) => {
+                place = typeof next === 'string' ? { pathname: next, params: {} } : next as Address;
+                setAddress(place);
+            };
             vi.mocked(router.push).mockImplementation(open);
             vi.mocked(router.replace).mockImplementation(open);
             routeBoundary.pathname = address.pathname;
             routeBoundary.params = address.params;
-            return <AppPaneProvider><WorkflowEditorRoute key={JSON.stringify(address)} /></AppPaneProvider>;
+            return address.pathname === '/workflows' ? null
+                : <AppPaneProvider><WorkflowEditorRoute key={JSON.stringify(address)} /></AppPaneProvider>;
         }
         const project = { serverId: appliedHome.serverId, projectSourceId: checkout.id };
-        return { writes, project, address: () => place, open: (params: Record<string, string>) => {
-            place = { pathname: '/workflows/new', params: { ...project, ...params } };
+        const openAddress = (address: Address) => {
+            place = address;
             return renderScreen(<EditorAtAddress />, { createNodeMock: () => ({
                 measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }) });
-        } };
+        };
+        return { writes, project, checkout, lifetime, address: () => place, openAddress,
+            open: (params: Record<string, string>) => openAddress({ pathname: '/workflows/new', params: { ...project, ...params } }) };
     }
     const repositorySignIn = 'repo:.happier/workflows/sign-in.yaml';
     const appAddress = { name: 'app_url', valueType: 'string' as const, required: true };
@@ -1116,6 +1133,69 @@ describe('editor workflow composer', () => {
         definition: { ...savedAgentDefinition(), purpose: 'test' as const, inputs: [appAddress] } });
     // The test can't open its page without it, so its suite has to ask.
     const asksForAddress = { app_url: { kind: 'input', name: 'app_url' } };
+
+    it('reopens the repository file from its library address after losing the editor seed', async () => {
+        const { WorkflowRepositorySection, WorkflowRepositoryTarget } = await import('../library/WorkflowRepositorySection');
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { clearTempData } = await import('@/utils/sessions/tempDataStore');
+        const { router } = await import('expo-router');
+        const files = new Map([[repositorySignIn, repositoryTest('Sign in')]]);
+        const { openAddress, checkout, lifetime, address: currentAddress } = await serveSuiteRepository(files);
+        const library = await renderScreen(<AppPaneProvider><WorkflowRepositorySection lifetime={lifetime} needle=""
+            showRecentRuns={false} onNewWorkflow={() => {}} /></AppPaneProvider>);
+        const collection = () => library.findAllByType(HostCollection).find(node => node.props.scroll === 'page')?.props.model;
+        await act(async () => library.root.findByType(WorkflowRepositoryTarget).props.onChange({
+            machineId: checkout.machineId, directory: checkout.rootPath, workspaceRefId: checkout.id,
+        }));
+        await waitForHomeGovernance(() => expect(collection()?.sections[0]?.items).toHaveLength(1));
+        await act(async () => collection().actions.open(repositorySignIn));
+        const address = vi.mocked(router.push).mock.calls.at(-1)?.[0] as unknown as { pathname: string; params: Record<string, string> };
+        expect(address).toEqual({ pathname: '/workflows/new', params: {
+            serverId: lifetime.scope.serverId, projectSourceId: checkout.id, workflow: repositorySignIn,
+        } });
+        await library.unmount();
+
+        const first = await openAddress(address);
+        await waitForHomeGovernance(() => expect(first.root.findAllByType(WorkflowEditorBody)[0]?.props.draftStore.get().name).toBe('Sign in'));
+        await first.unmount();
+        clearTempData();
+
+        const reopened = await openAddress(address);
+        try {
+            await waitForHomeGovernance(() => expect(reopened.root.findAllByType(WorkflowEditorBody)[0]?.props.draftStore.get().name).toBe('Sign in'));
+        } finally {
+            await reopened.unmount();
+        }
+        files.delete(repositorySignIn);
+        const missing = await openAddress(address);
+        try {
+            await waitForHomeGovernance(() => expect(missing.findByTestId('workflow-repository-editor:open-collection')).not.toBeNull());
+            expect(missing.root.findAllByType(WorkflowEditorBody)).toHaveLength(0);
+            await missing.pressByTestIdAsync('workflow-repository-editor:open-collection');
+            expect(currentAddress().pathname).toBe('/workflows');
+        } finally {
+            await missing.unmount();
+        }
+    });
+
+    it('reopens a Debug file from an unregistered folder after losing the Run context', async () => {
+        const { createRepositoryWorkflowEditorRoute } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { clearTempData } = await import('@/utils/sessions/tempDataStore');
+        const { openAddress, checkout, lifetime } = await serveSuiteRepository(new Map([[repositorySignIn, repositoryTest('Sign in')]]));
+        const address = createRepositoryWorkflowEditorRoute({
+            project: { machineId: checkout.machineId, directory: checkout.rootPath }, workflow: repositorySignIn,
+            debugRun: { runId: 'run', sourceAttemptId: 'attempt', fromOccurrencePath: { blockId: 'step', scope: [] } },
+        }, lifetime);
+        clearTempData();
+        const screen = await openAddress(address);
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)[0]?.props.draftStore.get().name).toBe('Sign in'));
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it('creates a suite as a file of the Project its address names and opens that file again', async () => {
         const files = new Map<string, WorkflowDocumentV1>([[repositorySignIn, repositoryTest('Sign in')]]);

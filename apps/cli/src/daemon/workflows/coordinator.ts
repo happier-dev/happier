@@ -24,7 +24,7 @@ import { WorkflowDataCreationResultSchema } from '@/deployments/targets/workflow
 import { DeploymentDataCreationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
@@ -4322,9 +4322,13 @@ async function executeCodeBlock(
     }
   }
 
-  const runtime = createResolutionRuntime(context.inputs, frame, context.seed?.results ?? context.deps.store, context.deps.sessionContext);
+  const runtime = createResolutionRuntime(context.inputs, frame, producerStore, context.deps.sessionContext);
+  const selectedTest = context.seed?.kind === 'test_step' && context.seed.classify(address) === 'selected';
+  const inputRuntime: WorkflowValueResolutionRuntime = selectedTest
+    ? { ...runtime, missingTriggerEventValueCode: WORKFLOW_TEST_EVENT_VALUE_MISSING }
+    : runtime;
   const resolvedInputs = await Promise.all(
-    block.input.map((ref) => resolveWorkflowValueReference(ref, runtime)),
+    block.input.map((ref) => resolveWorkflowValueReference(ref, inputRuntime)),
   );
   // Other steps ask Home through their `admitting` fact. Code goes straight to
   // `running`, so a Pause that came during preparation is read here.

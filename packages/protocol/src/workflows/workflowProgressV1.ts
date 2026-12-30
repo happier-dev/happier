@@ -799,6 +799,7 @@ export type WorkflowReasonDetailsV1 = z.infer<typeof WorkflowReasonDetailsV1Sche
 export const WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 = 'workflow.code.runtime_probe';
 export const WORKFLOW_CODE_TIMEOUT_PHASE_V1 = 'workflow.code.timeout';
 export const WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1 = 'before_possible_reply';
+export const WORKFLOW_TEST_EVENT_VALUE_MISSING = 'workflow_test_event_value_missing';
 
 export const WorkflowAnswerRecordingV1Schema = lazyZodSchema(() => {
   const count = z.number().check(z.int(), z.nonnegative());

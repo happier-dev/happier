@@ -4,7 +4,7 @@ import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './wor
 import type { WorkflowSuiteTestReference } from './workflowSuiteDraft';
 import type { WorkflowDebugOccurrence } from './workflowDebugRunSeed';
 
-type RepositoryEditorSeed = Readonly<{
+export type RepositoryEditorSeed = Readonly<{
     project: WorkflowProjectTargetV1;
     /** The file. Empty while `newSuite` has none yet. */
     workflow: string;
@@ -13,10 +13,33 @@ type RepositoryEditorSeed = Readonly<{
     debugRun?: Readonly<{ runId: string; stepLabel?: string }> & WorkflowDebugOccurrence;
 }>;
 const REPOSITORY_EDITOR_SEED = 'workflow-repository-editor';
+const REPOSITORY_EDITOR_CONTEXT = 'workflow-repository-editor-context';
+type RepositoryEditorContext = Pick<RepositoryEditorSeed, 'newSuite' | 'debugRun'> & Readonly<{
+    sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
+}>;
 
-export function createRepositoryWorkflowEditorRoute(seed: RepositoryEditorSeed, lifetime: ServerAccountScopeLifetime) {
-    return { pathname: '/workflows/new' as const, params: { serverId: lifetime.scope.serverId,
-        repositoryEditorSeedId: storeRepositoryWorkflowTargetSeed(seed, lifetime) } };
+/** Internal navigation. An unregistered checkout uses the same machine and root fields as captured file links. */
+export function createRepositoryWorkflowEditorRoute({ project, workflow, newSuite, debugRun }: RepositoryEditorSeed, lifetime: ServerAccountScopeLifetime) {
+    const params: Record<string, string> = { serverId: lifetime.scope.serverId };
+    if (project.workspaceRefId) {
+        params.projectSourceId = project.workspaceRefId;
+    } else {
+        params.machineId = project.machineId;
+        params.rootPath = project.directory;
+    }
+    if (workflow) params.workflow = workflow;
+    else params.purpose = 'suite';
+    if (newSuite || debugRun) {
+        params.repositoryEditorContextId = storeWorkflowEditorDraftSeed(REPOSITORY_EDITOR_CONTEXT, {
+            newSuite, debugRun,
+            sessionPlacement: project.sessionPlacement,
+        } satisfies RepositoryEditorContext, lifetime);
+    }
+    return { pathname: '/workflows/new' as const, params };
+}
+
+export function readRepositoryWorkflowEditorContext(id: string, scope?: ServerAccountScope | null) {
+    return readWorkflowEditorDraftSeed<RepositoryEditorContext>(REPOSITORY_EDITOR_CONTEXT, id, scope);
 }
 
 export function storeRepositoryWorkflowTargetSeed(seed: RepositoryEditorSeed, lifetime: ServerAccountScopeLifetime) {

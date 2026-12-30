@@ -885,6 +885,13 @@ describe('managed workflow Run presentation', () => {
             progress: { ...progress, reason: { code: 'agent_failed', message: 'Agent exited before producing a result' } } });
         expect(other.failureCause).toMatchObject({ headline: 'Agent exited before producing a result' });
     });
+    it('preserves the missing Event value cause in the Test result and Run failure', () => {
+        const code = 'workflow_test_event_value_missing';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        expect(describeKnownWorkflowRunFailure(code)).toMatchObject({ code, repair: 'none' });
+        expect(resolveWorkflowRunProblemPresentation(run)).toMatchObject({ code, repair: 'none' });
+    });
+
     it.each([
         ['account', 'My subscription', describeWorkflowStepSignInRefusalV1],
         ['Provider key', 'My key', describeWorkflowStepProviderRefusalV1],

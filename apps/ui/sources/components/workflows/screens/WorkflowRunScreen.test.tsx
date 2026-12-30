@@ -2400,12 +2400,14 @@ describe('WorkflowRunScreen', () => {
         try {
             await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failed.id));
             await screen.pressByTestIdAsync('workflow-run-recovery-debug-in-editor');
-            expect(routerSpy.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/new',
-                params: expect.objectContaining({ repositoryEditorSeedId: expect.any(String) }) }));
-            const route = routerSpy.push.mock.calls.at(-1)?.[0] as { params: { repositoryEditorSeedId: string } };
-            const { readRepositoryWorkflowEditorSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
-            expect(readRepositoryWorkflowEditorSeed(route.params.repositoryEditorSeedId, storeState.state.profileScope)).toMatchObject({
-                workflow, project, debugRun: { runId: run.id, sourceAttemptId: failed.id, fromOccurrencePath, stepLabel },
+            const route = routerSpy.push.mock.calls.at(-1)?.[0] as { params: { repositoryEditorContextId: string } };
+            expect(route).toEqual({ pathname: '/workflows/new', params: {
+                serverId: storeState.state.profileScope?.serverId, projectSourceId: project.workspaceRefId, workflow,
+                repositoryEditorContextId: expect.any(String),
+            } });
+            const { readRepositoryWorkflowEditorContext } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+            expect(readRepositoryWorkflowEditorContext(route.params.repositoryEditorContextId, storeState.state.profileScope)).toMatchObject({
+                debugRun: { runId: run.id, sourceAttemptId: failed.id, fromOccurrencePath, stepLabel },
             });
         } finally {
             await screen.unmount();

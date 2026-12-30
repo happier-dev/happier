@@ -50,8 +50,11 @@ export function repositoryWorkflowStatus(row: RepositoryWorkflowRow): string {
     return t(`workflows.destination.repository.${row.consent}`);
 }
 
-export function resolveRepositoryWorkflowProblem(error: unknown) {
+export function resolveRepositoryWorkflowProblem(error: unknown, file?: string) {
     const problem = resolveWorkflowProblemPresentation(error);
+    if (file && problem.code === 'source_unavailable') {
+        return { ...problem, message: describeRepositoryWorkflowSourceRefusal(problem.code, file) };
+    }
     const details = error instanceof WorkflowActionError ? error.rawDetails : undefined;
     const failure = WorkflowDocumentParseFailureV1Schema.safeParse(details && typeof details === 'object'
         && 'code' in details && 'issues' in details ? {

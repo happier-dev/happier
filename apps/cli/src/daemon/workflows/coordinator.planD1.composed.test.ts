@@ -308,9 +308,10 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
   });
 
   it.each([
-    { field: 'state', expected: 'failed' },
-    { field: 'renamed', expected: undefined },
-  ])('runs a repository Code Test with the chosen Run’s Event field $field', async ({ field, expected }) => {
+    { source: 'recorded', field: 'state', expected: 'failed' },
+    { source: 'recorded', field: 'renamed', expected: undefined },
+    { source: 'direct', field: 'state', expected: undefined },
+  ])('runs a repository Code Test with $source Event input $field', async ({ source, field, expected }) => {
     const event = { pluginId: 'happier.test.workflow-events', localId: 'checks-completed' };
     const workspace = { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() };
     const accountId = 'account-1';
@@ -332,14 +333,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     if (!original.ok) throw new Error(JSON.stringify(original.error));
     const binding = { v: 1, purpose: 'accepted_snapshot', accountId } as const;
     const origin = { kind: 'direct' } as const;
-    const source = createWorkflowRunStorageTestkit({ runId: sourceRunId, machineId: workspace.machineId, accountId, origin,
+    const sourceRun = createWorkflowRunStorageTestkit({ runId: sourceRunId, machineId: workspace.machineId, accountId, origin,
       state: 'succeeded', acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { ...binding, runId: sourceRunId }, acceptedSnapshot: original.snapshot,
       })) });
     const destination = createWorkflowRunStorageTestkit({ runId, machineId: workspace.machineId, accountId, origin });
     const owner = createWorkflowAccountRunActionOwner({
       resolveAccountId: async () => accountId,
-      storage: { execute: (operation, options) => (operation.runId === sourceRunId ? source : destination).execute(operation, options) },
+      storage: { execute: (operation, options) => (operation.runId === sourceRunId ? sourceRun : destination).execute(operation, options) },
       definitions: { get: async () => { throw new Error('Expected an inline draft'); } },
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
       resolveRunReportPolicy: async () => ({ preset: 'important' }),
@@ -353,7 +354,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
         externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace } },
       input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: edited,
-        testStep: { fromOccurrencePath: { blockId: code.id, scope: [] }, eventSourceRunId: sourceRunId } } }),
+        testStep: { fromOccurrencePath: { blockId: code.id, scope: [] },
+          ...(source === 'recorded' ? { eventSourceRunId: sourceRunId } : {}) } } }),
     })).resolves.toMatchObject({ admission: 'created' });
     const envelope = destination.acceptedEnvelope();
     if (!envelope) throw new Error('Expected the admitted Test');
@@ -368,7 +370,10 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       executeStep: async () => { throw new Error('No Agent step expected'); } });
     const outcome = await coordinator.run({ ...accepted.content, runId });
     if (expected === undefined) {
-      expect(outcome).toMatchObject({ state: 'failed', reason: 'missing_reference' });
+      expect(outcome).toMatchObject({ state: 'failed', reason: 'workflow_test_event_value_missing' });
+      expect(store.list().find(row => row.blockId === code.id)).toMatchObject({
+        lifecycle: 'failed', reason: 'workflow_test_event_value_missing',
+      });
     } else {
       expect(outcome).toMatchObject({ state: 'succeeded' });
       expect(store.list().find(row => row.blockId === code.id)?.result).toEqual({ input: expected, event, values });

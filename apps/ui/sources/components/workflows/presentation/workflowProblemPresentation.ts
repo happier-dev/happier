@@ -13,6 +13,7 @@ import {
     WORKFLOW_CODE_TIMEOUT_PHASE_V1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
+    WORKFLOW_TEST_EVENT_VALUE_MISSING,
     WORKFLOW_TESTS_FAILED,
     isWorkflowNotSetUpCodeV1,
     readWorkflowProjectFilesCopyProblemCopyV1,
@@ -82,11 +83,13 @@ import {
 
 export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'agent_setup' | 'none';
 
+type WorkflowProblemCode = WorkflowOperationErrorCodeV1 | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING;
+
 export type WorkflowProblemPresentation = Readonly<{
     /** Only an owner-reported missing definition uses the missing-link recovery. */
     missingDefinition?: true;
-    /** The closed Workflow Protocol code, or `null` for other failures. */
-    code: WorkflowOperationErrorCodeV1 | typeof DEMO_UNAVAILABLE | null;
+    /** The known Workflow Protocol code, or `null` for other failures. */
+    code: WorkflowProblemCode | typeof DEMO_UNAVAILABLE | null;
     technicalDetails?: readonly TechnicalDetailsLine[];
     title: string;
     /** Localized copy, or the preflight refusal naming the exact Workflow step. */
@@ -333,7 +336,7 @@ function repairLabelFor(repair: WorkflowProblemRepair): string | null {
 }
 
 function present(
-    code: WorkflowOperationErrorCodeV1 | null,
+    code: WorkflowProblemCode | null,
     shape: WorkflowProblemShape,
 ): WorkflowProblemPresentation {
     return {
@@ -866,6 +869,7 @@ const REPLAY_REFUSAL_COPY: Readonly<Partial<Record<string, TranslationKeyNoParam
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
 ): WorkflowProblemPresentation | null {
+    if (code === WORKFLOW_TEST_EVENT_VALUE_MISSING) return present(code, GENERIC_RUN_FAILURE);
     if (code === 'claude_sdk_stream_error' || code === 'claude_error_during_execution') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.agentStoppedWithError',
     });

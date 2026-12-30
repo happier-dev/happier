@@ -11,9 +11,11 @@ import {
     resolveWorkflowExecutionSeedTargetV1,
 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { createWorkflowSuiteDraft } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { Platform, ScrollView, View } from 'react-native';
 import { useDestinationInstanceIdentity } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -3657,7 +3659,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                         onPress={() => {
                                             const lifetime = debugRunSeedState.lifetime;
                                             if (!lifetime?.isCurrent()) return;
-                                            router.push(createWorkflowDefinitionRoute(debugChildSource, lifetime.scope.serverId) as never);
+                                            const href = parseWorkflowDefinitionRefV1(debugChildSource)?.kind === 'repo'
+                                                ? createRepositoryWorkflowEditorRoute({ project: debugRunSeed.project, workflow: debugChildSource }, lifetime)
+                                                : createWorkflowDefinitionRoute(debugChildSource, lifetime.scope.serverId);
+                                            router.push(href as never);
                                         }} />
                                 </> })} />
                             <WorkflowStartRefusal refusal={rerunFromHere.refusal} testID="workflow-editor-debug-refusal" />
