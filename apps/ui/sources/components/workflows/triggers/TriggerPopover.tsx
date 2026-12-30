@@ -1070,7 +1070,7 @@ const REPEATS_BESIDE_WIDTH = 436;
 const BESIDE_FIELD_STYLE = { minWidth: 174, maxWidth: '100%' } as const;
 
 /** A short choice beside its label on every screen, a phone too. */
-function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect'> & { title: string }>) {
+export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect'> & { title: string }>) {
     return <Item title={props.title} showChevron={false} accessoryLayout="inline" accessoryMaxWidth="row"
         rightElement={<View style={BESIDE_FIELD_STYLE}><ValueFieldSelect fill testID={props.testID} label={props.title} items={props.items}
             selectedId={props.selectedId} onSelect={props.onSelect} /></View>} />;

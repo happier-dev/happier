@@ -14,6 +14,9 @@ export const AutomationScheduleSchema = lazyZodSchema(() => z.discriminatedUnion
   z.strictObject({ kind: z.literal('interval'), scheduleExpr: z.null(), everyMs: z.number().check(z.int()), timezone: z.nullable(z.string()) }),
 ]));
 
+/** The Home reads a hosted Data View at most this often. */
+export const HOSTED_DATA_VIEW_MIN_INTERVAL_MS = 15 * 60_000;
+
 export type AutomationScheduleFields = Readonly<{
   scheduleKind: 'cron' | 'interval' | 'once';
   scheduleExpr: string | null;

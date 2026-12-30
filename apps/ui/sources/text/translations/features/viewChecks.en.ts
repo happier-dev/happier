@@ -1,9 +1,14 @@
+import { formatWorkflowThresholdNoticeBody, formatWorkflowThresholdNoticeTitle } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
 const UNITS = { hour: 'hours', day: 'days', week: 'weeks', reading: 'readings' } as const;
 const COUNT: Readonly<Record<number, string>> = { 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight', 9: 'nine', 10: 'ten' };
 const ONE = { hour: 'hour', day: 'day', week: 'week', reading: 'reading' } as const;
 const TIMES = (count: number) => count === 0 ? 'never' : count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`;
+
+/** The Home writes the same notice in English, so its words come from the one place both read: what stands before the number, and after it. */
+const noticeAround = (side: 'above' | 'below', limit: string) => formatWorkflowThresholdNoticeBody({ value: '{value}', side, limit }).split('{value}. ');
 
 export const viewChecks = createViewCheckTranslations({
     open: 'Tell me when…',
@@ -40,15 +45,27 @@ export const viewChecks = createViewCheckTranslations({
     asOn: ({ date }) => `As on ${date}`,
     asExample: 'For example',
     messageTitle: 'Title',
-    defaultTitle: ({ name, side, limit }) => `${name} is ${side === 'above' ? 'above' : 'below'} ${limit}`,
+    defaultTitle: formatWorkflowThresholdNoticeTitle,
     messageText: 'Message',
-    message: ({ value, words }) => `It’s ${value}. ${words}`,
-    messageWords: ({ side, limit }) => `You wanted to know ${side === 'above' ? 'above' : 'below'} ${limit}.`,
+    message: ({ value, words }) => `${noticeAround('below', '')[0]}${value}. ${words}`,
+    messageWords: ({ side, limit }) => noticeAround(side, limit)[1]!,
     noAi: 'This uses no AI.',
     settings: 'Settings',
     value: 'the number',
     looks: 'Looks',
     computerLooks: ({ computer }) => `${computer} looks, while it is on`,
+    homeLooks: 'your Home looks',
+    whoLooks: 'Who looks',
+    yourHome: 'Your Home',
+    homeEven: 'Even with your computers off',
+    computerWhile: 'Only while it’s on',
+    homeLeast: ({ minutes }) => `Your Home looks at most every ${minutes} minutes`,
+    homeSealed: 'Your alert was reached',
+    homeNeedsApp: 'Your Home looks for this one. Change it in the desktop or phone app',
+    approveLimit: ({ limit }) => `The new limit needs your approval. Until then it’s ${limit}`,
+    approveRule: 'The new rule needs your approval. Until then the old one counts',
+    approve: 'This needs your approval',
+    approveSave: 'Approve and save',
     thisComputer: 'Your computer',
     on: 'Checking',
     paused: 'Paused',

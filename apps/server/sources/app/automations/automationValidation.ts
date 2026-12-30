@@ -4,6 +4,7 @@ import { z } from "zod/mini";
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_RUNTIME_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/serverRuntimeEntries';
 import { AutomationIntervalDurationMsV1Schema } from '@happier-dev/protocol/automations/automationColumnBoundsV1';
+import { HOSTED_DATA_VIEW_MIN_INTERVAL_MS } from '@happier-dev/protocol/automations/automationSchedule';
 import { AutomationOnceScheduleSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, AUTOMATION_TEMPLATE_PLAIN_V1_KIND, AutomationTemplateEnvelopeSchema, LegacyEncryptedAutomationTemplateEnvelopeSchema, LegacyPlainAutomationTemplateEnvelopeSchema } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { type AutomationEventFilterPayloadSchemaValidationIssueV1 } from '@happier-dev/protocol/automations/event';
@@ -244,8 +245,6 @@ export function assertReviewedHostedDataViewStart(schedule: Readonly<{
         throw new AutomationValidationError('A reviewed start requires a future occurrence of the hosted Data View schedule');
     }
 }
-
-const HOSTED_DATA_VIEW_MIN_INTERVAL_MS = 15 * 60_000;
 
 /** Proves the hosted minimum from the scheduler's parsed UTC cron fields. Calendar filters can only remove instants. */
 export function assertHostedDataViewSchedule(schedule: Readonly<{

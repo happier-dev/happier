@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HOSTED_DATA_VIEW_MIN_INTERVAL_MS } from '@happier-dev/protocol/automations/automationSchedule';
 import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
@@ -10,7 +11,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
-import { ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
+import { BesideSelect, ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
 import { t } from '@/text';
 
 import { formatCheckNumber, readTypedLimit } from './checkFormat';
@@ -21,6 +22,11 @@ export function CheckSettings(props: Readonly<{
     when: CheckSchedule;
     looks: string | null;
     onWhenChange: (when: CheckSchedule) => void;
+    /** The Home keeps its times in UTC and doesn't look as often as a computer can. */
+    home: boolean;
+    tooOften: boolean;
+    /** The computer that can look instead of the Home; null where there is nothing to choose. */
+    instead: Readonly<{ computer: string; onChange: (home: boolean) => void }> | null;
     care: CheckCare;
     onCareChange: (care: CheckCare) => void;
     /** The View says how much stands behind each number. */
@@ -43,10 +49,17 @@ export function CheckSettings(props: Readonly<{
     return <View style={styles.part}>
         <Text variant="heading" accessibilityRole="header" aria-level={2}>{t('viewChecks.settings')}</Text>
         <ItemGroup header="none">
-            <SettingLine testID="view-check.when" title={t('viewChecks.looks')} value={props.enabled === false ? joinHappierFacts(t('viewChecks.paused'), props.looks) : props.looks}>
+            <SettingLine testID="view-check.when" title={t('viewChecks.looks')} value={props.enabled === false ? joinHappierFacts(t('viewChecks.paused'), props.looks) : props.looks} held={props.tooOften}>
                 {props.enabled === null ? null : <Item testID="view-check.on" title={t(props.enabled ? 'viewChecks.on' : 'viewChecks.paused')} showChevron={false}
                     rightElement={<Switch testID="view-check.on.switch" value={props.enabled} onValueChange={props.onEnabledChange} />} />}
-                <ScheduleRows testID="view-check.schedule" when={props.when} recurringOnly onChange={next => { if (next.kind === 'schedule') props.onWhenChange(next); }} />
+                <ScheduleRows testID="view-check.schedule" when={props.when} recurringOnly recurringTimezoneFixed={props.home}
+                    onChange={next => { if (next.kind === 'schedule') props.onWhenChange(next); }} />
+                {props.tooOften ? <Text testID="view-check.too-often" variant="meta" accessibilityLiveRegion="polite" style={styles.wrong}>
+                    {t('viewChecks.homeLeast', { minutes: HOSTED_DATA_VIEW_MIN_INTERVAL_MS / 60_000 })}</Text> : null}
+                {props.instead ? <BesideSelect testID="view-check.who" title={t('viewChecks.whoLooks')} selectedId={props.home ? 'home' : 'computer'}
+                    items={[{ id: 'home', title: t('viewChecks.yourHome'), subtitle: t('viewChecks.homeEven') },
+                        { id: 'computer', title: props.instead.computer, subtitle: t('viewChecks.computerWhile') }]}
+                    onSelect={id => props.instead?.onChange(id === 'home')} /> : null}
                 {/* Its row brings its own list, which would hang out over the fields. */}
                 {props.cost ? <View style={styles.cost}>{props.cost}</View> : null}
             </SettingLine>
@@ -91,4 +104,5 @@ const stylesheet = StyleSheet.create(theme => ({
     cost: { paddingHorizontal: theme.space.s16 },
     open: { gap: theme.space.s12, paddingTop: theme.space.s8, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16 },
     quiet: { color: theme.colors.text.secondary },
+    wrong: { color: theme.colors.state.danger.textForeground },
 }));

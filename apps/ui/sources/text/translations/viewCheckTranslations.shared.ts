@@ -60,6 +60,23 @@ export type ViewCheckCopy = Readonly<{
     value: string;
     looks: string;
     computerLooks: (params: Readonly<{ computer: string }>) => string;
+    /** Follows the schedule on its line: "Every day at 09:00 · your Home looks". */
+    homeLooks: string;
+    /** The choice between the Home and the computer, each with its condition below it. */
+    whoLooks: string;
+    yourHome: string;
+    homeEven: string;
+    computerWhile: string;
+    homeLeast: (params: Readonly<{ minutes: number }>) => string;
+    /** What the Home writes for an encrypted Account, where it knows neither the view nor its numbers. */
+    homeSealed: string;
+    /** A browser can't give the approval a check of the Home needs. */
+    homeNeedsApp: string;
+    /** A check the Home makes is one the person approved; `limit` is the one that counts until then. */
+    approveLimit: (params: Pick<Limit, 'limit'>) => string;
+    approveRule: string;
+    approve: string;
+    approveSave: string;
     thisComputer: string;
     on: string;
     paused: string;

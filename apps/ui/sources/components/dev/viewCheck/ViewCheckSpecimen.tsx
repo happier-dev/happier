@@ -3,6 +3,7 @@ import { View } from 'react-native';
 
 import { CheckForm, VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import type { CheckPreviewRead } from '@/components/workflows/checks/useCheckPreview';
+import { AT_ONCE, defaultCheckSchedule, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -14,7 +15,7 @@ const SOURCE = { viewRef: { artifactId: 'specimen', revision: { headerVersion: 1
 function numbers(values: readonly (number | null)[], counted?: number): CheckPreviewRead {
     const today = Math.floor(Date.now() / DAY) * DAY;
     const all = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value }));
-    return { kind: 'ready', source: SOURCE, machineId: 'specimen', preview: { previewRange: { from: today - 30 * DAY, to: today }, series: {
+    return { kind: 'ready', source: SOURCE, machineId: 'specimen', homeCanLook: false, preview: { previewRange: { from: today - 30 * DAY, to: today }, series: {
         periods: all.flatMap(({ period, value }) => value === null ? [] : [{ period, value, ...(counted === undefined ? {} : { sampleCount: counted }) }]),
         missingPeriods: all.filter(({ value }) => value === null).map(({ period }) => period),
         provenance: { queryRef: { rowId: 'specimen' }, completeness: { complete: true } } } } };
@@ -26,14 +27,21 @@ const SCENES: Readonly<Record<string, CheckPreviewRead>> = {
     counted: numbers(ORDERS, 340),
     few: numbers([61, 47]),
     first: numbers([]),
-    loading: { kind: 'loading', source: null, machineId: null },
-    table: { kind: 'no_numbers', source: SOURCE, machineId: null },
-    failed: { kind: 'failed', source: SOURCE, machineId: null, message: null },
+    loading: { kind: 'loading', source: null, machineId: null, homeCanLook: false },
+    table: { kind: 'no_numbers', source: SOURCE, machineId: null, homeCanLook: false },
+    failed: { kind: 'failed', source: SOURCE, machineId: null, homeCanLook: false, message: null },
 };
+
+/** One the Home already makes for the same numbers. */
+const HOME_CHECK = { kind: 'window', looker: 'home', triggerId: 'specimen' as never,
+    set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
+    value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' } } } satisfies ViewCheckRecord;
 
 function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: string }> & CustomModalInjectedProps) {
     const lifetime = useActiveServerAccountScopeLifetime();
-    return <CheckForm {...modal} name={name} record={null} lifetime={lifetime} onNew={() => {}} retry={() => {}} read={SCENES[scene] ?? SCENES.orders!} />;
+    const home = scene.startsWith('home');
+    return <CheckForm {...modal} artifactId="specimen" name={name} record={scene.startsWith('home-saved') ? HOME_CHECK : null} lifetime={lifetime} onNew={() => {}} retry={() => {}}
+        sealed={scene === 'home-sealed'} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true } : SCENES[scene] ?? SCENES.orders!} />;
 }
 
 /** The window "Tell me when…" with numbers of its own, for looking at each state. Nothing here is saved. */

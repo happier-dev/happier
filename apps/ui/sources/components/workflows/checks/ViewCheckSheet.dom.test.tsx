@@ -33,6 +33,7 @@ const automations = createWorkflowAutomationHttpBoundary();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { showViewCheckSheet } = await import('./ViewCheckSheet');
+const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; automations.clear(); await account.reset(); });
@@ -117,7 +118,10 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     await app.type('view-check.limit-field', '50');
     expect(app.find('view-check.would')?.textContent).toContain('It would have told you twice');
     expect(app.find('view-check.message')?.textContent).toContain('Orders is below 50');
-    expect(app.find('view-check.message')?.textContent).toContain('It’s 41. You wanted to know below 50.');
+    expect(app.find('view-check.message')?.textContent).toContain('It\'s 41. You wanted to know below 50.');
+    // This App can't have the Home look, so the computer does, and nothing says that something is missing.
+    expect(app.find('view-check.when')?.textContent).toContain('looks, while it is on');
+    expect(app.find('view-check.status')).toBeNull();
     // What a look costs is asked where it says when it looks.
     expect(app.find('view-check-trigger-query-estimate')).toBeNull();
     await app.press('view-check.when');
@@ -195,7 +199,7 @@ it('sends the words somebody wrote after the number, and shows them again', asyn
     await app.until(() => app.find('view-check.would'));
     await app.type('view-check.limit-field', '50');
     await app.type('view-check.words.field', 'Ask Mia.');
-    expect(app.find('view-check.message')?.textContent).toContain('It’s 47. Ask Mia.');
+    expect(app.find('view-check.message')?.textContent).toContain('It\'s 47. Ask Mia.');
     await app.press('view-check.submit');
     await app.until(() => automations.rows.size === 1 && !app.find('view-check.submit'));
     orders.answerSet([...automations.rows.keys()][0]!);
@@ -262,9 +266,19 @@ it('offers the least count for a View that counts what is behind its number', as
     expect(app.find('view-check.at-least.field')).not.toBeNull();
 });
 
-it('names where the notice goes, as chosen under Send to', async () => {
+it('shows the notice as it arrives, and names where it goes as chosen under Send to', async () => {
     await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
     const app = await openApp();
+    // The Home of an encrypted Account knows no number, so its notice shows none and no curve.
+    const states = createRoot(document.createElement('div'));
+    await act(async () => states.render(<ViewCheckSpecimen scene="home" name="Orders" />));
+    await app.until(() => app.find('view-check.message')?.textContent?.includes('You wanted to know below'));
+    expect(app.find('view-check.message.curve')).not.toBeNull();
+    await act(async () => states.render(<ViewCheckSpecimen scene="home-sealed" name="Orders" />));
+    await app.until(() => app.find('view-check.message')?.textContent?.includes('Your alert was reached'));
+    expect(app.find('view-check.message.curve')).toBeNull();
+    await act(async () => states.unmount());
+    await app.until(() => !app.find('view-check.message'));
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
     await app.press('view-check.to');

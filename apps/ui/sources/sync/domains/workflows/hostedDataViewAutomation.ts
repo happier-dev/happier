@@ -152,6 +152,25 @@ export async function readHostedDataViewBacktestInput(artifactId: string, condit
     return { ...workflowSeriesConditionBacktestPolicy(condition), granularity, viewRef, ...(machineId ? { machineId } : {}) };
 }
 
+/** Whether this App can have the Home read the View by itself: the same reads its save makes, without asking or writing anything. */
+export async function canHomeCheckDataView(artifactId: string, operation: ViewOperation): Promise<boolean> {
+    const { accountLifetime, signal } = operation;
+    let account: LazyActionAccountContext | undefined;
+    try {
+        requireInstalledDataViewBrokerClient(operation);
+        account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
+        const custody = bindUiBrokerAccount(account, signal);
+        if (custody.kind !== 'bound') return false;
+        await readHostedDataViewBrokerSource(openAnalyticsViewArtifact(await readViewArtifact(artifactId, operation)), 'alert',
+            custody.broker.pin.homeId, account, operation, ref => viewAuthoringContext(accountLifetime, ref));
+        return true;
+    } catch {
+        return false;
+    } finally {
+        account?.dispose();
+    }
+}
+
 async function requestViewConsent(
     { source, title }: SavedAnalyticsViewV1,
     signal: AbortSignal,

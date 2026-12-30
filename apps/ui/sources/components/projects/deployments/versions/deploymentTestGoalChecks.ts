@@ -3,6 +3,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { readViewCheckLimits } from '@/components/workflows/checks/viewCheck';
+import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
 export function findDeploymentTestGoalViews(
     views: readonly SavedAnalyticsViewV1[], goal: AnalyticsViewDefinitionInputV1, environmentId: string,
@@ -24,5 +25,5 @@ export function findDeploymentTestGoalViews(
 export function readDeploymentTestGoalChecks(views: readonly SavedAnalyticsViewV1[],
     sets: readonly WorkflowTriggerSetV1[], goal: AnalyticsViewDefinitionInputV1, environmentId: string) {
     return findDeploymentTestGoalViews(views, goal, environmentId).flatMap(({ artifactId }) =>
-        readViewCheckLimits(sets, artifactId));
+        readViewCheckLimits(sets, artifactId, readListedHostedDataViewDelivery));
 }

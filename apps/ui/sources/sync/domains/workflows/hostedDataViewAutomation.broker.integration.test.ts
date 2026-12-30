@@ -21,7 +21,7 @@ import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema, type AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -94,6 +94,7 @@ it('retries the committed schedule and preserves report approvals through replac
 
     // The setup Action emits the real create request. The Home boundary retains its reviewed cursor.
     let startsAt = Date.now() - 86_400_000;
+    let askedView: AutomationCloudDataViewTarget | undefined;
     const automations = createWorkflowAutomationHttpBoundary();
     home.answer(serverId, 'POST /v3/automations/query', { select: async (raw, { url, init }) => {
         if (typeof raw === 'object' && raw !== null && 'proposedSchedule' in raw) {
@@ -110,6 +111,7 @@ it('retries the committed schedule and preserves report approvals through replac
     } });
     home.answer(serverId, 'POST /v3/automations', { select: async (raw, request) => {
         const create = AutomationDefinitionCreateRequestSchema.parse(raw);
+        askedView = create.cloudDataView;
         const reviewedStart = create.triggers[0]?.intervalStartsAt;
         expect(reviewedStart).toBe(startsAt);
         const response = await automations.handle(new URL(request.url), request.init);
@@ -778,6 +780,130 @@ it('retries the committed schedule and preserves report approvals through replac
                 )).rejects.toMatchObject({ rawCode: 'currentness_conflict' });
 
                 interruptedPredecessor = undefined;
+
+                // "Tell me when…" lets the Home look by itself: started, changed, paused, resumed, stopped and taken back.
+                const { canHomeCheckDataView } = await import('./hostedDataViewAutomation');
+                expect(await canHomeCheckDataView(artifactId, operation)).toBe(true);
+                const withService = config.loadAppConfig();
+                installedBroker.mockReturnValue({});
+                expect(await canHomeCheckDataView(artifactId, operation)).toBe(false);
+                installedBroker.mockReturnValue(withService);
+                const { CheckForm } = await import('@/components/workflows/checks/ViewCheckSheet');
+                const { readViewChecks } = await import('@/components/workflows/checks/viewCheck');
+                const { readListedHostedDataViewDelivery } = await import('./hostedDataViewDeliveryBroker');
+                const { useState } = await import('react');
+                await home.setActionPolicy(serverId, ['artifact.get', DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, 'workflow.trigger.add', 'workflow.trigger.update',
+                    'workflow.trigger.list', 'workflow.trigger.remove'], 'ui', 'allowed');
+                const day = 86_400_000;
+                const reportStart = startsAt;
+                startsAt = Math.ceil(Date.now() / day) * day + 9 * 3_600_000;
+                const numbers = [60, 62, 61, 64, 63, 47, 62].map((value, index) => ({ value, period: { from: index * day, to: (index + 1) * day } }));
+                const windowRead = { kind: 'ready', source: { viewRef: { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' }, machineId: null,
+                    homeCanLook: true, preview: { previewRange: { from: 0, to: 7 * day }, series: { periods: numbers, missingPeriods: [],
+                        provenance: { queryRef: { rowId: 'audience' }, completeness: { complete: true } } } } } as const;
+                const onClose = vi.fn();
+                function CheckWindow({ record }: Pick<React.ComponentProps<typeof CheckForm>, 'record'>) {
+                    const [chrome, setChrome] = useState<Parameters<NonNullable<React.ComponentProps<typeof CheckForm>['setChrome']>>[0] | null>(null);
+                    return createElement(Fragment, null, createElement(CheckForm, { artifactId, name: 'Audience', record, lifetime: accountLifetime, onNew: () => {}, onClose, setChrome,
+                        read: windowRead, retry: () => {}, sealed: false, canApprove: true }), chrome && 'title' in chrome ? chrome.title : null, chrome && 'footer' in chrome ? chrome.footer : null);
+                }
+                const readSaved = async (id: string) => {
+                    const [set] = await listWorkflowTriggerSets({ automationId: id }, { accountLifetime });
+                    const [record] = readViewChecks(set ? [set] : [], artifactId, readListedHostedDataViewDelivery);
+                    if (record?.kind !== 'window' || record.looker !== 'home') throw new Error('Expected a check of the Home');
+                    return record;
+                };
+                const useWindow = async (record: Awaited<ReturnType<typeof readSaved>> | null, act: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>) => {
+                    onClose.mockClear();
+                    const window = await renderScreen(createElement(Fragment, null, createElement(CheckWindow, { record }), createElement(ModalProvider, null, null)));
+                    try { await act(window); } finally { await window.unmount(); }
+                };
+                const approve = async (window: Awaited<ReturnType<typeof renderScreen>>) => {
+                    await vi.waitFor(() => expect(window.findByTestId('hosted-terms-accept'), window.getTextContent()).not.toBeNull());
+                    await window.pressByTestIdAsync('hosted-terms-accept');
+                    await window.pressByTestIdAsync('hosted-terms-continue');
+                };
+                const closed = (window: Awaited<ReturnType<typeof renderScreen>>) => vi.waitFor(() => expect(onClose, window.getTextContent()).toHaveBeenCalledOnce());
+                const answerCheck = (id: string) => {
+                    const path = `/v3/automations/${id}`;
+                    const row = automations.rows.get(id)!;
+                    const view = askedView!;
+                    const ofView = (detail: ReturnType<typeof reportDetail>) => detail.hostedDataViewDeliveryReview?.kind === 'broker_delivery'
+                        ? { ...detail, hostedDataViewDeliveryReview: { ...detail.hostedDataViewDeliveryReview, target: view } } : detail;
+                    automations.rows.set(id, ofView(reportDetail(row, row.observationOnly)));
+                    home.answer(serverId, `GET ${path}`, { select: () => automations.rows.has(id) ? { body: automations.rows.get(id) } : { status: 404, body: { error: 'not_found' } } });
+                    home.answer(serverId, `PUT ${path}`, { select: async (raw, request) => {
+                        const input = AutomationDefinitionReconcileRequestSchema.parse(raw);
+                        const response = await automations.handle(new URL(request.url), request.init);
+                        if (!response?.ok) throw new Error('Expected the Home to update the check');
+                        const next = ofView(reportDetail(await response.json(), input.observationOnly ?? automations.rows.get(id)!.observationOnly));
+                        automations.rows.set(id, next);
+                        return { body: next };
+                    } });
+                    home.answer(serverId, `DELETE ${path}`, { select: async (_raw, request) => {
+                        const response = await automations.handle(new URL(request.url), request.init);
+                        return { status: response!.status, body: await response!.json() };
+                    } });
+                };
+                const newCheck = (known: readonly string[]) => [...automations.rows.keys()].find(id => !known.includes(id))!;
+                const permissionOf = (id: string) => automations.rows.get(id)!.observationOnly!.brokerDelivery!.permission;
+                const before = [...automations.rows.keys()];
+                await useWindow(null, async window => {
+                    expect(window.getTextContent()).toMatch(/your\sHome\slooks/);
+                    await window.pressByTestIdAsync('view-check.submit');
+                    // Saying no leaves the window as it was, with nothing saved.
+                    await vi.waitFor(() => expect(window.findByTestId('hosted-terms-cancel')).not.toBeNull());
+                    await window.pressByTestIdAsync('hosted-terms-cancel');
+                    expect(window.findByTestId('view-check.status')).toBeNull();
+                    expect(automations.rows.size).toBe(before.length);
+                    await window.pressByTestIdAsync('view-check.submit');
+                    await approve(window);
+                    await closed(window);
+                });
+                const checkId = newCheck(before);
+                expect(automations.rows.get(checkId)).toMatchObject({ name: 'Audience', enabled: true, assignments: [] });
+                answerCheck(checkId);
+
+                const firstCheck = permissionOf(checkId);
+                const started = await readSaved(checkId);
+                await useWindow(started, async window => {
+                    await act(async () => { window.findByTestId('view-check.limit-field')?.props.onChangeText('30'); });
+                    expect(window.findByTestId('view-check.asks')).not.toBeNull();
+                    await window.pressByTestIdAsync('view-check.submit');
+                    await approve(window);
+                    await closed(window);
+                });
+                const limited = await readSaved(checkId);
+                expect(limited.value).toEqual({ ...started.value, limit: 30 });
+                expect([await withdrawn(firstCheck), await withdrawn(permissionOf(checkId))]).toEqual([true, false]);
+
+                const toggle = async (window: Awaited<ReturnType<typeof renderScreen>>, on: boolean) => {
+                    await window.pressByTestIdAsync('view-check.when');
+                    await act(async () => { window.findByTestId('view-check.on.switch')?.props.onValueChange(on); });
+                    await window.pressByTestIdAsync('view-check.submit');
+                };
+                await useWindow(limited, async window => { await toggle(window, false); await closed(window); });
+                expect(automations.rows.get(checkId)?.triggers).toMatchObject([{ enabled: false }]);
+                expect(await withdrawn(permissionOf(checkId))).toBe(true);
+                await useWindow(await readSaved(checkId), async window => { await toggle(window, true); await approve(window); await closed(window); });
+                expect(automations.rows.get(checkId)?.triggers).toMatchObject([{ enabled: true }]);
+                expect(await withdrawn(permissionOf(checkId))).toBe(false);
+
+                const running = permissionOf(checkId);
+                await useWindow(await readSaved(checkId), async window => {
+                    await window.pressByTestIdAsync('view-check.stop');
+                    await vi.waitFor(() => expect(window.findByTestId('view-check.undo'), window.getTextContent()).not.toBeNull());
+                    expect(automations.rows.has(checkId)).toBe(false);
+                    expect(await withdrawn(running)).toBe(true);
+                    await window.pressByTestIdAsync('view-check.undo');
+                    await approve(window);
+                    await closed(window);
+                });
+                const backId = newCheck(before);
+                answerCheck(backId);
+                expect((await readSaved(backId)).value).toEqual(limited.value);
+                startsAt = reportStart;
+
                 const saved = automations.rows.get(automationId)!;
                 const editedPermission = saved.observationOnly?.brokerDelivery?.permission;
                 if (!editedPermission) throw new Error('Expected the edited schedule approval');

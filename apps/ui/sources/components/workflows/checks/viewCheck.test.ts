@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { AT_ONCE, buildCheckMessage, buildViewCheckWrite, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewChecks,
+import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
+
+import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
     renderCheckMessage, roundToStep, suggestCheckLimit, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
@@ -41,6 +43,30 @@ describe('a check of a saved Data View', () => {
         const notice = set.target.definition.blocks[1]!;
         const changed = { ...set, target: { ...set.target, definition: { ...set.target.definition, blocks: [...set.target.definition.blocks, { ...notice, id: 'again' }] } } };
         expect(readViewChecks([changed], 'view-1')).toMatchObject([{ kind: 'other', triggerId: 'trigger-1' }]);
+    });
+
+    it('opens a check of the Home with its rule and times, and leaves what it can’t show to the trigger window', () => {
+        const built = buildHomeCheckWrite(value);
+        if (!built.ready) throw new Error(built.missing);
+        expect(built.trigger).toMatchObject({ schedule: { kind: 'cron', timezone: 'UTC' } });
+        const set = { automationId: 'home-1', revision: 1, enabled: true, health: 'available', hostedDataViewArtifactId: 'view-1',
+            observationOnly: { kind: 'observationOnly', brokerDelivery: {}, brokerDeliveryReview: 'review' },
+            triggers: [{ ...built.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
+        const read = (delivery: HostedDataViewAutomationDelivery | null) => readViewChecks([set], 'view-1', () => delivery);
+        const { condition } = built.delivery;
+        expect(read(built.delivery)).toMatchObject([{ kind: 'window', looker: 'home', triggerId: 'trigger-1', value: { side: 'below', limit: 50, care: AT_ONCE } }]);
+        expect(readViewCheckLimits([set], 'view-1', () => built.delivery)).toEqual([{ automationId: 'home-1', enabled: true, side: 'below', limit: 50 }]);
+        expect(read({ kind: 'alert', condition: { ...condition, seasonality: 'weekday' } })).toMatchObject([{ kind: 'other' }]);
+        // An encrypted Account's list can't say what it sends; the window opens it.
+        expect(read(null)).toMatchObject([{ kind: 'sealed' }]);
+        expect(readViewChecks([set], 'view-1')).toHaveLength(1);
+        expect(readViewChecks([set], 'view-2')).toEqual([]);
+    });
+
+    it('asks the Home for no more than one look in fifteen minutes', () => {
+        const every = (minutes: number) => buildHomeCheckWrite({ ...value, when: { kind: 'schedule', schedule: null, expression: '', timezone: null, everyMs: minutes * 60_000 } });
+        expect(every(14)).toMatchObject({ missing: 'too_often' });
+        expect(every(15)).toMatchObject({ ready: true });
     });
 
     it('names what is missing', () => {

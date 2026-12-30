@@ -1,6 +1,8 @@
 import { AnalyticsViewRevisionV1Schema, type AnalyticsViewSeriesInputV1 } from '@happier-dev/database-protocol/v1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { HOSTED_DATA_VIEW_MIN_INTERVAL_MS } from '@happier-dev/protocol/automations/automationSchedule';
+import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
@@ -12,6 +14,8 @@ import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/wo
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
+import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
 import { bindWorkflowValueToken } from '../editor/workflowPromptSuggestions';
 import { buildTriggerDefinition, createDefaultWhen, readNotificationSendTo, readTriggerWhen, writeNotificationSendTo,
@@ -46,12 +50,14 @@ export type ViewCheckValue = Readonly<{
     when: CheckSchedule;
     care: CheckCare;
 }>;
-export function isViewCheckEnabled(set: WorkflowTriggerSetV1): boolean {
-    return set.enabled && set.triggers.some(trigger => trigger.enabled);
-}
-
+type SetTriggerId = WorkflowTriggerSetV1['triggers'][number]['id'];
+/** What a check of the Home is made of. It writes the message itself, to the Inbox and the phone. */
+export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care'>;
 export type ViewCheckRecord =
-    | Readonly<{ kind: 'window'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
+    | Readonly<{ kind: 'window'; looker: 'computer'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
+    | Readonly<{ kind: 'window'; looker: 'home'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId; value: HomeCheckValue }>
+    /** A check of the Home for an encrypted Account: its limit can be read only once it is opened here. */
+    | Readonly<{ kind: 'sealed'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId }>
     /** Written or changed elsewhere: it opens in the trigger's own window. */
     | Readonly<{ kind: 'other'; set: WorkflowTriggerSetV1; triggerId: string | null }>;
 
@@ -103,7 +109,40 @@ export function defaultCheckSchedule(granularity: ViewCheckSource['granularity']
         everyMs: TRIGGER_INTERVAL_UNIT_MS.hours, intervalUnit: 'hours' } : daily;
 }
 
-export type ViewCheckMissing = 'limit' | 'second_limit' | 'machine' | 'schedule';
+/** The Home keeps its times in UTC. An interval has no clock time to keep. */
+export function homeCheckSchedule(when: CheckSchedule): CheckSchedule {
+    return when.everyMs === undefined ? { ...when, timezone: 'UTC' } : when;
+}
+
+const HOME_SERIES = { kind: 'result' as const, producer: { blockId: 'data-view', scope: { kind: 'current' as const } }, path: [] };
+function buildHomeCheckCondition(side: CheckSide, limit: number, care: CheckCare, cooldownMs?: number) {
+    return { ...buildViewCheckCondition(side, limit, care, cooldownMs), series: HOME_SERIES };
+}
+
+/** What the Home has to be asked for, or what it still needs. */
+export function buildHomeCheckWrite(value: HomeCheckValue) {
+    const missing = missingLimit(value);
+    if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
+    const trigger: AutomationTriggerDefinitionInput | null = buildTriggerDefinition({ when: homeCheckSchedule(value.when), enabled: true, sessionId: null });
+    if (trigger?.kind !== 'schedule' || trigger.schedule.kind === 'once') return { ready: false, missing: 'schedule' } as const;
+    if (trigger.schedule.kind === 'interval' && trigger.schedule.everyMs < HOSTED_DATA_VIEW_MIN_INTERVAL_MS) return { ready: false, missing: 'too_often' } as const;
+    const delivery = { kind: 'alert' as const, condition: buildHomeCheckCondition(value.side, value.limit, value.care) } satisfies HostedDataViewAutomationDelivery;
+    return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule } } as const;
+}
+
+/** A check of the Home with what it sends, or null for one this window would change by saving it. */
+export function openHomeCheck(set: WorkflowTriggerSetV1, delivery: HostedDataViewAutomationDelivery): Extract<ViewCheckRecord, { looker: 'home' }> | null {
+    const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
+    const when = trigger && readTriggerWhen(trigger);
+    if (!trigger || when?.kind !== 'schedule' || when.once !== undefined || delivery.kind !== 'alert' || delivery.destination || delivery.condition.kind !== 'threshold') return null;
+    const { condition } = delivery;
+    const { direction: side, threshold: limit } = condition;
+    const care = readCare(condition);
+    return sameStrictJsonValue(buildHomeCheckCondition(side, limit, care, condition.cooldownMs), { ...condition, consecutiveReadings: care.readings })
+        ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care } } : null;
+}
+
+export type ViewCheckMissing = 'limit' | 'second_limit' | 'machine' | 'schedule' | 'too_often';
 
 function missingLimit({ side, limit, care }: Pick<ViewCheckValue, 'side' | 'limit' | 'care'>): 'limit' | 'second_limit' | null {
     if (limit === null) return 'limit';
@@ -144,6 +183,8 @@ export function buildViewCheckWrite(source: ViewCheckSource, value: ViewCheckVal
     } } as const;
 }
 
+export const isCheckOn = (set: WorkflowTriggerSetV1) => set.enabled && set.triggers.some(trigger => trigger.enabled);
+
 function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSource | 'other' | null {
     if (set.target?.kind !== 'inline') return null;
     for (const block of set.target.definition.blocks) {
@@ -160,7 +201,7 @@ function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSou
     return null;
 }
 
-function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): Extract<ViewCheckRecord, { kind: 'window' }> | null {
+function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
     const notice = set.target?.kind === 'inline' ? set.target.definition.blocks[1] : undefined;
     const machineId = set.project?.machineId;
@@ -179,28 +220,40 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): E
         definition: { ...set.target.definition, blocks: set.target.definition.blocks.map(block => block === notice
             ? { ...notice, onlyWhen: { ...notice.onlyWhen, consecutiveReadings: 1 } } : block) } } : set.target;
     return rebuilt.ready && target && sameStrictJsonValue(rebuilt.write.target, target)
-        ? { kind: 'window', set, triggerId: trigger.id, value, machineId } : null;
+        ? { kind: 'window', looker: 'computer', set, triggerId: trigger.id, value, machineId } : null;
 }
 
-/** Every check of this Data View among the Account's trigger sets. */
-export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId: string): readonly ViewCheckRecord[] {
+/**
+ * Every check of this Data View among the Account's trigger sets. `readDelivery` says what one of the Home's sends; it comes
+ * with the Home's own code, which a bell on a Board card doesn't load only to know that there is one.
+ */
+export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId: string,
+    readDelivery?: (review: string | undefined) => HostedDataViewAutomationDelivery | null): readonly ViewCheckRecord[] {
     return sets.flatMap((set): ViewCheckRecord[] => {
         const other = { kind: 'other' as const, set, triggerId: set.triggers[0]?.id ?? null };
-        if (set.hostedDataViewArtifactId === artifactId && set.observationOnly?.hostedDataViewAlert) return [other];
+        if (set.hostedDataViewArtifactId === artifactId && set.observationOnly) {
+            const { hostedDataViewAlert, brokerDelivery, brokerDeliveryReview } = set.observationOnly;
+            const [trigger] = set.triggers;
+            if (hostedDataViewAlert) return [other];
+            if (!brokerDelivery || !trigger) return [];
+            const delivery = readDelivery?.(brokerDeliveryReview) ?? null;
+            // A digest compares nothing. An encrypted Account's list can't tell the two apart yet.
+            return delivery === null ? [{ kind: 'sealed', set, triggerId: trigger.id }] : delivery.kind === 'digest' ? [] : [openHomeCheck(set, delivery) ?? other];
+        }
         const source = readSource(set, artifactId);
         return source === null ? [] : [source === 'other' ? other : readWindowRecord(set, source) ?? other];
     });
 }
 
-export function readViewCheckLimits(sets: readonly WorkflowTriggerSetV1[], artifactId: string) {
-    return readViewChecks(sets, artifactId).flatMap(record => {
+export function readViewCheckLimits(sets: readonly WorkflowTriggerSetV1[], artifactId: string, readDelivery?: Parameters<typeof readViewChecks>[2]) {
+    return readViewChecks(sets, artifactId, readDelivery).flatMap(record => {
         const { set } = record;
         const hosted = set.hostedDataViewArtifactId === artifactId
             ? set.observationOnly?.hostedDataViewAlert?.condition : undefined;
         const value = record.kind === 'window' ? record.value
             : hosted?.kind === 'threshold' ? { side: hosted.direction, limit: hosted.threshold } : null;
         return value?.limit != null
-            ? [{ automationId: set.automationId, enabled: isViewCheckEnabled(set), side: value.side, limit: value.limit }]
+            ? [{ automationId: set.automationId, enabled: isCheckOn(set), side: value.side, limit: value.limit }]
             : [];
     });
 }
