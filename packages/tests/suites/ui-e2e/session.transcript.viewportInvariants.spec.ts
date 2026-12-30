@@ -903,4 +903,55 @@ test.describe('ui e2e: transcript viewport invariants', () => {
     assertNoSilentBails(phaseEvents, 'prepend');
     assertTransactionOwnerTargetSpread(phaseEvents, 'prepend');
   });
+
+  test('Navigate opens on the newest turn and loads earlier history from the end of the list', async ({ page }) => {
+    test.setTimeout(180_000);
+    if (!sessionId) throw new Error('missing seeded session fixtures');
+
+    const messagePath = `/v1/sessions/${sessionId}/messages`;
+    let openingTranscript = true;
+    await page.route((url) => url.pathname === messagePath, async (route) => {
+      const { searchParams } = new URL(route.request().url());
+      // An older server can reject role filtering while still serving the full transcript.
+      if (searchParams.has('roles') || searchParams.has('role')) {
+        await route.fulfill({ status: 400 });
+        return;
+      }
+      // Use the suite's entry-fill fixture so the chat leaves older pages for Navigate.
+      if (openingTranscript && searchParams.has('beforeSeq')) await new Promise((resolve) => setTimeout(resolve, 700));
+      await route.continue();
+    });
+    await openSeededSessionColdAndSettle(page);
+    openingTranscript = false;
+    await page.getByTestId('session-action-rail:navigation').click();
+    const pane = page.getByTestId('session-transcript-navigation-pane');
+    const entries = pane.locator('[data-testid^="session-transcript-navigation-entry:"]');
+    const loadEarlier = pane.getByTestId('session-transcript-navigation-load-earlier');
+    const busyLoadEarlier = pane.locator('[data-testid="session-transcript-navigation-load-earlier"]:is(:disabled, [aria-disabled="true"])');
+    const firstTurn = entries.filter({ hasText: `SEED_MARKER_0 ${run.runId}` });
+    await expect(entries.first()).toContainText(`SEED_MARKER_${SEED_TURN_COUNT} ${run.runId}`);
+    await expect(firstTurn).toHaveCount(0);
+    await expect(loadEarlier).toBeVisible();
+
+    // The seeded turns produce multiple pages with the six-message page size above.
+    for (let pageIndex = 0; pageIndex <= SEED_TURN_COUNT && await loadEarlier.count() > 0; pageIndex += 1) {
+      await loadEarlier.scrollIntoViewIfNeeded();
+      await expect(loadEarlier).toBeEnabled();
+      const [olderPage] = await Promise.all([
+        page.waitForResponse((response) => {
+          const { pathname, searchParams } = new URL(response.url());
+          return pathname === messagePath && searchParams.has('beforeSeq')
+            && !searchParams.has('roles') && !searchParams.has('role');
+        }),
+        loadEarlier.press('Enter'),
+      ]);
+      expect(olderPage.ok()).toBe(true);
+      await expect(busyLoadEarlier).toHaveCount(0);
+    }
+
+    await expect(loadEarlier).toHaveCount(0);
+    await expect(firstTurn).toBeVisible();
+    await expect(entries.last()).toContainText(`SEED_MARKER_0 ${run.runId}`);
+  });
+
 });
