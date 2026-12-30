@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1, createSavedSecretProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
+import { getTranslationValue } from '@/text';
+
 import { presentProviderError, presentProviderRecoveryAction } from './errorPresentation';
 
 describe('provider error presentation', () => {
@@ -209,6 +211,25 @@ describe('provider error presentation', () => {
             descriptionKey: 'settingsProviders.errors.managedRequiresDaemonDescription',
             action: 'review_connection',
         }));
+    });
+
+    it('names the gateway computer that is offline and offers Retry', () => {
+        const error = {
+            v: 1, code: 'provider_gateway_machine_offline', retryable: true, action: 'retry',
+            connectionId: 'pc_work', machineId: 'gateway-computer',
+        };
+        const present = presentProviderError(error);
+        expect({
+            title: getTranslationValue(present.titleKey, 'en'),
+            description: getTranslationValue(present.descriptionKey, 'en'),
+            action: present.action,
+            context: present.context,
+        }).toEqual({
+            title: "The gateway's computer is offline",
+            description: "This gateway runs on another computer, and that one is offline. Start it, or choose another computer in the gateway's settings.",
+            action: 'retry',
+            context: { connectionId: 'pc_work', machineId: 'gateway-computer' },
+        });
     });
 
     it('presents materialization failures as connection review rather than restart continuity', () => {

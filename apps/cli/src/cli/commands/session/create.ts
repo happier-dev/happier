@@ -262,7 +262,8 @@ export async function cmdSessionCreate(
   const created = readSessionSpawnNewActionResultV1(parsedCreated.data);
   if (created.type === 'error') {
     const { type: _type, code, retryable, ...cause } = created;
-    const providerMessage = 'providerError' in cause && cause.providerError?.code === 'provider_not_enabled_on_machine'
+    const providerCode = 'providerError' in cause ? cause.providerError?.code : undefined;
+    const providerMessage = providerCode === 'provider_not_enabled_on_machine' || providerCode === 'provider_gateway_machine_offline'
       ? resolveActionFailureMessage(undefined, undefined, code, cause) : undefined;
     const error = { code, ...(retryable ? { retryable: true } : {}), ...cause,
       ...(providerMessage ? { message: providerMessage } : {}) };

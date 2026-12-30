@@ -11,7 +11,7 @@ import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/id
 it.each(['plugin_mcp_preparation_unavailable', 'agent_runtime_daemon_service_generation_not_current',
   'native_agent_privileged_effect_authority_unavailable', 'native_agent_privileged_effect_outcome_unknown',
   'skills_unavailable', 'team_credential_provider_selection_not_current', 'provider_compatibility_unverified',
-  'provider_endpoint_unavailable', 'agent_startup_model_reconciliation_failed'])('retains only the closed startup refusal %s', code => {
+  'provider_endpoint_unavailable', 'machine_offline', 'provider_gateway_machine_offline', 'agent_startup_model_reconciliation_failed'])('retains only the closed startup refusal %s', code => {
   const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
   const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
   try {

@@ -72,6 +72,7 @@ const ERROR_SUMMARIES = {
   runner_entrypoint_unavailable: 'Happier could not verify the foreground runner executable.',
   provider_managed_requires_daemon: 'This managed Provider must be launched through the Happier daemon.',
   provider_machine_unavailable: 'The selected machine is unavailable.',
+  provider_gateway_machine_offline: 'The computer this gateway runs on is offline.',
   machine_offline: 'This computer is offline.',
   agent_unavailable: 'The selected machine daemon does not support this Provider operation.',
   agent_timeout: 'The selected machine daemon timed out while handling the Provider operation.',
@@ -86,6 +87,11 @@ const ERROR_SUMMARIES = {
   provider_profile_migration_source_not_found: 'The source profile was not found for Provider migration.',
   provider_profile_migration_conflict: 'The Provider profile migration conflicts with current settings.',
 } as const satisfies Record<ProviderErrorCodeV1, string>;
+
+const GATEWAY_COMPUTER_OFFLINE = [
+  ERROR_SUMMARIES.provider_gateway_machine_offline,
+  'Start it, or choose another one for the gateway.',
+] as const;
 
 const PROVIDER_REQUEST_REFUSED = 'The provider refused this request';
 export const PROVIDER_REQUEST_REFUSED_PREVIEW = `${PROVIDER_REQUEST_REFUSED}. Check what your plan and region allow there, or choose another model.`;
@@ -165,6 +171,7 @@ export function isProviderPreparationFaultV1({ code, failureCause }: ProviderErr
 
 /** What happened and what to do next, without the names of the connection or the computer. */
 export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [summary: string, recovery: string] {
+  if (error.code === 'provider_gateway_machine_offline') return GATEWAY_COMPUTER_OFFLINE;
   if (error.savedSecretReason === 'reference_forbidden') {
     return [
       `This Saved Secret is no longer shared with you. (${error.code})`,
@@ -276,6 +283,7 @@ export function readProviderRefusalCodeV1(failure: Readonly<{ error?: unknown; e
   const { error, errorCode, failureCause } = failure;
   const code = ProviderErrorCodeV1Schema.safeParse(isRecord(failureCause) && failureCause.errorCode || errorCode).data;
   if (!code || typeof error !== 'string') return undefined;
+  if (code === 'provider_gateway_machine_offline' && error === GATEWAY_COMPUTER_OFFLINE.join(' ')) return code;
   return error.includes(`(${code})`) || code === 'provider_secret_unavailable' && error.startsWith(UNREADABLE_KEY[0])
     && error.includes(UNREADABLE_KEY[1]) ? code : undefined;
 }

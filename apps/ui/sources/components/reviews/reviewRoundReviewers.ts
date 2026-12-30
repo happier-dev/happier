@@ -462,7 +462,11 @@ export function projectRoundReviewerSteps(
 }
 
 /** The Machine, not the reviewer's Agent or model, is why these stopped it. */
-const MACHINE_PROVIDER_ERRORS: ReadonlySet<string> = new Set<ProviderErrorCodeV1>(['machine_offline', 'provider_machine_unavailable']);
+const MACHINE_PROVIDER_ERRORS: ReadonlySet<string> = new Set<ProviderErrorCodeV1>([
+  'machine_offline',
+  'provider_machine_unavailable',
+  'provider_gateway_machine_offline',
+]);
 
 /** A usage limit, a sign-in or model problem stops the same Agent and model again, so the way on is another one. */
 function reviewerEngineStopped(reason: ReviewerReason | undefined): boolean {

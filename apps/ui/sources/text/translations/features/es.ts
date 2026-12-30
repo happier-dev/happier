@@ -19824,6 +19824,8 @@ const es = {
         fetchModelsYes: 'Usar el endpoint de lista de modelos del proveedor', fetchModelsNo: 'Añadir los ID de modelo manualmente', verifyTitle: 'Conectar', verifyFooter: 'Prueba primero cuando sea posible y después guarda el proveedor.', save: 'Guardar proveedor', connect: 'Conectar proveedor',
     },
     errors: {
+        gatewayMachineOfflineTitle: "La máquina del gateway está sin conexión",
+        gatewayMachineOfflineDescription: "Este gateway se ejecuta en otra máquina, que está sin conexión. Iníciala o elige otra máquina en los ajustes del gateway.",
         secretNotSharedDescription: "Este Secreto guardado ya no se comparte contigo. Pide a la persona propietaria que vuelva a compartirlo o elige otro Secreto guardado.",
         probeResponseInvalidTitle: "La respuesta del proveedor no es válida",
         agentRuntimeUnsupportedTitle: "El entorno del agente no es compatible",

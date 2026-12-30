@@ -7,7 +7,10 @@ import { ConnectedServiceBindingsV2Schema, ProviderCatalogRuntimeStateRecordV1Sc
 import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import * as persistence from '@/persistence';
@@ -727,6 +730,8 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       expect(catalog.machineGrants.some(grant => grant.machineId === peerId)).toBe(true);
       expect(grant).toMatchObject({ status: 'success', connection: {
         authorized: true, grants: { machineState: 'valid' },
+        deployment: { targetMachineId: peerId },
+        gatewayPlacement: { kind: 'machine', machineId: fixture.machineId },
         runtime: { health: 'not_checked', modelCount: null },
       } });
       expect(transport.call).not.toHaveBeenCalled();
@@ -772,11 +777,11 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         return response;
       });
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-      const admission = createRuntimeProviderSpawnAuthorizationAttempt({
+      const admit = (machineId = peerId) => createRuntimeProviderSpawnAuthorizationAttempt({
         selection: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
           agentTargetKey: fixture.agentTargetKey, providerConnectionId: 'run-gateway', modelId: 'gateway-model',
         } }),
-        machineId: peerId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId,
+        machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId,
         lease: fixture.lease, getAccountSettingsSnapshot: snapshot,
         resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
         readModelProjection: createAccountScopedProviderModelProjectionReader({
@@ -786,6 +791,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         }),
         materializationBaseDir: join(homeDir, 'spawn-materialization'),
       });
+      const admission = admit();
       try {
         await Promise.race([answered, admission.then(result => {
           if (!result.ok) throw new Error(`Peer admission refused before its hub read: ${result.error.code}`);
@@ -821,6 +827,51 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         await admission;
         vi.useRealTimers();
       }
+      const machineUnavailable = {
+        error: 'Machine unavailable',
+        errorCode: RPC_ERROR_CODES.FORBIDDEN,
+        failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+      } as const;
+      const machineOffline = createRpcCallError({
+        ...machineUnavailable,
+        machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+      });
+      for (const transportError of [machineOffline, createRpcCallError(machineUnavailable)]) {
+        transport.call.mockImplementationOnce(async input => {
+          expect(input).toMatchObject({
+            machineId: fixture.machineId,
+            method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+            request: { sourceCatalog: true },
+          });
+          throw transportError;
+        });
+        const refused = await admit();
+        expect(refused).toMatchObject({ ok: false, error: {
+          code: 'provider_gateway_machine_offline', retryable: true, action: 'retry',
+          machineId: fixture.machineId, connectionId: request.connectionId,
+          failureCause: machineUnavailable.failureCause,
+        } });
+        if (refused.ok) throw new Error('Expected the offline Gateway to refuse admission');
+        expect(describeProviderRefusalV1(refused.error)).toBe(
+          'The computer this gateway runs on is offline. Start it, or choose another one for the gateway.',
+        );
+      }
+
+      const otherRefusal = createProviderErrorV1('provider_connection_changed', {
+        machineId: fixture.machineId, connectionId: request.connectionId,
+      });
+      transport.call.mockResolvedValueOnce({ status: 'error', error: otherRefusal });
+      expect(await admit()).toEqual({ ok: false, error: otherRefusal });
+
+      transport.call.mockImplementationOnce(async input => {
+        expect(input).toMatchObject({ machineId: fixture.machineId, method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION });
+        expect(input.request).not.toHaveProperty('sourceCatalog');
+        throw machineOffline;
+      });
+      expect(await admit(fixture.machineId)).toMatchObject({ ok: false, error: {
+        code: 'machine_offline', retryable: true, machineId: fixture.machineId, connectionId: request.connectionId,
+        failureCause: machineUnavailable.failureCause,
+      } });
       transport.call.mockImplementationOnce(async input => {
         const reply = DaemonProviderProbeResponseV1Schema.parse(await callHub(input));
         return reply.status === 'success' ? { ...reply, requestFingerprint: createProviderProbeRequestFingerprintV1({

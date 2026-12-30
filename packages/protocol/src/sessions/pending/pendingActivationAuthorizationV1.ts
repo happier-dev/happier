@@ -36,7 +36,7 @@ export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() =>
   'connected_service_auth_group_authority_group_missing',
   'connected_service_credential_reconnect_required', 'connected_service_credential_refresh_unavailable',
   'provider_connection_disabled', 'provider_account_grant_stale', 'provider_not_enabled_on_machine', 'provider_machine_grant_stale',
-  'provider_connection_not_found', 'provider_model_not_found',
+  'provider_connection_not_found', 'provider_model_not_found', 'provider_gateway_machine_offline',
   'provider_binding_changed', 'codex_continuation_unreachable', 'AGENT_RESUME_PROVIDER_STATE_MISSING', 'agent_isolation_unavailable', 'plugin_disabled', 'saved_secret_unavailable',
   'team_credential_provider_binding_unavailable', 'held_by_person',
   ...(Object.keys(SESSION_WORKSPACE_FAILURE_PREVIEWS) as SessionWorkspaceFailureCodeV1[]),

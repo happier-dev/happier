@@ -308,6 +308,7 @@ it.each([
   { stopped: 'its usage limit', offers: true, reason: { run: 'failed', runtimeIssue: { code: 'usage_limit', source: 'usage_limit' } } },
   { stopped: 'its sign-in', offers: true, reason: { run: 'failed', errorCode: 'provider_endpoint_auth_required' } },
   { stopped: 'its computer', offers: false, reason: { run: 'failed', errorCode: 'machine_offline' } },
+  { stopped: 'its gateway computer', offers: false, reason: { run: 'failed', errorCode: 'provider_gateway_machine_offline' } },
   { stopped: 'its result', offers: false, reason: { run: 'failed', errorCode: 'invalid_output' } },
 ] as const)('leads to another model for a reviewer stopped by $stopped: $offers', async ({ stopped, offers, reason }) => {
   const screen = await renderReview({ reviewId: `stopped-by-${stopped.replaceAll(' ', '-')}`, state: 'failed', comments: [], round: {

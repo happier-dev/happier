@@ -7531,6 +7531,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             unsavedDescription: 'Diesen Provider-Entwurf verwerfen? Gespeicherte Schlüssel bleiben in Secrets.',
         },
         errors: {
+            gatewayMachineOfflineTitle: "Der Rechner des Gateways ist offline",
+            gatewayMachineOfflineDescription: "Dieses Gateway läuft auf einem anderen Rechner, und der ist offline. Starte ihn oder wähle in den Einstellungen des Gateways einen anderen Rechner.",
             secretNotSharedDescription: "Dieses gespeicherte Secret wird nicht mehr mit dir geteilt. Bitte die Person, der es gehört, es erneut zu teilen, oder wähle ein anderes gespeichertes Secret.",
             machineOfflineTitle: "Dieser Rechner ist offline",
             machineOfflineDescription: "Provider werden auf einem Rechner geprüft. Wähle einen anderen Rechner oder starte ihn und versuche es erneut.",

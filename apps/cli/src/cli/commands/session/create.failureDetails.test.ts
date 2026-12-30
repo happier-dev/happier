@@ -347,15 +347,18 @@ it.each([
 });
 
 it.each([
-  'provider', 'provider_off', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'child_exit', 'content_root_pending',
+  'provider', 'provider_off', 'gateway_offline', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'child_exit', 'content_root_pending',
   'home_unavailable', 'connected_account_missing', 'admission', 'wait_admission', 'wait_timeout',
   'team_authentication', 'default_agent_unavailable',
 ] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
   const waitsAfterCreation = kind === 'wait_admission' || kind === 'wait_timeout';
   const sessionId = 'c123456789012345678901234';
-  const providerError = createProviderErrorV1(kind === 'provider_off' ? 'provider_not_enabled_on_machine' : 'provider_endpoint_unavailable', {
-    connectionId: 'pc_gateway', machineId: 'machine-a',
-  });
+  const providerError = createProviderErrorV1(
+    kind === 'provider_off' ? 'provider_not_enabled_on_machine'
+      : kind === 'gateway_offline' ? 'provider_gateway_machine_offline' : 'provider_endpoint_unavailable',
+    { connectionId: 'pc_gateway', machineId: kind === 'gateway_offline' ? 'gateway-machine' : 'machine-a' },
+  );
+  const gatewayOfflineMessage = 'The computer this gateway runs on is offline. Start it, or choose another one for the gateway.';
   const unknownModelError = createProviderErrorV1('provider_compatibility_unverified', {
     connectionId: 'pc_gateway', machineId: 'machine-a',
   });
@@ -401,7 +404,7 @@ it.each([
       }))
     : kind === 'team_authentication'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'session_access_authentication_required', retryable: false })
-    : kind === 'provider' || kind === 'provider_off'
+    : kind === 'provider' || kind === 'provider_off' || kind === 'gateway_offline'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed',
         retryable: providerError.retryable, providerError })
     : kind === 'child_exit'
@@ -471,6 +474,7 @@ it.each([
             code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null },
           } }
           : kind === 'provider' ? { code: 'spawn_failed', retryable: true, providerError }
+          : kind === 'gateway_offline' ? { code: 'spawn_failed', retryable: true, providerError, message: gatewayOfflineMessage }
           : kind === 'provider_off' ? { code: 'spawn_failed', providerError,
             message: expect.stringMatching(/Settings > Providers.*happier providers enable pc_gateway --machine machine-a.*your own computer/) }
           : kind === 'unknown_model' ? { code: 'spawn_failed', details: { providerError: unknownModelError },

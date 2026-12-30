@@ -82,6 +82,17 @@ it.each(['switch', 'start', 'stored start'] as const)('says a refused Provider %
     expect(outcome.technicalDetails.map(line => line.value)).not.toContain(failure.error);
 });
 
+it('localizes a stored gateway offline refusal without repeating its English sentence', () => {
+    const refusal = createProviderErrorV1('provider_gateway_machine_offline', { connectionId: 'pc_work', machineId: 'gateway-computer' });
+    const failure = ActionExecuteFailureSchema.parse({
+        ok: false, errorCode: 'spawn_failed', error: describeProviderRefusalV1(refusal),
+        failureCause: { phase: 'session.launch', errorClass: 'Error', errorCode: refusal.code, httpStatus: null },
+    });
+    const outcome = presentActionFailureOutcome(failure, undefined, failure.error);
+    expect(outcome).toMatchObject({ reason: t('settingsProviders.errors.gatewayMachineOfflineDescription'), message: null, code: failure.errorCode });
+    expect(outcome.technicalDetails.map(line => line.value)).not.toContain(failure.error);
+});
+
 it('says why an approved second opinion asked nobody', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'preview_changed', effectAttempted: false,
         error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' });

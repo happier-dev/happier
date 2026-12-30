@@ -7745,6 +7745,8 @@ const enSettingsProviders = {
       'Discard this provider draft? Keys you saved stay in Secrets.',
   },
   errors: {
+    gatewayMachineOfflineTitle: "The gateway's computer is offline",
+    gatewayMachineOfflineDescription: "This gateway runs on another computer, and that one is offline. Start it, or choose another computer in the gateway's settings.",
     secretNotSharedDescription: "This Saved Secret is no longer shared with you. Ask its owner to share it again, or choose another Saved Secret.",
     secretMissingTitle: 'API key needed',
     machineOfflineTitle: 'This machine is offline',

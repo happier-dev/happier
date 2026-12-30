@@ -20096,6 +20096,8 @@ const fr = {
         fetchModelsYes: 'Utiliser l’endpoint de liste de modèles du provider', fetchModelsNo: 'Ajouter les ids de modèle manuellement', verifyTitle: 'Connecter', verifyFooter: 'Teste d’abord si possible, puis enregistre le provider.', save: 'Enregistrer le provider', connect: 'Connecter le provider',
     },
     errors: {
+        gatewayMachineOfflineTitle: "La machine de la passerelle est hors ligne",
+        gatewayMachineOfflineDescription: "Cette passerelle tourne sur une autre machine, qui est hors ligne. Démarre-la ou choisis une autre machine dans les réglages de la passerelle.",
         secretNotSharedDescription: "Ce secret enregistré n’est plus partagé avec toi. Demande à la personne qui le possède de le partager à nouveau ou choisis un autre secret enregistré.",
         probeResponseInvalidTitle: "La réponse du provider est invalide",
         agentRuntimeUnsupportedTitle: "L’environnement de l’agent n’est pas pris en charge",

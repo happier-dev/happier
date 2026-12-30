@@ -319,7 +319,8 @@ describe('activatePendingInactiveSession', () => {
     expect(onActivationRejected).toHaveBeenCalledWith({ sessionId: row.id, reason: 'spawn-rejected', failureDetails });
   });
 
-  it.each(['provider_machine_grant_stale', 'provider_account_grant_stale', 'provider_model_not_found', 'provider_connection_not_found'] as const)(
+  it.each(['provider_machine_grant_stale', 'provider_account_grant_stale', 'provider_model_not_found',
+    'provider_connection_not_found', 'provider_gateway_machine_offline'] as const)(
     'tells the person whose message waits that the start was refused with %s', code => {
       expect(classifyPendingActivationSpawnResult({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'private',
         errorDetail: { kind: 'provider_error', providerError: createProviderErrorV1(code, { connectionId: 'pc_local' }) } }, 'session-1'))
