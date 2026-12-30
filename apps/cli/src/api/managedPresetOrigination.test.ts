@@ -65,6 +65,6 @@ it.each(['bound', 'unbound', 'withdrawn'] as const)('resolves exact preset custo
     const result = await prepareOriginalAccountManagedPresetAcquire({ input, requestId: 'exact-create',
         credentials: { token: 'requester-account', encryption: null }, serverHttpBaseUrl: 'https://exact-home.test' });
     expect(result).toEqual(state === 'withdrawn' ? { kind: 'refused', code: 'preset_not_found' }
-        : { kind: 'bound', input: { ...input, controller }, controllerAccess });
+        : { kind: 'bound', input: { ...input, controller }, controllerAccess, requestAtTeamPreset: true });
     expect(paths).toEqual(['/v1/machines/presets/get', MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1]);
 });

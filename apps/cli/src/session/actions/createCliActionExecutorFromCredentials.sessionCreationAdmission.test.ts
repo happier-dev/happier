@@ -558,7 +558,7 @@ describe('paired terminal Action admission', () => {
                 }
                 // This computer's own sign-in queues at Home for the Session's own Machine, before that Machine is ready.
                 expect(url).toBe(`https://home.test/v2/sessions/${sessionId}/pending`);
-                expect(body).toMatchObject({ localId: input.localId, targetMachineId: machineId, messageRole: 'user' });
+                expect(body).toMatchObject({ localId: input.localId, messageRole: 'user' });
                 expect(body).not.toHaveProperty('content');
                 expect(decryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, ciphertextBase64: (body as { ciphertext: string }).ciphertext }))
                     .toMatchObject({ content: { text: input.message } });
@@ -585,6 +585,8 @@ describe('paired terminal Action admission', () => {
             expect(await mismatched.execute('session.message.send', input, { surface: 'cli' }))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             expect(requests).toHaveLength(2);
+            expect(requests[0]).not.toHaveProperty('targetMachineId');
+            expect(requests[1]).toHaveProperty('targetMachineId', machineId);
         });
     });
 
