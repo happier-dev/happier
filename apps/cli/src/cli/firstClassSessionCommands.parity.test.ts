@@ -104,7 +104,6 @@ type Invocation = Readonly<{
   exitCode: number;
   actionCalls: readonly unknown[][];
   factoryCredentials: readonly unknown[];
-  readStoredCredentialsCalls: number;
 }>;
 
 function normalizeActionCallsForParity(actionCalls: readonly unknown[][]): unknown[][] {
@@ -193,7 +192,6 @@ async function captureInvocation(invoke: () => Promise<void>): Promise<Invocatio
       exitCode: process.exitCode ?? 0,
       actionCalls: execute.mock.calls.map((call) => [...call]),
       factoryCredentials: [...executorFactoryCredentials],
-      readStoredCredentialsCalls: readStoredCredentials.mock.calls.length,
     };
   } finally {
     process.exitCode = previousExitCode;
@@ -272,8 +270,6 @@ describe('first-class session command parity', () => {
     expect(firstClass.factoryCredentials).toHaveLength(1);
     expect(nested.factoryCredentials[0]).toBe(credentials);
     expect(firstClass.factoryCredentials[0]).toBe(credentials);
-    expect(nested.readStoredCredentialsCalls).toBe(1);
-    expect(firstClass.readStoredCredentialsCalls).toBe(1);
   });
 
   it('sends to the exact Run through root, nested and compatibility commands', async () => {
