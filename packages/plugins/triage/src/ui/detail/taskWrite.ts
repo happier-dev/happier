@@ -231,35 +231,29 @@ function createTaskWriteOperation() {
           } catch (error) {
             shareFailure = triageTaskWriteInvocationFailureV1(error);
           }
-          // The Home decides whether assignment asks or records plain Responsible.
         }
         if (signal.aborted) return;
         // An unknown edit may already have landed. A fresh exact read also supplies the version after a conflict.
         let edited: PluginActionResultById['tasks.internal.edit'] | undefined;
-        let sendExplicitAsk = false;
         if (failure?.kind === 'uncertain' || isTaskVersionConflict(failure)) {
           const read = await host.executeAction('tasks.internal.read', address, { signal });
           if (signal.aborted || read.status !== 'applied') return;
-          if (read.todo.owner === person.id) {
-            // An unchanged Responsible does not open an Ask. Request it explicitly after retrying access.
-            sendExplicitAsk = shouldShare && read.todo.ask?.to !== person.id;
-            if (!sendExplicitAsk) edited = read;
-          }
+          if (read.todo.owner === person.id && read.todo.ask?.to === person.id) edited = read;
           expectedVersion = read.todo.version;
         }
+        // An explicit Ask saves both or nothing: whoever can't open the Task doesn't become the one doing it.
         edited ??= await host.executeAction('tasks.internal.edit', {
-          ...address, ...(sendExplicitAsk ? { ask: { ask: person.id } } : { fields: { owner: person.id } }),
+          ...address, fields: { owner: person.id }, ask: { ask: person.id },
           ...(expectedVersion === undefined ? {} : { expectedVersion }),
         }, { signal });
-        if (edited.status !== 'applied') {
+        if (edited.status === 'refused' && edited.reason === 'task_share_required') {
+          notAsked = person.label;
+        } else if (edited.status !== 'applied') {
           failure = internalTaskWriteFailureV1(edited);
           return;
-        }
-        if (edited.todo.ask?.to === person.id) {
+        } else {
           shareFailure = null;
           notAsked = null;
-        } else {
-          notAsked = person.label;
         }
         failure = null;
         return { entryRef: createdEntryRef, sourceInstanceId };

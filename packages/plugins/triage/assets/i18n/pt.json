@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "Vazio",
   "plugins.triage.tasks.write.createdLinkUnknown": "A tarefa foi criada. Seu vínculo com a sessão ainda não foi confirmado.",
   "plugins.triage.tasks.savedNotAsked": "A tarefa está guardada, mas não foi possível dar acesso a {name}, por isso o pedido não foi enviado.",
+  "plugins.triage.tasks.notAskedEncrypted": "Esta conta não consegue abrir tarefas encriptadas.",
   "plugins.triage.tasks.write.createdNotLinked": "A tarefa foi criada, mas não foi possível vincular esta sessão.",
   "plugins.triage.tasks.write.moving": "Alterando para {status}…",
   "plugins.triage.tasks.write.openSource": "Abrir origem",

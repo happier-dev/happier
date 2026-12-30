@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "Buit",
   "plugins.triage.tasks.write.createdLinkUnknown": "La tasca s’ha creat. L’enllaç amb la sessió encara no s’ha confirmat.",
   "plugins.triage.tasks.savedNotAsked": "La tasca està desada, però no s’ha pogut donar accés a {name}, així que no se li ha preguntat.",
+  "plugins.triage.tasks.notAskedEncrypted": "Aquest compte no pot obrir tasques xifrades.",
   "plugins.triage.tasks.write.createdNotLinked": "La tasca s’ha creat, però no s’ha pogut enllaçar aquesta sessió.",
   "plugins.triage.tasks.write.moving": "S’està passant a {status}…",
   "plugins.triage.tasks.write.openSource": "Obre l’origen",

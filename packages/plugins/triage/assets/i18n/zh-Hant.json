@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "空白",
   "plugins.triage.tasks.write.createdLinkUnknown": "任務已建立。與工作階段的連結尚未確認。",
   "plugins.triage.tasks.savedNotAsked": "任務已儲存，但無法給 {name} 存取權限，因此沒有詢問。",
+  "plugins.triage.tasks.notAskedEncrypted": "此帳戶無法開啟加密任務。",
   "plugins.triage.tasks.write.createdNotLinked": "任務已建立，但無法連結此工作階段。",
   "plugins.triage.tasks.write.moving": "正在變更為 {status}…",
   "plugins.triage.tasks.write.openSource": "開啟來源",

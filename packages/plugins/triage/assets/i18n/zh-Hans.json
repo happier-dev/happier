@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "空白",
   "plugins.triage.tasks.write.createdLinkUnknown": "任务已创建。与会话的关联尚未确认。",
   "plugins.triage.tasks.savedNotAsked": "任务已保存，但无法给 {name} 访问权限，因此没有询问。",
+  "plugins.triage.tasks.notAskedEncrypted": "此账户无法打开加密任务。",
   "plugins.triage.tasks.write.createdNotLinked": "任务已创建，但无法关联此会话。",
   "plugins.triage.tasks.write.moving": "正在更改为 {status}…",
   "plugins.triage.tasks.write.openSource": "打开来源",

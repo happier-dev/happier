@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "Vacío",
   "plugins.triage.tasks.write.createdLinkUnknown": "La tarea se ha creado. Su vínculo con la sesión aún no está confirmado.",
   "plugins.triage.tasks.savedNotAsked": "La tarea está guardada, pero no se pudo dar acceso a {name}, así que no se le ha preguntado.",
+  "plugins.triage.tasks.notAskedEncrypted": "Esta cuenta no puede abrir tareas cifradas.",
   "plugins.triage.tasks.write.createdNotLinked": "La tarea se ha creado, pero no se ha podido vincular esta sesión.",
   "plugins.triage.tasks.write.moving": "Cambiando a {status}…",
   "plugins.triage.tasks.write.openSource": "Abrir fuente",

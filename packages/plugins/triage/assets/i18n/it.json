@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "Vuoto",
   "plugins.triage.tasks.write.createdLinkUnknown": "L’attività è stata creata. Il suo collegamento alla sessione non è ancora confermato.",
   "plugins.triage.tasks.savedNotAsked": "L’attività è salvata, ma non è stato possibile dare l’accesso a {name}, quindi la richiesta non è partita.",
+  "plugins.triage.tasks.notAskedEncrypted": "Questo account non può aprire le attività crittografate.",
   "plugins.triage.tasks.write.createdNotLinked": "L’attività è stata creata, ma non è stato possibile collegare questa sessione.",
   "plugins.triage.tasks.write.moving": "Passaggio a {status}…",
   "plugins.triage.tasks.write.openSource": "Apri fonte",

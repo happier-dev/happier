@@ -116,11 +116,11 @@ it('hands a selected Crew member to the Task only after Create succeeds', async 
 
 it.each([
   { name: 'shares with Edit before assigning one saved Task', person: 'editor-account', share: 'applied', asked: true, retry: false },
-  { name: 'leaves a refused grant to the Home’s assignment policy', person: 'editor-account', share: 'refused', asked: false, retry: false },
+  { name: 'doesn’t leave the Task to a person who couldn’t be given access', person: 'editor-account', share: 'refused', asked: false, retry: false },
   { name: 'uses the promoted encrypted Task version and retries only the assignment', person: 'editor-account', share: 'applied', asked: true, retry: true },
   { name: 'retries both the grant and the assignment on the saved Task', person: 'editor-account', share: 'refused', asked: true, retry: true },
-  { name: 'asks on retry after a lost response saved plain Responsible', person: 'editor-account', share: 'refused', asked: true, retry: 'lost' },
-  { name: 'warns when the grant applied but the edit saved no ask', person: 'editor-account', share: 'applied', asked: false, retry: false },
+  { name: 'asks on retry after a lost answer', person: 'editor-account', share: 'refused', asked: true, retry: 'lost' },
+  { name: 'doesn’t leave an encrypted Task to a person whose Account can’t open it', person: 'editor-account', share: 'applied', asked: false, retry: false },
   { name: 'shows no warning when the grant answer was lost but the edit saved an ask', person: 'editor-account', share: 'lost', asked: true, retry: false },
   { name: 'creates for oneself without granting or assigning afterward', person: 'viewer-account', share: null, asked: false, retry: false },
 ])('$name', async ({ person, share, asked, retry }) => {
@@ -193,24 +193,20 @@ it.each([
         }
         if (action === 'tasks.internal.read') {
           expect(input).toEqual(address);
-          expect(owner).toBe(person);
           return { status: 'applied', scope, todo };
         }
         expect(action).toBe('tasks.internal.edit');
         const edit = InternalTaskEditInputSchema.parse(input);
         edits++;
-        if (retry !== 'lost' || edits === 1) {
-          expect(input).toEqual({ ...address, expectedVersion: version, fields: { owner: person } });
-        } else {
-          expect(edit).toMatchObject({ ...address, expectedVersion: version });
-        }
+        expect(edit).toMatchObject({ ...address, expectedVersion: version, fields: { owner: person } });
         if (edits === 1 && retry === true) return { status: 'refused', reason: 'task_access_forbidden' };
+        const canAsk = asked && (share !== 'refused' || grants > 1);
+        if (edits === 1 && retry === 'lost') return { status: 'uncertain', reason: 'server_unreachable' };
+        // An explicit Ask of somebody who can't open the Task saves nothing. A plain edit saves them without an Ask.
+        if (!canAsk && edit.ask !== undefined) return { status: 'refused', reason: 'task_share_required' };
         const previousOwner = owner;
         owner = edit.fields?.owner ?? owner;
         version++;
-        if (edits === 1 && retry === 'lost') return { status: 'uncertain', reason: 'server_unreachable' };
-        // The Home only opens an implicit Ask on a change of Responsible.
-        const canAsk = asked && (share !== 'refused' || grants > 1);
         const askTo = !canAsk ? undefined : typeof edit.ask === 'object' ? edit.ask.ask
           : owner !== previousOwner ? owner : undefined;
         return { status: 'applied', scope, todo: { ...todo, owner, version,
@@ -232,12 +228,14 @@ it.each([
   expect(actions).toEqual(['tasks/create-v1', ...(share === null ? [] : ['tasks.internal.share', 'tasks.internal.edit']),
     ...(retry ? [...(share === 'refused' ? ['tasks.internal.share'] : []),
       ...(retry === 'lost' ? ['tasks.internal.read'] : []), 'tasks.internal.edit'] : [])]);
+  expect(owner).toBe(share !== null && asked ? person : undefined);
   if (share === 'lost') expect(presentActionFailure).not.toHaveBeenCalled();
   if (share !== null) {
     await vi.waitFor(() => {
       const shown = document.body.textContent ?? '';
       expect(shown.split(savedNotAsked)).toHaveLength(asked ? 1 : 2);
       expect(shown.split(shareRefusal)).toHaveLength(!asked && share === 'refused' ? 2 : 1);
+      expect(shown.split('Their account can’t open encrypted tasks.')).toHaveLength(!asked && share === 'applied' ? 2 : 1);
       expect(shown).not.toContain(lostAnswer);
       if (!asked) expect(shown).not.toContain('Saved at the source');
     });

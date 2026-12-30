@@ -82,6 +82,7 @@
   "plugins.triage.tasks.write.emptyField": "Puste",
   "plugins.triage.tasks.write.createdLinkUnknown": "Zadanie zostało utworzone. Jego połączenie z sesją nie jest jeszcze potwierdzone.",
   "plugins.triage.tasks.savedNotAsked": "Zadanie jest zapisane, ale {name} nie ma do niego dostępu, więc pytanie nie zostało wysłane.",
+  "plugins.triage.tasks.notAskedEncrypted": "To konto nie może otwierać zaszyfrowanych zadań.",
   "plugins.triage.tasks.write.createdNotLinked": "Zadanie zostało utworzone, ale nie udało się połączyć tej sesji.",
   "plugins.triage.tasks.write.moving": "Zmiana na {status}…",
   "plugins.triage.tasks.write.openSource": "Otwórz źródło",

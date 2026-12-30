@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "Vide",
   "plugins.triage.tasks.write.createdLinkUnknown": "La tâche a été créée. Son lien avec la session n’est pas encore confirmé.",
   "plugins.triage.tasks.savedNotAsked": "La tâche est enregistrée, mais l’accès n’a pas pu être donné à {name}, qui n’a donc pas reçu la demande.",
+  "plugins.triage.tasks.notAskedEncrypted": "Ce compte ne peut pas ouvrir les tâches chiffrées.",
   "plugins.triage.tasks.write.createdNotLinked": "La tâche a été créée, mais cette session n’a pas pu être liée.",
   "plugins.triage.tasks.write.moving": "Passage à {status}…",
   "plugins.triage.tasks.write.openSource": "Ouvrir la source",

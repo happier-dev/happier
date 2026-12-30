@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "Leer",
   "plugins.triage.tasks.write.createdLinkUnknown": "Die Aufgabe wurde erstellt. Ihre Verknüpfung mit der Session ist noch nicht bestätigt.",
   "plugins.triage.tasks.savedNotAsked": "Die Aufgabe ist gespeichert, aber {name} konnte keinen Zugriff erhalten und wurde deshalb nicht gefragt.",
+  "plugins.triage.tasks.notAskedEncrypted": "Dieses Konto kann verschlüsselte Aufgaben nicht öffnen.",
   "plugins.triage.tasks.write.createdNotLinked": "Die Aufgabe wurde erstellt, aber diese Session konnte nicht verknüpft werden.",
   "plugins.triage.tasks.write.moving": "Wechsel zu {status}…",
   "plugins.triage.tasks.write.openSource": "Quelle öffnen",

@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "Empty",
   "plugins.triage.tasks.write.createdLinkUnknown": "The task was created. Its Session link is not yet confirmed.",
   "plugins.triage.tasks.savedNotAsked": "The task is saved, but {name} couldn’t be given access, so they weren’t asked.",
+  "plugins.triage.tasks.notAskedEncrypted": "Their account can’t open encrypted tasks.",
   "plugins.triage.tasks.write.createdNotLinked": "The task was created, but this Session could not be linked.",
   "plugins.triage.tasks.write.moving": "Moving to {status}…",
   "plugins.triage.tasks.write.openSource": "Open source",

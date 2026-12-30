@@ -1526,8 +1526,11 @@ export function TriageEditTaskScope(props: Readonly<{
   const showAccessWarning = accessWarning !== null && accessWarning.result === write.result;
   const notice = <>
     {write.createdTaskNotAsked === null ? null : <Stack gap="small">
+      {/* With the access given, only an encrypted Task stays closed to them. */}
       <Banner tone="warning" title={text('plugins.triage.tasks.savedNotAsked',
-        'The task is saved, but {name} couldn’t be given access, so they weren’t asked.', { name: write.createdTaskNotAsked })} />
+        'The task is saved, but {name} couldn’t be given access, so they weren’t asked.', { name: write.createdTaskNotAsked })}
+        {...(write.createdTaskShareFailure === null
+          ? { description: text('plugins.triage.tasks.notAskedEncrypted', 'Their account can’t open encrypted tasks.') } : {})} />
       <TaskWriteFailureDetails result={write.createdTaskShareFailure} />
     </Stack>}
     {write.createdTaskNotAsked !== null && !linkOpen ? null :

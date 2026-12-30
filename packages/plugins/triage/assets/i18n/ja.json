@@ -80,6 +80,7 @@
   "plugins.triage.tasks.write.emptyField": "空欄",
   "plugins.triage.tasks.write.createdLinkUnknown": "タスクを作成しました。セッションとのリンクはまだ確認できていません。",
   "plugins.triage.tasks.savedNotAsked": "タスクは保存されましたが、{name} にアクセス権を付与できなかったため、依頼は送られていません。",
+  "plugins.triage.tasks.notAskedEncrypted": "このアカウントでは暗号化されたタスクを開けません。",
   "plugins.triage.tasks.write.createdNotLinked": "タスクを作成しましたが、このセッションをリンクできませんでした。",
   "plugins.triage.tasks.write.moving": "{status} に変更中…",
   "plugins.triage.tasks.write.openSource": "作成元を開く",

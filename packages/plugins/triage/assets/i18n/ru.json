@@ -82,6 +82,7 @@
   "plugins.triage.tasks.write.emptyField": "Пусто",
   "plugins.triage.tasks.write.createdLinkUnknown": "Задача создана. Её связь с сессией ещё не подтверждена.",
   "plugins.triage.tasks.savedNotAsked": "Задача сохранена, но дать доступ ({name}) не удалось, поэтому запрос не отправлен.",
+  "plugins.triage.tasks.notAskedEncrypted": "Этот аккаунт не может открывать зашифрованные задачи.",
   "plugins.triage.tasks.write.createdNotLinked": "Задача создана, но связать с ней эту сессию не удалось.",
   "plugins.triage.tasks.write.moving": "Переход в {status}…",
   "plugins.triage.tasks.write.openSource": "Открыть источник",
