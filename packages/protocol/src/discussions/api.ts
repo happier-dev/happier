@@ -376,6 +376,8 @@ export type DiscussionAgentPublisherInputV1 =
 export const DiscussionDraftReviewV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: DiscussionIdSchema,
   decidingAccountId: DiscussionIdSchema,
+  /** Only the exact installed host's present-person Task result approval can assert this. */
+  taskReturn: z.optional(z.literal(true)),
 }));
 export type DiscussionDraftReviewV1 = z.infer<typeof DiscussionDraftReviewV1Schema>;
 /** Trusted host transport only; authoring requests cannot carry review authority. */

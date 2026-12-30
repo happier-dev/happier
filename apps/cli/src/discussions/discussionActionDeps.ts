@@ -865,7 +865,10 @@ export function createDiscussionActionDeps(options: Readonly<{
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
             return publicationFailure(error);
           }
-          if (!response.ok) return failure(response.error);
+          if (!response.ok) {
+            const refusal = failure(response.error);
+            return refusal.errorCode === 'discussion_audience_changed' ? { ...refusal, effectAttempted: false as const } : refusal;
+          }
           value = response.value;
         } else value = DiscussionPostResponseV1Schema.parse(await writeMutation(bound,
           actionId === 'discussion.reply' ? 'reply' : 'post', postRequest, args.content, key, args.discussionId, args.attachmentSources));

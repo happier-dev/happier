@@ -1,3 +1,5 @@
+import { resolveApprovalRequestExecutionInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import axios from '@/api/client/credentialAxios';
 import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -184,7 +186,13 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     const docMutation = approval.actionId === 'doc.comment.reply' || approval.actionId === 'doc.edit.propose'
       ? prepareDocDiscussionMutationV1(approval.actionId, approval.actionArgs, params.serverId) : undefined;
     let actionId: string = docMutation?.actionId ?? approval.actionId;
-    let actionInput: unknown = docMutation?.input ?? approval.actionArgs;
+    const admitted = resolveApprovalRequestExecutionInput(approval);
+    if (!admitted.ok) return null;
+    const taskReturn = isDiscussionTaskReturnApproval(approval);
+    let actionInput: unknown = docMutation?.input ?? admitted.input;
+    if (taskReturn && (params.callerAuthority !== 'present_user' || approval.decision?.narrowedInput === undefined
+      || !actionInput || typeof actionInput !== 'object' || !('reviewedAudience' in actionInput)
+      || typeof actionInput.reviewedAudience !== 'string')) return null;
     if (actionId !== 'discussion.create' && actionId !== 'discussion.post' && actionId !== 'discussion.reply'
       && actionId !== 'discussion.second_opinion.start') return null;
     // The Artifact is Account-writable data. The replay owner requires actual
@@ -357,7 +365,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
         const decidingAccountId = approval.requesterConfirmation
           ? params.requesterApprovalDecision?.actor.accountId : origin.accountId;
         if (!decidingAccountId) return null;
-        draftReview = { artifactId: params.artifactId, decidingAccountId };
+        draftReview = { artifactId: params.artifactId, decidingAccountId, ...(taskReturn ? { taskReturn: true as const } : {}) };
       }
     }
     params.signal?.throwIfAborted();

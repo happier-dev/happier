@@ -1,3 +1,4 @@
+import { isDiscussionTaskReturnApproval } from './approvalRequestV1.js';
 import { readUsageCoachReviewFacts } from '../usage/coach/coachRemedy.js';
 import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
@@ -452,7 +453,8 @@ export function reopenRefusedApprovalRequestV2(request: ApprovalRequest): Stored
   if (request.v !== 2 || isHistoricalPublishApprovalRequestV2(request)
     || request.status !== 'approved' && request.status !== 'executing'
     || request.decision?.kind !== 'approve' || request.approval?.flow !== 'deferred' || request.requesterConfirmation
-    || request.status === 'executing' && resolveApprovalExecutor(request).kind !== 'app') return null;
+    || request.status === 'executing' && resolveApprovalExecutor(request).kind !== 'app'
+      && !isDiscussionTaskReturnApproval(request)) return null;
   const { decision: _decision, automaticChecks, ...ask } = request;
   if (!automaticChecks) return { ...ask, status: 'open' };
   const { humanDecision: _humanDecision, ...checks } = automaticChecks;

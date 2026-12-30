@@ -1,3 +1,4 @@
+import { isDiscussionTaskReturnLocalId } from '../discussions/content.js';
 import { ApprovedLaunchProfileV1Schema, readNestedSessionStartKindV1, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
@@ -1206,6 +1207,17 @@ export function requiresExactDaemonApprovalReplay(approval: ApprovalRequest): bo
     || executor.kind === 'unavailable' && executor.reason !== 'legacy_request';
 }
 
+
+/** A return draft is reviewed in its originating Session's ordinary approval. */
+export function isDiscussionTaskReturnApproval(approval: ApprovalRequest): boolean {
+  if (approval.v !== 2 || !approval.discussionDraftReview || approval.requesterConfirmation
+    || approval.actionId !== 'discussion.post' || approval.executionOriginV1.caller.kind !== 'session'
+    || !isDiscussionTaskReturnLocalId(approval.executionOriginV1.requestId)) return false;
+  if (isApprovalRequestV2TerminalStatus(approval.status)) return true;
+  const args = getActionSpec('discussion.post').inputSchema.safeParse(approval.actionArgs);
+  return args.success && typeof args.data === 'object' && args.data !== null && 'discussionId' in args.data
+    && 'localId' in args.data && args.data.localId === approval.executionOriginV1.requestId;
+}
 
 /** Session and accepted Workflow publication custody share this replay classification. */
 export function isSessionDiscussionApprovalPublicationV1(approval: ApprovalRequest): boolean {

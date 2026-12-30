@@ -69,6 +69,8 @@ export function projectDiscussionMessageReferences(
   content: NonNullable<DiscussionOpenedMessageV1['content']>,
   labels: DiscussionParticipantLabels & Readonly<{
     task?: (entry: TriageEntryRefV1) => string | null;
+    omitTask?: (entry: TriageEntryRefV1) => boolean;
+    omitTextAt?: number;
   }> = {},
   mode?: Parameters<typeof readDiscussionMessagePartsV1>[1],
   /** A thread row draws its files below the body (the Session's tiles and chips), so only authored chips stay inline. */
@@ -93,7 +95,7 @@ export function projectDiscussionMessageReferences(
     : readDiscussionAttachmentImageNumbers(messageParts.flatMap(part => part.t === 'attachment' ? [part.attachment] : []));
   const sourceParts = messageParts.map(
     (part, position): string | DiscussionMessageReference => {
-      if (part.t === 'text') return part.text;
+      if (part.t === 'text') return position === labels.omitTextAt ? '' : part.text;
       if (part.t === 'reference' || part.t === 'expression') {
         const expression = readDiscussionMessageExpressionV1(part);
         const standalone = part.t === 'expression' && part.attachment.presentation.expressionItemType !== 'emoji';
@@ -134,6 +136,7 @@ export function projectDiscussionMessageReferences(
         return '';
       }
       if (part.t === 'triage_entry') {
+        if (labels.omitTask?.(part.entry)) return '';
         const label = labels.task?.(part.entry) ?? (isInternalTaskReferenceV1(part.entry)
           ? t('session.collaboration.discussion.quote.task') : 'Triage');
         entries.push({
@@ -953,7 +956,14 @@ export type DiscussionTimelineItem<
       /** The quiet end row after a finished run's last published reply here (lab T4 FD). */
       kind: 'workflow_run_end';
       run: WorkflowRunSummaryV1;
+    }>
+  | Readonly<{
+      /** A Task this viewer made here; nobody else sees the row. */
+      kind: 'made_task';
+      task: DiscussionMadeTask;
     }>;
+
+export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number }>;
 
 type AgentActivityReference = Extract<
   DiscussionTimelineItem,
@@ -1202,6 +1212,24 @@ export function buildDiscussionTimelineItems<
       ? known : { kind: 'workflow_round', round, rows });
   }
   return grouped.length === previous.length && grouped.every((item, index) => item === previous[index]) ? previous : grouped;
+}
+
+/** Each Task stands under the last message that was there when it was made. One older than the loaded messages waits for them. */
+export function placeDiscussionMadeTasks<TMessage extends DiscussionOpenedMessageV1>(
+  items: readonly DiscussionTimelineItem<TMessage>[],
+  tasks: readonly DiscussionMadeTask[],
+): readonly DiscussionTimelineItem<TMessage>[] {
+  if (tasks.length === 0) return items;
+  const after = new Map<number, DiscussionMadeTask[]>();
+  for (const task of [...tasks].sort((left, right) => left.createdAt - right.createdAt)) {
+    const index = items.findLastIndex(item => {
+      const message = item.kind === 'human_message' ? item.message : item.kind === 'workflow_round' ? item.rows[item.rows.length - 1]?.message : undefined;
+      return message !== undefined && message.createdAt > 0 && message.createdAt <= task.createdAt;
+    });
+    if (index >= 0) after.set(index, [...after.get(index) ?? [], task]);
+  }
+  if (after.size === 0) return items;
+  return items.flatMap((item, index) => [item, ...(after.get(index) ?? []).map(task => ({ kind: 'made_task' as const, task }))]);
 }
 
 /**

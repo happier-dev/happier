@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -36,6 +37,30 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
     beforeEach(() => {
         routerPushSpy.mockReset();
         capturedInlineReferences = undefined;
+    });
+
+    it('keeps the posted title and words without a Task link when the reader lacks Task access', async () => {
+        const screen = await renderScreen(<DiscussionMessageContent
+            serverId="srv-1"
+            resolveTaskSource={() => null}
+            onOpenTaskSource={routerPushSpy}
+            message={{
+                id: 'returned-task',
+                producerV1: { v: 1, kind: 'agent', sessionId: 'worker' },
+                content: { v: 1, parts: [
+                    { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-id', 'task-owner') } },
+                    { t: 'text', text: '[Task title at finish](https://example.test/task)' },
+                    { t: 'text', text: '\n\nThe returned words.' },
+                ] },
+            }}
+        />);
+        const markdown = screen.findByTestId('session-discussion-message-content-returned-task')?.props.markdown;
+        expect(screen.findByTestId('session-discussion-message-content-returned-task-task-title')?.props.children)
+            .toBe('[Task title at finish](https://example.test/task)');
+        expect(markdown).not.toContain('example.test');
+        expect(markdown).toContain('The returned words.');
+        expect(capturedInlineReferences).toBeUndefined();
+        expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
     it('classifies public community pack refs and rejects private Artifact UUID packs', () => {

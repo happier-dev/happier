@@ -7,7 +7,7 @@ import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetirement.js';
-import type { ApprovalExecutionOriginV1, ApprovalRequest, ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
+import { isDiscussionTaskReturnApproval, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import type { ApprovalRequestPublicRead } from '../../approvals/approvalRequestPublicRead.js';
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
 import { isTargetApproval, resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
@@ -36,7 +36,8 @@ export function hasDeferredApprovalSessionResult(request: ApprovalRequest): requ
 } {
   return request.v === 2 && request.approval?.flow === 'deferred'
     && (request.executionOriginV1.surface === 'agent' || request.executionOriginV1.surface === 'mcp')
-    && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn;
+    && request.executionOriginV1.caller.kind === 'session' && !request.executionOriginV1.discussionReplyReturn
+    && !isDiscussionTaskReturnApproval(request);
 }
 
 type ApprovalSessionOrigin = ApprovalExecutionOriginV1 & {

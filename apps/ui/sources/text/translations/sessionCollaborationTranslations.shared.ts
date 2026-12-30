@@ -62,6 +62,7 @@ participants: { title: "Participants", loading: "Checking who’s here…", here
             homeReadable: 'This Home can read it', unavailable: 'Couldn’t check who can read this',
             changed: 'Not sent. More people can read this now.',
         },
+        work: { youMade: 'You made a task:', results: 'Results', linked: 'Work linked here', tasksUnavailable: 'Tasks couldn’t be read' },
         outwardReply: ({ conversation }: { conversation: string }) => `Your reply is also sent to ${conversation}, outside Happier.`, collaborator: 'Collaborator', contentUnavailable: 'Message unavailable',
         rename: 'Rename Discussion', archive: 'Archive Discussion', restore: 'Restore Discussion', draftDetails: 'Rename it, archive it or save it as a pattern once it starts.',
         selection: { copy: 'Copy', askAgent: 'Ask Agent', sendToSession: 'Send to Session', handoffError: 'The selected messages could not be added to the Session composer.', makeTask: "Make a task", makeTaskError: "The task couldn’t be opened. Your selection is still here." },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DiscussionDocEditProposalContentV1Schema, DiscussionMessageContentV1Schema, DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { makeRegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
@@ -9,7 +10,7 @@ import {
 } from '@/sync/domains/session/agentActivity';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
 import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -859,3 +860,21 @@ it.each(['workflow', 'agent'] as const)('groups a completed %s debate round arou
     expect(final.map(item => item.kind)).toEqual(['human_message', 'participant_reply', 'human_message']);
     expect(final[1]).toBe(first[2]);
  });
+
+it('places a made Task below the last message it knew, preserving a page with no eligible anchor', () => {
+    const discussion = { serverId: 'home', discussionId: 'discussion' };
+    const messages = [20, 40, 60].map((createdAt, index): DiscussionOpenedMessageV1 => {
+        const id = `message-${index + 1}`;
+        return { id, discussionId: discussion.discussionId, localId: id, seq: index + 1, createdAt,
+            authorAccountId: 'alice', accountActor: null, producerV1: null, mentionedAccountIds: [],
+            content: { v: 1, parts: [{ t: 'text', text: 'Discussion message' }] },
+            messageRef: { kind: 'discussion', messageId: id, discussion } };
+    });
+    const items = messages.map(message => ({ kind: 'human_message' as const, message }));
+    const task = { entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task') },
+        title: 'Made here', createdAt: 50 };
+    const older = { ...task, createdAt: 10 };
+    expect(placeDiscussionMadeTasks(items, [older])).toBe(items);
+    expect(placeDiscussionMadeTasks(items, [])).toBe(items);
+    expect(placeDiscussionMadeTasks(items, [older, task])).toEqual([items[0], items[1], { kind: 'made_task', task }, items[2]]);
+});

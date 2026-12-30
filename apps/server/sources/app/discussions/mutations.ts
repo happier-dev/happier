@@ -1,3 +1,4 @@
+import type { DiscussionDraftReviewV1 } from '@happier-dev/protocol/discussions/api';
 import { deriveCanvasCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { WorkflowCanvasDiscussionSourceV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { deriveWorkflowCanvasDiscussionLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -633,7 +634,7 @@ export async function createDiscussion(input: Parameters<typeof createDiscussion
 /** Ordinary runtime provenance requires membership; a validated Workflow original authorizes its exact execution Session. */
 async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     ownerAccountId: string;
-    producer?: DiscussionProducerV1; draftReview?: { artifactId: string; decidingAccountId: string };
+    producer?: DiscussionProducerV1; draftReview?: DiscussionDraftReviewV1;
     workflowReply?: SessionMessageReplyProgressV1;
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
 }>): Promise<DiscussionResult<DiscussionProducerV1 | undefined>> {
@@ -666,6 +667,10 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
         const reviewer = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId,
             accountId: input.draftReview.decidingAccountId, authentication: backgroundDeliveryAuthentication() });
         if (!reviewer?.keyReadiness || reviewer.access.level === 'view') return discussionFailure('discussion_post_denied');
+        if (input.draftReview.taskReturn) {
+            if (input.draftReview.decidingAccountId !== input.actorAccountId) return discussionFailure('discussion_post_denied');
+            return discussionSuccess(parsed.data);
+        }
     }
     const participant = await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: { discussionId: input.discussionId, sessionId: parsed.data.sessionId } }, select: { answerPolicy: true, removedAt: true, session: { select: { accountId: true } } } });
     if (!participant && input.workflowReply?.workflow
@@ -800,12 +805,14 @@ async function readReturnedAnswerRecipientInTx(tx: Tx, input: ExactDiscussion & 
 export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     request: DiscussionPostRequestV1; producer?: DiscussionProducerV1; replyReturn?: SessionMessageDiscussionReplyReturnV1;
     preparedAttachments?: readonly PreparedDiscussionAttachmentWrite[];
-    draftReview?: { artifactId: string; decidingAccountId: string };
+    draftReview?: DiscussionDraftReviewV1;
     terminalReturn?: true;
     /** Protected installed-Machine custody, never accepted from public authored requests. */
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
 }>): Promise<DiscussionResult<DiscussionPostDefaultResponderResponseV1>> {
     const parsed = DiscussionPostRequestV1Schema.safeParse(input.request);
+    if (input.draftReview?.taskReturn && (!parsed.success || !('reviewedAudience' in parsed.data)
+        || typeof parsed.data.reviewedAudience !== 'string')) return discussionFailure('discussion_post_denied');
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
     const returned = input.replyReturn === undefined ? undefined : SessionMessageDiscussionReplyReturnV1Schema.safeParse(input.replyReturn);
     const runtime = input.authentication.sessionRuntimePrincipal;
@@ -944,7 +951,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
         mentionedSessionIds: intent.mentionedSessionIds,
         workflowQuestion: isDiscussionWorkflowQuestionLocalId(intent.localId),
-        informationalReturn: returnProgress !== null || input.workflowReturn !== undefined,
+        informationalReturn: returnProgress !== null || input.workflowReturn !== undefined || input.draftReview?.taskReturn === true,
         canvasComment: intent.canvasComment,
         sourceAdapter: postSourceAdapter, existingDiscussion: context, post: { intent, discussion } });
     if (!addressed.ok) return addressed;

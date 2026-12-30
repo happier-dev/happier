@@ -37,6 +37,7 @@ import { isDiscussionDocEditProposalContentV1, readDiscussionAttachmentPayloadsV
 import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { useDiscussionTaskSources } from './useDiscussionTaskSources';
+import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DiscussionDetailsTarget, DiscussionHomeAddress } from './discussionDetailsTarget';
 import { buildDiscussionPaneScopeId, useCarryDraftPane } from './discussionPaneScope';
@@ -166,9 +167,11 @@ import { DiscussionAgentActivityReference } from '@/components/discussions/Discu
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { DiscussionWorkflowRoundRow, DiscussionWorkflowRunEndRow, DiscussionWorkflowRunRow } from '@/components/discussions/DiscussionWorkflowRunRow';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
-import { useDiscussionManagedWorkflowRuns } from '@/components/discussions/useDiscussionManagedWorkflowRuns';
+import { useDiscussionWork } from './useDiscussionWork';
+import { DiscussionWorkGroups } from './DiscussionWorkGroups';
+import { DiscussionMadeTaskLine, DiscussionTaskResult } from './DiscussionTaskResult';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, placeDiscussionMadeTasks, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
 import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -962,10 +965,16 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
     const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active, undefined, props.accountLifetime)[0] ?? null;
     const embeddedItemThread = props.composerPresentation?.panelPresentation === 'document';
+    const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
+    const work = useDiscussionWork({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
+        enabled: !drafting && props.active && !accessRevoked,
+        demanded: props.runDataDemanded, companionPresented: props.phoneDetailsPresented });
+    const { managedRuns, tasks: linkedTasks } = work;
     const previousTaskEntriesRef = React.useRef<readonly TriageEntryRefV1[]>([]);
     const taskEntries = React.useMemo(() => {
         const next: TriageEntryRefV1[] = [
             ...(discussion?.anchor?.kind === 'task' && !embeddedItemThread ? [discussion.anchor.entry] : []),
+            ...linkedTasks.map(task => task.entry),
             ...messages.flatMap(message => [
                 ...(message.replyTarget?.kind === 'task' ? [message.replyTarget.entry] : []),
                 ...(message.content ? readDiscussionMessagePartsV1(message.content, 'preview').flatMap(part =>
@@ -976,7 +985,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         if (prev.length === next.length && prev.every((entry, index) => entry === next[index])) return prev;
         previousTaskEntriesRef.current = next;
         return next;
-    }, [discussion?.anchor, embeddedItemThread, messages]);
+    }, [discussion?.anchor, embeddedItemThread, linkedTasks, messages]);
     const taskSources = useDiscussionTaskSources(props.scope, taskEntries, threadViewed && !accessRevoked && !sourceRefused && taskEntries.length > 0);
     const currentTaskSourceHref = React.useRef(taskSources.resolveEntryHref);
     React.useLayoutEffect(() => { currentTaskSourceHref.current = taskSources.resolveEntryHref; }, [taskSources.resolveEntryHref]);
@@ -1273,10 +1282,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         subject: refusedPostLocalId ?? (postable && (draftCarriesMaterial || draftPassage) ? 'draft' : null) });
     const guestName = guestReply ? guestReply.name ?? t('teams.role.guest') : null;
     const guestComment = useDiscussionGuestComposer({ guestName, disabled: sendDisabled, send });
-    const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
-    const managedRuns = useDiscussionManagedWorkflowRuns({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
-        enabled: !drafting && props.active && !accessRevoked,
-        demanded: props.runDataDemanded, companionPresented: props.phoneDetailsPresented });
     // A Run's operations here (Run again, Another round, Retry) act in this Discussion: an archived one offers none.
     const runsActionable = discussion?.archivedAt === null;
     const canEditRun = (runId: string) => runsActionable && managedRuns.callerAccessByRunId?.[runId]?.canEdit === true;
@@ -1427,12 +1432,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const transcriptListRef = React.useRef<TranscriptListShellRef<DiscussionTimelineItem<DiscussionDisplayMessage>> | null>(null);
     const composerInsetChanged = React.useCallback(() => { transcriptListRef.current?.notifyViewportGeometryChanged?.(); }, []);
     const previousTimelineItems = React.useRef<Readonly<{ dataKey: string; items: readonly DiscussionTimelineItem<DiscussionDisplayMessage>[] }> | null>(null);
-    const items = React.useMemo(() => {
+    const threadItems = React.useMemo(() => {
         const previous = previousTimelineItems.current?.dataKey === dataKey ? previousTimelineItems.current.items : [];
         const next = discussionId ? buildDiscussionTimelineItems({ serverId: props.target.address.serverId, discussionId, messages: displayMessages, subagents: sourceSubagents, readExecutionRunEntry: readSourceExecutionRunEntry, workflowRuns: managedRuns.runs, workflowRunAnswerIds: publishedByRun, workflowRounds, messageLabels }, previous) : [];
         previousTimelineItems.current = { dataKey, items: next };
         return next;
     }, [dataKey, displayMessages, managedRuns.runs, workflowRounds, messageLabels, props.target.address.serverId, discussionId, publishedByRun, readSourceExecutionRunEntry, sourceSubagents]);
+    const items = React.useMemo(() => placeDiscussionMadeTasks(threadItems, linkedTasks.filter(task => task.mine)), [linkedTasks, threadItems]);
     // Reveal a linked message once. The newest one is already where the thread opens.
     // Messages arrive before their Workflow rounds, so a reply is revealed again when its round takes it in.
     const revealedMessage = React.useRef<Readonly<{ id: string; inRound: boolean }> | null>(null);
@@ -1786,13 +1792,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 management={participantManagement}
                 canManage={canManageParticipants}
             />,
-            discussionDetails: storageSource ? <DiscussionDetailsPanel actions={lifecycleActions} storage={storageSource} defaultResponder={responderSetting} /> : null,
+            discussionDetails: storageSource ? <DiscussionDetailsPanel actions={lifecycleActions} storage={storageSource} defaultResponder={responderSetting}
+                work={<DiscussionWorkGroups serverId={props.scope.serverId} work={work} messages={messages} resolveTaskSource={taskSources.resolve}
+                    onOpenTaskSource={openTaskSource} onOpenMessage={openQuotedMessage} />} /> : null,
         } : railHosted ? draftSidebarPanels : null
     ), [
         canManageParticipants, closeSurface, discussionId, discussionTitle, draftSidebarPanels, hasDiscussion,
         internalComposer, leaveDiscussion, lifecycleActions, participantManagement, participantProfiles.accounts,
         presentAccountIds, props.accountLifetime, props.scope, props.target.address.serverId, railHosted,
-        refreshRoster, resolveAccountLabel, roster, storageSource,
+        refreshRoster, resolveAccountLabel, roster, storageSource, messages, openQuotedMessage, openTaskSource, taskSources.resolve, work,
     ]);
     usePublishDiscussionRightSidebarPanels(rightSidebarPanels);
     const eligibleMessageIds = React.useMemo(
@@ -2031,6 +2039,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     action={{ label: t('common.retry'), onPress: () => workflowInvocations.retry(item.run.id) }} /> : null}</>;
         }
         if (item.kind === 'participant_reply') return null;
+        if (item.kind === 'made_task') return <View style={[threadColumn, styles.threadTextLine]}><DiscussionMadeTaskLine
+            taskKey={item.task.entry.entryId} title={item.task.title} onOpen={() => openTaskSource(item.task.entry)} /></View>;
         if (item.kind === 'workflow_round') {
             const digest = item.rows.find(row => row.message.id === item.round.digestMessageId);
             return <DiscussionWorkflowRoundRow round={item.round} resolveSessionLabel={resolveSessionLabel}
@@ -2408,6 +2418,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const producerLabel = message.producerV1?.kind === 'agent' ? agentName === speaker ? null : agentName
         : message.producerV1 && props.workflowRunNamed ? t('workflows.start.workflow') : null;
     const quotedAnswer = readDiscussionQuotedAnswer(props.anchor, message);
+    const returnedTask = React.useMemo(() => readDiscussionReturnedTask(message), [message]);
+    const returnedWords = React.useMemo(() => returnedTask && message.content && 'parts' in message.content
+        ? readDiscussionReturnedTaskWords(message.content).parts.map(part => part.t === 'text' ? part.text : '').join('').trim() : null, [message.content, returnedTask]);
     const renderContent = (shown: React.ComponentProps<typeof DiscussionMessageContent>['message']) => <DiscussionMessageContent
         message={shown} serverId={props.serverId} attachmentsBelow={committedAttachments}
         accountLifetime={isCommittedDisplayMessage(message) ? props.accountLifetime : undefined}
@@ -2559,7 +2572,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         {renderContent({ id: message.id, content: quotedAnswer.answer })}
                     </View>
                     {quotedAnswer.remark ? renderContent({ id: `${message.id}-remark`, content: quotedAnswer.remark }) : null}
-                </> : renderContent(message)}
+                </> : returnedTask && returnedWords ? <DiscussionTaskResult messageId={message.id} title={returnedTask.title} words={returnedWords}
+                    onOpen={props.resolveTaskSource?.(returnedTask.entry)?.href ? () => props.onOpenTaskSource(returnedTask.entry) : undefined}
+                    onReply={props.onReply ? () => props.onReply!(message.id) : undefined} />
+                : renderContent(message)}
             {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
                 attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
             {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>
@@ -2621,6 +2637,7 @@ function extractDiscussionTimelineItemKey(item: DiscussionTimelineItem<Discussio
         case 'workflow_run': return `workflow:${item.run.id}`;
         case 'workflow_run_end': return `workflow-end:${item.run.id}`;
         case 'workflow_round': return `round:${item.round.runId}\u0000${item.round.index}\u0000${item.rows[0]!.message.id}`;
+        case 'made_task': return `made-task:${item.task.entry.collisionScope}\u0000${item.task.entry.entryId}`;
         case 'participant_reply': return `participant:${item.message.id}\u0000${item.sessionId}`;
         default: return `run:${item.entry.runId ?? item.subagent.id}`;
     }

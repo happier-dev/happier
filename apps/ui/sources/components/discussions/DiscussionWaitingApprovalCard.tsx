@@ -16,6 +16,8 @@ import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/compo
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifact, useOpenApprovalArtifactBodyDemand, useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
+import { DiscussionTaskReturnReview, useDiscussionTaskReturnReview } from './DiscussionTaskReturnReview';
+import { readApprovalDecisionFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -98,10 +100,19 @@ function Card(props: Readonly<{
   const phone = useDeviceType() === 'phone';
   const { artifact, request } = props;
   const sessionId = request.v === 2 ? request.executionOriginV1.sessionId ?? request.createdBy.sessionId ?? '' : '';
-  const decision = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId);
+  const draftApproval = useDiscussionDraftApproval(request, props.serverId);
+  const taskReturn = useDiscussionTaskReturnReview(draftApproval, props.serverId);
+  const inline = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId,
+    undefined, taskReturn?.approveOptions);
+  // This card shows everything a Task's result is reviewed for, so it is decided here and not on its page.
+  const decision = React.useMemo(() => taskReturn && inline.review?.admission?.status === 'available'
+    ? { ...inline, decidesHere: true } : inline, [inline, taskReturn]);
+  const reviewAgain = taskReturn?.retry;
+  React.useEffect(() => {
+    if (readApprovalDecisionFailure(inline.failure?.cause)?.errorCode === 'discussion_audience_changed') reviewAgain?.();
+  }, [inline.failure, reviewAgain]);
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
-  const draftApproval = useDiscussionDraftApproval(request, props.serverId);
   const draft = draftApproval !== null;
   // Who is waiting leads the card (lab T2-A), as the list line names them; a request that names no one keeps the
   // Action's own title with the generic line.
@@ -139,11 +150,13 @@ function Card(props: Readonly<{
             openPageLabel={t('approvals.review')}
             approveLabel={draftApproval?.postLabel}
             declineLabel={draftApproval?.declineLabel}
+            approveDisabled={taskReturn !== null && taskReturn.approveOptions === null}
           />
         </View>
       }
     >
-      {draftAnswer !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={draftAnswer} /> : null}
+      {taskReturn && draftApproval ? <DiscussionTaskReturnReview testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} />
+        : draftAnswer !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={draftAnswer} /> : null}
       <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone || draftAnswer !== null} summary={draftAnswer} />
     </ApprovalPromptChrome>
   );

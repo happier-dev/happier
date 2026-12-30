@@ -4,7 +4,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approv
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { presentApprovalFailure, readApprovalDecisionFailure, useApprovalDecisionHandler } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
+import { presentApprovalFailure, readApprovalDecisionFailure, useApprovalDecisionHandler, type ApprovalDecisionOptions } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
@@ -42,6 +42,8 @@ export function useInlineApprovalDecision(
   sessionId: string,
   serverId: string,
   onDecided?: (decision: ApprovalDecision) => void,
+  /** What the person reviewed here beside the request; it goes with an approval. */
+  approveOptions?: Pick<ApprovalDecisionOptions, 'narrowedInput'> | null,
 ): InlineApprovalDecision {
   const decide = useApprovalDecisionHandler(artifact, request, sessionId, serverId);
   const [deciding, setDeciding] = React.useState<InlineApprovalDecision['deciding']>(null);
@@ -55,13 +57,13 @@ export function useInlineApprovalDecision(
     setFailure(null);
     try {
       // Only an answer the Home accepted is reported; a decision that ends without one leaves the request open.
-      if (!await decide(decision, { onExecution: () => onDecided?.(decision) })) setFailure({ decision, cause: null });
+      if (!await decide(decision, { ...(decision === 'approve' ? approveOptions : null), onExecution: () => onDecided?.(decision) })) setFailure({ decision, cause: null });
     } catch (error) {
       setFailure({ decision, cause: error });
     } finally {
       setDeciding(null);
     }
-  }, [decide, deciding, onDecided]);
+  }, [approveOptions, decide, deciding, onDecided]);
   const fields = React.useMemo(
     () => (builtIn && review?.simple ? review.admission?.presentation ?? describeApprovalRequestFields(builtIn) : null),
     [builtIn, review],
@@ -89,6 +91,8 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
   declineLabel?: string;
   /** A request kind's own word for approving ("Post"); otherwise the Action's declared verb. */
   approveLabel?: string;
+  /** What approving needs isn't in view yet. */
+  approveDisabled?: boolean;
 }>) {
   const { decision } = props;
   useCurrentUiContextLocalCommands(!decision.decidesHere && decision.deciding === null ? [{
@@ -111,6 +115,7 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
         label: props.approveLabel ?? decision.review?.approveVerb ?? undefined,
         testID: `${props.testIDPrefix}-approve`,
         busy: decision.deciding === 'approve',
+        disabled: props.approveDisabled,
         onPress: () => { void decision.answer('approve'); },
       } : {
         label: props.openPageLabel,
@@ -131,7 +136,9 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
       title={failure.reason}
       diagnosticCode={failure.code}
       diagnosticDetail={diagnosticDetail}
-      action={{ label: t('common.retry'), onPress: () => { if (decision.failure) void decision.answer(decision.failure.decision); } }}
+      // More readers than were shown: they are named above now, and the answer is a new one.
+      action={refusal?.errorCode === 'discussion_audience_changed' || decision.failure.decision === 'approve' && props.approveDisabled ? undefined
+        : { label: t('common.retry'), onPress: () => { if (decision.failure) void decision.answer(decision.failure.decision); } }}
     /> : null}
     </>
   );

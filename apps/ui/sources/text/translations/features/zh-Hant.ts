@@ -18186,6 +18186,7 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
             homeReadable: '此 Home 可以讀取內容', unavailable: '無法確認誰可以讀取',
             changed: '未傳送。現在有更多人可以讀取。',
         },
+        work: { youMade: '你建立了一個任務：', results: '結果', linked: '與此關聯的工作', tasksUnavailable: '無法讀取任務' },
         outwardReply: ({ conversation }) => `你的回覆也會傳送到 Happier 以外的 ${conversation}。`, collaborator: '協作者', contentUnavailable: '訊息無法使用', rename: '重新命名討論', archive: '封存討論', restore: '還原討論', draftDetails: "開始後即可重新命名、封存或儲存為模式。", selection: { copy: '複製', askAgent: '詢問 Agent', sendToSession: '傳送至工作階段', handoffError: '無法將所選訊息加入工作階段編輯器。', makeTask: "建立任務", makeTaskError: "無法開啟任務。你的選取仍然保留。" }, titleRequired: '新增標題以開始此討論。', encryptedTitle: '加密討論', rowOnDoc: "關於文件", rowFreshOpinions: ({ count }, formatNumber: FormatNumber) => `獨立意見 · ${`${formatNumber(count)} 則回答`}`, rowFreshOpinionsSynthesis: ({ count }, formatNumber: FormatNumber) => `獨立意見 · ${`${formatNumber(count)} 則回答`}和一份綜合`, rowAnswerReviewSettled: '回答 + 審閱 · 已完成', rowOpenComments: ({ count }, formatNumber: FormatNumber) => `${formatNumber(count)} 則未解決的留言`, archivedNotice: '此討論已封存。', sessionArchived: '此工作階段已封存。', postDenied: '你已無法在此工作階段中發佈訊息。', invalidMention: '你提及的人無權存取此討論。', mentionsMissing: ({ names }) => `${names} 不在此討論中。`, inviteAndSend: '邀請並傳送', invalidContent: '此訊息無法以目前內容傳送。它可能為空或過長。', idempotencyConflict: '此識別碼已用於傳送另一則不同的訊息。', sendFailed: '無法傳送此訊息。', dismiss: '關閉', loadMore: '載入更多討論' } } };
 
 return { sessionCollaborationTranslations };

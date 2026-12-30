@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { readDiscussionReturnedTask } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { packAssetKey } from '@happier-dev/plugin-ui/presentation';
@@ -23,7 +24,8 @@ import type { DiscussionTaskSource } from './useDiscussionTaskSources';
 
 /** Discussion parts use the same inline reference presentation as the Session transcript. */
 export function DiscussionMessageContent(props: Readonly<{
-    message: Pick<DiscussionOpenedMessageV1, 'id' | 'content'>;
+    message: Pick<DiscussionOpenedMessageV1, 'id' | 'content'>
+        & Partial<Pick<DiscussionOpenedMessageV1, 'producerV1'>>;
     serverId: string;
     accountLifetime?: ServerAccountScopeLifetime;
     resolveAccountLabel?: (accountId: string) => string | null;
@@ -38,13 +40,17 @@ export function DiscussionMessageContent(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
+    const returnedTask = React.useMemo(() => readDiscussionReturnedTask(props.message),
+        [props.message.content, props.message.producerV1]);
     const projection = React.useMemo(() => props.message.content
         ? projectDiscussionMessageReferences(props.message.content, {
             account: props.resolveAccountLabel, session: props.resolveSessionLabel,
-            task: entry => props.resolveTaskSource?.(entry)?.title ?? null,
+            task: entry => entry === returnedTask?.entry ? returnedTask.title : props.resolveTaskSource?.(entry)?.title ?? null,
+            omitTask: entry => entry === returnedTask?.entry && !props.resolveTaskSource?.(entry)?.href,
+            ...(returnedTask ? { omitTextAt: 1 } : {}),
         }, undefined, props.attachmentsBelow ? 'omit' : 'append',
         props.profile === 'transcript' ? 'below' : 'label') : null,
-        [props.attachmentsBelow, props.message.content, props.profile, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource]);
+        [props.attachmentsBelow, props.message.content, props.profile, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource, returnedTask]);
     const ink = theme.colors.text.primary;
     // A pressed public pack image in the text names its pack beside the body and offers Get pack (Plan E).
     const bodyRef = React.useRef<View>(null);
@@ -98,7 +104,12 @@ export function DiscussionMessageContent(props: Readonly<{
         {packListing ? <PackListingCallout testID={`${testID}-pack`} listing={packListing} anchorRef={bodyRef}
             onClose={closePackListing} accountLifetime={lifetime} /> : null}
     </View> : markdown;
-    if (!expressions.length) return body;
+    if (!expressions.length && !returnedTask) return body;
+    if (returnedTask) return <View style={{ gap: theme.space.s8 }}>
+        <Text testID={`${testID}-task-title`} selectable style={props.textStyle}>{returnedTask.title}</Text>
+        {body}
+        {expressions.length ? <PostedExpressionList expressions={expressions} accountLifetime={lifetime} /> : null}
+    </View>;
     // A posted sticker or GIF stands under the words it came with.
     return <View style={{ gap: theme.space.s8 }}>
         {projection.text.trim() ? body : null}

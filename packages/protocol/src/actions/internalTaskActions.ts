@@ -105,6 +105,12 @@ export const InternalTaskMutationOutputSchema = lazyZodSchema(() => z.discrimina
 const internalTaskEditOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.extend(taskMutationApplied, { clearedHold: TodoItemV1Schema.shape.hold }), ...taskMutationFailures,
 ]));
+// A failed proposal doesn't change or downgrade the Task write.
+const InternalTaskTransitionOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.extend(taskMutationApplied, {
+    discussionDraftFailure: z.optional(z.strictObject({ errorCode: z.string(), error: z.string() })),
+  }), ...taskMutationFailures,
+]));
 export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictObject({
   status: z.literal('plan_applied'), scope: InternalTaskScopeSchema,
   /** The job that holds the Tasks; a single proposed Task has none. */
@@ -211,7 +217,7 @@ function createInternalTaskActionSpecs() {
     ] },
     bindings: { mcpToolName: 'tasks_internal_edit' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'edit'], visibility: 'canonical' }] } },
   { ...shared, id: 'tasks.internal.transition', title: 'Change Happier task state', description: 'Apply the task state through its canonical completion and personal ordering owner.',
-    sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskTransitionInputSchema, outputSchema: InternalTaskMutationOutputSchema,
+    sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskTransitionInputSchema, outputSchema: InternalTaskTransitionOutputSchema,
     approvalPresentation: { technicalInputPaths: ['expectedVersion'] },
     inputHints: { description: 'Change the task’s completion state and update its place in your personal task order.', fields: [
       { path: 'scope', title: 'Task Home and Account', widget: 'json' },

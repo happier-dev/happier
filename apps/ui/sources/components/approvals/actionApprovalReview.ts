@@ -1,3 +1,4 @@
+import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import * as React from 'react';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { ActionIdSchema, isWorkspaceSyncConflictResolveActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -161,7 +162,9 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         || (spec?.approvalPresentation?.fullReviewInputPaths?.length ?? 0) > 0
         // Someone else's message made the Agent ask for this start: the page says so, a compact row or card can't.
         || isSessionStartApprovalAfterPersonMessage(request.actionId, request.v === 2 ? request.executionOriginV1 : undefined)
-        || Boolean(spec?.approvalNarrowing || spec?.approvalInputCustody === 'live_only'
+        // A Task's result is posted only to readers the person was shown; every other Discussion draft goes as it stands.
+        || (request.actionId === 'discussion.post' ? isDiscussionTaskReturnApproval(request) : Boolean(spec?.approvalNarrowing))
+        || Boolean(spec?.approvalInputCustody === 'live_only'
             || spec?.approvalResultCustody === 'live_only')
         || readPluginInstallApprovalPendingReview(request.preview) !== null
         // Remembering a Project's setup is a consequence the person reads on the page before deciding; a one-tap row hides it.

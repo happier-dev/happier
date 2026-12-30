@@ -195,8 +195,12 @@ import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLsp
 import { queryCodeIntelligenceFallback } from '../machines/codeIntelligenceFallback.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
 import { readActionMachineSelectorIdsV1 } from './externalActionTargetSelectors.js';
-import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from './internalTaskActionIdsV1.js';
-import { InternalTaskActionIdSchema } from './internalTaskActions.js';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from './internalTaskActionIdsV1.js';
+import { InternalTaskActionIdSchema, InternalTaskTransitionInputSchema, type InternalTaskMutationOutput } from './internalTaskActions.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
+import { DiscussionPostActionInputV1Schema } from '../discussions/actions.js';
+import { isDiscussionTaskReturnApproval } from '../approvals/approvalRequestV1.js';
+import { isDiscussionTaskReturnLocalId } from '../discussions/content.js';
 import { PetChooseInputV1Schema } from '../pets/selection.js';
 import { PetImportInputV1Schema } from '../pets/importActionV1.js';
 import { AccountPetDeleteRequestV1Schema } from '../pets/accountLibrary.js';
@@ -1531,6 +1535,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // A suggested edit changes no text until a person accepts it in the document.
     const proposes = actionId === 'doc.edit.propose';
     if (!publishes && !proposes && !(otherPersonRefusal && actionId === 'doc.comment.reply')) return null;
+    const replay = ctx.approvedActionReplay;
+    const review = ctx.presentUserApproval;
+    const post = readRecord(input);
+    if (actionId === 'discussion.post' && !otherPersonRefusal && replay?.origin?.caller.kind === 'session'
+      && review && review.artifactId === replay.artifactId && review.actionId === actionId && review.decidingAccountId
+      && review.requestId === post.localId && isDiscussionTaskReturnLocalId(post.localId)
+      && typeof post.reviewedAudience === 'string'
+      && review.inputDigest === computeActionInputApprovalDigestV1(actionId, input)) {
+      // The Home decides the reviewer's current right to post this exact reviewed result.
+      return null;
+    }
     const returned = ctx.discussionReplyReturn;
     if (returned && 'kind' in returned) {
       const publication = readRecord(input);
@@ -1626,9 +1641,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   }
 
   async function requireDiscussionDraftReviewAuthority(request: ApprovalRequest, ctx: ActionExecutorContext): Promise<ActionExecuteFailure | null> {
-    if (resolveHostStampedAuthority(ctx) === 'present_user' || request.v !== 2) return null;
+    if (request.v !== 2 || !isSessionDiscussionApprovalPublicationV1(request)) return null;
+    if (isDiscussionTaskReturnApproval(request) && resolveHostStampedAuthority(ctx) !== 'present_user') {
+      return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+    }
+    if (resolveHostStampedAuthority(ctx) === 'present_user') return null;
     const origin = request.executionOriginV1;
-    if (!isSessionDiscussionApprovalPublicationV1(request)) return null;
     const policy = await readDiscussionPublicationPolicy(request.actionId, request.actionArgs,
       { ...ctx, serverId: origin.serverId, runtimeAccountId: origin.accountId },
       origin.caller.kind === 'session' ? origin.caller.sessionId : origin.sessionId);
@@ -2884,6 +2902,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // person's choice. Only then admit the choice through the Action's owner.
     const admittedReplay = resolveApprovalRequestExecutionInput(request);
     if (!admittedReplay.ok) return await persistExecutionFailure(request, { ...admittedReplay, effectAttempted: false });
+    if (isDiscussionTaskReturnApproval(request) && typeof readRecord(admittedReplay.input).reviewedAudience !== 'string') {
+      return { ok: false, errorCode: 'discussion_audience_changed', error: 'discussion_audience_changed', effectAttempted: false };
+    }
     const replayInput: unknown = actionId !== null
       && liveApprovalInput && !args.privateActionInputContinuation
       ? args.liveOnlyActionArgs
@@ -3535,8 +3556,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const settlement = projectSettledApprovalExecution({ request, actionId, exec,
       dispatchEffectAttempted: effectAttempted, executedAtMs });
     const settledExec = settlement.exec;
-    const reopened = !settledExec.ok && isRefusedApprovalDecision(settledExec, true)
-      ? reopenRefusedApprovalRequestV2(request) : null;
+    const audienceChanged = !exec.ok && exec.effectAttempted === false && exec.errorCode === 'discussion_audience_changed'
+      && isDiscussionTaskReturnApproval(request);
+    const reopened = !settledExec.ok && (isRefusedApprovalDecision(settledExec, true) || audienceChanged)
+      ? reopenRefusedApprovalRequestV2({ ...request, updatedAtMs: Math.max(executedAtMs, request.updatedAtMs) }) : null;
     const nextExecuted = reopened ?? settlement.request;
     const finishSettlement = (persisted: ApprovalRequest) => reopened && !settledExec.ok
       ? { ...settledExec, effectAttempted: false } : finishExecution(persisted, settledExec);
@@ -3691,6 +3714,51 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       startedCrewRunRow: _parentCrewRunRow, startedCrewRunRole: _parentCrewRunRole, ...caller } = context;
     return caller;
   };
+
+  /** The Task is already saved. Only its creator's working Session may propose the private draft. */
+  async function createSettledTaskDiscussionDraft(
+    transition: z.infer<typeof InternalTaskTransitionInputSchema>,
+    { todo, scope }: Extract<InternalTaskMutationOutput, { status: 'applied' }>,
+    context: ActionExecutorContext,
+  ): Promise<{ errorCode: string; error: string } | undefined> {
+    const { claim, expectedVersion } = transition;
+    const origin = context.approvedActionReplay?.origin;
+    const caller = origin?.caller ?? context.actionCaller;
+    const owner = todo.ownerAccountId ?? scope.accountId;
+    if (caller?.kind !== 'session' || !todo.discussion || claim?.kind !== 'result' || !claim.report?.trim()
+      || (todo.createdBy ?? owner) !== context.runtimeAccountId || scope.accountId !== context.runtimeAccountId
+      || readAccountChangeRefusalV1(context)) return;
+    if (expectedVersion === undefined || !isSameHome(todo.discussion.serverId, context.serverId, context)
+      || context.externalActionCredential || context.externalActionExecutionAuthorization) {
+      return { errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+    }
+    const localId = `task-return-${computeActionInputApprovalDigestV1('tasks.internal.transition', {
+      ownerAccountId: owner, taskId: todo.id, expectedVersion,
+    })}`;
+    const draft = DiscussionPostActionInputV1Schema.safeParse({
+      discussionId: todo.discussion.discussionId, localId, content: { v: 1, parts: [
+        { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(todo.id, owner) } },
+        { t: 'text', text: todo.title.normalize('NFC') },
+        { t: 'text', text: '\n\n' + claim.report.normalize('NFC') },
+      ] },
+    });
+    if (!draft.success) return { errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    const draftContext: ActionExecutorContext = {
+      ...ordinaryChildContext(context), actionCaller: caller, defaultSessionId: caller.sessionId, actionRequestId: localId,
+      discussionReplyReturn: undefined, verifiedPersonDiscussionAnswer: undefined,
+    };
+    try {
+      const created = await createActionApprovalRequest({ actionId: 'discussion.post', input: draft.data,
+        actionArgs: draft.data, preview: null, context: draftContext, approval: { flow: 'deferred', result: 'required' },
+        sharedRequesterRequest: false, humanApprovalRequired: true, discussionDraftReview: true });
+      if (!created.ok && created.errorCode !== 'approval_request_conflict') return { errorCode: created.errorCode, error: created.error };
+    } catch (error) {
+      const failure = normalizeActionExecutorThrownError(error, 'approval.artifact_create');
+      // The Task owner already admitted this finish. Its approval identity may
+      // belong to the earlier turn that first proposed the same return.
+      if (failure.errorCode !== 'approval_request_conflict') return { errorCode: failure.errorCode, error: failure.error };
+    }
+  }
 
   // Ordinary starts and explicit Ask prepare the same launch under the original requester.
   const prepareSessionStart = async (
@@ -9628,6 +9696,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')) {
             return { ok: false, errorCode: result.reason, error: result.reason };
           }
+          if (actionId === 'tasks.internal.transition' && result.status === 'applied') {
+            const transition = InternalTaskTransitionInputSchema.safeParse(parsed.data);
+            if (transition.success) {
+              const discussionDraftFailure = await createSettledTaskDiscussionDraft(transition.data,
+                result as Extract<InternalTaskMutationOutput, { status: 'applied' }>, ctx);
+              if (discussionDraftFailure) return completeActionResult({ ...result, discussionDraftFailure });
+            }
+          }
           return completeActionResult(result);
         }
 
@@ -10586,9 +10662,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             && (builtInPreview.data.status === 'open' || builtInPreview.data.status === 'approved')
             && isSessionDiscussionApprovalPublicationV1(builtInPreview.data);
           if (preview && (requesterDecision || discussionPost) && deps.approvalRequestApprovedReplay) {
-            if (data.narrowedInput !== undefined) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+            if (data.narrowedInput !== undefined && (!discussionPost || !builtInPreview.success
+              || !isDiscussionTaskReturnApproval(builtInPreview.data))) {
+              return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+            }
             const forwarded = await deps.approvalRequestApprovedReplay({ artifactId, request: preview,
               decision, ...(cancelIfOpen ? { cancelIfOpen: true } : {}),
+              ...(data.narrowedInput === undefined ? {} : { narrowedInput: projectNativeJsonValueForTransport(data.narrowedInput) }),
               ...(triggerConsent ? { triggerConsent: triggerConsent } : {}), context: ctx, ...(ctx.actionRequestId ? { requestId: ctx.actionRequestId } : {}),
               ...(ctx.signal ? { signal: ctx.signal } : {}) });
             // The deciding computer answers with the bare result, so the request's own notices are added here.
@@ -10694,6 +10774,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const requestedSpec = requestedActionId.success ? getActionSpec(requestedActionId.data) : null;
         const draftReviewFailure = withdrawal ? null : await requireDiscussionDraftReviewAuthority(existing, ctx);
         if (draftReviewFailure) return draftReviewFailure;
+        if (decision === 'approve' && existing.status === 'open' && isDiscussionTaskReturnApproval(existing)
+          && !narrowsInput) {
+          return { ok: false, errorCode: 'discussion_audience_changed', error: 'discussion_audience_changed', effectAttempted: false };
+        }
         if (narrowsInput && (decision !== 'approve' || !requestedSpec?.approvalNarrowing || existing.status !== 'open')) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }

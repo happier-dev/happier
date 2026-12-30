@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View, type TextStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
-import { DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { DiscussionTextMessageContentV1Schema, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import { isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { firstMarkdownProse, stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 
@@ -25,6 +25,10 @@ export type DiscussionDraftApproval = Readonly<{
     answer: string | null;
     /** How the answer starts, as plain words, where a row has room for one line. */
     firstLine: string | null;
+    discussionId: string | null;
+    /** A Task's result: its title goes out with the words, and Post waits until the readers were shown. */
+    returnedTask: ReturnType<typeof readDiscussionReturnedTask>;
+    returnedWords: string | null;
     postLabel: string;
     declineLabel: string;
 }>;
@@ -34,9 +38,20 @@ type DraftSessionLabels = Pick<NonNullable<Parameters<typeof projectDiscussionMe
 /** Null when the request is not a Discussion publication. */
 export function readDiscussionDraftApproval(request: ApprovalRequest, labels: DraftSessionLabels = {}): DiscussionDraftApproval | null {
     if (!isSessionDiscussionApprovalPublicationV1(request)) return null;
-    const answer = readDraftAnswerText(request.actionArgs, labels);
+    const args = request.actionArgs;
+    const operands = typeof args === 'object' && args !== null ? args : null;
+    const discussionId = operands && 'discussionId' in operands && typeof operands.discussionId === 'string' ? operands.discussionId : null;
+    const content = operands && 'content' in operands ? DiscussionTextMessageContentV1Schema.safeParse(operands.content) : null;
+    const returnedTask = content?.success && request.v === 2 && request.executionOriginV1.caller.kind === 'session'
+        ? readDiscussionReturnedTask({ producerV1: { kind: 'agent' }, content: content.data }) : null;
+    const words = returnedTask && content?.success ? content.data.parts[2] : null;
+    const returnedWords = words?.t === 'text' ? words.text.slice(2) : null;
+    const answer = content?.success
+        ? projectDiscussionMessageReferences(returnedTask ? readDiscussionReturnedTaskWords(content.data) : content.data, labels).parts
+            .map(part => typeof part === 'string' ? part : part.marker).join('').trim() || null
+        : null;
     return {
-        answer,
+        answer, discussionId, returnedTask, returnedWords,
         firstLine: answer === null ? null : firstMarkdownProse(answer) || stripMarkdown(answer) || null,
         postLabel: t('session.collaboration.discussion.draftReview.post'),
         declineLabel: t('session.collaboration.discussion.draftReview.decline'),
@@ -56,15 +71,6 @@ export function useDiscussionDraftApproval(request: ApprovalRequest | null, serv
         session: id => names[addresses.findIndex(address => address.sessionId === id)] ?? null,
         isSessionVisible: sessionId => isSessionVisible({ serverId, sessionId }),
     }) : null, [addresses, isSessionVisible, names, request, serverId]);
-}
-
-/** Everything the draft would post, mentions included: what the person can't see here they would post unread. */
-function readDraftAnswerText(actionArgs: unknown, labels: DraftSessionLabels): string | null {
-    const content = typeof actionArgs === 'object' && actionArgs !== null && 'content' in actionArgs
-        ? DiscussionTextMessageContentV1Schema.safeParse(actionArgs.content) : null;
-    const text = content?.success ? projectDiscussionMessageReferences(content.data, labels).parts
-        .map(part => typeof part === 'string' ? part : part.marker).join('').trim() : '';
-    return text.length > 0 ? text : null;
 }
 
 const ANSWER_LINES = 4;

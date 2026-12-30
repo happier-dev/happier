@@ -77,6 +77,30 @@ export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminated
 ]));
 export type DiscussionMessagePartV1 = z.infer<typeof DiscussionMessagePartV1Schema>;
 
+/** This local-ID namespace only identifies a return for review and display. */
+export function isDiscussionTaskReturnLocalId(localId: unknown): boolean {
+  return typeof localId === 'string' && localId.startsWith('task-return-');
+}
+
+/** A Task title is captured in ordinary text so existing Apps can still render the message. */
+export function readDiscussionReturnedTask(message: {
+  producerV1?: { kind: string } | null;
+  content?: DiscussionMessageContentV1 | null;
+}): { entry: Extract<DiscussionMessagePartV1, { t: 'triage_entry' }>['entry']; title: string } | null {
+  if (message.producerV1?.kind !== 'agent') return null;
+  if (!message.content || 'kind' in message.content) return null;
+  const [mention, title, words] = message.content.parts;
+  if (mention?.t !== 'triage_entry' || !isInternalTaskReferenceV1(mention.entry)
+    || mention.entry.collisionScope === 'personal' || title?.t !== 'text'
+    || words?.t !== 'text' || !words.text.startsWith('\n\n')) return null;
+  return { entry: mention.entry, title: title.text };
+}
+
+/** What the Task brought back, without the mention and the title that stand before it. */
+export function readDiscussionReturnedTaskWords<TContent extends { readonly parts: readonly DiscussionMessagePartV1[] }>(content: TContent): TContent {
+  return { ...content, parts: content.parts.slice(2) };
+}
+
 export function readDiscussionMessageExpressionV1(part: DiscussionMessagePartV1) {
   if (part.t === 'expression') return readComposerExpressionV1(part.attachment);
   return part.t === 'reference' ? readRegistryAssetMessageReferenceV1(part.reference) : null;

@@ -11,6 +11,7 @@ import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/ap
 import { ApprovalRequesterConfirmationV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isSessionStartApprovalAfterPersonMessage } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { readDiscussionDraftApproval } from './discussionDraftApproval';
+import { DiscussionTaskReturnReview, useDiscussionTaskReturnReview } from '@/components/discussions/DiscussionTaskReturnReview';
 import { readAccountSettingsHistoryRestoreApprovalConflict } from '@/components/settings/account/accountSettingsHistoryRestorePresentation';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
@@ -95,6 +96,7 @@ import {
   presentRecordedApprovalFailure,
   isApprovalDecisionStale,
   isApprovalReplayRouteUnavailable,
+  readApprovalDecisionFailure,
   useApprovalHome,
   useApprovalDecisionHandler,
   type ApprovalDecisionOptions,
@@ -384,6 +386,9 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   }, [artifactServerId, replayRoute?.serverId, parsed, requestedServerId, sessionId]);
   const askingWorkflowRun = useApprovalRequesterWorkflowRun(matchedBody, approvalServerId);
   const offlineMachineName = useServerScopedMachineName(approvalServerId, readApprovalOfflineMachineId(builtInExecutionFailure), { loadHistorical: false });
+  // A Task's result goes only to the readers shown beside it, so Post waits for them (plan 12).
+  const taskReturn = useDiscussionTaskReturnReview(parsed?.request.status === 'open' ? discussionDraft : null, approvalServerId);
+  const taskReturnWithheld = taskReturn !== null && taskReturn.approveOptions === null;
   // A deploy names its decision and consequence from its own review (lab d3); others keep the request's title.
   const deploymentDecision = useDeploymentReviewDecision(deploymentReview,
     parsed?.kind === 'built_in' ? parsed.request.actionId : null, approvalServerId,
@@ -608,7 +613,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       // Answering a shared check's consent is not approving the Action (D15), so the Action's withholding never gates it.
       const triggerConsent = decision === 'approve' ? choice?.triggerConsent : undefined;
       // Fails closed for a programmatic press too, not only for the dimmed control.
-      if (decision === 'approve' && (computerDeleted || !triggerConsent && (approvalWithheld || publicLinkWithheld || secretPrompt || proposal?.approveWithheld))) return;
+      if (decision === 'approve' && (computerDeleted || !triggerConsent && (approvalWithheld || publicLinkWithheld || secretPrompt || proposal?.approveWithheld || taskReturnWithheld))) return;
 
       // Only an answer the Home accepted is recorded. A decision that ends without one (its public link was not
       // confirmed) leaves the request open to answer again.
@@ -643,7 +648,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
             return;
           }
           const options = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
-            : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions,
+            : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions, ...taskReturn?.approveOptions,
                 publicLinkReview: publicLink?.review } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,
@@ -660,6 +665,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         const isVersionConflict = !isStaleDecision && !hasSettledExecution
           && err instanceof Error && err.message.includes('modified by another client');
         const skip = triggerConsent?.decision === 'skip' ? triggerConsent : null;
+        if (readApprovalDecisionFailure(err)?.errorCode === 'discussion_audience_changed') taskReturn?.retry();
         if (skip || parsed.kind === 'target' || isVersionConflict || isStaleDecision || hasSettledExecution) {
           try {
             const refreshed = await refreshArtifact(skip ? { fresh: true } : undefined);
@@ -694,7 +700,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         }
       }
     },
-    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
+    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, taskReturn, taskReturnWithheld, viewerMayDecide],
   );
   answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
@@ -923,7 +929,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     </ItemGroup>
   );
 
-  const approveDisabled = isDeciding || approvalWithheld || publicLinkWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld);
+  const approveDisabled = isDeciding || approvalWithheld || publicLinkWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld) || taskReturnWithheld;
   // Why Approve is off, in the words its hint uses; a host that shows no button says the same thing.
   const approveWithheldReason = approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable')
     : approvalWithheld ? readApprovalWithheldHint(approveAdmission) : null;
@@ -1043,6 +1049,9 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
           homeUnavailable={homeUnavailable} messageActionReference={parsed.kind === 'target' ? parsed.request.messageActionReference : undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}
+        {taskReturn && discussionDraft ? <ItemGroup><SectionContentRow>
+          <DiscussionTaskReturnReview testID="approvals.discussion-draft" draft={discussionDraft} review={taskReturn} />
+        </SectionContentRow></ItemGroup> : null}
         {publicLink ? <PublicLinkApprovalChoiceField choice={publicLink} disabled={isDeciding} /> : null}
     </>
   );

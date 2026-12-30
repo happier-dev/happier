@@ -7,7 +7,8 @@ import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './def
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, type DiscussionActionInputSchemasV1, type DiscussionActionOutputSchemasV1 } from '../../discussions/actions.js';
 import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
-import { readDiscussionMessagePartsV1 } from '../../discussions/content.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { isDiscussionTaskReturnLocalId, readDiscussionMessagePartsV1 } from '../../discussions/content.js';
 import { SessionExecutionTargetV1Schema } from '../../sessions/creation/sessionExecutionTargetV1.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
 
@@ -357,6 +358,20 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.post', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'optional',flow: 'deferred'},
+    approvalNarrowing: {
+      narrow(original, choice) {
+        const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(original);
+        const { reviewedAudience, ...extra } = readRecord(choice);
+        if (!post.success || !('discussionId' in post.data) || !isDiscussionTaskReturnLocalId(post.data.localId)
+          || typeof reviewedAudience !== 'string') return null;
+        // The approval owner persists the validated operands and replays this narrowing on read.
+        const { reviewedAudience: _originalReceipt, ...preview } = readRecord(post.data);
+        if (Object.keys(extra).length > 0 && !sameStrictJsonValue(preview, extra)) return null;
+        const reviewed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse({ ...post.data, reviewedAudience });
+        if (!reviewed.success || readRecord(reviewed.data).reviewedAudience !== reviewedAudience) return null;
+        return reviewed.data;
+      },
+    },
     titleKey: "actionPresentation.titles.session_discussion_post",
     title: 'Post a discussion message',
     description: 'Post one authored message to a human discussion. To ask @Bot in a room, include a mention part in content with the participant’s exact Session id. The room’s answer policy controls delivery. Every currently admitted Discussion reader sees the message. An Agent posts under its own authenticated execution Account with visible “via agent” attribution; it never posts as the person who asked. Pair attachment leaves in content with attachmentSources: [{blobId,path}], using absolute file paths on the invoking Machine. The host verifies size and SHA-256 and uploads through the same admitted writer.',

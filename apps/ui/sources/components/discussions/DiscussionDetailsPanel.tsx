@@ -65,14 +65,14 @@ function DefaultResponderRow(props: DiscussionDefaultResponderSetting): React.Re
 }
 
 /**
- * The Discussion page's Details tab: the same operations the header's ⋯ menu lists on a phone, as rows.
+ * The Discussion page's Details tab. What came back and the linked work stand first. Then the same operations the header's ⋯ menu lists on a phone, as rows.
  * A toggled policy (the check-in) is a switch saying what applies now; the rest are operations, in the
  * menu's own order, so one owner decides what a Discussion offers. Between them, Storage says what the
  * Discussion's files hold (storage-view lab scene 5 A): in the pane it opens the scoped Storage view in place,
  * under a band that leads back to Details; on a phone it pushes that view's page.
  */
 export function DiscussionDetailsPanel(
-  props: Readonly<{ actions: readonly PageHeaderMenuAction[]; storage: DiscussionStorageSource; defaultResponder?: DiscussionDefaultResponderSetting }>,
+  props: Readonly<{ actions: readonly PageHeaderMenuAction[]; storage: DiscussionStorageSource; defaultResponder?: DiscussionDefaultResponderSetting; work?: React.ReactNode }>,
 ): React.ReactElement {
   const phone = useSurfaceStateSize() === 'phone';
   const router = useRouter();
@@ -105,6 +105,7 @@ export function DiscussionDetailsPanel(
   );
   return (
     <ItemList testID="discussion-details-tab">
+      {props.work}
       {settings.length > 0 || props.defaultResponder ? (
         <ItemGroup>
           {props.defaultResponder ? <DefaultResponderRow {...props.defaultResponder} /> : null}

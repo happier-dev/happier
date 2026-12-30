@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
+import { readActionApprovalReview } from './actionApprovalReview';
 import { canShowApprovalQuickActions } from './approvalQuickActions';
 
 describe('canShowApprovalQuickActions', () => {
@@ -47,4 +48,24 @@ describe('canShowApprovalQuickActions', () => {
         expect(quickActionsFor({ ...artifact, header: buildTargetActionApprovalArtifactHeaderV1(plugin), body: JSON.stringify(plugin) }))
             .toBe(false);
     });
+});
+
+it.each([
+    { actionId: 'discussion.post', localId: 'ordinary-draft', taskReturn: false },
+    { actionId: 'discussion.reply', localId: 'reply-draft', taskReturn: false },
+    { actionId: 'discussion.post', localId: 'task-return-approved-work', taskReturn: true },
+])('requires full review only for a Task return ($localId)', ({ actionId, localId, taskReturn }) => {
+    const sessionId = 'agent-session';
+    const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
+        requestedSurface: 'agent', discussionDraftReview: true, actionId, summary: 'Post the draft',
+        actionArgs: { discussionId: 'discussion', localId, content: { v: 1, parts: [{ t: 'text', text: 'Draft' }] },
+            ...(actionId === 'discussion.reply' ? { replyTarget: { kind: 'message', messageId: 'root' } } : {}) },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+            caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+            serverId: 'request-home', serverIdentityId: 'srv_request_home', accountId: 'author',
+            sessionId, machineId: 'machine', actionId, requestId: localId },
+    });
+    expect(isDiscussionTaskReturnApproval(request)).toBe(taskReturn);
+    expect(readActionApprovalReview(request)).toMatchObject({ admission: { status: 'available' }, simple: !taskReturn });
 });

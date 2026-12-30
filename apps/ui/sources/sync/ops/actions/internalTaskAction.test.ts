@@ -29,7 +29,59 @@ async function restoreHome(serverId: string, serverUrl: string) {
     expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' });
 }
 
+async function openDiscussionTaskInventory() {
+    const url = 'https://discussion-tasks.test';
+    const serverId = await homes.addHome({ name: 'Discussion Tasks', serverUrl: url, accountId: 'owner', currentAccount: true });
+    await restoreHome(serverId, url);
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected Discussion Account lifetime');
+    const { useDiscussionLinkedTasks } = await import('@/components/discussions/useDiscussionWork');
+    const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
+    const { buildTaskResourceChangeEntityIdV1 } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    let linkedDiscussionId = 'open';
+    let version = 1;
+    const task = (id: string, title: string, discussionId: string) => ({
+        ownerAccountId: 'owner', taskId: id, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version,
+        content: { t: 'plain', v: { id, title, done: false, createdAt: 1, updatedAt: version, discussion: { serverId, discussionId } } },
+    });
+    homes.answer(serverId, 'GET /v1/tasks', { select: () => ({
+        body: TaskResourcesListResponseV1Schema.parse({
+            tasks: [task('linked', 'Linked Task', linkedDiscussionId), task('elsewhere', 'Elsewhere', 'other')],
+            unavailableTasks: [{ ownerAccountId: 'colleague', taskId: 'withheld', error: 'task_content_unavailable', reason: 'recipient_key_pending' }],
+        }),
+    }) });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const hook = await renderHook(() => useDiscussionLinkedTasks({ accountLifetime: lifetime, enabled: true,
+        discussion: { serverId, discussionId: 'open' } }));
+    return { hook, relink: () => act(async () => {
+        linkedDiscussionId = 'other';
+        version++;
+        publishActivePluginCollectionChanges([{ cursor: 50, kind: 'kv', changedAt: 2,
+            entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: 'owner', taskId: 'linked' }) }], undefined, lifetime.scope);
+    }) };
+}
+
 describe('internal Task Action captured Account authority', () => {
+    it('does not expose a withheld Task or a readable Task attached to another Discussion', async () => {
+        const work = await openDiscussionTaskInventory();
+        try {
+            await vi.waitFor(() => expect(work.hook.getCurrent().status).toBe('ready'));
+            expect(work.hook.getCurrent().tasks).toEqual([
+                expect.objectContaining({ title: 'Linked Task', mine: true }),
+            ]);
+        } finally { await work.hook.unmount(); }
+    });
+
+    it('evicts a Task when an admitted Task change moves it out of the open Discussion', async () => {
+        const work = await openDiscussionTaskInventory();
+        try {
+            await vi.waitFor(() => expect(work.hook.getCurrent().tasks.map(task => task.title)).toContain('Linked Task'));
+            await work.relink();
+            await vi.waitFor(() => expect(work.hook.getCurrent()).toMatchObject({ status: 'ready', tasks: [] }));
+        } finally { await work.hook.unmount(); }
+    });
+
     it('lists tasks using the admitted Home and Account while another Home is active', async () => {
         const activeServerId = await homes.addHome({ name: 'Active Home', serverUrl: 'https://task-active.test', accountId: 'owner', currentAccount: true });
         await restoreHome(activeServerId, 'https://task-active.test');

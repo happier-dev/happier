@@ -2,6 +2,7 @@ import { ActionIdSchema } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it } from 'vitest';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { assertApprovalRequestCreationBinding } from '../approvals/creation.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import type { DiscussionAnswerPolicyV1 } from '../discussions/participants.js';
@@ -52,9 +53,9 @@ function harness(initialPolicy: DiscussionAnswerPolicyV1 = 'drafts_for_approval'
     },
     approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'private-draft' }; },
     approvalsGet: async () => stored,
-    approvalsUpdate: async ({ request }) => {
+    approvalsUpdate: async ({ request, expectedStatus }) => {
       if (!stored) throw new Error('Missing approval');
-      const transition = decideApprovalRequestTransition(stored, request);
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
       if (!transition.ok) return transition;
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true };
@@ -74,6 +75,151 @@ function harness(initialPolicy: DiscussionAnswerPolicyV1 = 'drafts_for_approval'
       stored = next;
     } };
 }
+
+describe('settled Task Discussion draft', () => {
+  const title = 'The title when the work finished';
+  const finish = { taskId: 'task-8', expectedVersion: 4, state: 'completed',
+    claim: { kind: 'result', report: 'Found the issue.\n\nHere is the fix.' } };
+
+  const workerContext: ActionExecutorContext = { ...context,
+    sessionInputSource: { sourceSessionId: 'receiver', sourceInputId: 'approved-work',
+      sourceTurnId: 'work-turn', via: 'action' },
+    actionsSettings: normalizeActionsSettingsV1({ v: 1,
+    approvalWaivedSurfaces: { 'tasks.internal.transition': ['agent'], 'discussion.post': ['agent'] },
+  }) };
+
+  function worker(creator = 'alice', linked = 'discussion', deps: Partial<ActionExecutorDeps> = {}) {
+    return harness('when_addressed', {
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId: 'srv_home', accountId: 'alice' }, todo: {
+        id: finish.taskId, title, createdBy: creator, createdAt: 1, updatedAt: 2, done: true, state: 'completed', version: 5,
+        ...(linked ? { discussion: { serverId: 'srv_home', discussionId: linked } } : {}),
+      } }),
+      ...deps,
+    });
+  }
+
+  it('does not publish the settlement or omit its captured Task title and words when direct posting is permitted', async () => {
+    const h = worker();
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(h.stored()).toMatchObject({ status: 'open', discussionDraftReview: true, actionId: 'discussion.post',
+      actionArgs: { discussionId: 'discussion', content: { parts: [
+        { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(finish.taskId, 'alice') } },
+        { t: 'text', text: title }, { t: 'text', text: '\n\n' + finish.claim.report },
+      ] } } });
+    expect(h.publications).toHaveLength(0);
+  });
+
+  it('keeps the original Discussion after relinking and rejects a stale audience without sending', async () => {
+    let linked = 'old-discussion';
+    const reviewed = 'grown-audience';
+    const sent: unknown[] = [];
+    const received: unknown[] = [];
+    const sessionInputs: string[] = [];
+    const daemon = worker('alice', linked, {
+      sessionSendMessage: async ({ localId }) => {
+        sessionInputs.push(localId);
+        return { status: 'accepted', localId };
+      },
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId: 'srv_home', accountId: 'alice' }, todo: {
+        id: finish.taskId, title, createdBy: 'alice', createdAt: 1, updatedAt: 2, done: true, state: 'completed', version: 5,
+        discussion: { serverId: 'srv_home', discussionId: linked },
+      } }),
+      discussionAction: async ({ actionId, input: post }) => {
+        received.push({ actionId, post });
+        if (typeof post !== 'object' || post === null || !('reviewedAudience' in post)
+          || post.reviewedAudience !== reviewed) {
+          return { ok: false, errorCode: 'discussion_audience_changed', error: 'discussion_audience_changed', effectAttempted: false };
+        }
+        sent.push(post);
+        const postInput = getActionSpec('discussion.post').inputSchema.parse(post);
+        return { v: 1, serverId: 'home', messageSeq: 2, message: {
+          id: 'answer-message', discussionId: 'old-discussion', localId: postInput.localId, seq: 2, authorAccountId: 'alice',
+          accountActor: null, producerV1: { v: 1, kind: 'agent', sessionId: 'receiver' }, content: postInput.content, mentionedAccountIds: [], createdAt: 2,
+          messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'old-discussion' }, messageId: 'answer-message' },
+        } };
+      },
+    });
+    expect(await daemon.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({ ok: true });
+    linked = 'new-discussion';
+    const client = createActionExecutor({
+      approvalsGet: daemon.deps.approvalsGet,
+      isApprovalExecutionOriginCurrent: daemon.deps.isApprovalExecutionOriginCurrent,
+      approvalRequestApprovedReplay: async ({ artifactId, decision, narrowedInput, context: decidingContext }) =>
+        daemon.executor.execute('approval.request.decide', { artifactId, decision: decision ?? 'approve', narrowedInput }, decidingContext),
+    });
+    const post = (reviewedAudience: string) => client.execute('approval.request.decide', {
+      artifactId: 'private-draft', decision: 'approve', narrowedInput: { reviewedAudience },
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice' });
+    expect(await post('preview-audience')).toMatchObject({ ok: false, errorCode: 'discussion_audience_changed', effectAttempted: false });
+    expect(daemon.stored()).toMatchObject({ status: 'open', actionArgs: { discussionId: 'old-discussion' } });
+    expect(sent).toHaveLength(0);
+    const posted = await post(reviewed);
+    expect(posted, JSON.stringify({ posted, received, draft: daemon.stored() })).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(sent).toEqual([expect.objectContaining({ discussionId: 'old-discussion', reviewedAudience: reviewed })]);
+    expect(sessionInputs).toEqual([]);
+  });
+
+  it('does not send to the worker or publish when a person declines the return', async () => {
+    const sessionInputs: string[] = [];
+    const h = worker('alice', 'discussion', {
+      sessionSendMessage: async ({ localId }) => {
+        sessionInputs.push(localId);
+        return { status: 'accepted', localId };
+      },
+    });
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({ ok: true });
+    expect(await h.executor.execute('approval.request.decide', { artifactId: 'private-draft', decision: 'reject' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice' }))
+      .toMatchObject({ ok: true });
+    expect(h.stored()).toMatchObject({ status: 'rejected' });
+    expect(h.publications).toHaveLength(0);
+    expect(sessionInputs).toEqual([]);
+  });
+
+  it('keeps the existing draft without a failure notice when the finish replays in a later turn, and creates a new draft for new work', async () => {
+    const approvals = new Map<string, ApprovalRequestV2>();
+    const h = worker('alice', 'discussion', {
+      approvalsCreate: async ({ request }) => {
+        const draft = ApprovalRequestV2Schema.parse(request);
+        const id = draft.executionOriginV1.requestId;
+        const existing = approvals.get(id);
+        if (existing) assertApprovalRequestCreationBinding(existing, draft);
+        else approvals.set(id, draft);
+        return { artifactId: id, request: existing ?? draft };
+      },
+    });
+    const settle = (expectedVersion: number, sourceTurnId: string) => h.executor.execute('tasks.internal.transition',
+      { ...finish, expectedVersion }, { ...workerContext, sessionInputSource: {
+        sourceSessionId: 'receiver', sourceInputId: 'approved-work', sourceTurnId, via: 'action',
+      } });
+    expect(await settle(4, 'work-turn')).toMatchObject({ ok: true, result: { status: 'applied' } });
+    const replay = await settle(4, 'later-turn');
+    expect(replay).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(replay).not.toHaveProperty('result.discussionDraftFailure');
+    expect(approvals.size).toBe(1);
+    expect(await settle(7, 'new-work-turn')).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(approvals.size).toBe(2);
+  });
+
+  it('reports an approval write refusal alongside the committed Task', async () => {
+    const h = worker('alice', 'discussion', { approvalsCreate: async () => {
+      throw { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
+    } });
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({
+      ok: true, result: { status: 'applied', discussionDraftFailure: { errorCode: 'server_unreachable' } },
+    });
+  });
+
+  it.each(['blank prose', 'another creator', 'removed link'])('makes no approval for %s', async fault => {
+    const h = worker(fault === 'another creator' ? 'bob' : 'alice', fault === 'removed link' ? '' : 'discussion');
+    const transition = fault === 'blank prose' ? { ...finish, claim: { kind: 'result', report: '   ' } } : finish;
+    expect(await h.executor.execute('tasks.internal.transition', transition, workerContext))
+      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(h.stored()).toBeNull();
+    expect(h.publications).toHaveLength(0);
+  });
+});
 
 describe('completed answers to a verified person in Discussion', () => {
   it.each([
