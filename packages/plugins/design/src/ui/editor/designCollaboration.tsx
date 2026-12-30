@@ -922,13 +922,15 @@ export function DesignCommentPopover(props: {
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
     const [pickerFailed, setPickerFailed] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const commentDraftLocked = submitting || !draftReadable || Boolean(value.standalonePost);
     // Like the picker, shortcodes belong to a comment: a Session's input has no place for expressions.
-    const suggestExpressions = draftReadable && !telling && !props.thread?.resolved ? props.expressionHost?.suggestExpressions : undefined;
+    const suggestExpressions = !commentDraftLocked && !telling && !props.thread?.resolved ? props.expressionHost?.suggestExpressions : undefined;
     const composing = useRef(false);
     const nextCaret = useRef<number | null>(null);
     const shortcodes = useDesignCommentShortcodes({
-        readSuggestions: submitting ? undefined : suggestExpressions,
+        readSuggestions: suggestExpressions,
         onChoose: (text, caret, { choice, expressionItemType }) => {
+            if (latestDraft.current.standalonePost) return;
             nextCaret.current = caret;
             const expressions = latestDraft.current.expressions ?? [];
             if (choice.kind !== 'pack_asset') {
@@ -970,11 +972,7 @@ export function DesignCommentPopover(props: {
     const send = async (standalone?: DesignDraftExpression) => {
         if (standalone ? !canSendToTarget : !canSend) return;
         const replay = telling ? undefined : latestDraft.current.standalonePost;
-        if (replay && standalone) {
-            const current = latestDraft.current;
-            updateDraft({ ...current, expressions: [...(current.expressions ?? []), standalone] });
-            return;
-        }
+        if (replay && standalone) return;
         standalone ??= replay?.expression;
         setSubmitting(true);
         if (telling) setStatus({ tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession && !drawing ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') });
@@ -1131,12 +1129,12 @@ export function DesignCommentPopover(props: {
         }
     };
     const openPicker = async () => {
-        if (!draftReadable) return;
+        if (commentDraftLocked) return;
         shortcodes.dismiss();
         const from = composer.current?.selectionStart ?? draft.length;
         const to = composer.current?.selectionEnd ?? from;
         const picked = await pickExpression();
-        if (!picked) return;
+        if (!picked || latestDraft.current.standalonePost) return;
         const choice = picked.kind === 'compose' ? picked.choice : picked;
         if (choice.kind === 'unicode') {
             const current = latestDraft.current;
@@ -1225,7 +1223,7 @@ export function DesignCommentPopover(props: {
             {!telling && linkRecipients && (linkRecipients.length > 1 || (linkReplyTo && !linkRecipient)) ? (
                 <div className="aud">
                     <DesignMenu label={say('plugins.design.ui.whoItsFor', 'Who it’s for')} triggerLabel={linkRecipient?.name}
-                        triggerClassName="dce-btn ghost" disabled={submitting || !draftReadable || Boolean(value.standalonePost)}
+                        triggerClassName="dce-btn ghost" disabled={commentDraftLocked}
                         trigger={<>{linkRecipient?.name ?? say('plugins.design.ui.whoItsFor', 'Who it’s for')} <DesignIcon name="chevD" size={14} /></>}>
                         {close => linkRecipients.map((recipient, index) => (
                             <button key={recipient.messageId} type="button" className="dce-mi2" role="menuitemradio"
@@ -1313,7 +1311,7 @@ export function DesignCommentPopover(props: {
                         if (event.key === 'Escape') props.onClose();
                     }} />
                 {canAttachExpression && !telling ? (
-                    <button type="button" className="dce-ib" disabled={submitting || !draftReadable} aria-label={say('plugins.design.ui.addExpression', 'Add expression')} title={say('plugins.design.ui.addExpression', 'Add expression')} onClick={openPicker}>
+                    <button type="button" className="dce-ib" disabled={commentDraftLocked} aria-label={say('plugins.design.ui.addExpression', 'Add expression')} title={say('plugins.design.ui.addExpression', 'Add expression')} onClick={openPicker}>
                         <DesignIcon name="sparkle" size={14} />
                     </button>
                 ) : null}

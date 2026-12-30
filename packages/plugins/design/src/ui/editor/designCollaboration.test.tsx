@@ -896,9 +896,10 @@ describe('Design collaboration', () => {
                 if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
                 return { status: 'ready', value: stored };
             };
+            const pickExpression = vi.fn(async () => ({ kind: 'compose' as const, delivery: 'send' as const, choice: refusedMedia[0] }));
             const editor = await mount({ work, chrome: 'touch', comments, initialSelection: null, onComment,
                 commentDraftDevice: { request, key: 'pricing-draft' },
-                expressionHost: { openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice: refusedMedia[0] }) } });
+                expressionHost: { openExpressionPicker: pickExpression } });
             onTestFinished(editor.unmount);
             const thread = () => editor.container.querySelector('.dce-thread')!;
             const recipient = () => thread().querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
@@ -941,8 +942,14 @@ describe('Design collaboration', () => {
             const retainedRecipient = recipient().getAttribute('aria-label');
             const remove = editor.button('Remove Wave') ?? editor.button('Wave ×');
             if (outcome !== 'accepted') {
+                const picker = editor.button('Add expression')!;
+                expect(picker.disabled).toBe(true);
+                pickExpression.mockResolvedValueOnce({ kind: 'compose', delivery: 'send', choice: refusedMedia[1] });
+                await act(async () => picker.click());
+                expect(pickExpression).toHaveBeenCalledTimes(1);
                 expect(remove).toBeDefined();
                 await act(async () => remove!.click());
+                expect(editor.button('Add expression')!.disabled).toBe(false);
             } else expect(remove).toBeUndefined();
             expect(retainedRecipient).toBe(outcome === 'accepted' ? 'Alex' : 'Bella');
             if (replyOutcome === 'accepted') {
