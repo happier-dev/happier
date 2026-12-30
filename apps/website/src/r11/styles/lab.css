@@ -226,6 +226,8 @@ code, kbd, .mono { font-family: var(--mono); font-size: 0.9em; letter-spacing: 0
 .mega__groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px 20px; padding: 26px 24px 22px; }
 .mega__g h2 { margin: 0 0 6px; padding-left: 8px; font: 500 12.5px/1.2 var(--sans); letter-spacing: 0; color: var(--fg-3); }
 .mega__g ul, .navsheet ul { list-style: none; margin: 0; padding: 0; }
+/* Both menus scroll and clip, so the focus ring is drawn inside each entry. */
+.mega :focus-visible, .navsheet__body :focus-visible { outline-offset: -2px; }
 .mega__i { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 11px; align-items: start; padding: 7px 8px; border-radius: var(--r-2); transition: background-color .15s; }
 .mega__i:hover { background: var(--fill); }
 .mega__i canvas { width: 24px; height: 24px; margin-top: 1px; }
