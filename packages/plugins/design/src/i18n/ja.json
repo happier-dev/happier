@@ -1080,6 +1080,7 @@
   "plugins.design.ui.version": "バージョン {version}",
   "plugins.design.ui.historicalVersion": "過去のバージョン {version}",
   "plugins.design.ui.restoreThisVersion": "このバージョンを復元",
+  "plugins.design.ui.viewingVersion": "{date} を表示中",
   "plugins.design.ui.savedVersionsOfThisDesign": "このデザインの保存済みバージョンです。復元すると新しいバージョンが作られ、何も失われません。",
   "plugins.design.ui.changedWhileRestoring": "復元中にほかの人がこのデザインを変更しました。",
   "plugins.design.ui.nothingWasOverwritten": "何も上書きされていません。",

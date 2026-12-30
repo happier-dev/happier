@@ -1080,6 +1080,7 @@
   "plugins.design.ui.version": "Версия {version}",
   "plugins.design.ui.historicalVersion": "Прежняя версия {version}",
   "plugins.design.ui.restoreThisVersion": "Восстановить эту версию",
+  "plugins.design.ui.viewingVersion": "Просмотр: {date}",
   "plugins.design.ui.savedVersionsOfThisDesign": "Сохранённые версии этого дизайна. Восстановление создаёт новую версию; ничего не теряется.",
   "plugins.design.ui.changedWhileRestoring": "Кто-то изменил этот дизайн во время восстановления.",
   "plugins.design.ui.nothingWasOverwritten": "Ничего не было перезаписано.",

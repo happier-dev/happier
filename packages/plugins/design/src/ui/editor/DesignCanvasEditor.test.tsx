@@ -1195,6 +1195,20 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('Export shows the code scope with no layer selected, as Frame, and takes a selection once there is one', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null });
+    const scopes = () => [...editor.container.querySelectorAll<HTMLButtonElement>('[aria-label="Code scope"] button')]
+      .map(scope => [scope.textContent, scope.getAttribute('aria-checked'), scope.disabled]);
+    try {
+      await act(async () => editor.button('Export / Code')!.click());
+      expect(scopes()).toEqual([['Selection', 'false', true], ['Frame', 'true', true]]);
+      await act(async () => editor.button('Export / Code')!.click());
+      await act(async () => [...editor.container.querySelectorAll<HTMLElement>('[role=treeitem]')][1]!.click());
+      await act(async () => editor.button('Export / Code')!.click());
+      expect(scopes()).toEqual([['Selection', 'true', false], ['Frame', 'false', false]]);
+    } finally { await editor.unmount(); }
+  });
+
   it('switches the Inspector export from frame code to Work tokens', async () => {
     const work = createPricingWork();
     const editor = await mount({

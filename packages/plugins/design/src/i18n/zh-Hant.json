@@ -1080,6 +1080,7 @@
   "plugins.design.ui.version": "版本 {version}",
   "plugins.design.ui.historicalVersion": "歷史版本 {version}",
   "plugins.design.ui.restoreThisVersion": "還原此版本",
+  "plugins.design.ui.viewingVersion": "正在檢視 {date}",
   "plugins.design.ui.savedVersionsOfThisDesign": "此設計的已儲存版本。還原會建立新版本，不會遺失任何內容。",
   "plugins.design.ui.changedWhileRestoring": "你還原時，有人更改了此設計。",
   "plugins.design.ui.nothingWasOverwritten": "沒有任何內容被覆寫。",

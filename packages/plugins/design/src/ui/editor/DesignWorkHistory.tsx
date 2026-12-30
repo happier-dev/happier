@@ -156,7 +156,9 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
         </div> : null}
         {selected && previewHost ? createPortal(
             <section className="dce-history-preview" aria-label={say('plugins.design.ui.historicalVersion', 'Historical version {version}', { version: selected.version })}>
-                {phone ? null : <div className="dce-flt dce-history-bar" role="status">
+                {phone ? shown?.savedAt === undefined ? null : <div className="dce-flt dce-history-at" role="status">
+                    {say('plugins.design.ui.viewingVersion', 'Viewing {date}', { date: formatDesignDateTime(shown.savedAt) })}
+                </div> : <div className="dce-flt dce-history-bar" role="status">
                     <b>{saved(selected.version, shown?.savedAt)}</b>
                     <span className="by">{authorOf(selected.version, shown?.writer).text}</span>
                     <button type="button" className="dce-btn ghost" disabled={busy} onClick={current}>{say('plugins.design.ui.backToCurrent', 'Back to current')}</button>

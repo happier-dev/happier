@@ -1080,6 +1080,7 @@
   "plugins.design.ui.version": "Versione {version}",
   "plugins.design.ui.historicalVersion": "Versione precedente {version}",
   "plugins.design.ui.restoreThisVersion": "Ripristina questa versione",
+  "plugins.design.ui.viewingVersion": "Vista: {date}",
   "plugins.design.ui.savedVersionsOfThisDesign": "Versioni salvate di questo design. Il ripristino crea una nuova versione; non si perde nulla.",
   "plugins.design.ui.changedWhileRestoring": "Qualcuno ha modificato questo design durante il ripristino.",
   "plugins.design.ui.nothingWasOverwritten": "Nulla è stato sovrascritto.",

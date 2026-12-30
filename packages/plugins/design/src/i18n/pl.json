@@ -1080,6 +1080,7 @@
   "plugins.design.ui.version": "Wersja {version}",
   "plugins.design.ui.historicalVersion": "Wersja historyczna {version}",
   "plugins.design.ui.restoreThisVersion": "Przywróć tę wersję",
+  "plugins.design.ui.viewingVersion": "Podgląd: {date}",
   "plugins.design.ui.savedVersionsOfThisDesign": "Zapisane wersje tego projektu. Przywrócenie tworzy nową wersję; nic nie ginie.",
   "plugins.design.ui.changedWhileRestoring": "Ktoś zmienił ten projekt podczas przywracania.",
   "plugins.design.ui.nothingWasOverwritten": "Nic nie zostało nadpisane.",

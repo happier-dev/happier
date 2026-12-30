@@ -1991,7 +1991,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       ? () => setSheet('more') : undefined;
     return renderEditor(
       <>
-        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS + DESIGN_WORK_CONTROLS_CSS} />
         <DesignTouchTopBar title={props.title} onBack={props.onBack} backLabel={props.backLabel} onShare={shareNow && (() => shareNow())}
           onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
           onHistory={mainPageOpen && props.history ? () => setSheet('history') : undefined}

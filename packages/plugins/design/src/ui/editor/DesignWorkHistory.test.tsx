@@ -39,3 +39,22 @@ it('names an author only once a version was opened, and keeps the name after ano
   expect(authors()).toEqual(['Saved by agent session', 'Saved by you', 'Saved by agent session for Lena Park']);
   expect(read).toHaveBeenCalledTimes(3);
 });
+
+it('a phone says which version stands over the canvas', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement('div');
+  const canvas = document.createElement('div');
+  document.body.append(container, canvas);
+  const root = createRoot(container);
+  onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); canvas.remove(); });
+  await act(async () => root.render(<DesignWorkHistory phone pageId="page" modeId={null} previewHost={canvas} onRestored={vi.fn()} actions={{
+    list: async () => ({ current: { headerVersion: 2, bodyVersion: 2 }, versions: [{ version: 1, savedAt: 1 }] }),
+    read: async () => ({ title: 'Pricing', preview: { work: createPricingWork() } }), restore: vi.fn(),
+  }} />));
+  expect(canvas.querySelector('[role="status"]')).toBeNull();
+  const row = container.querySelector<HTMLButtonElement>('[data-version="1"]')!;
+  await act(async () => row.click());
+  expect(canvas.querySelector('[role="status"]')!.textContent).toContain(row.querySelector('time')!.textContent);
+  await act(async () => container.querySelector<HTMLButtonElement>('.dce-ver')!.click());
+  expect(canvas.querySelector('[role="status"]')).toBeNull();
+});

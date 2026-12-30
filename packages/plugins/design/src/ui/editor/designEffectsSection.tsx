@@ -704,7 +704,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
             trigger={<DesignIcon name="plus" />}
             triggerClassName="dce-ib"
             menuClassName="dce-fx-add"
-            align="end"
+            side="beside"
             disabled={!onEdit}
           >
             {addRows}

@@ -94,7 +94,7 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xp > .acts .dim,.dce-xacts .dim{font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-xcode{display:flex;flex-direction:column;gap:8px;padding:10px 0 12px}
 .dce-xp .dce-xcode{padding:0}
-.dce-xp > .pv > .dce-xcode{flex:1;min-height:0}
+.dce-xp > .pv > .dce-xcode{flex:1 1 0;min-height:0}
 .dce-xp .dce-xcode > .dce-code{flex:1;min-height:96px;max-height:none}
 .dce-xfmt{display:flex;align-items:flex-start;gap:10px;width:100%;min-height:44px;padding:8px 10px;border-radius:10px;text-align:left;color:var(--dce-text)}
 .dce-xfmt:hover,.dce-xfmt[aria-checked=true]{background:var(--dce-row-sel)}
@@ -106,6 +106,7 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xr{display:grid;grid-template-columns:minmax(96px,132px) minmax(0,1fr);align-items:center;gap:12px;min-width:0}
 .dce-xr > .l{display:flex;flex-direction:column;color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-xr > .l em{font-style:normal;color:var(--dce-text3)}
+.dce-xr.tg{grid-template-columns:minmax(0,1fr) auto}
 .dce-xr.tg > :last-child{justify-self:end}
 .dce-xr .dce-slider{min-width:0}
 .dce-xr .dce-seg button{min-width:0;padding:0 6px}
@@ -116,6 +117,9 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xpv{display:flex;flex-direction:column;gap:6px;margin:0}
 .dce-xpv .img{display:grid;place-items:center;min-height:120px;padding:8px;border-radius:8px;background:var(--dce-field);overflow:hidden}
 .dce-xpv .img img{display:block;max-width:100%;max-height:220px;object-fit:contain}
+.dce-xp > .pv > *{flex-shrink:0}
+.dce-xp > .pv .dce-xpv .img{min-height:104px}
+.dce-xp > .pv .dce-xpv .img img{max-height:104px}
 .dce-xpv .tbg{background-color:#fff;background-image:conic-gradient(#e7e5e0 25%,transparent 0 50%,#e7e5e0 0 75%,transparent 0);background-size:16px 16px}
 .dce-xstrip{display:flex;gap:8px;padding:8px;border-radius:8px;background:var(--dce-field);overflow-x:auto;scrollbar-width:thin}
 .dce-xstrip .fr{flex:none;width:58px;border-radius:4px;overflow:hidden;box-shadow:0 0 0 1px var(--dce-border)}
@@ -150,6 +154,7 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xerr{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:10px 12px;border-radius:8px;background:var(--dce-field)}
 .dce-xerr b{font-weight:var(--dce-semi)}
 .dce-xerr span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dce-code .s{color:var(--happier-plugin-color-success,#2F9E62)}
 .dce-xcodef{display:flex;gap:6px;min-width:0;font-size:var(--dce-meta-size);color:var(--dce-text3);font-variant-numeric:tabular-nums;white-space:nowrap}
 .dce-xcodef>span{flex:none}
 .dce-xcodef .mono{color:var(--dce-text2);flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -158,6 +163,9 @@ export const DESIGN_EXPORT_CSS = `
 /* Phone: one tall sheet: choices, the chosen pane, then the actions pinned at the sheet's foot. */
 .dce-sheet .dce-xp{height:auto;display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow-y:auto;margin:0 -16px;padding:0 16px}
 .dce-sheet .dce-xp > .fm{padding:0 0 8px;border:0}
+.dce-sheet .dce-xp .dce-xpv .img img{max-height:220px}
+.dce-sheet .dce-xfmt .x b{font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
+.dce-sheet .dce-xfmt .g svg{width:18px;height:18px}
 .dce-sheet .dce-xp .dce-xcode > .dce-code{flex:none;max-height:420px}
 .dce-sheet .dce-xp > .pv{flex:none;overflow:visible;padding:4px 0 16px}
 .dce-sheet .dce-xp > .acts{position:sticky;bottom:0;margin:auto -16px 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float);border-top:1px solid var(--dce-divider)}
@@ -234,6 +242,8 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   const current = state.key === key && state.revision === revision;
   const code = current ? state.code : null;
   const failure = current ? state.failure : null;
+  // Values stand out from the markup around them.
+  const lines = useMemo(() => (code ?? '').split(/("[^"\n]*")/u).map((part, index) => index % 2 ? <span key={index} className="s">{part}</span> : part), [code]);
   const copy = async () => {
     if (code === null) return;
     try {
@@ -275,7 +285,7 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
           <span>{failure}</span>
           <button type="button" className="dce-btn secondary sm" onClick={() => setAttempt(value => value + 1)}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button>
         </div>
-      ) : <pre className="dce-code" aria-busy={!current}>{code ?? ''}</pre>}
+      ) : <pre className="dce-code" aria-busy={!current}>{lines}</pre>}
       <div className="dce-xcodef" aria-label={say('plugins.design.ui.codeFacts', 'Code facts')}>
         <span className="mono">{facts.filename}</span>
         {where ? <span className="where">· {where}</span> : null}
@@ -625,8 +635,8 @@ export function DesignExport({ work, placement, modeForFrame, revision, readCode
       <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} viewportId={viewport.id}
         viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
         nodeId={exportNodeId} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode} implement={implement}
-        scope={nodeId ? <Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={codeScope}
-          options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} /> : null}
+        scope={<Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={nodeId ? codeScope : 'frame'} disabled={!nodeId}
+          options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} />}
         layout={(body, actions) => paneBody(<div className="dce-xcode">{body}</div>, actions)} />,
     );
   }

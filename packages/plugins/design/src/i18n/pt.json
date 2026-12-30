@@ -1080,6 +1080,7 @@
   "plugins.design.ui.version": "Versão {version}",
   "plugins.design.ui.historicalVersion": "Versão anterior {version}",
   "plugins.design.ui.restoreThisVersion": "Restaurar esta versão",
+  "plugins.design.ui.viewingVersion": "Vendo {date}",
   "plugins.design.ui.savedVersionsOfThisDesign": "Versões salvas deste design. Restaurar cria uma nova versão; nada se perde.",
   "plugins.design.ui.changedWhileRestoring": "Alguém alterou este design enquanto você restaurava.",
   "plugins.design.ui.nothingWasOverwritten": "Nada foi sobrescrito.",

@@ -11,7 +11,9 @@ let cachedDateTimeCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedDateTimeLocale: string | undefined;
 let cachedShortTime: Intl.DateTimeFormat | undefined;
 let cachedMonthDay: Intl.DateTimeFormat | undefined;
-let cachedDateTime: Intl.DateTimeFormat | undefined;
+let cachedWeekday: Intl.DateTimeFormat | undefined;
+let cachedDate: Intl.DateTimeFormat | undefined;
+let cachedDayName: Intl.RelativeTimeFormat | undefined;
 
 const SHORT_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
     hour: 'numeric',
@@ -31,7 +33,9 @@ function resolveDateTimeCtor(): typeof Intl.DateTimeFormat | undefined {
     if (ctor !== cachedDateTimeCtor || locale !== cachedDateTimeLocale) {
         cachedShortTime = undefined;
         cachedMonthDay = undefined;
-        cachedDateTime = undefined;
+        cachedWeekday = undefined;
+        cachedDate = undefined;
+        cachedDayName = undefined;
         cachedDateTimeCtor = ctor;
         cachedDateTimeLocale = locale;
     }
@@ -49,15 +53,27 @@ export function formatDesignTime(epochMs: number): string {
     return cachedShortTime.format(epochMs);
 }
 
+/** “Today 14:20”, “Yesterday 17:40”, “Mon 09:15” within the week, then “31 Mar, 09:15” with its year when that isn't this one. */
 export function formatDesignDateTime(epochMs: number): string {
     const ctor = resolveDateTimeCtor();
     if (ctor === undefined) {
         return new Date(epochMs).toISOString();
     }
-    if (cachedDateTime === undefined) {
-        cachedDateTime = new ctor(cachedDateTimeLocale ?? 'en-US', { dateStyle: 'medium', timeStyle: 'short' });
+    const calendarDay = (at: number) => { const date = new Date(at); return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()); };
+    const daysAgo = (calendarDay(Date.now()) - calendarDay(epochMs)) / 86_400_000;
+    const time = formatDesignTime(epochMs);
+    if (daysAgo === 0 || daysAgo === 1) {
+        cachedDayName ??= new Intl.RelativeTimeFormat(cachedDateTimeLocale ?? 'en-US', { numeric: 'auto' });
+        const day = cachedDayName.format(-daysAgo, 'day');
+        return `${day.charAt(0).toLocaleUpperCase()}${day.slice(1)} ${time}`;
     }
-    return cachedDateTime.format(epochMs);
+    if (daysAgo > 1 && daysAgo < 7) {
+        cachedWeekday ??= new ctor(cachedDateTimeLocale ?? 'en-US', { weekday: 'short' });
+        return `${cachedWeekday.format(epochMs)} ${time}`;
+    }
+    if (new Date(epochMs).getFullYear() === new Date().getFullYear()) return `${formatDesignMonthDay(epochMs)}, ${time}`;
+    cachedDate ??= new ctor(cachedDateTimeLocale ?? 'en-US', { dateStyle: 'medium' });
+    return `${cachedDate.format(epochMs)}, ${time}`;
 }
 
 export function formatDesignMonthDay(epochMs: number): string {

@@ -1080,6 +1080,7 @@
   "plugins.design.ui.version": "版本 {version}",
   "plugins.design.ui.historicalVersion": "历史版本 {version}",
   "plugins.design.ui.restoreThisVersion": "恢复此版本",
+  "plugins.design.ui.viewingVersion": "正在查看 {date}",
   "plugins.design.ui.savedVersionsOfThisDesign": "此设计的已保存版本。恢复会创建新版本，不会丢失任何内容。",
   "plugins.design.ui.changedWhileRestoring": "你恢复时，有人更改了此设计。",
   "plugins.design.ui.nothingWasOverwritten": "没有任何内容被覆盖。",
