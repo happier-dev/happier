@@ -56,7 +56,22 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
             continue;
         }
-        const { modelRef, sessionSelection } = await params.readDispatchSelection(claim[homeCloudPendingRequester]?.brokerSendAdmission);
+        const selection = await params.readDispatchSelection(
+            claim[homeCloudPendingRequester]?.brokerSendAdmission, claim.message.content, claim.message.inputAdmissionReceipt,
+        );
+        if (!selection.ok) {
+            const result = await blockPendingDelivery({
+                ...target, localId, reason: 'runtime_config_blocked',
+                runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                    occurredAt: Date.now(), code: selection.code, sanitizedPreview: selection.preview, inputRejected: true,
+                },
+            });
+            await publishBlockedPendingDelivery({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
+            if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
+            continue;
+        }
+        const { modelRef, sessionSelection } = selection;
         const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling(), modelRef);
         const result = await settlePendingInputAdmission({
             ...target, localId, decision: turn.kind === 'admit'

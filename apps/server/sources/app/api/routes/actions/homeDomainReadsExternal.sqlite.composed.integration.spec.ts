@@ -2410,7 +2410,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const pictures = branch === 'pictures';
         const encryptedPictures = branch === 'encrypted_pictures';
         const takeUpFails = branch === 'take_up_failed';
-        const checksModels = branch === 'model_start' || branch === 'model_send';
+        const checksModels = branch === 'model_start' || branch === 'model_send' || pictures || encryptedPictures;
         const selectedModelId = 'composer-2';
         const removesKey = branch === 'key_removed';
         const readsCursor = branch === 'read_refused' || removesKey;
@@ -3057,10 +3057,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 ]);
                 return;
             }
-            const modelToken = async (modelId: string | null) => ({
+            const modelToken = async (modelId: string | null, accountId = owner.id) => ({
                 authorization: `Bearer ${(await auth.createApiToken({
-                    accountId: owner.id, tokenId: randomUUID(),
-                    label: await preparePlainAccountApiTokenLabel(owner.id, 'Cloud Session models'),
+                    accountId, tokenId: randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, 'Cloud Session models'),
                     grant: { ...API_TOKEN_FULL_GRANT_V1, models: modelId === null ? null : [
                         { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId },
                     ] },
@@ -3836,7 +3836,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const runPath = agentPath + '/runs/run-1';
                 await vi.waitFor(() => expect(vendorRequests).toContain(runPath + '/stream'), { timeout: 30_000 });
                 expect(vendorSubmissions).toEqual([
-                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }) },
+                    { path: '/v1/agents', input: expect.objectContaining({
+                        prompt: { text: 'first prompt', images: [image] }, model: { id: selectedModelId },
+                    }) },
                 ]);
                 const otherPicture = await upload(new URLSearchParams({ sessionId }), reopenHeaders);
                 const wrongDraftPicture = await upload(new URLSearchParams({ creationKey: randomUUID() }), startHeaders);
@@ -4121,7 +4123,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await expect(db.account.findUnique({ where: { id: owner.id } })).resolves.toMatchObject({ encryptionMode: 'e2ee' });
                     await expect(db.session.findUnique({ where: { id: sessionId } })).resolves.toMatchObject({ encryptionMode: 'plain' });
                     expect(start.initialInput?.status).toBe('accepted');
-                    expect(vendorSubmissions.at(0)?.input).toMatchObject({ prompt: { text: 'first prompt', images: [image] } });
+                    expect(vendorSubmissions.at(0)?.input).toMatchObject({
+                        prompt: { text: 'first prompt', images: [image] }, model: { id: selectedModelId },
+                    });
                 }
                 const uploadId = await upload(new URLSearchParams({ sessionId }), startHeaders);
                 const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
@@ -4254,15 +4258,19 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
 
             if (branch === 'model_send') {
-                const send = async (message: string, modelId: string | null) => {
-                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, await modelToken(modelId), targetApp);
+                const send = async (message: string, modelId: string | null, selection: Record<string, unknown> = {}) => {
+                    const tokenHeaders = await modelToken(modelId, modelId === null ? owner.id : requester.id);
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                        sessionId, message, permissionModeOverride: 'default', ...selection,
+                    }, tokenHeaders, targetApp);
                     expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
                     return sent.json().execution.result.localId as string;
                 };
                 await send('follow-up prompt', null);
                 await waitForReply('reply from run-2');
 
-                const localId = await send('another prompt', 'another-hosted-model');
+                const otherModel = 'another-hosted-model';
+                const localId = await send('outside the token model grant', selectedModelId, { modelOverride: otherModel });
                 await vi.waitFor(async () => {
                     expect(await db.sessionPendingMessage.findUnique({
                         where: { sessionId_localId: { sessionId, localId } },
@@ -4270,12 +4278,39 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     })).toEqual({ status: 'discarded', discardedReason: 'model_not_granted' });
                 }, { timeout: 30_000 });
 
-                await send('granted prompt', selectedModelId);
+                await send('granted explicit model', otherModel, { modelOverride: otherModel });
                 await waitForReply('reply from run-3');
+                await send('back to the Session model', selectedModelId);
+                await waitForReply('reply from run-4');
+
+                const unavailable = await send('unknown Cursor model', null, { modelOverride: 'unavailable-model' });
+                const waitForModelRefusal = (localId: string, code: string) => vi.waitFor(async () => {
+                    expect(await readPending()).toContainEqual(expect.objectContaining({
+                        localId, deliveryStatus: expect.objectContaining({
+                            status: 'blocked', runtimeIssueV1: expect.objectContaining({ code }),
+                        }),
+                    }));
+                }, { timeout: 30_000 });
+                await waitForModelRefusal(unavailable, 'cursor_cloud_model_unavailable');
+                const removed = await targetApp.inject({
+                    method: 'DELETE', url: `/v2/sessions/${sessionId}/pending/${unavailable}`,
+                    headers: startHeaders,
+                });
+                expect(removed.statusCode, removed.body).toBe(200);
+                const unsupportedSource = await send('model from an unsupported source', null, {
+                    modelSelection: { v: 1, updatedAt: 1, ref: {
+                        agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+                        modelId: selectedModelId,
+                        providerConnectionId: randomUUID(),
+                    } },
+                });
+                await waitForModelRefusal(unsupportedSource, 'model_selection_invalid');
+
                 expect(vendorSubmissions).toEqual([
                     { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' }, model: { id: selectedModelId } }) },
-                    ...['follow-up prompt', 'granted prompt'].map(text => ({
-                        path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text }, model: { id: selectedModelId } }),
+                    ...[['follow-up prompt', selectedModelId], ['granted explicit model', otherModel],
+                        ['back to the Session model', selectedModelId]].map(([text, id]) => ({
+                        path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text }, model: { id } }),
                     })),
                 ]);
                 return;

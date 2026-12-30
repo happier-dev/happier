@@ -1,4 +1,13 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import {
+    SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1,
+    SESSION_MODEL_CHOICE_BY_OWNER_V1,
+} from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { createNativeAgentSessionPublications } from '@happier-dev/agent-session-host/nativeAgentSessionPublications';
@@ -215,22 +224,61 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     });
                 },
                 permissionCeiling: options.configuration.permissionIntent.value ?? 'default',
-                async readDispatchSelection(admission?: HomeCloudRequester['brokerSendAdmission']) {
+                async readDispatchSelection(
+                    admission?: HomeCloudRequester['brokerSendAdmission'],
+                    content?: SessionStoredMessageContent,
+                    inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 | null,
+                ) {
+                    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: contribution });
+                    const meta = content?.t === 'plain' && isRecord(content.v) && isRecord(content.v.meta) ? content.v.meta : undefined;
+                    const structured = readSessionMessageModelSelectionV1(meta);
+                    const legacy = typeof meta?.model === 'string' ? meta.model.trim() : meta?.model;
+                    const messageModel: SessionModelSelection | null | undefined = structured.status === 'valid' ? structured.selection
+                        : legacy === null || legacy === 'default' ? null
+                        : typeof legacy === 'string' && legacy ? {
+                            v: 1, updatedAt: 0, ref: { agentTargetKey, modelId: legacy, providerConnectionId: null },
+                        } : undefined;
+                    if (structured.status === 'invalid' || (messageModel && (
+                        messageModel.ref.agentTargetKey !== agentTargetKey || isSessionModelRefSourceBound(messageModel.ref)
+                    ))) {
+                        return { ok: false as const, code: 'model_selection_invalid',
+                            preview: 'Choose a model from this Home Cloud Agent.' };
+                    }
+                    if (messageModel && agent.capabilities.cloudModels !== true) {
+                        return { ok: false as const, code: 'native_agent_configuration_unsupported',
+                            preview: 'This Home Cloud Agent does not support choosing a model.' };
+                    }
                     if (brokerStartOperationId) {
                         const sessionSelection = admission?.sessionSelection;
                         const modelId = sessionSelection?.model.value;
-                        const modelRef = modelId ? {
-                            source: 'native' as const, modelId, agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: contribution }),
-                        } : 'automatic' as const;
-                        return { modelRef: sessionSelection ? modelRef : _modelRef, sessionSelection };
+                        const modelRef = sessionSelection
+                            ? modelId ? { source: 'native' as const, modelId, agentTargetKey } : 'automatic' as const
+                            : _modelRef;
+                        if (messageModel !== undefined
+                            && (messageModel?.ref.modelId ?? null) !== (modelRef === 'automatic' ? null : modelRef.modelId)) {
+                            return { ok: false as const, code: 'model_selection_invalid',
+                                preview: 'The message model differs from the model signed for this Cloud Send.' };
+                        }
+                        return { ok: true as const, modelRef, sessionSelection };
                     }
                     const current = await readAdmittedHomeCloudOwnerMetadata({
                         sessionId: authority.sessionId, ownerAccountId: authority.accountId,
                     });
+                    const ownerChooses = inputAdmissionReceipt?.sessionRelationship !== undefined
+                        && inputAdmissionReceipt.sessionRelationship !== 'owner'
+                        && inputAdmissionReceipt.callerInputConstraints?.models == null;
                     const { mode, model, options, modelRef } = projectHomeCloudOpenConfiguration(
-                        current, contribution, agent.capabilities.cloudModels === true,
+                        current, contribution, agent.capabilities.cloudModels === true, ownerChooses ? undefined : messageModel,
                     );
-                    return { modelRef, sessionSelection: { mode, model, options } };
+                    if (ownerChooses && messageModel !== undefined && (messageModel?.ref.modelId ?? null) !== model.value) {
+                        return { ok: false as const, code: SESSION_MODEL_CHOICE_BY_OWNER_V1,
+                            preview: SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1 };
+                    }
+                    if (modelRef !== 'automatic' && isSessionModelRefSourceBound(modelRef)) {
+                        return { ok: false as const, code: 'model_selection_invalid',
+                            preview: 'Choose a model from this Home Cloud Agent.' };
+                    }
+                    return { ok: true as const, modelRef, sessionSelection: { mode, model, options } };
                 },
                 async observeAdmittedTranscript(requester: HomeCloudRequester, effectSignal: AbortSignal) {
                     const observe = openedRuntime.observeCloudTranscript;

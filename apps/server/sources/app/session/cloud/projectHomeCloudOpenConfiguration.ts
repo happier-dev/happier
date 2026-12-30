@@ -7,7 +7,7 @@ import {
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
-import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import type { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
@@ -17,20 +17,22 @@ export function projectHomeCloudOpenConfiguration(
     admitted: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>,
     identity: PluginContributionIdentityV1,
     supportsCloudModelSelection: boolean,
+    messageModel?: SessionModelSelection | null,
 ) {
     const metadata = projectAdmittedSessionOwnerCompatibilityViewV1({
         sharedMetadata: admitted.admittedSharedMetadata,
         ownerMetadata: admitted.ownerEnvelope.v,
     });
-    return projectHomeCloudRuntimeConfiguration(metadata, identity, supportsCloudModelSelection);
+    return projectHomeCloudRuntimeConfiguration(metadata, identity, supportsCloudModelSelection, messageModel);
 }
 
 export function projectHomeCloudRuntimeConfiguration(
     metadata: Readonly<Record<string, unknown>>,
     identity: PluginContributionIdentityV1,
     supportsCloudModelSelection: boolean,
+    messageModel?: SessionModelSelection | null,
 ) {
-    const model = supportsCloudModelSelection
+    const model = messageModel !== undefined ? messageModel : supportsCloudModelSelection
         ? resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2({ kind: 'agent', identity }))
         : null;
     const mode = readAcpSessionModeIntentFromMetadata(metadata);

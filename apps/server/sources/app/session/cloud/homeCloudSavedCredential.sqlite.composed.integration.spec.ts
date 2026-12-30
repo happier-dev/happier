@@ -3,13 +3,19 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/specs/session/messages';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { CONNECTED_SERVICES_SAVE_CREDENTIALS_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -22,6 +28,7 @@ import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/regi
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -58,7 +65,13 @@ it.each([
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'active', replaceKey: false },
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'racing-wake', replaceKey: false },
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'allow', replaceKey: false },
-])('starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey)', async provider => {
+    ...([
+        { accountMode: 'plain', guestMode: 'plain' },
+        { accountMode: 'plain', guestMode: 'e2ee' },
+        { accountMode: 'e2ee', guestMode: null },
+    ] as const).map(modes => ({ ...providers[0], ...modes, retry: 'models' as const, replaceKey: false })),
+].map(provider => ({ guestMode: null, ...provider })))(
+    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode)', async provider => {
     const homeOrigin = 'https://cloud-home.example.test';
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'home-cloud-saved-key-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -81,6 +94,10 @@ it.each([
     const terminal = Promise.withResolvers<void>();
     const vendorId = 'bc-00000000-0000-0000-0000-000000000001';
     const followupPath = `/v1/agents/${vendorId}/runs`;
+    const modelJourney = provider.retry === 'models';
+    const chosenModel = 'standin-cloud';
+    const nextModel = 'another-cloud-model';
+    const sentModels: (string | null)[] = [];
     let refuseFollowup = true;
     let holdFollowupResponse: (() => Promise<void>) | undefined;
     const fetchVendor = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -89,6 +106,14 @@ it.each([
         const url = new URL(input instanceof Request ? input.url : input);
         if (url.origin !== provider.origin) throw new Error('Unexpected request outside the fixture vendor');
         requests.push({ method, path: url.pathname, authenticated: headers.get('authorization') === authorization });
+        if (modelJourney && method === 'POST') {
+            const body = input instanceof Request ? await input.json() : await new Response(init?.body).json();
+            const model = isRecord(body) ? body.model : undefined;
+            sentModels.push(isRecord(model) && typeof model.id === 'string' ? model.id : null);
+        }
+        if (provider.agent === 'cursor' && url.pathname === '/v1/models') {
+            return Response.json({ items: [chosenModel, nextModel].map(id => ({ id })) });
+        }
         if (method === 'POST' && url.pathname === provider.post) {
             if (provider.agent === 'cursor') return Response.json({
                 agent: { id: vendorId }, run: { id: 'run-1', agentId: vendorId, status: 'CREATING' },
@@ -99,11 +124,14 @@ it.each([
         }
         if (provider.agent === 'cursor' && method === 'POST' && url.pathname === followupPath) {
             if (refuseFollowup || headers.get('authorization') !== authorization) return new Response(null, { status: 401 });
+            const runId = modelJourney ? `run-${sentModels.length}` : 'run-2';
             await holdFollowupResponse?.();
-            return Response.json({ run: { id: 'run-2', agentId: vendorId, status: 'CREATING' } });
+            return Response.json({ run: { id: runId, agentId: vendorId, status: 'CREATING' } });
         }
-        if (provider.agent === 'cursor' && url.pathname === `${followupPath}/run-2/stream`) {
-            const frame = JSON.stringify({ runId: 'run-2', status: 'FINISHED', text: 'Recovered reply' });
+        const followupRunId = url.pathname.startsWith(followupPath) ? url.pathname.split('/').at(-2) : undefined;
+        if (provider.agent === 'cursor' && followupRunId?.startsWith('run-')
+            && followupRunId !== 'run-1' && url.pathname === `${followupPath}/${followupRunId}/stream`) {
+            const frame = JSON.stringify({ runId: followupRunId, status: 'FINISHED', text: 'Recovered reply' });
             return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
         }
         if (provider.agent === 'cursor' && url.pathname === '/v1/environments/fixture') {
@@ -145,6 +173,7 @@ it.each([
         sessionPendingRoutes(app);
         registerSessionListingRoutes(app);
         registerSessionReadBatchRoute(app);
+        if (modelJourney) registerSessionPatchRoute(app);
         const homeId = await readCurrentServerIdentityId();
         if (!homeId) throw new Error('Expected a Home identity');
         const secret = randomBytes(32);
@@ -161,12 +190,14 @@ it.each([
         await homes.addHome({ name: 'Cloud Home', serverUrl: homeOrigin, serverIdentityId: homeId,
             accountId, credentials, accountEncryptionMode: provider.accountMode });
         const refusals: string[] = [];
-        device = await restoreServerAccountForTest({
-            serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials, configureSocket: configureConnectedServerSocketBoundary,
+        const restoreDevice = (actorAccountId: string, actorCredentials: typeof credentials) => restoreServerAccountForTest({
+            serverUrl: homeOrigin, serverIdentityId: homeId, accountId: actorAccountId, credentials: actorCredentials,
+            configureSocket: configureConnectedServerSocketBoundary,
             async request(input, init) {
                 const url = new URL(String(input));
                 if (!url.pathname.startsWith('/v1/actions/') && !url.pathname.startsWith('/v4/connect/qualified/') && !url.pathname.startsWith('/v1/account/saved-secrets/')
-                    && !url.pathname.startsWith('/v2/sessions/') && url.pathname !== '/v1/account/encryption/currentness'
+                    && !url.pathname.startsWith('/v2/sessions/') && url.pathname !== '/v2/sessions'
+                    && url.pathname !== '/v1/account/encryption/currentness'
                     && url.pathname !== PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) {
                     return homes.request(input, init);
                 }
@@ -185,6 +216,7 @@ it.each([
                     headers: Object.fromEntries(Object.entries(response.headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
             },
         });
+        device = await restoreDevice(accountId, credentials);
         const [{ captureLazyActionAccountContext }, { createUiConnectedServiceAction }, { createUiConnectedAccountCredentialPersistence },
             { prepareHomeCloudConsentCredentialCopy }, { createSavedSecretResource, allocateSavedSecretResourceIdInContext },
             { executeAccountHomeCloudAction }, { createHomeDomainActionExecutorForScope, homeDomainFailureFromActionFailure }] = await Promise.all([
@@ -230,7 +262,7 @@ it.each([
             const input = SessionSpawnNewHomeActionInputV2Schema.parse({
                 agentTarget: { kind: 'agent', identity: { pluginId: ref.service.pluginId, localId: provider.agent } },
                 directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
-                configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+                configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: modelJourney ? chosenModel : null, updatedAtMs: 1 },
                     permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
                     providerEnvironment: { selection: { savedEnvironmentId: provider.environment } } },
                 connectedServices: { v: 2, bindingsByServiceId: {
@@ -347,6 +379,7 @@ it.each([
                     JSON.stringify(response.json().pending?.map((row: { deliveryStatus?: unknown }) => row.deliveryStatus)))
                     .toEqual([{ method: 'POST', path: provider.post, authenticated: true }]);
                 const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                if (modelJourney) return;
                 const transcript = JSON.stringify(messages);
                 expect(transcript.includes(key) || transcript.includes(authorization)).toBe(false);
                 if (provider.agent === 'cursor') {
@@ -371,6 +404,171 @@ it.each([
             const logs = JSON.stringify([debug.mock.calls, warn.mock.calls, log.mock.calls], (_name, value) =>
                 value instanceof Error ? { name: value.name, message: value.message } : value);
             expect(logs.includes(key) || logs.includes(authorization)).toBe(false);
+            if (modelJourney) {
+                expect(sentModels).toEqual([chosenModel]);
+                const [{ submitUiSessionMessage }, { createSyncBackedSubmitPort },
+                    { readMachineControlTargetForSessionAuthority }, { runWithServerRequestAuthorityForServerAccountScope },
+                    { createFrontDoorActionExecute }, { storage }] = await Promise.all([
+                    import('../../../../../ui/sources/sync/ops/actions/submitSessionMessage'),
+                    import('../../../../../ui/sources/sync/domains/session/input/syncBackedSubmitPort'),
+                    import('../../../../../ui/sources/sync/ops/sessionMachineTarget'),
+                    import('../../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope'),
+                    import('../../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+                    import('../../../../../ui/sources/sync/domains/state/storage'),
+                ]);
+                const readSession = async (viewer = account) => (await runWithServerRequestAuthorityForServerAccountScope({
+                    scope: viewer.accountLifetime.scope, activeRequest: viewer.request,
+                }, authority => readMachineControlTargetForSessionAuthority({
+                    authority, sessionId, signal: undefined, isCurrent: viewer.accountLifetime.isCurrent,
+                }))).session;
+                const selectModel = async (modelId: string) => {
+                    const session = await readSession();
+                    if (!session) throw new Error('Expected the Home Session in the App');
+                    storage.getState().applySessions([session]);
+                    const selected = await createFrontDoorActionExecute()(SESSION_MODEL_SET_ACTION_ID_V1,
+                        buildExistingSessionModelActionInput({ sessionId, modelId, providerConnectionId: null, applyTiming: 'next_prompt' }),
+                        { surface: 'ui', defaultSessionId: sessionId, serverId: account.serverId });
+                    expect(selected, JSON.stringify(selected)).toMatchObject({ ok: true, result: { status: 'intent_updated' } });
+                };
+                const submit = async (text: string, extra?: Partial<Pick<Parameters<typeof submitUiSessionMessage>[1],
+                    'requestedAction' | 'displayText' | 'metaOverrides'>>) =>
+                    await submitUiSessionMessage(createSyncBackedSubmitPort(), {
+                        sessionId, session: await readSession(), text, configuredMode: 'server_pending',
+                        forceImmediate: extra?.requestedAction?.kind !== 'enqueue',
+                        resumeCapabilityOptions: {}, serverId: account.serverId,
+                        accountLifetime: account.accountLifetime, ...extra,
+                    });
+                const expectPending = async (...args: Parameters<typeof submit>) => {
+                    const result = await submit(...args);
+                    expect(result, JSON.stringify(result)).toMatchObject({ persistence: 'pending' });
+                    return result.localId;
+                };
+                const waitForTurns = (count: number) => vi.waitFor(async () => {
+                    const completed = await db.sessionTurn.count({ where: { sessionId, status: 'completed' } });
+                    if (completed !== count) {
+                        const pending = await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
+                            status: true, deliveryState: true, deliveryFailure: true,
+                        } });
+                        expect(completed, JSON.stringify({ sentModels, pending })).toBe(count);
+                    }
+                }, { timeout: 10_000 });
+
+                refuseFollowup = false;
+                const firstFollowup = Promise.withResolvers<void>();
+                holdFollowupResponse = () => firstFollowup.promise;
+                try {
+                    await expectPending('Continue with the chosen cloud model');
+                    await vi.waitFor(() => expect(sentModels).toEqual([chosenModel, chosenModel]));
+                    await expectPending('Queue with the current model', { requestedAction: { v: 1, kind: 'enqueue' } });
+                    await selectModel(nextModel);
+                    expect(sentModels).toEqual([chosenModel, chosenModel]);
+                } finally {
+                    holdFollowupResponse = undefined;
+                    firstFollowup.resolve();
+                }
+                await waitForTurns(3);
+                expect(sentModels).toEqual([chosenModel, chosenModel, chosenModel]);
+
+                const changedModelInput = await expectPending('Use the changed picker model', {
+                    displayText: 'Continue on the newly selected model',
+                });
+                await waitForTurns(4);
+                expect(sentModels.at(-1)).toBe(nextModel);
+                expect(await db.sessionMessage.findFirst({ where: { sessionId, localId: changedModelInput } })).toMatchObject({
+                    content: { t: 'plain', v: { meta: { displayText: 'Continue on the newly selected model' } } },
+                });
+
+                await selectModel('default');
+                await expectPending('Use the vendor default');
+                await waitForTurns(5);
+                expect(sentModels.at(-1)).toBeNull();
+
+                await selectModel(nextModel);
+                await publisher.close();
+                publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                const reopen = { sessionId, intent: 'resume' };
+                const reopened = await executeAccountHomeCloudAction({
+                    account, actionId: SESSION_OPEN_ACTION_ID_V1, requestId: randomUUID(),
+                    sessionEncryptionMode: 'plain', input: reopen,
+                    context: { surface: 'ui', authority: 'present_user' },
+                });
+                expect(reopened).toMatchObject({ ok: true, result: { ok: true } });
+                await expectPending('Continue after reopening on a restarted Home');
+                await waitForTurns(6);
+                const structured = await submit('Review @notes.md', {
+                    metaOverrides: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
+                        v: 1, mentions: [{ kind: 'happier.file', ref: 'file:notes.md', token: '@notes.md', label: 'notes.md' }],
+                    } },
+                });
+                expect(structured, JSON.stringify(structured)).toMatchObject({
+                    persistence: 'none', errorCode: 'unsupported_operation',
+                    errorMessage: expect.stringContaining('structured commands or references'),
+                });
+                expect(sentModels).toEqual([chosenModel, chosenModel, chosenModel, nextModel, null, nextModel]);
+
+                const { guestMode } = provider;
+                if (!guestMode) return;
+                const guestSecret = randomBytes(32);
+                const guestKey = resolveAccountContentSecretKey({ type: 'legacy', secret: guestSecret });
+                const guest = await db.account.create({ data: {
+                    encryptionMode: guestMode,
+                    ...(guestMode === 'e2ee' ? createSignedAccountContentBinding(
+                        nacl.box.keyPair.fromSecretKey(guestKey).publicKey, nacl.sign.keyPair.fromSeed(guestSecret)) : {}),
+                } });
+                if (guestMode === 'e2ee') await enrollE2eeFixtureAccount(guest.id, guestSecret);
+                await db.sessionGrant.create({ data: { sessionId, principalKind: 'account', createdByAccountId: accountId,
+                    accountId: guest.id, accessLevel: 'edit', canApprovePermissions: true } });
+                const guestToken = await createAccountTokenForTests(guest.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const guestCredentials = guestMode === 'e2ee'
+                    ? { token: guestToken, secret: encodeBase64(guestSecret, 'base64url') } : { token: guestToken };
+                await device?.dispose();
+                await homes.addHome({ name: 'Cloud Home', serverUrl: homeOrigin, serverIdentityId: homeId,
+                    accountId: guest.id, credentials: guestCredentials, accountEncryptionMode: guestMode });
+                device = await restoreDevice(guest.id, guestCredentials);
+                const guestAccount = await captureLazyActionAccountContext(device.serverId);
+                try {
+                    expect(guestAccount.accountId).toBe(guest.id);
+                    const guestSession = await readSession(guestAccount);
+                    expect(guestSession?.access).toMatchObject({ role: 'recipient', level: 'edit' });
+                    if (!guestSession) throw new Error('Expected the shared Home Session in the guest App');
+                    storage.getState().applySessions([guestSession]);
+                    const guestSend = await submitUiSessionMessage(createSyncBackedSubmitPort(), {
+                        sessionId, session: guestSession, text: 'Guest message from the App', configuredMode: 'server_pending',
+                        forceImmediate: true, resumeCapabilityOptions: {}, serverId: guestAccount.serverId,
+                        accountLifetime: guestAccount.accountLifetime,
+                    });
+                    expect(guestSend, JSON.stringify(guestSend)).toMatchObject({ persistence: 'pending' });
+                    await waitForTurns(7);
+                    expect.soft(sentModels.at(-1)).toBe(nextModel);
+
+                    const explicitInput = {
+                        sessionId, localId: randomUUID(), message: 'Guest requests a different model',
+                        modelSelection: { v: 1, updatedAt: 0, ref: {
+                            agentTargetKey: buildBackendTargetKeyV2(input.agentTarget), modelId: chosenModel, providerConnectionId: null,
+                        } },
+                    } satisfies SessionMessageSendAuthoredInput;
+                    const explicit = await executeAccountHomeCloudAction({
+                        account: guestAccount, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: randomUUID(),
+                        sessionEncryptionMode: 'plain', input: explicitInput, context: { surface: 'ui', authority: 'present_user' },
+                    });
+                    expect(explicit, JSON.stringify(explicit)).toMatchObject({ ok: true });
+                    await vi.waitFor(async () => {
+                        const response = await app.inject({
+                            method: 'GET', url: `/v2/sessions/${sessionId}/pending`,
+                            headers: { authorization: 'Bearer ' + guestToken },
+                        });
+                        expect(response.statusCode, response.body).toBe(200);
+                        expect(response.json()).toMatchObject({ pending: [{
+                            localId: explicitInput.localId,
+                            deliveryStatus: { status: 'blocked', runtimeIssueV1: { code: SESSION_MODEL_CHOICE_BY_OWNER_V1 } },
+                        }] });
+                    });
+                    expect(sentModels).toHaveLength(7);
+                } finally {
+                    guestAccount.dispose();
+                }
+                return;
+            }
             if (provider.retry === 'allow') {
                 await publisher.close();
                 publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
