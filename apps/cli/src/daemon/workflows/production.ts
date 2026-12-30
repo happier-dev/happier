@@ -549,6 +549,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       ...(index.parentRecordId ? { parentKey: this.recordsById.get(index.parentRecordId)?.key } : {}),
       path: progress.invocationPath, attempt, acceptedAtMs: Date.parse(index.createdAt), lifecycle: index.lifecycle,
       ...(progress.result === undefined ? {} : { result: progress.result }),
+      ...(progress.reading === undefined ? {} : { reading: progress.reading }),
       ...(progress.replyOutcome ? { replyOutcome: progress.replyOutcome } : {}),
       ...(progress.resultContract === undefined ? {} : { resultContract: progress.resultContract }),
       ...(progress.wait ? { wait: progress.wait } : {}),
@@ -790,15 +791,19 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
   }
 
-  private fitCommandOutput(binding: Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]['binding'], progress: WorkflowProgressEnvelopeV1) {
+  private fitCommandOutput(binding: Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]['binding'], progress: WorkflowProgressEnvelopeV1):
+      { progress: WorkflowProgressEnvelopeV1; contentEnvelope: string } {
     const execution = progress.execution;
     const output = WorkflowMachineCommandOutputV1Schema.safeParse(progress.result);
     const complete = this.trySerializeProgress(binding, progress);
     if (complete !== undefined) return { progress, contentEnvelope: complete };
+    const truncateReading = () => progress.reading && progress.reading.reading.kind !== 'unavailable'
+      ? this.fitCommandOutput(binding, { ...progress, reading: { ...progress.reading,
+        reading: { kind: 'unavailable', reason: 'truncated_report' } } }) : undefined;
     if (execution?.kind !== 'action' || getWorkflowActionOutputKindV1(execution.actionId) !== 'command' || !output.success) {
       // Only command output is a suffix projection. Inputs, identities and other
       // result contracts remain governed by the incumbent envelope rejection.
-      return { progress, contentEnvelope: this.serializeProgress(binding, progress) };
+      return truncateReading() ?? { progress, contentEnvelope: this.serializeProgress(binding, progress) };
     }
     const suffix = (value: string, count: number) => {
       let start = Math.max(0, value.length - count);
@@ -820,7 +825,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (contentEnvelope === undefined) {
       // No valid suffix can fit. Preserve the existing storage failure; this is
       // post-effect and must never be classified as a definitive input refusal.
-      return { progress, contentEnvelope: this.serializeProgress(binding, retained) };
+      return truncateReading() ?? { progress, contentEnvelope: this.serializeProgress(binding, retained) };
     }
     let low = 0;
     let high = Math.max(output.data.stdout.length, output.data.stderr.length);
@@ -1186,6 +1191,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     // Compare the exact persisted projection, not raw output that cannot fit.
     const effectiveFact = { ...fact,
       ...(fact.result === undefined ? {} : { result: progress.result }),
+      ...(fact.reading === undefined ? {} : { reading: progress.reading }),
       ...(fact.execution === undefined ? {} : { execution: progress.execution }) };
     let updatedIndex: WorkflowRunInvocationIndexV1;
     let committedRootProgress: WorkflowRunInvocationIndexV1 | undefined;
@@ -1359,6 +1365,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && (fact.failureCause === undefined || sameStrictJsonValue(refreshed.failureCause, fact.failureCause))
         && (fact.runtimeIssueV1 === undefined || sameStrictJsonValue(refreshed.runtimeIssueV1, fact.runtimeIssueV1))
         && (!updatesRootReason || sameStrictJsonValue(this.persisted.get(fact.key)?.progress.reason, progress.reason))
+        && (effectiveFact.reading === undefined || sameStrictJsonValue(refreshed.reading, effectiveFact.reading))
         && (effectiveFact.execution === undefined || sameStrictJsonValue(refreshed.execution, effectiveFact.execution))
         && (fact.observationDeadline === undefined || sameStrictJsonValue(refreshed.observationDeadline, fact.observationDeadline))
         && (fact.input === undefined || sameStrictJsonValue(refreshed.input, fact.input))

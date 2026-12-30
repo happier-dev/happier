@@ -270,7 +270,7 @@ export const WorkflowRunMockOutputsV1Schema = lazyZodSchema(() => z.array(z.stri
 })));
 
 const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
-  const { invocationPath, attempt, blockKind, frame, container, result, reason } = WorkflowProgressEnvelopeV1Schema.shape;
+  const { invocationPath, attempt, blockKind, frame, container, result, reading, reason } = WorkflowProgressEnvelopeV1Schema.shape;
   return z.strictObject({
     ...WorkflowRunSeedAddressV1Schema.shape,
     definition: WorkflowDefinitionV1Schema,
@@ -279,7 +279,7 @@ const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
     triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
     facts: z.array(z.strictObject({
       index: WorkflowRunInvocationIndexV1Schema,
-      progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result,
+      progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result, reading,
         /** The reason code and, for quiet stops, the resolved explanation. */
         reason: z.optional(z.pick(reason._zod.def.innerType, { code: true, message: true })) }),
     })),

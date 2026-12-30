@@ -1,17 +1,17 @@
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '../actions/actionIds.js';
-import { formatQualifiedPluginActionId } from '../plugins/actions/invocation.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
-const PeriodExtentSchema = z.strictObject({
+export const WorkflowMetricPeriodV1Schema = z.strictObject({
   from: z.number().check(z.int(), z.nonnegative()),
   to: z.number().check(z.int(), z.nonnegative()),
 }).check(z.refine(period => period.to > period.from, { message: 'A period must end after it starts' }));
 
 const CompletePeriodsSchema = z.array(z.strictObject({
-  period: PeriodExtentSchema,
+  period: WorkflowMetricPeriodV1Schema,
   value: z.number(),
 })).check(z.superRefine((periods, context) => {
   for (let index = 1; index < periods.length; index += 1) {
@@ -24,9 +24,9 @@ const CompletePeriodsSchema = z.array(z.strictObject({
 /** Values are complete UTC periods; source Action composes its provenance and completeness. */
 export const WorkflowMetricSeriesV1Schema = lazyZodSchema(() => z.looseObject({
   periods: CompletePeriodsSchema,
-  missingPeriods: z.optional(z.array(PeriodExtentSchema)),
-  incompleteCurrentPeriod: z.optional(PeriodExtentSchema),
-  truncatedTail: z.optional(PeriodExtentSchema),
+  missingPeriods: z.optional(z.array(WorkflowMetricPeriodV1Schema)),
+  incompleteCurrentPeriod: z.optional(WorkflowMetricPeriodV1Schema),
+  truncatedTail: z.optional(WorkflowMetricPeriodV1Schema),
   provenance: z.looseObject({ queryRef: StrictJsonValueSchema,
     completeness: z.looseObject({ complete: z.boolean() }) }),
 }));

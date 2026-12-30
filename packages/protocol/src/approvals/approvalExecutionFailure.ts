@@ -10,7 +10,7 @@ import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessio
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1 } from '../workflows/workflowProgressV1.js';
-import { WorkflowMachineCommandOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
+import { WorkflowMachineCommandRunnerOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
 import { isFilesystemActionId } from '../actions/filesystemActionFamily.js';
 import { DiagnosticsActionIdSchema, DiagnosticsActionOutputSchemas } from '../actions/diagnosticsActionFamily.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '../actions/accountLifecycleActionIdsV1.js';
@@ -190,8 +190,8 @@ function parseStrictApprovalFailure(input: Readonly<{
     && (input.failure.errorCode === 'command_failed' || input.failure.errorCode === 'command_cancelled')) {
     // The authorized command result stays in its approval's private custody;
     // safe Action Event evidence continues to carry only the outcome code.
-    const details = (storedRead ? createStoredReadSchema(WorkflowMachineCommandOutputV1Schema)
-      : WorkflowMachineCommandOutputV1Schema).safeParse(input.failure.details);
+    const details = (storedRead ? createStoredReadSchema(WorkflowMachineCommandRunnerOutputV1Schema)
+      : WorkflowMachineCommandRunnerOutputV1Schema).safeParse(input.failure.details);
     const schema = getActionSpec(input.request.actionId).inputSchema;
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
     if (args.success && details.success && input.failure.errorCode === 'command_failed') {

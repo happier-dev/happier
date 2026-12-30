@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -43,10 +44,11 @@ it('says it is checking while a check the person pressed runs', async () => {
 });
 
 it.each([
-    { kind: 'anomaly', robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 },
-    { kind: 'percent_change', direction: 'increase', percentThreshold: 45, minAbsoluteChange: 5, minPercentChange: 10 },
-    { kind: 'threshold', direction: 'above', threshold: 50 },
-] as const)('backtests $kind from the Workflow editor through its Machine series Action', async (policy) => {
+    { source: 'Analytics', policy: { kind: 'anomaly', robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 } },
+    { source: 'Analytics', policy: { kind: 'percent_change', direction: 'increase', percentThreshold: 45, minAbsoluteChange: 5, minPercentChange: 10 } },
+    { source: 'Analytics', policy: { kind: 'threshold', direction: 'above', threshold: 50 } },
+    { source: 'selected reader', policy: { kind: 'threshold', direction: 'above', threshold: 50 } },
+] as const)('backtests $policy.kind from the Workflow editor using $source', async ({ policy, source: sourceKind }) => {
     const action = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
     const machineId = 'editor-series-machine';
     const occurrenceId = 'editor-series-occurrence';
@@ -62,7 +64,14 @@ it.each([
         id: action.localId, pluginId: action.pluginId, occurrenceId, title: 'Read series',
         scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true,
     });
-    const executeSeries = vi.fn(() => series);
+    const inputs = { depot: 'east' };
+    const binding = { action, inputs, measure: 'orders', unit: 'count', subject: 'east', granularity: 'day', rangeInput: 'range' };
+    const selected = sourceKind === 'selected reader';
+    const executeSeries = vi.fn((request: unknown) => {
+        if (!selected) return series;
+        const input = ActionInvokeInputSchema.parse(request).input as { range: { from: number; to: number } };
+        return { kind: 'series', measure: binding.measure, unit: binding.unit, subject: binding.subject, period: input.range, series };
+    });
     rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({
         protocolVersion: 1, projection: { v: 2, generation: 1, actionsById: {
             [buildQualifiedPluginContributionKey(action)]: projectedAction,
@@ -95,15 +104,23 @@ it.each([
     })]);
 
     const condition = {
-        ...policy, series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
+        ...policy, series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: selected ? ['source'] : [] },
         seasonality: 'none', cooldownMs: 0,
     } satisfies WorkflowCondition;
     const draft = buildWorkflowEditorDraftFromDefinition({
         draftId: 'backtest', name: 'Metric alert', definition: createWorkflowDefinitionFixture({ blocks: [{
-            kind: 'action', id: 'series', actionId: formatQualifiedPluginActionId(action), input: {
+            kind: 'action', id: 'series',
+            ...(selected ? { actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input: {
+                source: { kind: 'literal', value: binding },
+                previewTo: { kind: 'literal', value: today },
+                seasonality: { kind: 'literal', value: 'none' },
+                kind: { kind: 'literal', value: 'threshold' },
+                direction: { kind: 'literal', value: 'above' },
+                threshold: { kind: 'literal', value: 50 },
+            } } : { actionId: formatQualifiedPluginActionId(action), input: {
                 viewRef: { kind: 'literal', value: viewRef },
                 range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 },
-            },
+            } }),
         }, { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
             input: { message: { kind: 'literal', value: 'Metric alert' } }, onlyWhen: condition }] }),
     });
@@ -112,6 +129,7 @@ it.each([
             place={{ target: { machineId, directory: '/repo' }, machineName: 'Series' }} testIDPrefix="inspector" />
     </WorkflowAccountLifetimeProvider>);
     await screen.pressByTestIdAsync('inspector-only-when');
+    expect(executeSeries).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('inspector-condition-preview-anomaly');
     await vi.waitFor(() => {
         const outcome = screen.root.findAll(node => typeof node.props.children === 'string'
@@ -120,8 +138,10 @@ it.each([
             ? /1 anomalies across \d+ evaluated periods/ : /1 matching changes across \d+ evaluated periods/));
     });
     expect(executeSeries).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action,
-        input: { viewRef, range: { from: expect.any(Number), to: expect.any(Number) } },
+        input: { ...(selected ? inputs : { viewRef }), range: { from: expect.any(Number), to: expect.any(Number) } },
     }), expect.objectContaining({ target: { kind: 'machine', machineId } }));
+
+    if (selected) return;
 
     const checkScreen = await renderScreen(<WorkflowBacktestPreview testID="hosted-alert" conditionKind={policy.kind} accountLifetime={lifetime}
         resolveInput={async () => {

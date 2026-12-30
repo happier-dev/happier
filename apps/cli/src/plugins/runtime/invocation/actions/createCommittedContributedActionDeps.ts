@@ -61,6 +61,7 @@ function projectDefinition(definition: ResolvedActionDefinition, identity: NonNu
     examples: definition.examples,
     surfaces: definition.surfaces,
     inputHints: definition.inputHints,
+    ...(definition.secretInputPaths === undefined ? {} : { secretInputPaths: definition.secretInputPaths }),
     // The legacy discovery catalog describes canonical JSON values and requires
     // a schema. Keep its unconstrained descriptor here, not in the author ABI.
     inputSchema: definition.inputSchema ?? {},

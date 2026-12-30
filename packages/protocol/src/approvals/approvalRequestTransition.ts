@@ -4,6 +4,7 @@ import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.j
 import { ACTION_IDS, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 
 const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
+import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
@@ -114,7 +115,7 @@ export function settleApprovalRequestActionArgs(request: ApprovalRequest): unkno
   const actionId = request.actionId as ActionId;
   const spec = getActionSpec(actionId);
   if (actionId === SECRET_REQUEST_ACTION_ID_V1) return null;
-  if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
+  if (requiresLiveApprovalInput(spec, request.actionArgs)) return request.actionArgs;
   if (spec.approvalPresentation?.retainInputOnSettlement && spec.inputSchema.safeParse(request.actionArgs).success) {
     const review = spec.approvalPresentation.projectInput
       ? spec.approvalPresentation.projectInput(request.actionArgs, {

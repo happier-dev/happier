@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { WorkflowReadingReportDeclarationV1Schema } from '../../workflows/workflowReportDeclarationV1.js';
 import * as z from '../../zodRuntimePolicy.js';
 
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -90,7 +91,10 @@ export const ProjectManifestV1Schema = z.strictObject({
     setup: z.optional(z.array(finiteSource)), teardown: z.optional(z.array(finiteSource)),
     setupInputs: z.optional(z.array(containedPath)), memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
   })),
-  scripts: z.optional(z.record(nonempty, z.strictObject({ source: finiteSource, execution, memoryDemand: z.optional(ProjectMemoryDemandV1Schema) }))),
+  scripts: z.optional(z.record(nonempty, z.strictObject({
+    source: finiteSource, execution, memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
+    report: z.optional(WorkflowReadingReportDeclarationV1Schema),
+  }))),
   services: z.optional(z.record(nonempty, z.strictObject({ source: ProjectCommandSourceV1Schema, execution,
     port: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(65535))), runtime: z.optional(ProjectServiceRuntimeV1Schema) }))),
 }).check(z.refine(manifest => {

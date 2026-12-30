@@ -2837,6 +2837,76 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
+    it.each(['valid', 'missing', 'malformed', 'unreadable', 'failed', 'cancelled', 'ordinary'] as const)('settles a %s script report from the actual worker', async scenario => {
+        const h = await harness({ version: 1, scripts: { checked: {
+            execution: 'portable', source: { kind: 'command', command: 'echo checked' },
+            ...(scenario === 'ordinary' ? {} : { report: { kind: 'reading' } }),
+        } } }, 1, 'source-machine');
+        const target = await h.addWorkerTarget();
+        runScmExecutable(h.root, 'git', ['init', '--quiet']);
+        const gitCommit = (root: string, label: string) => runScmExecutable(root, 'git', [
+            '-c', 'user.name=Project test', '-c', 'user.email=project@example.test',
+            'commit', '--quiet', '--allow-empty', '-m', label,
+        ]);
+        gitCommit(h.root, 'primary');
+        const prepareDequeue = h.runtime.prepareDequeue;
+        Object.assign(h.runtime, { prepareDequeue: async (...args: Parameters<NonNullable<typeof prepareDequeue>>) => {
+            await prepareDequeue?.(...args);
+            gitCommit(target.rootPath, 'worker');
+        } });
+        const reading = {
+            kind: 'value', measure: 'successful requests', unit: 'requests', subject: 'worker',
+            period: { from: 100, to: 200 }, value: 2, coverage: 'complete',
+            samples: { observed: 2, expected: 4 },
+        };
+        try {
+            expect(await h.rpcInvoke('projects.script.run', { workspace: h.address,
+                selection: { kind: 'named', name: 'checked' },
+                choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } }))
+                .toMatchObject({ operation: { operationId: 'operation' } });
+            h.continueCopy();
+            await expect.poll(() => h.spawned.length).toBe(1);
+            const { params, pty } = h.spawned[0]!;
+            const path = params.options.env?.HAPPIER_SCRIPT_REPORT_PATH;
+            expect(params.options.cwd).toBe(target.rootPath);
+            if (scenario === 'ordinary') expect(path).toBeUndefined();
+            else {
+                if (!path) throw new Error('Named report producer did not receive a worker report path');
+                expect(path).toContain(target.rootPath);
+                const stale = join(h.root, path.slice(target.rootPath.length + 1));
+                await writeFile(stale, JSON.stringify({ ...reading, value: 4, samples: { observed: 4, expected: 4 } }));
+                if (scenario === 'unreadable') await mkdir(path);
+                else if (scenario !== 'missing') await writeFile(path, scenario === 'malformed' ? '{' : JSON.stringify(reading));
+            }
+            const scope = { accountId: 'owner', machineId: 'machine' };
+            if (scenario === 'cancelled') expect(h.operationRuntime.runner.cancel(scope, 'operation')).toEqual({ kind: 'requested' });
+            pty.exit(scenario === 'failed' ? 7 : 0);
+            const terminal = await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+            expect(terminal?.state).toBe(scenario === 'cancelled' ? 'cancelled' : scenario === 'failed' ? 'failed' : 'succeeded');
+            if (scenario === 'ordinary' || scenario === 'cancelled') expect(terminal?.result ?? {}).not.toHaveProperty('report');
+            else if (scenario === 'failed') expect(terminal?.error).toMatchObject({
+                errorCode: 'project_command_step_failed',
+                details: { exitCode: 7, report: { runner: 'machine', reading: { kind: 'unavailable', reason: 'command_failed' } } },
+            });
+            else {
+                const reportRejection = { missing: 'missing_report', malformed: 'malformed_report', unreadable: 'report_unreadable' };
+                expect(terminal?.result).toMatchObject({
+                    report: {
+                        reading: scenario === 'valid' ? reading : { kind: 'unavailable', reason: reportRejection[scenario] },
+                        runner: 'machine',
+                        revision: runScmExecutable(target.rootPath, 'git', ['rev-parse', 'HEAD']),
+                    },
+                    ...(scenario === 'unreadable' ? { reportCleanup: 'failed' } : {}),
+                });
+            }
+            if (path && scenario !== 'unreadable') await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally {
+            h.continueCopy();
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
+    });
+
     it('retains the Monitoring Off phase on the accepted Script Action', async () => {
         const h = await harness({ ...portableNativeManifest,
             workspace: { memoryDemand: { bytes: 50, basis: { kind: 'declared' } } } }, 1, 'source-machine');
@@ -4267,6 +4337,135 @@ describe('authenticated finite Project Action owner', () => {
         await expect.poll(() => h.spawned.length).toBe(1);
         h.spawned[0]!.pty.exit(0);
         await expect.poll(() => h.runtime.workerAdmission.dependencies()).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')('evaluates a reopened Workflow reading produced by a named Script on its worker', async () => {
+        const { createWorkflowCoordinator } = await import('@/daemon/workflows/coordinator');
+        const { DurableWorkflowCoordinatorStore } = await import('@/daemon/workflows/production');
+        const { createWorkflowRunStorageTestkit } = await import('@/daemon/workflows/workflowRunStorage.testkit');
+        const { buildWorkflowActionContext } = await import('@/daemon/workflows/daemonRuntime');
+        const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } = await import('@happier-dev/protocol/workflows');
+        const { WorkflowAddressedReadingV1Schema } = await import('@happier-dev/protocol/workflows/workflowReadingV1');
+        const { evaluateWorkflowGoalV1 } = await import('@happier-dev/protocol/workflows/workflowGoalEvaluationV1');
+
+        const actionId = 'projects.script.run';
+        const runId = 'worker-benchmark';
+        const rootRecordId = 'root';
+        const h = await harness({ version: 1, scripts: { checked: {
+            execution: 'portable', report: { kind: 'reading' },
+            source: { kind: 'command', command: 'cat ./benchmark.json > "$HAPPIER_SCRIPT_REPORT_PATH"' },
+        } } }, 1, 'source-machine', ownerToken);
+        const accountId = h.runtime.accountId;
+        const machineId = h.runtime.machineId;
+        const target = await h.addWorkerTarget();
+        const period = { from: 100, to: 200 };
+        const reading = { kind: 'value', measure: 'latency', unit: 's', subject: 'checkout', period,
+            coverage: 'complete', samples: { observed: 34, expected: 34 } };
+        const commitReading = async (directory: string, value: number) => {
+            await writeFile(join(directory, 'benchmark.json'), JSON.stringify({ ...reading, value }));
+            runScmExecutable(directory, 'git', ['init', '--quiet']);
+            runScmExecutable(directory, 'git', ['add', '--', 'benchmark.json']);
+            runScmExecutable(directory, 'git', ['-c', 'user.name=Workflow test',
+                '-c', 'user.email=workflow@example.test', 'commit', '--quiet', '-m', 'benchmark']);
+            return runScmExecutable(directory, 'git', ['rev-parse', 'HEAD']);
+        };
+        const primaryRevision = await commitReading(h.root, 1);
+        let workerRevision: string | undefined;
+        const prepareDequeue = h.runtime.prepareDequeue;
+        Object.assign(h.runtime, { prepareDequeue: async (...args: Parameters<NonNullable<typeof prepareDequeue>>) => {
+            await prepareDequeue?.(...args);
+            workerRevision = await commitReading(target.rootPath, 3);
+        } });
+
+        const authorization = { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const };
+        const executionTarget = { kind: 'session' as const };
+        const workspace = { machineId, directory: target.rootPath, checkoutRootPath: target.rootPath };
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'benchmark', actionId, report: { kind: 'reading' },
+                input: { workspace: { kind: 'literal', value: h.address },
+                    selection: { kind: 'literal', value: { kind: 'named', name: 'checked' } } } }],
+                finalOutput: { kind: 'result', producer: { blockId: 'benchmark', scope: { kind: 'current' } }, path: ['reading'] } },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget,
+                workspaceTarget: { project: workspace }, authorization, origin: { kind: 'direct' } },
+            admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+                readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+
+        const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+            origin: { kind: 'direct' }, acceptedEnvelope: 'accepted' });
+        const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId,
+            nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } };
+        await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint',
+            rootInvocation: { id: rootRecordId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootRecordId,
+                    sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+                    blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
+            })) } });
+        const openStore = () => DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0, rootRecordId,
+            storage, revision: storage.run().revision, checkpoint,
+            encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } } });
+        const store = await openStore();
+        const executor = await h.createReceiverExecutor(h.runtime, h.context);
+        const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
+            executeStep: async () => { throw new Error('Named Script has no Agent step'); },
+            resolveWorkspace: async () => ({ ok: true, workspace }),
+            action: { executor, buildContext: async request => ({
+                ...buildWorkflowActionContext(request), serverId: 'home', serverIdentityId: 'home',
+                machineAdmission: h.context.machineAdmission, verifyMachineAdmissionCurrent: h.context.verifyMachineAdmissionCurrent,
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+                externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: target.rootPath } },
+            }), observeRun: async () => { throw new Error('Named Script has no Agent Run'); },
+                observeOperation: async (operation, observation) => {
+                    const observed = await h.operationRuntime.handlers.getV2({ operationId: operation.operationId,
+                        waitForTerminal: true, includeSetupReview: true }, { ...h.context, signal: observation.signal });
+                    if (observed.kind !== 'found') throw new Error('Project operation was not found');
+                    return observed.operation;
+                } },
+        });
+
+        const running = coordinator.run({ ...accepted.snapshot, runId });
+        try {
+            h.continueCopy();
+            await Promise.race([h.firstSpawn, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+            const { params, pty } = h.spawned[0]!;
+            expect(params.options.cwd).toBe(target.rootPath);
+            if (!Array.isArray(params.args)) throw new Error('Expected the POSIX argument vector');
+            const process = spawnSync(params.file, params.args, { cwd: params.options.cwd, env: params.options.env });
+            pty.exit(process.status ?? 1);
+            expect(process.error).toBeUndefined();
+            const settled = await running;
+            expect(settled).toMatchObject({ state: 'succeeded' });
+            if (settled.state !== 'succeeded') throw new Error(JSON.stringify(settled));
+
+            const rows = await store.listByLifecycle({ runId, lifecycles: ['completed'] });
+            const recordId = rows.find(row => row.blockId === 'benchmark')?.recordId;
+            if (!recordId) throw new Error('Missing completed benchmark invocation');
+            const reopened = await (await openStore()).readInvocationBindingRow(recordId);
+            const report = WorkflowAddressedReadingV1Schema.parse(reopened?.progress.reading);
+            const address = { runId, invocationRecordId: recordId, invocationAttempt: '0' };
+            expect(workerRevision).toBeTruthy();
+            expect(workerRevision).not.toBe(primaryRevision);
+            expect(report).toMatchObject({ reading: { ...reading, value: 3 },
+                source: { invocation: address, revision: workerRevision, runner: machineId } });
+            expect(settled.finalOutput).toEqual(report);
+            expect(evaluateWorkflowGoalV1({
+                conditions: [{ kind: 'measure', id: 'latency', name: 'Checkout latency',
+                    measure: 'latency', subject: 'checkout', unit: 's', comparator: 'lt', target: '2.0',
+                    precision: 1, mustStay: false, proof: 'self' }],
+                expected: { revision: 'goal-1', basis: { revision: report.source.revision,
+                    environment: report.source.environment, runner: machineId },
+                    selections: [{ conditionId: 'latency', invocation: address, period }] },
+                evidence: [{ conditionId: 'latency', revision: 'goal-1', reading: report }],
+            })).toMatchObject({ status: 'not_met', conditions: [{ conditionId: 'latency', status: 'not_met', value: 3 }] });
+        } finally {
+            for (const { pty } of h.spawned) pty.exit(0);
+            await h.operationRuntime.runner.retireProjectFiniteOperations();
+        }
     });
 
     it('receives finite origin from the actual accepted Workflow Action context producer', async () => {

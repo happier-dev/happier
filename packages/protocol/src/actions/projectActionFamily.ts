@@ -2,6 +2,7 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { CommandSuccessExitCodesV1Schema } from '../workflows/commandOutputV1.js';
+import { WorkflowReadingReportDeclarationV1Schema } from '../workflows/workflowReportDeclarationV1.js';
 import { actionCliDerivedDefault, type ActionCliBindContext } from './actionCliProjection.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
@@ -174,6 +175,7 @@ export const PROJECT_ACTION_INPUT_SCHEMAS_V1 = {
     choice: z.optional(ProjectExecutionChoiceV1Schema), expectedEffectDigest: z.optional(nonempty),
     memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
     successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
+    report: z.optional(WorkflowReadingReportDeclarationV1Schema),
   })),
   'projects.compute.exec': lazyZodSchema(() => z.strictObject({
     workspace, executable: nonempty, argv: z.array(z.string()), cwd: nonempty,

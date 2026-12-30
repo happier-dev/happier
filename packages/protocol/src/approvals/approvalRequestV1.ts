@@ -44,6 +44,7 @@ import { DiscussionReplyReturnV1Schema } from '../workflows/workflowDiscussionPu
 import { DiscussionIdSchema } from '../discussions/references.js';
 import { ReviewCommentActorRefV1Schema } from '../reviews/comments/v1.js';
 import { SessionMessageAccountActorV1Schema } from '../sessions/messages/sessionMessageAccountActorV1.js';
+import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import {
   ExternalActionTargetV1Schema,
@@ -1173,7 +1174,7 @@ export function resolveApprovalRequestAppExecutionPlacement(approval: ApprovalRe
   const retainedLiveResult = spec?.approvalResultCustody === 'live_only'
     && resolveActionApprovalFlow(approval.approval ?? spec.approval) === 'blocking';
   if (!spec || !input?.success || spec.workspaceWrite === true
-    || spec.approvalInputCustody === 'live_only' || retainedLiveResult) return null;
+    || requiresLiveApprovalInput(spec, approval.actionArgs) || retainedLiveResult) return null;
   const placement = resolveActionExecutionPlacementForInput(spec, input.data,
     approval.v === 2 ? approval.executionOriginV1.caller : undefined,
     approval.v === 2 ? approval.executionOriginV1.surface

@@ -1,3 +1,5 @@
+import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportActionV1,
+  omitWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
@@ -511,7 +513,10 @@ export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 export const WorkflowAgentLeafV1Schema = WorkflowStepSchema;
 export type WorkflowAgentLeafV1 = WorkflowStep;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
-function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown }>, context: z.core.$RefinementCtx) {
+function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown; report?: unknown }>, context: z.core.$RefinementCtx) {
+  if (value.report !== undefined && !isWorkflowReadingReportActionV1(value.actionId)) {
+    context.addIssue({ code: 'custom', path: ['report'], message: 'This Action does not produce a Workflow reading' });
+  }
   if (value.canvasDiscussionPublication && value.actionId !== DISCUSSION_CREATE_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['canvasDiscussionPublication'], message: 'Canvas publication requires the Discussion create Action' });
   }
@@ -532,12 +537,16 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.')
     || isWorkflowRunSummaryActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
   input: z._default(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema), {}),
+  report: z.optional(WorkflowReadingReportDeclarationV1Schema),
   canvasDiscussionPublication: z.optional(z.strictObject({
     result: WorkflowAuthoredProducerRefSchema,
   })),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
-}).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)));
+}).check(z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
+  const input = omitWorkflowReadingReportInputV1(value.actionId, value.input);
+  return omitEmptyWorkflowBlockName(input === value.input ? value : { ...value, input });
+})));
 export type WorkflowActionLeafV1 = z.infer<typeof WorkflowActionLeafV1Schema>;
 export const WorkflowNestedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,

@@ -1,3 +1,7 @@
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from './actionIds.js';
+import { isWorkflowReadingReportActionV1 } from '../workflows/workflowReportDeclarationV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
+import { WorkflowRunnerReadingV1Schema, type WorkflowRunnerReadingV1 } from '../workflows/commandOutputV1.js';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '../execution/runs/startRequest.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -282,6 +286,40 @@ export function freezeActionCompletionContractV1(declaration: ActionCompletionDe
   });
   frozenActionCompletionCache.set(declaration, frozen);
   return frozen;
+}
+
+/** Separate runner evidence from the ordinary result before a Workflow validates or settles it. */
+export function projectSettledActionReadingV1(
+  actionId: string,
+  value: JsonValue | undefined,
+  declared: boolean,
+): Readonly<{ result: JsonValue | undefined; reading?: WorkflowRunnerReadingV1 }> {
+  if (!declared || !isWorkflowReadingReportActionV1(actionId)) return { result: value };
+  let result = value;
+  let report: JsonValue | undefined;
+  if (actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1 && isJsonObject(value)) {
+    const { report: candidate, ...output } = value;
+    report = candidate;
+    result = output;
+  } else if (actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && isJsonObject(value) && isJsonObject(value.operation)) {
+    const operation = value.operation;
+    if (operation.state === 'succeeded' && isJsonObject(operation.result)) {
+      const { report: candidate, ...output } = operation.result;
+      report = candidate;
+      result = { ...value, operation: { ...operation, result: output } };
+    } else if (operation.state === 'failed' && isJsonObject(operation.error) && isJsonObject(operation.error.details)) {
+      const { report: candidate, ...details } = operation.error.details;
+      report = candidate;
+      result = { ...value, operation: { ...operation, error: { ...operation.error, details } } };
+    }
+  }
+
+  const parsed = WorkflowRunnerReadingV1Schema.safeParse(report);
+  const reading: WorkflowRunnerReadingV1 = parsed.success ? parsed.data : {
+    reading: { kind: 'unavailable', reason: report === undefined ? 'missing_report' : 'malformed_report' },
+    revision: 'unavailable', environment: 'unavailable', runner: 'unavailable',
+  };
+  return { result, reading };
 }
 
 export function prepareActionCompletionV1(

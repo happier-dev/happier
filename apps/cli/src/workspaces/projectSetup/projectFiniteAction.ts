@@ -18,7 +18,7 @@ import { projectTerminalCustody } from '@/terminal/pty/custody';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspaceSyncPreparation';
 import { FiniteAdmissionV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -61,6 +61,9 @@ import { selectProjectDefinitionRead } from './projectDefinitionRead';
 import { readProjectDefinitionFileBytes } from './nativeDefinitionFiles';
 import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import { readProjectManifest } from './projectManifestFile';
+import { FiniteCommandFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
+import { createProjectScriptReportAccess, PROJECT_SCRIPT_REPORT_PATH_ENV, projectScriptReportPath, type ProjectScriptReportAccess } from './projectScriptReport';
+import type { WorkflowRunnerReadingV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 import type { ProjectDotenvPreparation } from './projectDotenv';
 import { createProjectRuntimeDotenvPreparation, isProjectCheckoutReadAsMember, withProjectMemberWorkspaceSource } from './projectMemberWorkspaceSource';
 import { startProjectSetupAutostartServices } from './projectSetupAutostart';
@@ -288,6 +291,7 @@ type FiniteRequest =
 type Invocation = Readonly<{
     plan: PreparedProjectSetupPlan;
     command?: PreparedProjectSetupCommand;
+    readingReport?: true;
     reviewedEffect: unknown;
     reviewedEffectDigest: string;
     executionEffectDigest: string;
@@ -453,14 +457,15 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         // An isolated member's checkout is private to its member user: every checkout read of this
         // admission, and of the operation it starts, goes through the one member workspace source owner.
         const memberCheckout = isProjectCheckoutReadAsMember({ requesterIdentity, agentIsolation: runtime.agentIsolation });
-        const withCheckout = async <T>(checkoutSignal: AbortSignal, read: () => Promise<T>,
-            native?: Parameters<typeof withProjectMemberWorkspaceSource>[0]['native']): Promise<T | ActionExecuteFailure> => {
+        const withCheckout = async <T>(checkoutSignal: AbortSignal, read: (scriptReport?: ProjectScriptReportAccess) => Promise<T>,
+            native?: Parameters<typeof withProjectMemberWorkspaceSource>[0]['native'], observeScriptReport?: true): Promise<T | ActionExecuteFailure> => {
             if (!memberCheckout) return await read();
             let entered = false;
             try {
                 return await withProjectMemberWorkspaceSource({ runtime, ingress, context: { ...args.context, signal: checkoutSignal },
                     workspace: request.input.workspace, accepted: association.workspace, ...(native ? { native } : {}),
-                    read: () => { entered = true; return read(); } });
+                    ...(observeScriptReport ? { observeScriptReport } : {}),
+                    read: (_root, scriptReport) => { entered = true; return read(scriptReport); } });
             } catch (error) {
                 // The source owner's typed refusal precedes every checkout read.
                 if (!entered) return failure(codeOf(error));
@@ -512,6 +517,11 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 project: selected.project, signal, acceptedSetup });
             return { ...read.snapshot, effectiveDefinition: read.effectiveDefinition, acceptedSetup: read.acceptedSetup };
         };
+        const originRunId = ingress.localActionContext?.executionRunWorkflowRunId;
+        // Native approval replay carries the admitted Workflow on the Action context.
+        const reportWorkflowRunId = args.context.executionRunWorkflowRunId ?? originRunId;
+        const acceptsScriptReport = request.actionId === 'projects.script.run' && request.input.selection.kind === 'named'
+            && (!reportWorkflowRunId || request.input.report?.kind === 'reading');
         const selectedExecutionDeclaration = (definition: ProjectDefinitionInspectOutput['definition'] & Pick<ProjectDefinitionInspectOutput, 'effectiveDefinition'>) => {
             if (definition.document?.status === 'invalid') throw coded('invalid_manifest');
             const manifest = definition.effectiveDefinition?.effectiveManifest ?? definition.document?.manifest ?? null;
@@ -522,9 +532,11 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const source = request.actionId === 'projects.script.run'
                 ? request.input.selection.kind === 'named' ? named?.source : request.input.selection.source : undefined;
             if (request.actionId === 'projects.script.run' && !source) throw coded('project_script_not_found');
+            const report = acceptsScriptReport ? named?.report : undefined;
             return projectNativeJsonValueForTransport({ purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec',
                 command: source ?? (request.actionId === 'projects.compute.exec' ? { executable: request.input.executable, argv: request.input.argv,
                     ...(computeEnv ? { env: computeEnv } : {}) } : undefined),
+                ...(report ? { report } : {}),
                 execution: named?.execution ?? 'primary', toolchain: manifest?.toolchain ?? { kind: 'host' },
                 environmentVariables: manifest?.environmentVariables ?? [], configEnvironment: config.environment });
         };
@@ -953,13 +965,16 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             }
             let command: PreparedProjectSetupCommand | undefined;
             let source: ProjectCommandSourceV1 | undefined;
+            const namedScript = request.actionId === 'projects.script.run' && request.input.selection.kind === 'named'
+                ? plan.manifest?.scripts?.[request.input.selection.name] : undefined;
+            const report = acceptsScriptReport ? namedScript?.report : undefined;
             let execution: 'primary' | 'portable' = 'primary';
             let memoryDemand = request.input.memoryDemand;
             if (request.actionId === 'projects.script.run') {
                 if (request.input.selection.kind === 'named') {
-                    const named = plan.manifest?.scripts?.[request.input.selection.name];
-                    if (!named) return { kind: 'failed', result: failure('project_script_not_found') };
-                    source = named.source; execution = named.execution ?? 'primary'; memoryDemand = maximumDemand(memoryDemand, named.memoryDemand);
+                    if (!namedScript) return { kind: 'failed', result: failure('project_script_not_found') };
+                    source = namedScript.source; execution = namedScript.execution ?? 'primary';
+                    memoryDemand = maximumDemand(memoryDemand, namedScript.memoryDemand);
                 } else { source = request.input.selection.source; }
                 if (source.kind === 'command') {
                     const os = preparation().platform.os;
@@ -1044,16 +1059,17 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         nativeCommandToolchain: command.resolution.toolchainApplied } : {}),
                 } : request.actionId === 'projects.compute.exec' ? { executable: request.input.executable, argv: request.input.argv, cwd: reviewPath(invocationCwd()), ...(computeEnv ? { env: computeEnv } : {}) } : {};
             // Only references and config/review inputs enter the digest; preparation has already excluded materialized secrets.
-            const reviewedEffect = projectNativeJsonValueForTransport({ v: 1, purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec', setupEffect: plan.reviewedEffectDigest, command: reviewedCommand });
+            const reviewedEffect = projectNativeJsonValueForTransport({ v: 1, purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec', setupEffect: plan.reviewedEffectDigest,
+                command: reviewedCommand, ...(report ? { report } : {}) });
             const reviewedEffectDigest = digest(reviewedEffect);
             // Setup has its own current-effect consent. Script/Exec freshness still covers the exact command and environment.
             const executionEffectDigest = digest({ v: 1, purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec',
-                command: reviewedCommand, environmentEffect: plan.executionEnvironmentEffectDigest });
+                command: reviewedCommand, environmentEffect: plan.executionEnvironmentEffectDigest, ...(report ? { report } : {}) });
             if (request.actionId === 'projects.script.run' && request.input.expectedEffectDigest !== undefined && request.input.expectedEffectDigest !== reviewedEffectDigest) {
                 return { kind: 'failed', result: failure('project_script_effect_changed', { kind: 'pendingApproval', code: 'project_script_effect_changed', reviewedEffectDigest, reviewedEffect }) };
             }
             return { kind: 'reviewed', invocation: { plan, command, reviewedEffect, reviewedEffectDigest, executionEffectDigest,
-                choice: placement.choice,
+                choice: placement.choice, ...(report ? { readingReport: true as const } : {}),
                 ...(targetDefinition.acceptedSetup ? { acceptedSetup: targetDefinition.acceptedSetup } : {}),
                 ...(memoryDemand ? { memoryDemand } : {}) } };
         });
@@ -1065,7 +1081,6 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         const unchanged = (current: Invocation) => baseline !== undefined && current.executionEffectDigest === baseline.executionEffectDigest
             && projectExecutionChoicesEqualV1(current.choice, baseline.choice)
             && current.memoryDemand?.bytes === baseline.memoryDemand?.bytes;
-        const originRunId = ingress.localActionContext?.executionRunWorkflowRunId;
         const originRun = originRunId ? { kind: 'workflow_run' as const, serverId: runtime.serverId, runId: originRunId } : undefined;
         const purpose = request.actionId === 'projects.prepare' ? request.input.phase : request.actionId === 'projects.script.run' ? 'script' : 'exec';
         const run = async (operation: ProjectSetupOperationContext): Promise<ActionExecuteResult> => {
@@ -1258,7 +1273,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         }
                         // The operation can outlive the admitting request's reader: it reads its checkout
                         // through the native operation it already holds, retired with that operation.
-                        const continueRun = async () => {
+                        const continueRun = async (memberReport?: ProjectScriptReportAccess) => {
                         let source = initialSourcePlacement;
                         if (wasQueued) {
                             association = await resolveAccepted();
@@ -1321,12 +1336,25 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         }));
                         const invocation = afterSetup.invocation;
                         const input = executionInput();
+                        const reportId = invocation.readingReport ? randomUUID() : undefined;
+                        const reportPath = reportId ? projectScriptReportPath(invocation.plan.workspace.rootPath, reportId) : undefined;
+                        const scriptReport = !reportId ? undefined : memberCheckout ? memberReport
+                            : createProjectScriptReportAccess(invocation.plan.workspace.rootPath, operationSignal);
+                        if (reportId && !scriptReport) return finish(failure('project_workspace_unavailable'));
+                        const commandInput: ProjectSetupExecutionInput = reportPath ? {
+                            ...input,
+                            produceProcessEnvironment: async (environment, signal) => {
+                                const produced = input.produceProcessEnvironment
+                                    ? await input.produceProcessEnvironment(environment, signal) : { environment, secretValues: [] };
+                                return { ...produced, environment: { ...produced.environment, [PROJECT_SCRIPT_REPORT_PATH_ENV]: reportPath } };
+                            },
+                        } : input;
                         const assertSynchronousCurrent = () => { if (operationSignal.aborted) throw coded('cancelled'); };
                         await assertNotCancelled();
                         let launch: Awaited<ReturnType<typeof authorizePreparedProjectCommand>>;
                         const command = invocation.command;
                         if (command) launch = await stage('project.native.authorize', () =>
-                            authorizePreparedProjectCommand(input, invocation.plan, command, operationSignal));
+                            authorizePreparedProjectCommand(commandInput, invocation.plan, command, operationSignal));
                         else if (request.actionId === 'projects.compute.exec') {
                             await assertNotCancelled();
                             const launchPlan = invocation.plan;
@@ -1374,6 +1402,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                             await assertNotCancelled();
                             if (invocation.plan.toolchainAdapterLease && !invocation.plan.toolchainAdapterLease.isCurrent()
                                 || invocation.command?.kind === 'pluginNative' && !invocation.command.lease.isCurrent()) throw coded('native_adapter_retired');
+                            const revision = await scriptReport?.readRevision().catch(error => {
+                                if (operationSignal.aborted) throw error;
+                                return undefined;
+                            });
                             reservation.phase('running');
                             traceExternalActionStage(args.actionId, rootRequestId, 'project.native.launch');
                             const outcome = await executeProjectFiniteProcess({ workspace: association.workspace, purpose, requesterAccountId: runtime.accountId,
@@ -1397,13 +1429,35 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                                         operationId, errorCode: outcome.result.errorCode,
                                         ...(acceptedOriginRunId ? { originRunId: acceptedOriginRunId } : {}) } };
                             }
+                            if (reportId && scriptReport && outcome.kind === 'process_settled') {
+                                const result = outcome.result;
+                                const disposition = result.ok && !operationSignal.aborted ? 'read'
+                                    : !result.ok && result.errorCode === 'project_command_step_failed' ? 'command_failed' : 'omit';
+                                const { reading, reportCleanup } = await scriptReport.settle(reportId, disposition).catch(() => ({
+                                    reading: disposition === 'omit' ? undefined : { kind: 'unavailable' as const,
+                                        reason: disposition === 'command_failed' ? 'command_failed' as const : 'report_unreadable' as const },
+                                    reportCleanup: 'failed' as const,
+                                }));
+                                if (reading) {
+                                    const report: WorkflowRunnerReadingV1 = {
+                                        reading: revision || reading.kind === 'unavailable' ? reading : { kind: 'unavailable', reason: 'revision_unavailable' },
+                                        revision: revision ?? 'unavailable',
+                                        environment: `${runtime.platform ?? process.platform}/${runtime.arch ?? process.arch}/${invocation.plan.executionEnvironmentEffectDigest}`,
+                                        runner: runtime.machineId,
+                                    };
+                                    const settlement = { report, ...(reportCleanup ? { reportCleanup } : {}) };
+                                    if (result.ok) return finish({ ...result, result: { kind: 'success', ...settlement } });
+                                    const details = FiniteCommandFailureDetailsV1Schema.safeParse(result.details);
+                                    if (details.success) return finish({ ...result, details: { ...details.data, ...settlement } });
+                                }
+                            }
                             return finish(outcome.result);
                         } catch (error) {
                             if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError) kind = 'outcome_uncertain';
                             throw error;
                         } finally { if (kind !== 'outcome_uncertain') launch.release(); }
                         };
-                        const checked = await withCheckout(operationSignal, continueRun, nativePreparation);
+                        const checked = await withCheckout(operationSignal, continueRun, nativePreparation, acceptsScriptReport ? true : undefined);
                         return 'ok' in checked ? finish(checked) : checked;
                     } catch (error) {
                         const cancelledBuiltinEnvironment = operationSignal.aborted

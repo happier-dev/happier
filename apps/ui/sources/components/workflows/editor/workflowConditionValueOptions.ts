@@ -1,3 +1,4 @@
+import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { readWorkflowMetricSeriesValueTypeV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -386,6 +387,11 @@ export function listWorkflowConditionValueOptions(
     }
     const block = producer.isBranch ? undefined : blocksById.get(producer.blockId);
     const projection = block === undefined ? null : projectWorkflowBlockResultFields(block);
+    if (declaresWorkflowReadingReportV1(block)) {
+      const field = WORKFLOW_READING_RESULT_FIELD_V1;
+      pushWithFacts(results, stepResults, category, formatWorkflowFieldLabel(field),
+        { kind: 'result', producer: source, path: [field] }, UNKNOWN, undefined, producer.mayNotHaveRun);
+    }
     const declaresFields = projection?.kind === 'fields' && projection.fields.length > 0;
     if (declaresFields) {
       for (const field of projection.fields) {
@@ -535,6 +541,10 @@ export function formatWorkflowValueOptionLabel(option: WorkflowConditionValueOpt
 /** Whether this reference is a field its producer declares, so no path entry is needed to reach it. */
 export function workflowValueIsDeclaredField(draft: WorkflowEditorDraft, reference: Extract<WorkflowValueReference, { kind: 'result' | 'input' }>): boolean {
   if (reference.kind !== 'result') return false;
+  const target = resolveWorkflowDraftResultPathTarget(draft, reference.producer.blockId, reference.path);
+  if (target && declaresWorkflowReadingReportV1(target.block)
+    && reference.path[target.pathIndex] === WORKFLOW_READING_RESULT_FIELD_V1
+    && reference.path.length === target.pathIndex + 1) return true;
   const projection = resultFieldsOf(draft, reference.producer.blockId);
   return projection?.kind === 'fields' && projection.fields.some((field) => sameStrictJsonValue(field.path, reference.path));
 }

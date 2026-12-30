@@ -11,7 +11,8 @@ import { getBuiltinWorkflowCatalogV1 } from '../workflows/builtins/catalog.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionCatalogSurfaceProjection } from './actionCatalog.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { ApprovalRequestV2Schema, type StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest, type StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from './externalActionHttpError.js';
 import { createPqAccountForeignMachineFailure } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
@@ -45,6 +46,109 @@ function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Paramete
 }
 
 describe('createActionExecutor (Workflow family)', () => {
+  it('backtests the selected plugin depot once and preserves the binding through refusal and retry', async () => {
+    const day = 86_400_000;
+    const previewTo = 80 * day;
+    const action = { pluginId: 'example.dispatch-board', localId: 'read-series' };
+    const calls: unknown[] = [];
+    let access = true;
+    let unit = 'parcels';
+    const executor = createActionExecutor({ invokeContributedAction: async request => {
+      calls.push(request.input);
+      if (!access) return { ok: false, errorCode: 'plugin_action_unavailable', error: 'plugin_action_unavailable' };
+      const { depot } = readRecord(request.input);
+      return { ok: true, result: {
+        kind: 'series', measure: 'dispatched', unit, subject: depot,
+        period: { from: 44 * day, to: previewTo },
+        series: {
+          periods: [{ period: { from: 78 * day, to: 79 * day }, value: depot === 'east' ? 45 : 12 }],
+          missingPeriods: [{ from: 77 * day, to: 78 * day }],
+          ...(depot === 'west' ? { truncatedTail: { from: 79 * day, to: previewTo } } : {}),
+          provenance: { queryRef: depot, completeness: { complete: true } },
+        },
+      } };
+    } });
+    const read = (depot: string) => executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, {
+      source: { action, inputs: { depot }, measure: 'dispatched', unit: 'parcels', subject: depot,
+        granularity: 'day', rangeInput: 'window' },
+      previewTo, kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 25,
+    }, { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'requester',
+      actionCaller: { kind: 'host' }, bypassApprovals: true });
+
+    await expect(read('east')).resolves.toMatchObject({ ok: true, result: { kind: 'available',
+      points: [{ evaluation: { kind: 'anomaly' } }], source: { missingPeriods: [{ from: 77 * day, to: 78 * day }] } } });
+    await expect(read('west')).resolves.toMatchObject({ ok: true, result: { kind: 'available',
+      source: { truncatedTail: { from: 79 * day, to: previewTo } } } });
+    unit = 'boxes';
+    await expect(read('east')).resolves.toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'unit_changed' } });
+    unit = 'parcels';
+    access = false;
+    await expect(read('east')).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_unavailable' });
+    access = true;
+    await expect(read('east')).resolves.toMatchObject({ ok: true, result: { kind: 'available' } });
+    expect(calls).toEqual(['east', 'west', 'east', 'east', 'east'].map(depot => ({
+      depot, window: { from: 44 * day, to: previewTo },
+    })));
+  });
+
+  it('keeps the selected read live until the person approves and invokes it with the original input', async () => {
+    const coordinator = createBlockingApprovalCoordinator();
+    const approvals = new Map<string, ApprovalRequest>();
+    const invokes: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0][] = [];
+    const day = 86_400_000;
+    const action = { pluginId: 'example.dispatch-board', localId: 'read-series' };
+    const from = 44 * day;
+    const to = 80 * day;
+    const privateOperand = 'synthetic-selected-reading-custody';
+    const input = {
+      source: { action, inputs: { depot: 'east', connection: { password: privateOperand } },
+        measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window' },
+      previewTo: to, kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 25,
+    };
+    const artifactId = 'selected-read-approval';
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }) => { approvals.set(artifactId, request); return { artifactId }; },
+      approvalsGet: async () => approvals.get(artifactId) ?? null,
+      approvalsUpdate: async ({ request }) => { approvals.set(artifactId, request); return { ok: true }; },
+      approvalsWaitForDecision: coordinator.waitForDecision,
+      isApprovalExecutionOriginCurrent: async () => true,
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { [WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } },
+      }),
+      invokeContributedAction: async request => {
+        invokes.push(request);
+        return { ok: true, result: { kind: 'series', measure: 'dispatched', unit: 'parcels', subject: 'east',
+          period: { from, to }, series: { periods: [{ period: { from: to - day, to }, value: 40 }],
+            provenance: { queryRef: 'east', completeness: { complete: true } } } } };
+      },
+    });
+    try {
+      const pending = executor.execute(WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input, {
+        surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+        serverId: 'home', runtimeAccountId: 'requester', defaultSessionMachineId: 'originating-agent-machine',
+        actionRequestId: 'selected-reading-attempt',
+      });
+      await Promise.race([
+        vi.waitFor(() => expect(coordinator.getLiveWaiterCount(artifactId)).toBe(1)),
+        pending.then(result => { throw new Error(`Action settled before approval: ${JSON.stringify(result)}`); }),
+      ]);
+      const request = approvals.get(artifactId);
+      if (!request) throw new Error('Expected the stored approval');
+      expect(request.actionArgs).not.toHaveProperty('source.inputs');
+      expect(JSON.stringify(request)).not.toContain(privateOperand);
+      expect(invokes).toEqual([]);
+
+      await coordinator.resolveBlockingDecision({ artifactId, request, decision: 'approve', decisionAuthority: 'present_user' });
+
+      const result = await pending;
+      expect(result, result.ok ? undefined : JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'available' } });
+      expect(invokes).toHaveLength(1);
+      expect(invokes[0]).toMatchObject({ action, input: { ...input.source.inputs, window: { from, to } },
+        context: { runtimeAccountId: 'requester' } });
+      expect(JSON.stringify(approvals.get(artifactId))).not.toContain(privateOperand);
+    } finally { coordinator.dispose(); }
+  });
+
   it.each([['cli', 'anomaly'], ['mcp', 'anomaly'], ['cli', 'percent_change']] as const)(
     'backtests %s %s through one admitted Data View series Action with an interior gap', async (surface, kind) => {
     const day = 86_400_000;

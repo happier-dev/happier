@@ -33,6 +33,7 @@ import { createActionAutomationInvocationV1 } from './executor/actionSettlement.
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
 import { actionAutomationAdmissionUnavailableV1 } from './executor/actionAutomationAdmission.js';
 import { isExecutionRunStartActionPurpose } from './executionRunStartRpcPurpose.js';
+import { requiresLiveApprovalInput } from './specs/definition.js';
 import { isActionEffectHookableV1, isWorkflowStepActionSpecV1 } from './actionSpecs.js';
 import { prepareTeamGroupCreateActionInput, prepareTeamGroupUpdateActionInput, type TeamGroupCreateActionInputV1, type TeamGroupUpdateActionInputV1 } from '../teams/group.js';
 import { TEAM_GROUP_CREATE_ACTION_ID_V1, TEAM_GROUP_UPDATE_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
@@ -57,7 +58,7 @@ import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js'
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
-import { ACTION_INVOKE_ACTION_ID_V1, AUTOMATION_EVENT_ADMIT_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, AUTOMATION_EVENT_ADMIT_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
 import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
@@ -239,9 +240,7 @@ import { LOCAL_DAEMON_SERVICE_ACTION_IDS, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, ty
 import { AutomationEventTestInputV1Schema, testAutomationEventV1 } from '../automations/automationEventTestV1.js';
 import { getWorkflowStarterExamplesV1, materializeWorkflowStarterExample } from '../workflows/builtins/examples.js';
 import { listWorkflowStarterExamplesV1, WorkflowStartersListInputV1Schema, WorkflowStartersResolveInputV1Schema } from '../workflows/builtins/starterActionsV1.js';
-import { WorkflowAnomalyBacktestInputV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
-import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '../workflows/workflowMetricSeriesV1.js';
-import { backtestMetricAnomaly, deriveMetricSeriesRange } from '../workflows/workflowMetricAnomalyV1.js';
+import { executeWorkflowAnomalyBacktestV1, WorkflowAnomalyBacktestInputV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
 import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInventoryTarget.js';
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
@@ -971,7 +970,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (!deps.observeActionExecution || isDeferredApprovalResult(result)) return;
     try {
       await deps.observeActionExecution({ actionId, input: projectActionObservationInput(actionId, input),
-        context: projectActionObservationContext(actionId, context), caller,
+        context: projectActionObservationContext(actionId, input, context), caller,
         result: projectActionExecutionObservation(actionId, result, input) });
     } catch {
       // Observers cannot replace an authoritative Action result.
@@ -1244,7 +1243,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const requestedSurface = parseActionSurfaceKey(ctx.surface);
     const requestingSessionId = resolveApprovalRequestingSessionId(ctx.approvalOrigin, ctx, targetSessionId);
     const approvalOrigin = projectActionApprovalOrigin(actionId,
-      resolveApprovalOriginForRequest(ctx.approvalOrigin, requestingSessionId));
+      resolveApprovalOriginForRequest(ctx.approvalOrigin, requestingSessionId), input);
     const automaticChecks = automaticChecksFor(ctx, args.humanApprovalRequired !== false);
     const { deciderRequirement } = args;
     const requestInputDigest = computeActionInputApprovalDigestV1(actionId, input);
@@ -2743,11 +2742,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return await persistExecutionFailure(args.request, serviceStartReview);
     }
     const custodySpec = custodyReplayActionId.success ? getActionSpec(custodyReplayActionId.data) : null;
+    const liveApprovalInput = custodySpec !== null && requiresLiveApprovalInput(custodySpec, args.request.actionArgs);
     if (
-      (custodySpec?.approvalInputCustody === 'live_only'
+      (liveApprovalInput
         || custodySpec?.approvalResultCustody === 'live_only' && isBlockingApprovalRequest(args.request))
       && !args.privateActionInputContinuation && (args.liveOnlyActionArgs === undefined
-        || custodySpec?.approvalInputCustody === 'live_only' && args.ctx.signal?.aborted)
+        || liveApprovalInput && args.ctx.signal?.aborted)
     ) {
       return await persistExecutionFailure(args.request, buildApprovalOriginFailure('live_invocation_unavailable'));
     }
@@ -2885,7 +2885,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const admittedReplay = resolveApprovalRequestExecutionInput(request);
     if (!admittedReplay.ok) return await persistExecutionFailure(request, { ...admittedReplay, effectAttempted: false });
     const replayInput: unknown = actionId !== null
-      && getActionSpec(actionId).approvalInputCustody === 'live_only' && !args.privateActionInputContinuation
+      && liveApprovalInput && !args.privateActionInputContinuation
       ? args.liveOnlyActionArgs
       : admittedReplay.input;
     const requestSurface = origin?.success ? origin.data.surface : null;
@@ -2907,7 +2907,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // lifetime must not turn its Artifact into a detached effect executor.
     const approvalExecutor = resolveApprovalExecutor(request);
     const requiresRetainedHostInvocation = approvalExecutor.kind === 'live_invocation'
-      && custodySpec?.approvalInputCustody !== 'live_only'
+      && !liveApprovalInput
       && custodySpec?.approvalResultCustody !== 'live_only';
     const retainsUiFieldIntent = actionId !== null
       && getActionSpec(actionId).approvalPolicy?.retainUiFieldIntent === true
@@ -5987,6 +5987,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (inputRequired && isNativeSecretFillAction(actionId) && ctx.bypassApprovals) {
       return { ok: false, errorCode: 'confidential_choice_required', error: 'confidential_choice_required' };
     }
+    const liveApprovalInput = requiresLiveApprovalInput(spec, admittedInput);
     let approvalRouting: ActionApprovalRoutingDecision = requiredDirectoryApproval && baseApprovalRouting.required
       ? { ...baseApprovalRouting, result: 'required' as const }
       : baseApprovalRouting;
@@ -6199,7 +6200,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const prepared = await prepareCurrentApproval();
             if (!prepared) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
             if ('ok' in prepared) return prepared;
-            const retainsAutomaticInvocation = spec.approvalInputCustody === 'live_only'
+            const retainsAutomaticInvocation = liveApprovalInput
               || spec.approvalResultCustody === 'live_only' || retainHostOperationApproval || !!baseApprovalRouting.liveSideChatUiRoute;
             const created = await createActionApprovalRequest({ actionId, input: admittedInput,
               actionArgs: prepared.actionArgs, preview: prepared.preview, context: ctx, sharedRequesterRequest, hostChild: hostInternal,
@@ -6321,7 +6322,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
             // Review projections omit live-only operands. Keep execution on
             // the admitted invocation, just as blocking approvals do.
-            const executionInput = spec.approvalInputCustody === 'live_only' || policyReview.liveQuestionAnswer ? admittedInput
+            const executionInput = liveApprovalInput || policyReview.liveQuestionAnswer ? admittedInput
               : policyReview.confirmedSetupInput ?? confirmationInput;
             const erasureConsent = actionId === ACCOUNT_DELETE_ACTION_ID_V1
               ? readConfirmedAccountErasureConsentV1(policyReview.preview) : undefined;
@@ -6468,7 +6469,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
           // Retain the exact invocation for private input or an explicitly
           // blocking show-once result; detached replay has no result recipient.
-          const liveOnlyCustody = spec.approvalInputCustody === 'live_only'
+          const liveOnlyCustody = liveApprovalInput
             || spec.approvalResultCustody === 'live_only'
             ? { liveOnlyActionArgs: admittedInput }
             : {};
@@ -6485,7 +6486,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (!approvedInput.ok) { await tokenExecution?.dispose(); return approvedInput; }
             const approvedAdmission: PreparedCoreAdmission = {
               actionId,
-              input: spec.approvalInputCustody === 'live_only'
+              input: liveApprovalInput
                 ? admittedInput
                 : approvedInput.input,
               context: {},
@@ -9513,23 +9514,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
         if (actionId === WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1) {
           const input = WorkflowAnomalyBacktestInputV1Schema.parse(parsed.data);
-          const previewRange = { from: input.previewTo - 30 * 86_400_000, to: input.previewTo };
-          const range = deriveMetricSeriesRange(input.previewTo, input.granularity, input.seasonality);
-          const source = await executeHostChild(ACTION_INVOKE_ACTION_ID_V1,
-            { action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, input: { viewRef: input.viewRef, range } },
-            { ...ctx, requiredContributedActionDangerLevel: 'safe' });
-          if (!source.ok) return source;
-          const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(source.result);
-          if (unavailable.success) return completeActionResult({ kind: 'unavailable', reason: unavailable.data.unavailable });
-          const series = WorkflowMetricSeriesV1Schema.safeParse(source.result);
-          if (!series.success) return { ok: false, errorCode: 'invalid_action_result', error: 'invalid_action_result' };
-          const points = backtestMetricAnomaly(series.data.periods, input, previewRange).map(point => ({
-            ...point,
-            evaluation: !series.data.provenance.completeness.complete
-              || (series.data.truncatedTail && series.data.truncatedTail.from < point.period.to)
-              ? { kind: 'incomplete' as const } : point.evaluation,
-          }));
-          return completeActionResult({ kind: 'available', previewRange, points, source: series.data });
+          const result = await executeWorkflowAnomalyBacktestV1(input,
+            invocation => executeHostChild(ACTION_INVOKE_ACTION_ID_V1, invocation,
+              { ...ctx, requiredContributedActionDangerLevel: 'safe' }));
+          return result.ok ? completeActionResult(result.result) : result;
         }
 
         if (actionId === 'workflow.trigger.test') {
@@ -10328,11 +10316,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const targetSpec = getActionSpec(targetActionId);
         // Private input and an exact Side Chat renderer require the live invocation.
         // A detached proposal cannot retain that input or renderer.
-        if (targetSpec.approvalInputCustody === 'live_only' || readSideChatUiApprovalRoute(targetActionId, ctx)) {
-          return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-        }
         const parsedTargetArgs = targetSpec.inputSchema.safeParse(data.actionArgs ?? {});
-        if (!parsedTargetArgs.success) {
+        if (!parsedTargetArgs.success || requiresLiveApprovalInput(targetSpec, parsedTargetArgs.data)
+          || readSideChatUiApprovalRoute(targetActionId, ctx)) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
         let targetArgs = redactMemoryActionInput(targetActionId, parsedTargetArgs.data);

@@ -268,6 +268,8 @@ export function createCliWorkflowFamily(
       readPublicLinkResource: (id, signal) => roleArtifactStore!.readKeyholdingContent(id, { signal }),
       readListScope: () => actorAccountId ? { accountId: actorAccountId, homeId: actionHomeId } : null,
     },
+      readReadingActionDefinition: async (id, _context, caller) =>
+        (await host.listContributedActionDefinitions?.({ id }, caller))?.find(definition => definition.id === id),
       readWorkflowTriggerEvents: (input) => {
         if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         return workflowTriggers.readWorkflowTriggerEvents(input);

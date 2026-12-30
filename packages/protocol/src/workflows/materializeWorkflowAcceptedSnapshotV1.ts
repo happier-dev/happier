@@ -1,3 +1,4 @@
+import { projectWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
 import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
@@ -1776,7 +1777,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           // Child frame inputs bind at invocation. Keep its already-projected
           // Action engine rather than rebuilding it from the concrete carrier.
           sidecar.actionInput = frozen && sourceKey !== '$root' ? structuredClone(frozen.actionInput)
-            : bindWorkflowActionInputV1(leaf.input, bindingContext, leaf.id, purpose);
+            : projectWorkflowReadingReportInputV1(leaf, bindWorkflowActionInputV1(leaf.input, bindingContext, leaf.id, purpose));
           if (frozen?.actionInput && sourceKey === '$root' && leaf.actionId === 'session.spawn_new' && Object.hasOwn(leaf.input, 'profileId')) {
             // A replay keeps the input its Preset completed and only takes over what an edited Run input changed.
             const accepted = bindWorkflowActionInputV1(leaf.input, { ...bindingContext, inputs: replay!.snapshot.inputs }, leaf.id, purpose);

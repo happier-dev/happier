@@ -13,6 +13,7 @@ import { readSessionRollbackModeRefusal, SessionRollbackModeSchema, SessionRollb
 import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionScope.js';
 import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { type ApprovalRequestV1 } from '../../approvals/approvalRequestV1.js';
+import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { ExecutionRunPermissionRespondInputSchema, getActionSpec, type ActionSpec } from '../actionSpecs.js';
 import { readTriggeredSessionAttentionCreatedAt } from '../actionApprovalPolicy.js';
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
@@ -455,6 +456,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   executeCanonicalAction?: ExecutePreparationAction;
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown; confirmedSetupInput?: ProjectPrepareInputV1; liveQuestionAnswer?: true }> | ActionExecuteResult | null> {
   const spec = getActionSpec(params.actionId);
+  const liveApprovalInput = requiresLiveApprovalInput(spec, params.input);
   const scm = await prepareScmApproval({ deps: params.deps, spec, input: params.input, context: params.context });
   if (scm && 'ok' in scm) return scm;
   if (scm && scm.input !== params.input) params = { ...params, input: scm.input, actionArgs: scm.input };
@@ -926,7 +928,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   }
   const customized = await params.deps.buildApprovalPreview?.({
     actionId: params.actionId,
-    input: carriedContributedInput || spec.approvalInputCustody === 'live_only' ? observedInput : params.input,
+    input: carriedContributedInput || liveApprovalInput ? observedInput : params.input,
     context: params.context,
     defaultPreview,
     ...(params.preparedPluginInstallReview ? { preparedPluginInstallReview: params.preparedPluginInstallReview } : {}),
@@ -1035,7 +1037,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   // Action's own safe observation projection. `resolveActionApprovalRouting`
   // keeps the admitted invocation as the blocking waiter, so the raw input
   // never leaves it, and a replay without that invocation fails closed.
-  if (carriedContributedInput || spec.approvalInputCustody === 'live_only') {
+  if (carriedContributedInput || liveApprovalInput) {
     return { actionArgs: observedInput, preview };
   }
 

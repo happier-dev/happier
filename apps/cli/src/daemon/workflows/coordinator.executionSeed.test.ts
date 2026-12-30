@@ -63,6 +63,47 @@ async function captureSourceRows(store: ReturnType<typeof createInMemoryWorkflow
 }
 
 describe('occurrence-seeded workflow execution', () => {
+  it('does not use a Test Step’s made-up result as a declared reading', async () => {
+    const targetInput = { ...previous, path: ['reading'], optional: true as const };
+    const workflow = definition([{ kind: 'action', id: 'first', actionId: 'machines.command.run',
+      report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'command' } } }, step('second', [targetInput])]);
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(input.values);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {}, executionSeed: {
+      kind: 'test_step', fromOccurrencePath: secondPath, mockOutputs: [{ occurrencePath: firstPath,
+        output: { reading: { kind: 'unavailable', reason: 'forged' } } }],
+    } })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([[]]);
+  });
+
+  it('replays a declared reading from its original occurrence without executing the producer', async () => {
+    const targetInput = { ...previous, path: ['reading'] };
+    const workflow = definition([{ kind: 'action', id: 'first', actionId: 'machines.command.run',
+      report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'command' } } }, step('second', [targetInput])]);
+    const source = await sourceFacts(definition([step('first'), step('second')]), {});
+    const first = source.facts.find(fact => fact.progress.invocationPath.blockId === 'first')!;
+    const second = source.facts.find(fact => fact.progress.invocationPath.blockId === 'second')!;
+    const reading = { reading: { kind: 'unavailable' as const, reason: 'missing_report' as const },
+      source: { invocation: { runId: sourceRunId, invocationRecordId: first.index.id, invocationAttempt: first.index.attempt },
+        revision: 'sha', environment: 'source', runner: 'source-machine' } };
+    const facts = source.facts.map(fact => fact === first
+      ? { ...fact, progress: { ...fact.progress, blockKind: 'action' as const, reading } } : fact);
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(input.values);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {}, executionSeed: {
+      kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, definition: workflow, facts, sourceAttemptId: second.index.id },
+    } })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([[reading]]);
+  });
+
   it('uses the exact prior result without admitting either upstream invocation', async () => {
     const workflow = definition([step('first'), step('second'), step('third', [{ ...previous }])]);
     const source = await sourceFacts(workflow, {});

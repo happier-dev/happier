@@ -1,3 +1,5 @@
+import { declaresWorkflowReadingReportV1, isWorkflowReadingReportActionV1,
+  WORKFLOW_READING_RESULT_FIELD_V1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
 import { resolveAutomationEventFilterScalarLeafV1, resolveAutomationEventPayloadSchemaPathV1 } from '../automations/automationEventV1.js';
 import type { WorkflowTriggerEventDeclarationV1 } from './workflowTriggerEventReferenceV1.js';
@@ -460,9 +462,12 @@ function validateClosedResultField(
   if (location === null) return;
   const declared = state.closedResultFields.get(location.producerBlockId);
   // Reports and required Action values must resolve their paths into an Agent result.
-  const producer = requireResultPath && declared === undefined
+  const isReadingField = location.field === WORKFLOW_READING_RESULT_FIELD_V1;
+  const producer = isReadingField || (requireResultPath && declared === undefined)
     ? getWorkflowDraftBlockIndex(state.definition).blocksById.get(location.producerBlockId) : undefined;
+  if (isReadingField && declaresWorkflowReadingReportV1(producer)) return;
   if (location.outsideAnswer || (declared !== undefined && !declared.has(location.field))
+    || (isReadingField && producer?.kind === 'action' && isWorkflowReadingReportActionV1(producer.actionId))
     || (producer?.kind === 'step' && projectWorkflowBlockResultFields(producer)?.kind === 'text')) {
     state.issues.push(issue(
       'missing_reference',

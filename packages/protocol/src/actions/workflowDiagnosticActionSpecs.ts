@@ -1,3 +1,5 @@
+import { readRecord } from '../inputs/inputRecords.js';
+import { redactObservationInputPaths } from './specs/observationRedaction.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './actionSpecs.js';
 import { AutomationEventTestInputV1Schema, AutomationEventTestResultV1Schema } from '../automations/automationEventTestV1.js';
@@ -5,6 +7,8 @@ import { WorkflowStartersListInputV1Schema, WorkflowStartersListResultV1Schema,
   WorkflowStartersResolveInputV1Schema, WorkflowStartersResolveResultV1Schema } from '../workflows/builtins/starterActionsV1.js';
 import { WorkflowAnomalyBacktestInputV1Schema, WorkflowAnomalyBacktestResultV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
+
+const readingOperands = 'source.inputs';
 
 const readMetadata = {
   safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
@@ -29,6 +33,11 @@ export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticAction
   title: 'Backtest metric anomaly', description: 'Evaluate thirty days of complete Data View periods against a threshold, a prior-period percentage change, or the recent normal range.',
   bindings: { mcpToolName: 'workflow_anomaly_backtest', voiceClientToolName: 'workflow_anomaly_backtest' },
   inputSchema: WorkflowAnomalyBacktestInputV1Schema, outputSchema: WorkflowAnomalyBacktestResultV1Schema,
+  // The host discovers the selected plugin's input declaration at execution.
+  // Local drafts and observations cannot infer which of its operands are private.
+  secretInputPaths: [`${readingOperands}.**`],
+  projectObservationInput: redactObservationInputPaths(readingOperands),
+  approvalInputCustodyForInput: input => Object.hasOwn(readRecord(input), 'source') ? 'live_only' : undefined,
   inputHints: { description: 'Test a threshold, percentage-change, or anomaly rule against 30 days of complete Data View periods.', fields: [{ path: 'viewRef', title: 'Pinned Data View', widget: 'json', required: true },
     { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
     { path: 'previewTo', title: 'Preview end (UTC milliseconds)', widget: 'number', required: true },

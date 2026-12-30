@@ -2,6 +2,8 @@ import { workflowDefinitionPreviewStepsV1 } from '../../workflows/workflowStepLa
 import { describe, expect, it, vi } from 'vitest';
 
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/mentionRefV1.js';
+import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
 import { ArtifactBlobReferenceV1Schema, type ArtifactRevisionProvenanceV1 } from '../../artifacts/artifactBinaryV1.js';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '../../workflows/workflowDefinitionV1.js';
 import { prepareArtifactHeaderForBodyV1 } from '../../artifacts/artifactHeaderRestorationV1.js';
@@ -11,8 +13,9 @@ import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
 import { WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowRunListRequestV1Schema, WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1 } from '../../workflows/actionsV1.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { resolveInputOptions } from '../../inputs/inputOptions.js';
+import { ActionDefinitionSummaryV1Schema } from '../actionDefinitionV1.js';
 import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
-import { WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import type { ActionExecutorDeps } from './types.js';
 import { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { workflowDefinitionAgentCaller } from '../../workflows/workflowDefinition.testkit.js';
@@ -49,11 +52,12 @@ describe('Workflow definition Save validation', () => {
     code: 'legacy_run_when_requires_manual_migration', path: '/blocks/1/runWhen', blockId: 'cleanup',
   }] } };
 
-  function harness() {
+  function harness(readReadingActionDefinition?: Parameters<typeof createWorkflowDefinitionActions>[0]['readReadingActionDefinition']) {
     let row: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
     const unused = (): never => { throw new Error('unexpected_effect'); };
     const definitions = createWorkflowDefinitionActions({
       encodeListCursor: unused,
+      readReadingActionDefinition,
       artifactStore: {
         read: async () => row,
         list: unused,
@@ -157,6 +161,183 @@ describe('Workflow definition Save validation', () => {
       } })).toMatchObject({ definitionId });
     }
   });
+
+  it('refuses private reading literals on create and update while saving a runtime binding', async () => {
+    const definition = ActionDefinitionSummaryV1Schema.parse({
+      id: 'example.dispatch-board/actions/read-series', title: 'Read depot series',
+      description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
+      surfaces: { ui: true }, inputHints: null, secretInputPaths: ['connection.password'],
+    });
+    let installed = true;
+    const { execute, stored } = harness(async id => installed && id === definition.id ? definition : undefined);
+    const context = { surface: 'ui' } as const;
+    const syntheticCredential = 'synthetic-workflow-private-reading-operand';
+    const action = { pluginId: 'example.dispatch-board', localId: 'read-series' };
+    const source = { action, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window',
+      inputs: { connection: { password: syntheticCredential } } };
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const field = { kind: 'input', name: 'reading' };
+    const backtest = { kind: 'action', id: 'preview', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+      input: { source: field, previewTo: literal(7_000_000_000), kind: literal('threshold'),
+        seasonality: literal('none'), direction: literal('above'), threshold: literal(25) } };
+    const candidate = (binding: unknown, defaultReading?: unknown) => ({ version: 1, defaults: {},
+      inputs: [{ name: 'reading', valueType: 'json', required: true,
+        ...(defaultReading === undefined ? {} : { default: defaultReading }) }],
+      blocks: [{ ...backtest, input: { ...backtest.input, source: binding } }] });
+    const create = (binding: unknown) => execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: candidate(binding) }, context });
+    const refusal = { ok: false, errorCode: 'invalid_input',
+      details: { issues: [{ code: 'invalid_input', blockId: 'preview' }] } };
+    const refusedCreate = await create(literal(source));
+    expect(refusedCreate).toMatchObject(refusal);
+    const refusedDefault = await execute({ actionId: 'workflow.definition.create', context,
+      input: { definitionId, metadata, definition: candidate(field, source) },
+    });
+    expect(refusedDefault).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(JSON.stringify(refusedDefault)).not.toContain(syntheticCredential);
+    expect(JSON.stringify(refusedCreate)).not.toContain(syntheticCredential);
+    expect(stored()).toBeNull();
+
+    const publicSource = { ...source, inputs: { depot: 'east', connection: { connectionId: 'connection-1' } } };
+    installed = false;
+    expect(await create(literal(publicSource))).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(stored()).toBeNull();
+    installed = true;
+
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    expect(await create(literal(publicSource))).toMatchObject({ definitionId, revision });
+
+    const mixedSource = { kind: 'object', fields: { ...Object.fromEntries(
+      Object.entries(source).map(([key, value]) => [key, literal(value)])), subject: field } };
+    const refusedUpdate = await execute({ actionId: 'workflow.definition.update', context, input: {
+      definitionId, metadata, expectedRevision: revision, definition: candidate(mixedSource),
+    } });
+    expect(refusedUpdate).toMatchObject(refusal);
+    expect(JSON.stringify(refusedUpdate)).not.toContain(syntheticCredential);
+    expect(stored()?.revision).toEqual(revision);
+    expect(stored()?.body).not.toContain(syntheticCredential);
+    expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+      .toMatchObject({ revision, definition: { blocks: [{ ...backtest, input: { ...backtest.input, source: literal(publicSource) } }] } });
+    installed = false;
+    expect(await execute({ actionId: 'workflow.definition.update', context, input: {
+      definitionId, metadata, expectedRevision: revision, definition: candidate(field),
+    } })).toMatchObject({ definition: { blocks: [backtest] } });
+  });
+
+  it.each(['nested object', 'mixed list', 'JSON text with a private literal', 'JSON text with a private operand',
+    'JSON text with public input', 'JSON text with only runtime input', 'JSON text with a private runtime field',
+    'JSON text with a shadowed private literal'] as const)('checks a selected reading written as %s on Save', async (variant) => {
+    const identity = { pluginId: 'example.dispatch-board', localId: 'read-series' };
+    const action = ActionDefinitionSummaryV1Schema.parse({
+      id: 'example.dispatch-board/actions/read-series', title: 'Read depot series',
+      description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
+      surfaces: { ui: true }, inputHints: null, secretInputPaths: ['connection.password'],
+    });
+    const { execute, stored } = harness(async id => id === action.id ? action : undefined);
+    const runtimeInput = { kind: 'input', name: 'reading' };
+    const literal = (value: unknown) => ({ kind: 'literal', value });
+    const secret = 'synthetic-private-reading-text-operand';
+    const privateInputs = { connection: { password: secret } };
+    const publicInputs = { depot: 'east', connection: { connectionId: 'connection-1' } };
+    const source = { action: identity, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window',
+      inputs: privateInputs };
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const token = formatInlineReferenceTokenV1({ label: 'reading', ref });
+    const textBinding = (text: string, input: unknown) => ({
+      kind: 'text', document: { text, references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: 'reading', token }] }, input: [input],
+    });
+    const binding = {
+      'nested object': { kind: 'object', fields: { ...Object.fromEntries(Object.entries(source).map(([key, value]) => [key, literal(value)])),
+        inputs: { kind: 'object', fields: { connection: { kind: 'object', fields: { password: literal(secret) } } } } } },
+      'mixed list': { kind: 'list', items: [literal(source), runtimeInput] },
+      'JSON text with a private literal': textBinding(JSON.stringify({ ...source, subject: token }).replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with a private operand': textBinding(JSON.stringify({ ...source, inputs: token }).replace(JSON.stringify(token), token), literal(privateInputs)),
+      'JSON text with public input': textBinding(JSON.stringify({ ...source, inputs: publicInputs, subject: token })
+        .replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with only runtime input': textBinding(JSON.stringify({ ...source, inputs: token }).replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with a private runtime field': textBinding(JSON.stringify({ ...source, inputs: { connection: { password: token } } })
+        .replace(JSON.stringify(token), token), runtimeInput),
+      'JSON text with a shadowed private literal': textBinding(JSON.stringify(source)
+        .replace(JSON.stringify(secret), `${JSON.stringify(secret)},"password":${token}`), runtimeInput),
+    }[variant];
+    const definition = { version: 1, defaults: {}, inputs: [{ name: 'reading', valueType: 'json', required: true }],
+      blocks: [{ kind: 'action', id: 'preview', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+        input: { source: binding, previewTo: literal(7_000_000_000), kind: literal('threshold'),
+          seasonality: literal('none'), direction: literal('above'), threshold: literal(25) } }] };
+    const result = await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition }, context: { surface: 'ui' } });
+    if (variant === 'JSON text with public input' || variant === 'JSON text with only runtime input'
+      || variant === 'JSON text with a private runtime field' || variant === 'JSON text with a shadowed private literal') {
+      expect(result).toMatchObject({ definitionId });
+      const opened = await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context: { surface: 'ui' } });
+      expect(opened).toMatchObject({ definition: { blocks: [{ input: { source: { kind: 'text', input: [runtimeInput] } } }] } });
+      const body = stored()?.body;
+      expect(body).toEqual(expect.any(String));
+      expect(body).not.toContain(secret);
+      if (variant === 'JSON text with public input') expect(body).toContain('connection-1');
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(stored()).toBeNull();
+  });
+
+  it.each(['rename', 'update unrelated inputs', 'change reading operands'] as const)(
+    'handles %s with the saved reading source unavailable on the current Machine', async mode => {
+      const reading = ActionDefinitionSummaryV1Schema.parse({
+        id: 'example.dispatch-board/actions/read-series', title: 'Read depot series',
+        description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
+        surfaces: { ui: true }, inputHints: null, secretInputPaths: ['connection.password'],
+      });
+      let fallbackMachine = 'ready-machine';
+      const { execute, stored } = harness(async id =>
+        id === reading.id && fallbackMachine === 'ready-machine' ? reading : undefined);
+      const context = { surface: 'ui' } as const;
+      const literal = (value: unknown) => ({ kind: 'literal', value });
+      const source = { action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+        inputs: { depot: 'east' }, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window' };
+      const runtime = { kind: 'input', name: 'reading' };
+      const candidate = (binding: unknown, threshold = 25) => ({ version: 1, defaults: {},
+        inputs: [{ name: 'reading', valueType: 'json', required: true }],
+        blocks: [{ kind: 'action', id: 'preview', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+          input: { source: binding, previewTo: literal(7_000_000_000), threshold: literal(threshold), kind: literal('threshold'),
+            seasonality: literal('none'), direction: literal('above') } }] });
+      const update = (binding: unknown, threshold = 25, expectedRevision = stored()!.revision) =>
+        execute({ actionId: 'workflow.definition.update', context,
+          input: { definitionId, metadata, definition: candidate(binding, threshold), expectedRevision } });
+
+      const initialRevision = { headerVersion: 1, bodyVersion: 1 };
+      expect(await execute({ actionId: 'workflow.definition.create', context,
+        input: { definitionId, metadata, definition: candidate(literal(source)) } }))
+        .toMatchObject({ definitionId, revision: initialRevision });
+      fallbackMachine = 'different-machine';
+      const reopened = await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context });
+      expect(reopened).toMatchObject({ definitionId, revision: initialRevision });
+
+      if (mode === 'rename') {
+        expect(await execute({ actionId: 'workflow.definition.edit', context,
+          input: { definitionId, expectedRevision: initialRevision, ops: [{ kind: 'rename', name: 'East dispatch' }] } }))
+          .toMatchObject({ metadata: { title: 'East dispatch' } });
+        expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+          .toMatchObject({ metadata: { title: 'East dispatch' }, definition: candidate(literal(source)) });
+      } else if (mode === 'update unrelated inputs') {
+        expect(await update(literal({ ...source, subject: 'east depot' }), 30)).toMatchObject({ definitionId });
+        expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+          .toMatchObject({ definition: candidate(literal({ ...source, subject: 'east depot' }), 30) });
+      } else {
+        const changed = literal({ ...source, inputs: { depot: 'west' } });
+        expect(await update(changed, 25, { headerVersion: 2, bodyVersion: 2 }))
+          .toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+        expect(await update(changed)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+          details: { issues: [{ code: 'target_unavailable', blockId: 'preview', path: '/input/source/inputs' }] } });
+        expect(stored()?.revision).toEqual(initialRevision);
+        expect(stored()?.body).not.toContain('west');
+        expect(await update(runtime)).toMatchObject({ definitionId });
+        expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
+          .toMatchObject({ definition: { blocks: [{ input: { source: runtime } }] } });
+      }
+    },
+  );
 
   it('refuses update without overwriting the openable revision', async () => {
     const { execute, stored } = harness();

@@ -1,3 +1,4 @@
+import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
 import { isApprovalRequestV2TerminalStatus, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
@@ -126,7 +127,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   }
   // Private operands and blocking results retain their original waiter.
   // Deferred results execute at the captured origin and persist its safe receipt.
-  if (spec.approvalInputCustody === 'live_only'
+  if (requiresLiveApprovalInput(spec, request.actionArgs)
     || spec.approvalResultCustody === 'live_only' && request.approval?.flow !== 'deferred'
     // The person's value or Saved Secret selection is supplied only to the
     // authenticated confidential continuation, never to durable replay.

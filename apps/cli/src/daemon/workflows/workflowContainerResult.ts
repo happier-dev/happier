@@ -6,8 +6,10 @@ export async function materializeWorkflowContainerResult(
   record: WorkflowCoordinatorInvocation,
   store: Pick<WorkflowCoordinatorStore, 'listCurrentMembers' | 'readByLogicalInvocation'>,
   resolveWorkflowOutput?: (record: WorkflowCoordinatorInvocation) => Promise<WorkflowJsonValue>,
+  projectLeaf?: (record: WorkflowCoordinatorInvocation) => WorkflowJsonValue | undefined,
 ): Promise<WorkflowJsonValue | undefined> {
-  if (record.result !== undefined) return record.result;
+  const value = projectLeaf ? projectLeaf(record) : record.result;
+  if (value !== undefined) return value;
   if (record.lifecycle !== 'completed' || !record.containerResult) return undefined;
   if (record.blockKind === 'workflow') {
     if (!resolveWorkflowOutput) throw new WorkflowInputResolutionError('missing_reference');
@@ -17,8 +19,7 @@ export async function materializeWorkflowContainerResult(
   const rows = await Promise.all(children.map((index) => store.readByLogicalInvocation(index.id)));
   if (rows.some((row) => !row)) throw new WorkflowInputResolutionError('missing_reference');
   const valueOf = async (row: WorkflowCoordinatorInvocation): Promise<WorkflowJsonValue | undefined> =>
-    row.lifecycle === 'completed' ? row.result !== undefined ? row.result
-      : await materializeWorkflowContainerResult(row, store, resolveWorkflowOutput) : undefined;
+    row.lifecycle === 'completed' ? await materializeWorkflowContainerResult(row, store, resolveWorkflowOutput, projectLeaf) : undefined;
   if (record.container?.kind === 'parallel' || record.container?.kind === 'loop') {
     return await Promise.all(rows.map(async (row) => {
       if (!row) throw new WorkflowInputResolutionError('missing_reference');

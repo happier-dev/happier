@@ -30,6 +30,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { resolveActionApprovalFlow, type ActionApprovalFlow, type ActionApprovalResult } from './actionApprovalMetadata.js';
+import { requiresLiveApprovalInput } from './specs/definition.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput, resolveActionPermissionChangingV1, type ActionSpec } from './actionSpecs.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { isAgentOrUnresolvedSurface, resolveApprovalSurface, sharesAgentApprovalDefault } from './actionApprovalSurface.js';
@@ -957,7 +958,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const originalPersonOwnsLiveResult = args.explicitApprovalRequest !== true && !!args.context
     && originalPersonAwaitsLiveResult(args.spec, args.context, args.input);
   const liveSideChatUiRoute = args.explicitApprovalRequest ? undefined : readSideChatUiApprovalRoute(args.actionId, args.context);
-  const custodyStaysOnLiveInvocation = args.spec.approvalInputCustody === 'live_only'
+  const custodyStaysOnLiveInvocation = requiresLiveApprovalInput(args.spec, args.input)
     || args.spec.approvalResultCustody === 'live_only' && originalPersonOwnsLiveResult || !!liveSideChatUiRoute;
   // A mounted Settings field already owns an exact declaration/target intent.
   // Retain that same closure with the incumbent human waiter; Artifact replay

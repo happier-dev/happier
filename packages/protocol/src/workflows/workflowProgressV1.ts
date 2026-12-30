@@ -7,6 +7,7 @@ import { WorkflowListedRepositorySourceV1Schema, WorkflowRepositoryDigestV1Schem
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { WorkflowAddressedReadingV1Schema } from './workflowReadingV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
@@ -50,6 +51,7 @@ import { ExecutionRunUsageV1Schema } from '../execution/runs/runPrimitives.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import {
+  WorkflowAcceptedInvocationAddressV1Schema,
   WorkflowArtifactRevisionV1Schema,
   WorkflowDefinitionIdV1Schema,
   WorkflowInvocationRecordIdSchema,
@@ -91,6 +93,7 @@ import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.
 import { StoredPluginJsonSchemaValueIssueSchema } from '../plugins/actions/jsonSchemaValidationIssue.js';
 
 export {
+  WorkflowAcceptedInvocationAddressV1Schema,
   WorkflowDefinitionIdV1Schema,
   WorkflowInvocationRecordIdSchema,
   WorkflowMachineIdV1Schema,
@@ -98,12 +101,6 @@ export {
 } from './workflowIdsV1.js';
 export { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
 
-/** Lookup addresses only: the publication owner reopens these under the admitted requester. */
-export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
-  runId: WorkflowRunIdV1Schema,
-  invocationRecordId: WorkflowInvocationRecordIdSchema,
-  invocationAttempt: WorkflowDecimalV1Schema,
-});
 export const WorkflowCanvasDiscussionSourceV1Schema = z.strictObject({
   result: WorkflowAcceptedInvocationAddressV1Schema,
   ordinal: z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1)),
@@ -792,6 +789,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),
+  /** Exact host settlement evidence, independent of authored or reviewed result JSON. */
+  reading: z.optional(WorkflowAddressedReadingV1Schema),
   /** Original admitted Session input outcome; selected/reviewed result text stays independent. */
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   review: z.optional(WorkflowReviewV1Schema),
@@ -1044,6 +1043,7 @@ export function classifyWorkflowReviewEntryV1(params: Readonly<{
 
 /** Observation-owned fields only. Review transitions own edits to the answer. */
 export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject({
+  reading: z.optional(WorkflowAddressedReadingV1Schema),
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   wait: z.optional(WorkflowWaitMetadataV1Schema),
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
@@ -1086,7 +1086,7 @@ export function applyWorkflowInvocationFactV1(
   }>,
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
-  const { result, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
+  const { result, reading, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
   const retiresApprovalHold = observation?.previousLifecycle === 'waiting_for_approval'
@@ -1136,6 +1136,7 @@ export function applyWorkflowInvocationFactV1(
     ...(resultProvenance !== undefined ? { resultProvenance: mergeWorkflowResultProvenanceV1(currentProgress.resultProvenance, resultProvenance) } : {}),
     ...(alertConditionStates !== undefined ? { alertConditionStates: { ...currentProgress.alertConditionStates, ...alertConditionStates } } : {}),
     ...(committedResult !== undefined ? { result: committedResult } : {}),
+    ...(currentProgress.reading === undefined && reading !== undefined ? { reading } : {}),
     ...(failureReason ? { reason: { ...failureReason,
       ...(failureReason.failureCause === undefined && failureCause !== undefined ? { failureCause } : {}),
       ...(retainedReason?.runtimeIssueV1 === undefined && runtimeIssueV1 !== undefined ? { runtimeIssueV1 } : {}) } } : {}),
@@ -1538,6 +1539,7 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
   blockId: zMini.optional(WorkflowBlockIdSchema), agentId: z.optional(z.string().check(z.minLength(1))),
   errorCode: z.optional(z.string().check(z.minLength(1))),
   platformReason: z.optional(z.enum(['os', 'arch'])),
+  issues: z.optional(z.array(WorkflowValidationIssueV1Schema)),
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;
 

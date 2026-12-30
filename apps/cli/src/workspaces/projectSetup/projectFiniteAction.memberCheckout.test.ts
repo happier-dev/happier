@@ -1,18 +1,25 @@
 import axios from 'axios';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
-import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import {
+  AGENT_LAUNCH_TERMINAL_ACCEPTED,
+  AGENT_LAUNCH_TERMINAL_READY,
+  readAgentLaunchFrame,
+  type AgentLaunchPayload,
+} from '@/daemon/agentIsolation/agentLaunchFrame';
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { workspaceCheckoutNativeBoundary as boundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
@@ -77,7 +84,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
-  const { spawnWorkspaceCheckoutNativeBoundary } =
+  const { spawnWorkspaceCheckoutNativeBoundary, workspaceCheckoutNativeBoundary } =
     await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
   return {
     ...actual,
@@ -85,10 +92,15 @@ vi.mock('node:child_process', async (importOriginal) => {
       command: string,
       args: readonly string[],
       options: import('node:child_process').SpawnOptions,
-    ) =>
-      args.at(-1) === 'agent-launch' && [command, ...args].includes('sudo')
-        ? spawnWorkspaceCheckoutNativeBoundary(actual.spawn, options)
-        : actual.spawn(command, args, options),
+    ) => {
+      if (args.at(-1) === 'agent-launch' && [command, ...args].includes('sudo')) {
+        return spawnWorkspaceCheckoutNativeBoundary(actual.spawn, options);
+      }
+      const cwd = options?.cwd;
+      const mount = typeof cwd === 'string' && workspaceCheckoutNativeBoundary.identity.getStore() === 'member'
+        ? workspaceCheckoutNativeBoundary.mounts.find(({ path }) => cwd === path || cwd.startsWith(`${path}/`)) : undefined;
+      return actual.spawn(command, args, mount ? { ...options, cwd: mount.backing + String(cwd).slice(mount.path.length) } : options);
+    },
   };
 });
 vi.mock('@happier-dev/cli-common/process', async (importOriginal) => {
@@ -151,6 +163,8 @@ async function finiteHarness(
   directory: string,
   ref: WorkspaceRefV1,
   isolation: 'member' | 'off',
+  executeNativeScript?: (frame: AgentLaunchPayload) => Promise<number>,
+  workflowIngress?: 'inline' | 'replay',
 ) {
   const rows = [createPlainProjectAccountRefRow(ref)];
   const accountRows = createProjectAccountRowsHttpBoundary(rows);
@@ -170,9 +184,38 @@ async function finiteHarness(
     config: readDaemonTerminalPtyConfig({}).sessionManager,
     platform: 'linux',
     env: {},
+    stopProcessTree: async () => {},
+    probeProcessGroup: () => 'absent',
     ptyProvider: {
       spawn: (params) => {
         spawned.push(params.file);
+        if (executeNativeScript) {
+          let receiveData: ((data: string) => void) | undefined;
+          let receiveExit: ((event: { exitCode: number }) => void) | undefined;
+          queueMicrotask(() => receiveData?.(AGENT_LAUNCH_TERMINAL_READY));
+          return {
+            pid: 0,
+            ownedProcessGroupId: 42001,
+            write(data) {
+              void readAgentLaunchFrame(Readable.from([Buffer.from(data)], { objectMode: false }), 'terminal')
+                .then(async (frame) => {
+                  receiveData?.(AGENT_LAUNCH_TERMINAL_ACCEPTED);
+                  const exitCode = await executeNativeScript(frame);
+                  receiveExit?.({ exitCode });
+                }).catch(() => receiveExit?.({ exitCode: 1 }));
+            },
+            resize() {},
+            kill() { receiveExit?.({ exitCode: 1 }); },
+            onData(listener) {
+              receiveData = listener;
+              return { dispose() { receiveData = undefined; } };
+            },
+            onExit(listener) {
+              receiveExit = listener;
+              return { dispose() { receiveExit = undefined; } };
+            },
+          };
+        }
         return {
           pid: 0,
           write() {},
@@ -225,7 +268,14 @@ async function finiteHarness(
         metadataVersion: 1,
       }),
     }),
-    resolveWorkspaceExecutionConfig: async () => null,
+    resolveWorkspaceExecutionConfig: async () => createWorkspaceExecutionConfigClientV1({
+      mode: 'plain', material: null, isCurrent: () => true,
+      randomBytes: (length) => new Uint8Array(length),
+      transport: {
+        read: async () => ({ status: 'absent' }),
+        mutate: async () => { throw new Error('Unexpected worker preference write'); },
+      },
+    }),
     nativeIo: { resolveTool: async () => null },
     environmentIo: createProjectNativeToolchainIoForHost({
       resolveTool: async () => null,
@@ -254,14 +304,16 @@ async function finiteHarness(
             }),
           },
         }),
-      prepareConnectedAccountProcessEnvironment: async () => {
-        throw new Error('Unexpected process credential preparation');
-      },
+      prepareConnectedAccountProcessEnvironment: async () => ({
+        produce: async (environment) => ({ environment, secretValues: [] }),
+        dispose: async () => {},
+      }),
     },
   };
   const ingress: RpcHandlerContext = {
     signal: new AbortController().signal,
     transportRequestId: 'transport',
+    ...(workflowIngress === 'inline' ? { localActionContext: { executionRunWorkflowRunId: 'older-run' } } : {}),
     machineAdmission: {
       actorAccountId: 'member',
       custodianAccountId: 'member',
@@ -293,6 +345,7 @@ async function finiteHarness(
         surface: 'agent',
         actionRequestId: 'request',
         serverId: 'home',
+        ...(workflowIngress === 'replay' ? { executionRunWorkflowRunId: 'older-run' } : {}),
       },
     });
   const terminal = () =>
@@ -479,3 +532,73 @@ it("keeps an isolation-off requester's own checkout on the daemon with no member
     expect(boundary.phases).not.toContain('native_spawn');
   });
 });
+
+it.skipIf(process.platform !== 'linux').each(['valid', 'malformed', 'undeclared inline Workflow', 'undeclared Workflow approval replay'] as const)(
+  'settles a named Script running on a private member checkout (%s)',
+  async (scenario) => {
+    await withTempDir('member-finite-report-', async (directory) => {
+      const root = join(memberIdentity.workspaceRoot, 'accepted');
+      const backing = join(directory, 'member');
+      const checkout = join(backing, 'accepted');
+      await mkdir(join(checkout, '.happier'), { recursive: true });
+      await writeFile(join(checkout, '.happier/project.json'), JSON.stringify({
+        version: 1,
+        scripts: { check: { source: { kind: 'command', command: 'echo checked' }, report: { kind: 'reading' } } },
+      }));
+      runScmExecutable(checkout, 'git', ['init', '--quiet']);
+      runScmExecutable(checkout, 'git', ['-c', 'user.name=Project test', '-c', 'user.email=project@example.test',
+        'commit', '--quiet', '--allow-empty', '-m', 'member revision']);
+      const revision = runScmExecutable(checkout, 'git', ['rev-parse', 'HEAD']);
+      const reading = {
+        kind: 'value', measure: 'successful requests', unit: 'requests', subject: 'member',
+        period: { from: 100, to: 200 }, value: 2, coverage: 'complete',
+        samples: { observed: 2, expected: 4 },
+      };
+      boundary.mounts = [{ path: memberIdentity.workspaceRoot, backing, uid: 2401, gid: 2400, mode: 0o40710 }];
+      boundary.privateRoots = [root];
+      owner.roots.push(root);
+      boundary.launch = async (input, output, signal) => {
+        await readAgentLaunchFrame(input);
+        await runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => memberIdentity.workspaceRoot });
+      };
+      const workflowIngress = scenario === 'undeclared inline Workflow' ? 'inline'
+        : scenario === 'undeclared Workflow approval replay' ? 'replay' : undefined;
+      let reportFile: string | undefined;
+      let scriptEnvironment: AgentLaunchPayload['environment'] | undefined;
+      const h = await finiteHarness(directory, {
+        id: 'accepted', serverId: 'home', machineId: 'machine', rootPath: root, createdAtMs: 1, projectKey: 'project',
+      }, 'member', async (frame) => {
+        scriptEnvironment = frame.environment;
+        if (workflowIngress) return 7;
+        const path = frame.environment.HAPPIER_SCRIPT_REPORT_PATH;
+        if (!path?.startsWith(`${root}/`)) throw new Error('Named Script did not receive a member checkout report path');
+        reportFile = join(checkout, path.slice(root.length + 1));
+        await writeFile(reportFile, scenario === 'malformed' ? '{' : JSON.stringify(reading));
+        return 0;
+      }, workflowIngress);
+      expect(await h.invoke('projects.script.run', { workspace: h.address, selection: { kind: 'named', name: 'check' } }))
+        .toMatchObject({ operation: { operationId: 'operation' } });
+      const terminal = await h.terminal();
+      if (workflowIngress) {
+        expect(terminal).toMatchObject({
+          state: 'failed',
+          error: { errorCode: 'project_command_step_failed', details: { exitCode: 7 } },
+        });
+        expect(terminal?.error?.details).not.toHaveProperty('report');
+        expect(scriptEnvironment).not.toHaveProperty('HAPPIER_SCRIPT_REPORT_PATH');
+      } else {
+        expect(terminal).toMatchObject({
+          state: 'succeeded',
+          result: { report: {
+            revision,
+            reading: scenario === 'valid' ? reading : { kind: 'unavailable', reason: 'malformed_report' },
+          } },
+        });
+        expect(reportFile).toBeDefined();
+        await expect(readFile(reportFile!)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      expect(owner.daemonReads.filter(call => call.includes('.happier-script-report-'))).toEqual([]);
+      expect(boundary.childFailure).toBeUndefined();
+    });
+  },
+);

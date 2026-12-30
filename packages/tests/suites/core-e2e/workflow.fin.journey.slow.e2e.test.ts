@@ -1,11 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { evaluateWorkflowGoalV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
+import { WorkflowAddressedReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
 import { HomeRetentionDryRunResultV1Schema } from '@happier-dev/protocol/home/governance';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema,
@@ -30,6 +35,7 @@ import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailable
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
 import { waitFor } from '../../src/testkit/timing';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 // Every mutation enters the same UI Action executor used by a present person.
@@ -41,7 +47,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
   let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
   let account: Awaited<ReturnType<Fixture['createAccount']>>;
   let machine: Awaited<ReturnType<Fixture['enrollDaemon']>>;
-  beforeEach(async () => {
+  async function startFixture() {
     fixture = await startProjectDaemonFixture({ testDir: run.testDir(randomUUID()),
       dbProvider: 'sqlite',
       serverEnv: { ...process.env,
@@ -56,20 +62,29 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     // enrollDaemon already waits for the daemon owner's control-ready signal.
     await waitFor(() => ui!.isAccountReady() && ui!.isMachineActive(machine.target.machineId),
       { context: 'FIN mounted UI observes the enrolled daemon' });
-  });
+  }
   afterEach(async () => {
     try { await ui?.close(); }
     finally { ui = undefined; await fixture?.stop(); fixture = undefined; }
   });
 
-  async function act(actionId: ActionId, input: unknown, scope: 'machine-project' | 'account' = 'machine-project') {
+  function itWithDaemon(name: string, journey: () => Promise<void>) {
+    it(name, async () => {
+      // Home startup and terminal enrollment share the slow journey's budget.
+      await startFixture();
+      await journey();
+    });
+  }
+
+  async function act(actionId: ActionId, input: unknown, scope: 'machine-project' | 'account' | typeof machine = 'machine-project') {
     if (!ui || !fixture) throw new Error('FIN Action client did not start');
+    const target = scope === 'machine-project' ? machine : scope;
     const result = await ui.executeConfirmed(actionId, input, {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId: randomUUID(),
-      ...(scope === 'machine-project' ? {
-        externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
-          project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
+      ...(target !== 'account' ? {
+        externalActionTarget: { kind: 'machine', machineId: target.target.machineId,
+          project: { machineId: target.target.machineId, directory: target.workspaceDir } },
       } : {}),
     });
     expect(result.ok, `${actionId}: ${JSON.stringify(result)}`).toBe(true);
@@ -86,21 +101,21 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     }));
   }
 
-  async function approveHeldCode(runId: string, blockId: string) {
-    expect(await act('workflow.run.wait', { runId, conditions: ['attention'] }))
+  async function approveHeldAction(runId: string, blockId: string, scope?: typeof machine) {
+    expect(await act('workflow.run.wait', { runId, conditions: ['attention'] }, scope))
       .toMatchObject({ observation: 'needs_attention', run: { id: runId } });
     const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
       runId, includeContent: true,
-    }));
+    }, scope));
     const invocation = history.invocationDetails?.find(row => row.progress.invocationPath.blockId === blockId);
     if (!invocation || invocation.index.lifecycle !== 'waiting_for_approval' || invocation.progress.execution?.kind !== 'action') {
-      throw new Error(`The Code step ${blockId} has no retained approval`);
+      throw new Error(`The step ${blockId} has no retained approval`);
     }
     const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(invocation.progress.execution.output);
-    await act('approval.request.decide', { artifactId, decision: 'approve' });
+    await act('approval.request.decide', { artifactId, decision: 'approve' }, scope);
   }
 
-  it('J2 saves a blank draft with the selected Agent and no native mode, then reopens and edits it', async () => {
+  itWithDaemon('J2 saves a blank draft with the selected Agent and no native mode, then reopens and edits it', async () => {
     const title = 'Agent default mode';
     const blank = createWorkflowEditorDraft({ draftId: randomUUID(), name: title });
     const [step] = blank.blocks;
@@ -135,7 +150,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     expect(reopened.revision).not.toEqual(opened.revision);
   });
 
-  it('J4 retains a missed occurrence while the Machine is offline and opens that exact History row', async () => {
+  itWithDaemon('J4 retains a missed occurrence while the Machine is offline and opens that exact History row', async () => {
     if (!ui || !fixture) throw new Error('FIN Action client did not start');
     const { actionServerApiUrl } = fixture;
     const { serverId } = ui;
@@ -184,7 +199,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
       state: 'missed', dueAt: scheduledAt, startedAt: null, producedSessionId: null, errorCode: 'machine_offline' });
   });
 
-  it('J3 Save a command → Start as the person → open its accepted content', async () => {
+  itWithDaemon('J3 Save a command → Start as the person → open its accepted content', async () => {
     const saved = await save('Fresh command', 'echo FIN-start');
     const started = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
       runId: randomUUID(), source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
@@ -220,7 +235,91 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     }
   });
 
-  it('F07 runs only the error branch that matches a real failed command', async () => {
+  itWithDaemon('evaluates a reopened Workflow reading reported by the selected worker Script', async () => {
+    const worker = await fixture!.enrollDaemon(account, { env: { ...process.env,
+      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    await waitFor(() => ui!.isMachineActive(worker.target.machineId), { context: 'UI observes the Script worker' });
+    const period = { from: Date.UTC(2026, 11, 1), to: Date.UTC(2026, 11, 2) };
+    const prepareBenchmark = async (directory: string, value: number) => {
+      await initGitRepo({ repoDir: directory });
+      await mkdir(join(directory, '.happier'), { recursive: true });
+      await writeFile(join(directory, '.happier/project.json'), JSON.stringify({ version: 1, scripts: {
+        benchmark: { source: { kind: 'command', command: 'cat benchmark-reading.json > "$HAPPIER_SCRIPT_REPORT_PATH"' },
+          report: { kind: 'reading' } },
+      } }));
+      await writeFile(join(directory, 'benchmark-reading.json'), JSON.stringify({
+        kind: 'value', measure: 'latency', unit: 's', subject: 'checkout', period, value, coverage: 'complete',
+        samples: { observed: 34, expected: 34 },
+      }));
+      execGit(directory, ['add', '.happier/project.json', 'benchmark-reading.json']);
+      execGit(directory, ['commit', '-m', 'Benchmark fixture']);
+      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: directory, encoding: 'utf8' }).trim();
+    };
+    const [primaryRevision, workerRevision] = await Promise.all([
+      prepareBenchmark(machine.workspaceDir, 1),
+      prepareBenchmark(worker.workspaceDir, 3),
+    ]);
+    expect(workerRevision).not.toBe(primaryRevision);
+
+    const opened = OpenProjectResultV1Schema.parse(await act('projects.open', {
+      ...worker.target, source: { kind: 'folder', path: worker.workspaceDir }, materialization: { kind: 'attach' },
+    }, 'account'));
+    if (opened.kind !== 'opened') throw new Error(`The worker Project did not open: ${opened.kind}`);
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: 'Measure worker checkout latency' },
+      definition: { version: 1, blocks: [{ kind: 'action', id: 'benchmark', actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, report: { kind: 'reading' },
+        input: {
+          workspace: { kind: 'literal', value: opened.workspace },
+          selection: { kind: 'literal', value: { kind: 'named', name: 'benchmark' } },
+        },
+      }], finalOutput: { kind: 'result', producer: { blockId: 'benchmark', scope: { kind: 'current' } }, path: ['reading'] } },
+    }, worker));
+    const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' },
+      source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+    }, worker));
+    const result = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
+      runId, conditions: ['terminal', 'attention'],
+    }, worker));
+    if (result.observation === 'needs_attention') {
+      await approveHeldAction(runId, 'benchmark', worker);
+    }
+    expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }, worker))
+      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded', machineId: worker.target.machineId } });
+
+    const history = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId, includeContent: true,
+    }, worker));
+    const attempt = history.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'benchmark');
+    if (!attempt) throw new Error('The saved Workflow has no benchmark invocation');
+    const { invocation } = WorkflowInvocationGetResultV1Schema.parse(await act('workflow.run.invocations.get', {
+      runId, invocationId: attempt.index.id,
+    }, worker));
+    const addressed = WorkflowAddressedReadingV1Schema.parse(invocation.progress.reading);
+    const address = { runId, invocationRecordId: invocation.index.id, invocationAttempt: invocation.index.attempt };
+    expect(addressed).toMatchObject({
+      reading: { kind: 'value', value: 3, period, coverage: 'complete', samples: { observed: 34, expected: 34 } },
+      source: { invocation: address, revision: workerRevision, runner: worker.target.machineId },
+    });
+    const reopenedRun = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId }, worker));
+    expect(reopenedRun.finalOutputInvocationId).toBe(invocation.index.id);
+    const finalReading = WorkflowAddressedReadingV1Schema.parse(reopenedRun.result);
+    expect(finalReading).toEqual(addressed);
+
+    const goalRevision = randomUUID();
+    const verdict = evaluateWorkflowGoalV1({
+      conditions: [{ kind: 'measure', id: 'latency', name: 'Checkout latency',
+        measure: 'latency', subject: 'checkout', unit: 's', comparator: 'lt', target: '2.0',
+        precision: 1, mustStay: false, proof: 'self' }],
+      expected: { revision: goalRevision, basis: {
+        revision: workerRevision, environment: addressed.source.environment, runner: worker.target.machineId,
+      }, selections: [{ conditionId: 'latency', invocation: address, period }] },
+      evidence: [{ conditionId: 'latency', revision: goalRevision, reading: finalReading }],
+    });
+    expect(verdict).toMatchObject({ status: 'not_met', conditions: [{ conditionId: 'latency', status: 'not_met', value: 3 }] });
+  });
+
+  itWithDaemon('F07 runs only the error branch that matches a real failed command', async () => {
     const handler = (id: string, errorCode: string) => ({
       kind: 'action', id, actionId: 'machines.list', input: {},
       onlyWhen: { kind: 'compare', operator: 'eq',
@@ -257,7 +356,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     expect(step('continued')).toMatchObject({ index: { lifecycle: 'completed' } });
   });
 
-  it('QA-TEAM-3-1216 Row 13 retains both native failures while Group and root Always cleanup settle', async () => {
+  itWithDaemon('QA-TEAM-3-1216 Row 13 retains both native failures while Group and root Always cleanup settle', async () => {
     const body = command('exit 7').blocks[0];
     const groupAlways = command('exit 23').blocks[0];
     const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
@@ -290,7 +389,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     expect(step('root-always')).toMatchObject({ index: { lifecycle: 'completed' } });
   });
 
-  it('QA-TEAM-3-1216 Row 13 cancels offline reviewed Workflows without admitting later or cleanup work', async () => {
+  itWithDaemon('QA-TEAM-3-1216 Row 13 cancels offline reviewed Workflows without admitting later or cleanup work', async () => {
     const workflow = (withCleanup: boolean) => {
       const firstMarker = `first-${randomUUID()}`;
       const laterMarker = `later-${randomUUID()}`;
@@ -367,7 +466,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     }
   });
 
-  it('QA-TEAM-3-1216: mounted Programs Stop terminates exactly the selected detected session listener', async () => {
+  itWithDaemon('QA-TEAM-3-1216: mounted Programs Stop terminates exactly the selected detected session listener', async () => {
     if (!fixture || !ui) throw new Error('FIN fixture is unavailable');
     const testDir = run.testDir('detected-programs');
     const seedSession = await prepareRetainedEncryptedSession(fixture.server.baseUrl, account.credentials);
@@ -481,7 +580,7 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
     }
   });
 
-  it('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
+  itWithDaemon('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(({ key }) => key === 'check-first-flaky-test-evidence');
     if (!starter) throw new Error('The flaky-test starter is missing');
     const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
@@ -491,7 +590,7 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: randomUUID(), executionTarget: { kind: 'session' }, inputs: { flakes: [] },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }));
-    await approveHeldCode(runId, 'check');
+    await approveHeldAction(runId, 'check');
     expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
       .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'skipped', skippedReason: 'no_work' } });
     const history = WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { sourceArtifactId: saved.definitionId }));
@@ -504,7 +603,7 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
     expect(blocks).not.toContain('collect-flake-evidence');
   });
 
-  it('J1 retention: schedule → run → remove the trigger → reopen History and definition', async () => {
+  itWithDaemon('J1 retention: schedule → run → remove the trigger → reopen History and definition', async () => {
     // Retention is independent of command approval. A read-only Action still
     // traverses the real Workflow executor and produces a completed Run.
     const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
@@ -542,7 +641,7 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
     })).definition).toEqual(saved.definition);
   });
 
-  it('FD4 saves a failing Workflow and debugs an edited revision from the failed occurrence without repeating upstream work', async () => {
+  itWithDaemon('FD4 saves a failing Workflow and debugs an edited revision from the failed occurrence without repeating upstream work', async () => {
     const definition = (code: string) => ({
       version: 1,
       blocks: [
@@ -560,7 +659,7 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: randomUUID(), executionTarget: { kind: 'session' },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }));
-    await approveHeldCode(first.run.id, 'report');
+    await approveHeldAction(first.run.id, 'report');
     expect(await act('workflow.run.wait', { runId: first.run.id, conditions: ['terminal'] }))
       .toMatchObject({ observation: 'terminal', run: { state: 'failed' } });
     const failedHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
@@ -590,7 +689,7 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
         replay: { intent: 'from_occurrence', runId: first.run.id, targetRevision: updated.revision,
           sourceAttemptId: invocation.index.id, fromOccurrencePath: invocation.progress.invocationPath } },
     }));
-    await approveHeldCode(second.run.id, 'report');
+    await approveHeldAction(second.run.id, 'report');
     expect(await act('workflow.run.wait', { runId: second.run.id, conditions: ['terminal'] }))
       .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
     const replayHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {

@@ -279,11 +279,11 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const parentPathKey = keyOf(old.parent);
       structure.set(keyOf(progress.invocationPath), fact);
       if (position === 'enclosing') continue;
-      const { invocationPath: path, blockKind, result, frame, container, reason } = progress;
+      const { invocationPath: path, blockKind, result, reading, frame, container, reason } = progress;
       const row = {
         key: keyOf(path, Number(index.attempt)), recordId: index.id, runId: index.runId, blockId: path.blockId,
         path, attempt: Number(index.attempt), memberOrdinal: index.memberOrdinal, lifecycle: index.lifecycle,
-        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, frame, container, reason: reason?.code,
+        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, reading, frame, container, reason: reason?.code,
         ...(reason?.message === undefined ? {} : { reasonMessage: reason.message }),
         ...(container && index.lifecycle === 'completed'
           ? { containerResult: { kind: 'container' as const, containerRecordId: index.id } } : {}),
@@ -300,7 +300,8 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     if (previous) {
       const record = seededRows.get(previous.recordId)!;
       mockRows.add(previous.recordId);
-      add({ ...record.index, lifecycle: 'completed' }, { ...previous, lifecycle: 'completed', result: mock.output },
+      const { reading: _reading, ...prior } = previous;
+      add({ ...record.index, lifecycle: 'completed' }, { ...prior, lifecycle: 'completed', result: mock.output },
         keyOf(occurrence.parent));
     } else {
       const key = keyOf(mock.occurrencePath);

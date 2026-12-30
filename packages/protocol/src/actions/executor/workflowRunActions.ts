@@ -74,6 +74,7 @@ import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.j
 import { ReviewStartInputSchema, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
+import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
@@ -967,7 +968,7 @@ function hasDurableWorkflowApprovalInput(step: WorkflowApprovedOperationV1['step
     });
   }
   const spec = getActionSpec(actionId.data);
-  if (spec.approvalInputCustody === 'live_only') return false;
+  if (requiresLiveApprovalInput(spec, boundInput ? { ...step.input, ...boundInput } : step.input)) return false;
   // Deferred operands cannot satisfy the concrete Action schema yet. The Run
   // owner resolves them before ordinary preparation validates the full input.
   if (step.binding?.kind === 'deployment_sha' || step.binding?.kind === 'trigger_event') {
@@ -2132,11 +2133,22 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? { ...open, closing: { code: closing.code, outcome: closing.outcome } }
           : open;
       };
+      const openSeedOutput = (
+        { result, reading }: Pick<WorkflowProgressEnvelopeV1, 'result' | 'reading'>,
+        lifecycle: WorkflowInvocationLifecycleV1,
+        position: ReturnType<typeof compareWorkflowAuthoredOccurrenceOrderV1> | undefined,
+      ) => {
+        if (position !== 'before') return {};
+        return {
+          ...(lifecycle === 'completed' && result !== undefined ? { result } : {}),
+          ...(reading !== undefined && (lifecycle === 'completed' || lifecycle === 'failed') ? { reading } : {}),
+        };
+      };
       const facts: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'] = [];
       const factIdByPath = new Map<string, string>();
       for (const row of graph.values()) {
         const { index, progress } = row;
-        const { blockKind, invocationPath, attempt, frame, container, result, reason } = progress;
+        const { blockKind, invocationPath, attempt, frame, container, reason } = progress;
         const location = locate(invocationPath);
         const position = location ? positionOf(invocationPath, location) : undefined;
         const isCurrent = isCurrentInvocation(graph, row);
@@ -2154,7 +2166,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           progress: { blockKind, invocationPath, attempt,
             ...(frame === undefined ? {} : { frame }),
             ...(openedContainer === undefined ? {} : { container: openedContainer }),
-            ...(position !== 'before' || !prior || index.lifecycle !== 'completed' || result === undefined ? {} : { result }),
+            ...openSeedOutput(progress, index.lifecycle, prior ? position : undefined),
             ...(openedReason === undefined ? {} : { reason: openedReason }) },
         });
       }
@@ -2189,7 +2201,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               attempt: progress.attempt,
               ...(progress.frame === undefined ? {} : { frame: progress.frame }),
               ...(openedContainer === undefined ? {} : { container: openedContainer }),
-              ...(position !== 'before' || index.lifecycle !== 'completed' || progress.result === undefined ? {} : { result: progress.result }),
+              ...openSeedOutput(progress, index.lifecycle, position),
               ...(position !== 'before' || !progress.reason ? {} : { reason: progress.reason }),
             },
           });

@@ -4,6 +4,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, type ActionId } from '../ac
 import { ActionInvokeInputSchema } from '../actionInvokeInput.js';
 import { isAnalyticsViewHostedConsentActionV1 } from '../../artifacts/artifactActionIdsV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
+import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetirement.js';
 import type { ApprovalExecutionOriginV1, ApprovalRequest, ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
@@ -221,7 +222,7 @@ export function buildApprovalDecisionResult(request: ApprovalRequest | TargetAct
   // Keep ordinary execution receipts and live-only result custody unchanged.
   if (request.v === 2 && request.execution?.effectAttempted === false
     && request.execution.errorCode === 'approval_origin_unavailable'
-    && currentActionId.success && getActionSpec(currentActionId.data).approvalInputCustody === 'live_only') {
+    && currentActionId.success && requiresLiveApprovalInput(getActionSpec(currentActionId.data), isTargetApproval(request) ? undefined : request.actionArgs)) {
     const details = ApprovalStaleFailureDetailsSchema.safeParse(request.execution.details);
     if (details.success && details.data.reason === 'live_invocation_unavailable') {
       return withNotices(buildApprovalOriginFailure(details.data.reason));

@@ -14,6 +14,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   removeWorkflowTriggers?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['removeWorkflowTriggers'];
   resolveMaterializer?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
+  readReadingActionDefinition?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readReadingActionDefinition'];
   readWorkflowTriggerSummaries?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readWorkflowTriggerSummaries'];
   readWorkflowTriggerEvents?: Parameters<typeof createSharedWorkflowDefinitionActions>[0]['readWorkflowTriggerEvents'];
 }>) {
@@ -29,6 +30,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       ]);
       return readPluginWorkflowSources(readCurrentContributionRegistry(), workflow);
     }),
+    ...(params.readReadingActionDefinition ? { readReadingActionDefinition: params.readReadingActionDefinition } : {}),
     ...(params.readWorkflowTriggerSummaries ? { readWorkflowTriggerSummaries: params.readWorkflowTriggerSummaries } : {}),
     ...(params.readWorkflowTriggerEvents ? { readWorkflowTriggerEvents: params.readWorkflowTriggerEvents } : {}),
     ...(params.saveWorkflowSchedule ? { saveWorkflowSchedule: params.saveWorkflowSchedule } : {}),

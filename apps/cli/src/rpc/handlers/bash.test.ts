@@ -13,6 +13,7 @@ import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 
 // The Home identity/current admission are the transport boundary; the handler,
 // selector, OS subprocess and process custody stay real.
@@ -272,6 +273,46 @@ describe('registerBashHandler', () => {
             vi.unstubAllEnvs();
         }
     });
+    it.each(['valid', 'missing', 'malformed', 'truncated', 'failed', 'accepted-nonzero', 'revision-unavailable', 'ordinary'] as const)(
+        'settles a %s report independently from the worker process exit', async (scenario) => {
+            const directory = await mkdtemp(join(tmpdir(), 'happier-bash-report-'));
+            try {
+                const { handlers, registrar } = createRegistrar();
+                registerBashHandler(registrar as never, directory);
+                if (scenario !== 'revision-unavailable') {
+                    runScmExecutable(directory, 'git', ['init', '--quiet']);
+                    runScmExecutable(directory, 'git', ['-c', 'user.name=Report test', '-c', 'user.email=report@example.test',
+                        'commit', '--quiet', '--allow-empty', '-m', 'report']);
+                }
+                const reading = {
+                    kind: 'value', measure: 'failures', unit: 'requests', subject: 'checkout',
+                    period: { from: 100, to: 200 },
+                    value: 7, coverage: 'complete',
+                };
+                const contents = scenario === 'missing' ? '' : scenario === 'malformed' ? '{invalid'
+                    : scenario === 'truncated' ? ' '.repeat(2048) + JSON.stringify(reading) : JSON.stringify(reading);
+                const exitCode = scenario === 'failed' || scenario === 'accepted-nonzero' ? 7 : 0;
+                const output = await handlers.get(RPC_METHODS.BASH)!({
+                    argv: [process.execPath, '-e', `process.stdout.write(${JSON.stringify(contents)}); process.exitCode = ${exitCode};`],
+                    outputTailMaxBytes: 512,
+                    ...(scenario === 'accepted-nonzero' ? { successExitCodes: [7] } : {}),
+                    ...(scenario === 'ordinary' ? {} : { report: { kind: 'reading' } }),
+                });
+                expect(output).toMatchObject({ success: exitCode === 0, exitCode });
+                if (scenario === 'ordinary') {
+                    expect(output).not.toHaveProperty('report');
+                } else {
+                    const reasons = { missing: 'missing_report', malformed: 'malformed_report', truncated: 'truncated_report',
+                        failed: 'command_failed', 'revision-unavailable': 'revision_unavailable' };
+                    const revision = scenario === 'revision-unavailable' ? 'unavailable'
+                        : runScmExecutable(directory, 'git', ['rev-parse', 'HEAD']);
+                    expect(output).toMatchObject({ report: { runner: 'machine', revision,
+                        reading: scenario === 'valid' || scenario === 'accepted-nonzero'
+                            ? reading : { kind: 'unavailable', reason: reasons[scenario] } } });
+                }
+            } finally { await rm(directory, { recursive: true, force: true }); }
+        },
+    );
     it.each([0, 7])('retains explicitly requested output suffixes without changing command exit %s', async exitCode => {
         const { handlers, registrar } = createRegistrar();
         registerBashHandler(registrar as never, process.cwd());

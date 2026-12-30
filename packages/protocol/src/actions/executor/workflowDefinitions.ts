@@ -22,9 +22,17 @@ import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../../plugins/contributions/strictJsonValue.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
-import { walkWorkflowBlocks, type WorkflowActionFieldBindingV1, type WorkflowActionValueReferenceV1,
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowActionFieldBindingV1,
+  type WorkflowActionValueReferenceV1,
   type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../actionIds.js';
+import { readWorkflowValuePathV1 } from '../../workflows/workflowReferenceV1.js';
+import { mapWorkflowActionFieldReferencesV1, mapWorkflowActionJsonTextLiteralsV1 } from '../../workflows/workflowActionTextV1.js';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '../actionIds.js';
+import { readActionSecretInputPaths } from '../actionInputHintsRuntime.js';
+import { projectTargetActionApprovalInput } from '../targetActionApprovalInputProjection.js';
+import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
+import { formatQualifiedPluginActionId, type QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import type { ActionDefinitionSummaryV1 } from '../actionDefinitionV1.js';
 import { omitLegacyReviewCostOptionV1, omitLegacyReviewReviewerCostOptionV1 } from '../../reviews/reviewStart.js';
 import { isRecord } from '../../inputs/inputRecords.js';
 import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
@@ -40,7 +48,7 @@ import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactR
 import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
-import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '../../workflows/workflowAuthoringEqualityV1.js';
@@ -232,6 +240,128 @@ function openDefinitionBody(body: ArtifactBodyV1 | null | undefined): WorkflowDe
   return validation.normalizedDefinition;
 }
 
+/** Runtime references contribute no saved bytes. An authored input default does. */
+function readAuthoredReadingOperand(definition: WorkflowDefinitionV1, reference: WorkflowActionValueReferenceV1 | undefined) {
+  if (reference?.kind === 'literal') return reference.value;
+  if (reference?.kind !== 'input') return undefined;
+  const value = definition.inputs.find(input => input.name === reference.name)?.default;
+  return value === undefined ? undefined : readWorkflowValuePathV1(value, reference.path ?? []);
+}
+
+type ReadWorkflowReadingActionDefinition = (id: QualifiedPluginActionId, context?: WorkflowIngressContextV1, caller?: DefinitionCaller)
+  => Promise<ActionDefinitionSummaryV1 | undefined>;
+
+function readWorkflowReadingSaveOperands(definition: WorkflowDefinitionV1, source: WorkflowActionFieldBindingV1 | undefined) {
+  let isReference: ((value: JsonValue) => boolean) | undefined;
+  let authored: Readonly<{ action?: JsonValue; inputs?: JsonValue }> | undefined;
+  if (source?.kind === 'list') {
+    return { invalid: { path: '/input/source', message: 'A reading source must be an object.' } } as const;
+  }
+  if (source?.kind === 'text') {
+    const knownOperands = mapWorkflowActionFieldReferencesV1(source, reference => {
+      const value = readAuthoredReadingOperand(definition, reference);
+      return value === undefined ? reference : { kind: 'literal', value };
+    });
+    let parsedSource: JsonValue | undefined;
+    if (knownOperands.kind === 'text') {
+      mapWorkflowActionJsonTextLiteralsV1(knownOperands, (value, isRuntimeValue) => {
+        parsedSource = value;
+        isReference = isRuntimeValue;
+        return value;
+      }, false);
+    } else if (knownOperands.kind === 'literal') {
+      parsedSource = knownOperands.value;
+    }
+    if (parsedSource !== undefined && isReference?.(parsedSource)) return {};
+    if (!isJsonObject(parsedSource)) {
+      return { invalid: { path: '/input/source', message: 'A reading source must be a JSON object.' } } as const;
+    }
+    authored = parsedSource;
+  } else if (source?.kind === 'object') {
+    authored = { action: readAuthoredReadingOperand(definition, source.fields.action),
+      inputs: readAuthoredReadingOperand(definition, source.fields.inputs) };
+  } else {
+    const value = readAuthoredReadingOperand(definition, source);
+    if (isJsonObject(value)) authored = value;
+  }
+  const inputs = authored?.inputs;
+  if (inputs === undefined || isReference?.(inputs)) return {};
+  if (!isJsonObject(inputs)) {
+    return { invalid: { path: '/input/source/inputs', message: 'A reading source needs an input object.' } } as const;
+  }
+  if (!Object.keys(inputs).length) return {};
+  const identity = PluginContributionIdentityV1Schema.safeParse(authored?.action);
+  return { id: identity.success ? formatQualifiedPluginActionId(identity.data) : undefined, inputs, isReference };
+}
+
+function authoredReadingInputForComparison(value: JsonValue, isReference?: (value: JsonValue) => boolean): unknown {
+  if (!isReference) return value;
+  // The text reader's temporary marker strings can also be authored literals in another revision.
+  // Undefined cannot occur in admitted JSON and keeps a runtime slot distinct from every literal.
+  if (isReference(value)) return undefined;
+  if (Array.isArray(value)) return value.map(item => authoredReadingInputForComparison(item, isReference));
+  if (isJsonObject(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [key, authoredReadingInputForComparison(item, isReference)]));
+  return value;
+}
+
+async function prepareWorkflowReadingInputsForSave(
+  definition: WorkflowDefinitionV1,
+  previous: WorkflowDefinitionV1 | undefined,
+  context: WorkflowIngressContextV1 | undefined,
+  caller: DefinitionCaller | undefined,
+  readDefinition: ReadWorkflowReadingActionDefinition | undefined,
+) {
+  const priorSources = new Map<string, WorkflowActionFieldBindingV1>();
+  if (previous) {
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(previous))) {
+      if (block.kind === 'action' && block.actionId === WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 && block.input.source) {
+        priorSources.set(block.id, block.input.source);
+      }
+    }
+  }
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+    if (block.kind !== 'action' || block.actionId !== WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1) continue;
+    const invalid = (path: string, message: string) => Object.assign(new Error('workflow_reading_input_invalid'), {
+      code: 'invalid_input', details: { issues: [{ code: 'invalid_input', path, blockId: block.id, severity: 'error', message }] },
+    });
+    const source = block.input.source;
+    if (source?.kind === 'text') {
+      // Save only the effective JSON, so a duplicate key cannot retain a shadowed operand in the Artifact.
+      const portableSource = mapWorkflowActionJsonTextLiteralsV1(source, value => value, true);
+      if (!portableSource) throw invalid('/input/source', 'A reading source must be a JSON object.');
+      block.input.source = portableSource;
+    }
+    const { invalid: issue, id, inputs, isReference } = readWorkflowReadingSaveOperands(definition, block.input.source);
+    if (issue) throw invalid(issue.path, issue.message);
+    if (!inputs) continue;
+    caller?.signal?.throwIfAborted();
+
+    const priorSource = priorSources.get(block.id);
+    if (id && previous && priorSource) {
+      const prior = readWorkflowReadingSaveOperands(previous, priorSource);
+      if (prior.id === id && prior.inputs && sameStrictJsonValue(
+        authoredReadingInputForComparison(prior.inputs, prior.isReference),
+        authoredReadingInputForComparison(inputs, isReference),
+      )) continue;
+    }
+
+    const selected = id ? await readDefinition?.(id, context, caller) : undefined;
+    caller?.signal?.throwIfAborted();
+    if (!selected || selected.id !== id) {
+      throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: {
+        code: 'target_unavailable', reason: 'selection_unavailable',
+        issues: [{ code: 'target_unavailable', path: '/input/source/inputs', blockId: block.id, severity: 'error',
+          message: 'Select a Machine that has this reading action installed.' }],
+      } });
+    }
+    const projected = projectTargetActionApprovalInput(inputs, readActionSecretInputPaths(selected, inputs, { includeInactive: true }), isReference);
+    if (!projected || projected.confidentialPaths.length > 0) {
+      throw invalid('/input/source/inputs', 'Use a runtime binding for private reading inputs.');
+    }
+  }
+}
+
 export function createWorkflowDefinitionActions(params: Readonly<{
   artifactStore: Store;
   allocateDefinitionId?: (owner?: ArtifactOwnerV1, signal?: AbortSignal) => Promise<string>;
@@ -243,6 +373,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   removeWorkflowTriggers?: (definitionId: string, caller?: DefinitionCaller) => Promise<ActionExecuteFailure | undefined>;
   saveWorkflowSchedule?: ReturnType<typeof createWorkflowTriggerActions>['saveWorkflowSchedule'];
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
+  readReadingActionDefinition?: ReadWorkflowReadingActionDefinition;
   readWorkflowTriggerSummaries?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowSummaries'];
   readWorkflowTriggerEvents?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowTriggerEvents'];
 }>) {
@@ -259,13 +390,15 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       ...(input.intendedTriggers === undefined ? {} : { intendedTriggers: input.intendedTriggers }) });
     return normalize(definition, context, triggerEvents);
   };
-  const assertWriteAllowed = async (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
+  const assertWriteAllowed = async (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1,
+    caller?: DefinitionCaller, previous?: WorkflowDefinitionV1) => {
     const unavailable = () => Object.assign(new Error('definition_exceeds_authority'), {
       code: 'definition_exceeds_authority', details: { code: 'definition_exceeds_authority', cause: { code: 'target_unavailable' } },
     });
     // Missing caller wiring must never acquire the unrestricted human path.
     if (!caller || !caller.surface && caller.authority !== 'present_user' && caller.actionCaller?.kind !== 'host') throw unavailable();
     await params.assertDefinitionWriteAllowed?.(definition, context, caller);
+    await prepareWorkflowReadingInputsForSave(definition, previous, context, caller, params.readReadingActionDefinition);
     if (!isWorkflowTriggerAgentCallerV1(caller)) return;
     const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(caller.sessionAgentSpawnPolicyV1);
     const authority = caller.agentStartContext;
@@ -731,9 +864,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     },
     update: async (input: UpdateInput, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
       const definition = await normalizeForSave(input, context);
-      await assertWriteAllowed(definition, context, caller);
       const existing = await read({ definitionId: input.definitionId });
       assertRevisionMatches(existing.revision, input.expectedRevision);
+      await assertWriteAllowed(definition, context, caller, existing.definition);
       return save(input, definition, existing, caller);
     },
     edit: async (input: WorkflowDefinitionEditRequestV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
@@ -751,7 +884,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       }
       const { name, ...candidate } = edited.draft;
       const definition = await normalizeForSave({ definitionId: input.definitionId, definition: candidate }, context);
-      await assertWriteAllowed(definition, context, caller);
+      await assertWriteAllowed(definition, context, caller, existing.definition);
       const saved = await save({ definitionId: input.definitionId, expectedRevision: input.expectedRevision,
         metadata: { ...existing.metadata, title: name } }, definition, existing, caller);
       return { definition: saved.definition, revision: saved.revision, metadata: saved.metadata, changedBlockIds: [...edited.changedBlockIds] };

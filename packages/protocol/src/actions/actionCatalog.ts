@@ -1,5 +1,6 @@
 import type { AutomationSubjectKindV1 } from '../automations/automationSubjectV1.js';
-import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1, REPORTS_BOARD_DIGEST_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { WorkflowMachineCommandOutputV1Schema } from '../workflows/commandOutputV1.js';
 import { ReportsBoardDigestDeliveryInputV1Schema, ReportsBoardDigestResultV1Schema } from '../reports/reportDigestActionV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
@@ -353,7 +354,9 @@ export function freezeWorkflowActionContractV1(
     ? { $ref: '#/completion/terminalOutputSchema' }
     : definition.id === REPORTS_BOARD_DIGEST_ACTION_ID_V1
       ? zodSchemaToJsonSchemaObject(ReportsBoardDigestResultV1Schema, { target: 'draft-7', reused: 'ref' })
-      : definition.outputSchema);
+      : definition.id === MACHINES_COMMAND_RUN_ACTION_ID_V1
+        ? zodSchemaToJsonSchemaObject(WorkflowMachineCommandOutputV1Schema, { target: 'draft-7', reused: 'ref' })
+        : definition.outputSchema);
   if (!output.success) return null;
   const retrySafe = definition.id === undefined ? definition.retrySafe
     : findActionSpec(definition.id)?.retrySafe ?? definition.retrySafe;

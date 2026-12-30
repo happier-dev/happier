@@ -1,6 +1,7 @@
 import type { RequesterAccountContentDemand } from '../../auth/accountApiTokenCredentialV1.js';
 import type { ApprovalActionReference, WorkflowTriggerApprovalLabels } from '../actionApprovalPresentation.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { InputPathSchema } from '../../inputs/inputPredicates.js';
 import { ApprovalInputCustodySchema } from '../../approvals/approvalInputCustody.js';
 import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publicTypes.js';
 import { ActionSessionTargetDeclarationV1Schema } from '../sessionTargetV1.js';
@@ -387,6 +388,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
       ),
     }),
   ])),
+  /** Opaque input paths whose layouts are supplied by another declaration. */
+  secretInputPaths: z.optional(z.readonly(z.array(InputPathSchema))),
   /** Host-private input projection for observers; secrets must never enter Action history. */
   projectObservationInput: z.optional(z.custom<(value: unknown) => unknown>(
     (value) => typeof value === 'function',
@@ -472,6 +475,10 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
    * recovering the secret from durable approval state.
    */
   approvalInputCustody: z.optional(ApprovalInputCustodySchema),
+  /** Native input union whose safe projection preserves the arm's discriminator. */
+  approvalInputCustodyForInput: z.optional(z.custom<(input: unknown) => 'live_only' | undefined>(
+    (value) => typeof value === 'function',
+  )),
   /** Domain-owned disclosure of this exact operation to its Session participants. */
   projectSessionConfirmation: z.optional(z.custom<(
     input: unknown,
@@ -612,11 +619,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
       path: ['projectObservationOutput'],
     });
   }
-  if (value.approvalInputCustody === 'live_only') {
+  if (value.approvalInputCustody === 'live_only' || value.approvalInputCustodyForInput) {
     // Secret requests open a value-free approval before the live Session receives the person's choice.
     const defersBeforePrivateChoice = value.id === SECRET_REQUEST_ACTION_ID_V1
       && value.approval.flow === 'deferred' && value.approval.result === 'required';
-    if (resolveActionApprovalFlow(value.approval) !== 'blocking' && !defersBeforePrivateChoice) {
+    if (value.approvalInputCustody === 'live_only' && resolveActionApprovalFlow(value.approval) !== 'blocking' && !defersBeforePrivateChoice) {
       ctx.addIssue({
         code: "custom",
         message: 'live-only approval input custody requires a blocking approval flow',
@@ -799,6 +806,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   outputSchema?: ParsedActionSpec['outputSchema'];
   outputFailures?: ParsedActionSpec['outputFailures'];
   completion?: ParsedActionSpec['completion'];
+  secretInputPaths?: ParsedActionSpec['secretInputPaths'];
   projectObservationInput?: ParsedActionSpec['projectObservationInput'];
   approvalPresentation?: ParsedActionSpec['approvalPresentation'];
   projectObservationOutput?: ParsedActionSpec['projectObservationOutput'];
@@ -806,6 +814,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   accountAuthorityRetirementStatuses?: ParsedActionSpec['accountAuthorityRetirementStatuses'];
   projectAccountAuthorityRetirementStatus?: ParsedActionSpec['projectAccountAuthorityRetirementStatus'];
   approvalInputCustody?: ParsedActionSpec['approvalInputCustody'];
+  approvalInputCustodyForInput?: ParsedActionSpec['approvalInputCustodyForInput'];
   approvalNarrowing?: ParsedActionSpec['approvalNarrowing'];
   projectSessionConfirmation?: ParsedActionSpec['projectSessionConfirmation'];
   execution?: ParsedActionSpec['execution'];
@@ -881,4 +890,12 @@ export function defineActionSpecs(
   specs: readonly PreNormalizedActionSpec[],
 ): readonly PreNormalizedActionSpec[] {
   return specs;
+}
+
+/** Static custody or the custody of an admitted input arm. Review retains that arm. */
+export function requiresLiveApprovalInput(
+  spec: Pick<ActionSpec, 'approvalInputCustody' | 'approvalInputCustodyForInput'>,
+  input: unknown,
+): boolean {
+  return spec.approvalInputCustody === 'live_only' || spec.approvalInputCustodyForInput?.(input) === 'live_only';
 }

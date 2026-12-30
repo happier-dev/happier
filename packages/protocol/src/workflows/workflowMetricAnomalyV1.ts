@@ -309,6 +309,27 @@ export function evaluateWorkflowMetricSeries(
   return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod), periodTo };
 }
 
+/**
+ * A selected Goal window proves its full interval. Scheduled alerts separately use the latest
+ * comparable periods and can tolerate gaps earlier in their history.
+ */
+export function readCompleteWorkflowMetricWindowV1(
+  series: WorkflowMetricSeriesV1,
+  window: CompleteMetricPeriod['period'],
+): Readonly<{ kind: 'complete'; latest: CompleteMetricPeriod } | { kind: 'partial' | 'truncated' }> {
+  if (series.truncatedTail) return { kind: 'truncated' };
+  if (!series.provenance.completeness.complete || series.incompleteCurrentPeriod || series.missingPeriods?.length) {
+    return { kind: 'partial' };
+  }
+  let coveredTo = window.from;
+  for (const { period } of series.periods) {
+    if (period.from !== coveredTo) return { kind: 'partial' };
+    coveredTo = period.to;
+  }
+  const latest = series.periods.at(-1);
+  return latest && coveredTo === window.to ? { kind: 'complete', latest } : { kind: 'partial' };
+}
+
 /** Decide what a scheduled alert observes from its latest complete period. */
 export function decideWorkflowMetricAlertObservation(input: Readonly<{
   condition: Readonly<{ cooldownMs: number }>;

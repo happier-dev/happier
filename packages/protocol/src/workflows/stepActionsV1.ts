@@ -6,8 +6,9 @@ import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { WorkflowDiscussionRoundProjectInputV1Schema, WorkflowDiscussionRoundProjectResultV1Schema } from './workflowDiscussionRoundV1.js';
 import {
   CommandSuccessExitCodesV1Schema,
-  WorkflowMachineCommandOutputV1Schema,
+  WorkflowMachineCommandRunnerOutputV1Schema,
 } from './commandOutputV1.js';
+import { WorkflowReadingReportDeclarationV1Schema } from './workflowReportDeclarationV1.js';
 export {
   CommandSuccessExitCodesV1Schema,
   WorkflowMachineCommandOutputV1Schema,
@@ -30,6 +31,7 @@ export const WorkflowMachineCommandInputV1Schema = lazyZodSchema(() => z.strictO
   env: z.optional(z.record(z.string().check(z.minLength(1), z.refine((key) => !/[=\0]/u.test(key), 'Invalid environment key')),
     z.string().check(z.refine((value) => !value.includes('\0'), 'Environment values cannot contain NUL')))),
   successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
+  report: z.optional(WorkflowReadingReportDeclarationV1Schema),
 }));
 /** What a person reads before a Workflow's Code step runs. */
 const WorkflowCodeStepReviewV1Schema = lazyZodSchema(() => z.strictObject({
@@ -65,7 +67,7 @@ export const WorkflowEffectActionInputSchemasV1 = {
 export const WorkflowEffectActionOutputSchemasV1 = {
   'workflow.discussion.round.project': lazyZodSchema(() => WorkflowDiscussionRoundProjectResultV1Schema),
   'webhooks.call': WorkflowWebhookOutputV1Schema,
-  'machines.command.run': WorkflowMachineCommandOutputV1Schema,
+  'machines.command.run': WorkflowMachineCommandRunnerOutputV1Schema,
 } as const;
 
 const MACHINE_COMMAND_FIELD = { path: 'command', title: 'Command', widget: 'textarea' } as const;
@@ -113,7 +115,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     executionPlacement: 'machine', placements: [],
     bindings: { mcpToolName: 'machines_command_run', rpcMethod: 'machines.command.run' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    inputSchema: WorkflowMachineCommandInputV1Schema, outputSchema: WorkflowMachineCommandOutputV1Schema,
+    inputSchema: WorkflowMachineCommandInputV1Schema, outputSchema: WorkflowEffectActionOutputSchemasV1['machines.command.run'],
     inputHints: { description: 'Run a command in the selected Machine’s Project workspace and read its output and exit status.', fields: [
       { ...MACHINE_COMMAND_FIELD, required: true }, ...MACHINE_COMMAND_INPUT_FIELDS,
     ] },

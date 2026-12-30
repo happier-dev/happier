@@ -98,7 +98,7 @@ import { AutomationRunStateV3Schema } from '@happier-dev/protocol/automations/au
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { loadDaemonMergedProjectionCacheEntry, loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { projectedActionToDefinition } from '@/components/appShell/currentUiContext/contributedActionDefinition';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable } from '@/sync/domains/plugins/ui/projection';
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
@@ -564,7 +564,32 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         return source ? [source] : [];
     };
+    const readWorkflowContributedActionDefinitions = async (selection: Readonly<{ id: QualifiedPluginActionId }>, machineId: string | undefined,
+        caller: WorkflowActionExecuteArgs['context'] | undefined) => {
+        const identity = parseQualifiedPluginActionId(selection.id);
+        if (!identity) return [];
+        if (!machineId) return await params.listContributedActionDefinitions?.(selection) ?? [];
+        account.assertCurrent();
+        const inputs = await loadDaemonMergedProjectionInputs({
+            machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
+            signal: caller?.signal ?? account.invocationSignal, sections: mountedPluginUiSections(identity.pluginId),
+        });
+        account.assertCurrent();
+        const projection = inputs?.pluginUiProjection;
+        if (!projection) return [];
+        const action = createPluginUiProjectedActionResolver(projection.actionsById)(identity);
+        return action && isPluginProjectedActionExecutable(action) ? [{ ...projectedActionToDefinition(action, projection),
+            ...(action.secretInputPaths === undefined ? {} : { secretInputPaths: action.secretInputPaths }) }] : [];
+    };
+    const listContributedActionDefinitions: NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['listContributedActionDefinitions']>
+        = async (selection, caller, placement) => readWorkflowContributedActionDefinitions(selection,
+            placement?.machineId ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined), caller);
     const definitions = createWorkflowDefinitionActions({
+        readReadingActionDefinition: async (id, context, caller) => {
+            const machineId = caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId
+                : context?.machineId ?? resolveUiAccountActionFallbackMachineId(account) ?? undefined;
+            return machineId ? (await readWorkflowContributedActionDefinitions({ id }, machineId, caller))[0] : undefined;
+        },
         allocateDefinitionId: async (owner, signal) => owner?.kind === 'team' ? randomUUID()
             : account.allocateLibraryArtifactId(undefined, signal),
         referenceServerId: account.serverId,
@@ -759,23 +784,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         readProviderConnections: async () => (await import('@/sync/api/account/apiProviderCatalog'))
             .readProviderCatalogInContext(account, account.invocationSignal),
         readRequesterRoles: (roleIds, signal) => readUiRequesterRoles(account, signal ?? account.invocationSignal, roleIds),
-        listContributedActionDefinitions: async (selection, caller, placement) => {
-            const machineId = placement?.machineId
-                ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
-            if (!machineId) return await params.listContributedActionDefinitions?.(selection) ?? [];
-            const identity = parseQualifiedPluginActionId(selection.id);
-            if (!identity) return [];
-            account.assertCurrent();
-            const inputs = await loadDaemonMergedProjectionInputs({
-                machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
-                signal: caller?.signal ?? account.invocationSignal, sections: mountedPluginUiSections(identity.pluginId),
-            });
-            account.assertCurrent();
-            const projection = inputs?.pluginUiProjection;
-            if (!projection) return [];
-            const action = createPluginUiProjectedActionResolver(projection.actionsById)(identity);
-            return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
-        },
+        listContributedActionDefinitions,
         workflowRequesterCustody,
         runBrokerRentalNow: (input, caller) => withActionAccountRequestSignal(account, caller.signal, async signal => {
             account.assertCurrent();

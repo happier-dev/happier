@@ -6165,6 +6165,125 @@ it.each([
   expect(progress.reason?.code).toBe(state === 'failed' ? 'browser_check_not_met' : undefined);
 });
 
+it('keeps runtime backtest operands out of plaintext invocation history and agent inspection through Retry and Replay', async () => {
+  const { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const directory = await projectDirectory();
+  const day = 86_400_000;
+  const to = 80 * day;
+  const privateOperand = 'synthetic-runtime-reading-operand';
+  const source = { action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+    inputs: { connection: { password: privateOperand } }, measure: 'dispatched', unit: 'parcels', subject: 'east',
+    granularity: 'day', rangeInput: 'window' };
+  const definition: WorkflowDefinitionV1 = { version: 1, defaults: retainedConversationDefaults(),
+    inputs: [{ name: 'selectedSource', valueType: 'json', required: true }], blocks: [
+      { kind: 'action', id: 'backtest', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input: {
+        source: { kind: 'input', name: 'selectedSource' }, previewTo: { kind: 'literal', value: to },
+        kind: { kind: 'literal', value: 'threshold' }, seasonality: { kind: 'literal', value: 'none' },
+        direction: { kind: 'literal', value: 'above' }, threshold: { kind: 'literal', value: 25 },
+      } },
+    ],
+  };
+  const originalId = randomUUID();
+  const replayId = randomUUID();
+  const artifactId = 'selected-source-workflow';
+  const original = createWorkflowRunStorageTestkit({ runId: originalId, machineId, origin: { kind: 'direct' } });
+  const replay = createWorkflowRunStorageTestkit({ runId: replayId, machineId, origin: { kind: 'direct' } });
+  const storage = { execute: (operation: Parameters<WorkflowRunStorageTestkit['execute']>[0],
+    options?: Parameters<WorkflowRunStorageTestkit['execute']>[1]) => {
+    const runId = operation.operation === 'list' ? operation.request.runId : 'runId' in operation ? operation.runId : undefined;
+    return (runId === replayId ? replay : original).execute(operation, options);
+  } };
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage,
+    definitions: { get: async () => ({ definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Selected-source reading' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    observeRecovery: ({ run, progress }) => observeWorkflowInvocationRecoveryEvidence({
+      runId: run.id, machineId, progress, credentials: { token: 'token', encryption: null },
+      getRun: async () => { throw new Error('Backtest must not launch a separate Run'); },
+    }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const person = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true, definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const operands: unknown[] = [];
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(), workflowAction: actions,
+    // This is the backtest's one call to the external reading provider.
+    invokeContributedAction: async request => {
+      operands.push(request.input);
+      if (operands.length === 1) return { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+      return { ok: true, result: { kind: 'series', measure: 'dispatched', unit: 'parcels', subject: 'east',
+        period: { from: 44 * day, to }, series: { periods: [{ period: { from: to - day, to }, value: 40 }],
+          provenance: { queryRef: 'east', completeness: { complete: true } } } } };
+    },
+  });
+  const claim = (kit: WorkflowRunStorageTestkit, attempt: number) => ({
+    runId: kit.run().id, attempt, expectedRevision: kit.run().revision,
+    accountCurrentness: currentness, acceptedEnvelope: kit.acceptedEnvelope()!,
+  });
+  const execute = (kit: WorkflowRunStorageTestkit, attempt: number) => workflowDaemonProcess({
+    directory, storage: kit, action: { executor,
+      buildContext: async execution => ({ ...buildWorkflowActionContext(execution), serverId: 'server-1',
+        runtimeAccountId: accountId, bypassApprovals: true, actionCaller: { kind: 'host' } }),
+      observeRun: async () => { throw new Error('Backtest must not launch a separate Run'); },
+    },
+  })(claim(kit, attempt));
+
+  const start = (runId: string, from?: string) => actions({
+    actionId: 'workflow.run.start', context: person,
+    input: { runId, source: { kind: 'inline', definition,
+      ...(from ? { replay: { runId: from } } : { sourceArtifactId: artifactId }) },
+      ...(from ? {} : { inputs: { selectedSource: source } }),
+    },
+  });
+  const assertHistory = async (kit: WorkflowRunStorageTestkit, lifecycle: 'completed' | 'failed') => {
+    const row = kit.rows().map(({ index }) => index).find(index =>
+      index.lifecycle === lifecycle && openRowProgress(kit, index).invocationPath.blockId === 'backtest')!;
+    expect(row.lifecycle).toBe(lifecycle);
+    const progress = openRowProgress(kit, row);
+    expect(progress.execution).toMatchObject({ kind: 'action', input: { source: { subject: 'east' } } });
+    expect.soft(JSON.stringify(progress)).not.toContain(privateOperand);
+    const inspected = await executor.execute('workflow.run.invocations.get', { runId: kit.run().id, invocationId: row.id },
+      { surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
+        callerPermissionMode: 'safe-yolo', actionCaller: { kind: 'host' }, bypassApprovals: true });
+    expect(inspected).toMatchObject({ ok: true, result: { invocation: { index: { id: row.id, lifecycle } } } });
+    expect.soft(JSON.stringify(inspected)).not.toContain(privateOperand);
+    return row;
+  };
+  await expect(start(originalId)).resolves.toMatchObject({ admission: 'created' });
+  await expect(execute(original, 0)).resolves.toMatchObject({ state: 'interrupted' });
+  const failed = await assertHistory(original, 'failed');
+  await expect(start(replayId, originalId)).resolves.toMatchObject({ admission: 'created' });
+  await expect(execute(replay, 0)).resolves.toMatchObject({ state: 'succeeded' });
+  await assertHistory(replay, 'completed');
+
+  const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await actions({
+    actionId: 'workflow.run.invocations.get', input: { runId: originalId, invocationId: failed.id }, context: person,
+  }));
+  const retry = details.invocation.recoveryAvailability?.retry;
+  expect(retry).toMatchObject({ kind: 'available' });
+  if (retry?.kind !== 'available') throw new Error('Backtest could not be retried');
+  await expect(actions({ actionId: 'workflow.run.invocations.retry', context: person,
+    input: { runId: originalId, expectedRevision: original.run().revision, invocation: { recordId: failed.id },
+      causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' } },
+  })).resolves.toMatchObject({ disposition: 'accepted' });
+  // Supply the worker with its next Home claim after the real Retry mutation.
+  await original.execute({ operation: 'transition', runId: originalId, parentAttempt: 1,
+    expectedRevision: original.run().revision, state: 'claimed', checkpointEnvelope: original.checkpointEnvelope()! });
+  await expect(execute(original, 1)).resolves.toMatchObject({ state: 'succeeded' });
+  await assertHistory(original, 'completed');
+
+  expect(operands).toEqual(Array.from({ length: 3 }, () => ({
+    connection: { password: privateOperand }, window: { from: 44 * day, to },
+  })));
+});
+
 it('starts the unassigned locator repair in a fresh Codex Session for the Run requester', async () => {
   const { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
     WORKFLOW_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -6723,6 +6842,92 @@ it.each(['A', 'B'] as const)('opens the actual Run %s producer after two edited 
   expect(opened).toMatchObject({ invocation: {
     index: { runId: producer.run().id, id: rowFor(producer, 'first')!.id }, progress: { result: answer },
   } });
+});
+
+it.each(['plain', 'e2ee'] as const)('retains the original failed Command reading after two occurrence replays (%s)', async mode => {
+  const directory = await projectDirectory();
+  const { encryption, admissionCensus } = await createDirectRunKeyFixture(mode);
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
+    { kind: 'action', id: 'measure', actionId: 'machines.command.run', report: { kind: 'reading' },
+      input: { command: { kind: 'literal', value: 'exit 7' } },
+      onFailure: { then: 'continue', steps: [step('record-failure')] } },
+    step('report'),
+  ] };
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow with a failed measurement' } }) },
+    resolveEncryption: async () => encryption, randomBytes,
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+    definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const report = { reading: { kind: 'unavailable', reason: 'command_failed' },
+    revision: 'original-commit', environment: 'source', runner: machineId } as const;
+  const machineCommandRun = vi.fn(async () => ({ exitCode: 7, stdout: '', stderr: '', report }));
+  const action = { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+    buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) => ({
+      ...buildWorkflowActionContext(execution), bypassApprovals: true,
+    }), observeRun: async () => { throw new Error('Command does not launch a Run'); } };
+  const run = async (prompt: string, prior?: Readonly<{ storage: WorkflowRunStorageTestkit; runCrypto: WorkflowRunDataKeyV1 }>) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, keyCensus: admissionCensus(runId) });
+    stores.set(runId, storage);
+    const fromOccurrencePath = { blockId: 'report', scope: [] };
+    await expect(actions({ actionId: 'workflow.run.start', context, input: { runId,
+      source: { kind: 'inline', sourceArtifactId, definition: { ...definition,
+        blocks: [definition.blocks[0]!, step('report', { document: { text: prompt, references: [], attachments: [] } })] },
+        ...(prior ? { replay: { intent: 'from_occurrence', runId: prior.storage.run().id,
+          sourceAttemptId: rowFor(prior.storage, 'report', prior.runCrypto)!.id,
+          fromOccurrencePath } } : {}) },
+    } })).resolves.toMatchObject({ admission: 'created' });
+    const acceptedEnvelope = storage.acceptedEnvelope()!;
+    const sessionInput = sessionInputBoundary();
+    await expect(workflowDaemonProcess({ directory, storage, sessionInput, action, encryption })({ runId, attempt: 0,
+      expectedRevision: storage.run().revision, accountCurrentness: encryption.witness, acceptedEnvelope }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(prior ? [prompt] : ['record-failure', prompt]);
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
+      await storage.execute({ operation: 'run-key.census', runId })) });
+    if (resolved.kind !== 'available') throw new Error(resolved.reason);
+    return { storage, runCrypto: resolved.encryption.runCrypto };
+  };
+  const original = await run('report');
+  const originalInvocation = rowFor(original.storage, 'measure', original.runCrypto)!;
+  const { runId, id, attempt } = originalInvocation;
+  const reading = { reading: report.reading, source: { revision: report.revision, environment: report.environment, runner: report.runner,
+    invocation: { runId, invocationRecordId: id, invocationAttempt: attempt } } };
+  await expect(actions({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: id }, context })).resolves.toMatchObject({
+    invocation: { index: { lifecycle: 'failed' }, progress: { reason: { code: 'command_failed' }, reading } },
+  });
+
+  let prior = original;
+  for (const prompt of ['edited report', 'final report']) {
+    const replay = await run(prompt, prior);
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...replay.runCrypto,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: replay.storage.run().id },
+      envelope: parseWorkflowStoredContentEnvelopeV1(replay.storage.acceptedEnvelope()!),
+    });
+    if (opened.kind !== 'available' || !('executionSeed' in opened.content) || opened.content.executionSeed?.kind !== 'replay') {
+      throw new Error('Replay seed did not open');
+    }
+    const priorCommand = opened.content.executionSeed.source.facts.find(fact => fact.index.id === id);
+    expect.soft(priorCommand, prompt).toMatchObject({ index: { runId, id, lifecycle: 'failed' },
+      progress: { reason: { code: 'command_failed' }, reading } });
+    expect(priorCommand?.progress.result).toBeUndefined();
+    expect(rowFor(replay.storage, 'measure', replay.runCrypto)).toBeUndefined();
+    prior = replay;
+  }
+  expect(machineCommandRun).toHaveBeenCalledOnce();
 });
 
 it('preserves the typed reason from a mixed Parallel result across occurrence replays', async () => {

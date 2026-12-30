@@ -4,6 +4,7 @@ import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
+import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '../sessionStateFieldActions.js';
 import type { ActionCaller, ActionExecutorContext } from './types.js';
@@ -101,19 +102,20 @@ export function resolveApprovalOriginForRequest(
 export function projectActionApprovalOrigin(
   actionId: ActionId,
   origin: ApprovalRequestOriginV1 | null,
+  input: unknown,
   observationOnly = false,
 ): ApprovalRequestOriginV1 | null {
-  if (!origin || getActionSpec(actionId).approvalInputCustody !== 'live_only'
+  if (!origin || !requiresLiveApprovalInput(getActionSpec(actionId), input)
     && !(observationOnly && actionId === 'plugins.settings.set')) return origin;
   const { toolInput: _privateInput, ...provenance } = origin;
   return provenance;
 }
 
-export function projectActionObservationContext(actionId: ActionId, context: ActionExecutorContext): ActionExecutorContext {
-  if (getActionSpec(actionId).approvalInputCustody !== 'live_only' && actionId !== 'plugins.settings.set'
+export function projectActionObservationContext(actionId: ActionId, input: unknown, context: ActionExecutorContext): ActionExecutorContext {
+  if (!requiresLiveApprovalInput(getActionSpec(actionId), input) && actionId !== 'plugins.settings.set'
     || !context.approvalOrigin) return context;
   return { ...context, approvalOrigin: projectActionApprovalOrigin(actionId,
-    resolveApprovalOriginForRequest(context.approvalOrigin, null), true) };
+    resolveApprovalOriginForRequest(context.approvalOrigin, null), input, true) };
 }
 
 export function resolveApprovalRequestingSessionId(
@@ -443,7 +445,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     // Replay resumes that same root, so retain exactly what its context holds.
     // A readable envelope repeats the input, so live-only input stays with the waiting invocation.
     ...(externalAuthorization?.binding.actionId === params.actionId && params.context.originalActionEnvelope
-      && !(params.context.originalActionEnvelope.v === 1 && getActionSpec(params.actionId).approvalInputCustody === 'live_only')
+      && !(params.context.originalActionEnvelope.v === 1 && requiresLiveApprovalInput(getActionSpec(params.actionId), params.admittedInput ?? params.input))
       ? { originalActionEnvelope: params.context.originalActionEnvelope } : {}),
     ...(proposalKeyEvidence ? { proposalKeyEvidence } : {}),
     ...(externalActionInputSignature ? { externalActionInputSignature } : {}),

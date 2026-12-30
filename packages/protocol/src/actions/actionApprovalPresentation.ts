@@ -37,6 +37,7 @@ import type { JsonValue } from '../json/strictJsonValue.js';
 import { evaluateInputPredicate, InputPathSchema } from '../inputs/inputPredicates.js';
 import type { PluginActionConfirmationV2 } from '../plugins/actions/v2.js';
 import { resolvePluginLocalizedStringV2Text } from '../plugins/contributions/publicTypes.js';
+import { requiresLiveApprovalInput } from './specs/definition.js';
 import { findActionSpec, getActionSpec, type ActionSpec, type ApprovalPresentationContext } from './actionSpecs.js';
 import { PluginLocalInstallActionInputSchema } from './specs/pluginDevelopment.js';
 import type { ApprovalTechnicalInputPath } from './specs/definition.js';
@@ -1673,12 +1674,13 @@ export function describeApprovalActionFields(input: Readonly<{
     return describeNativePermissionChoice({ ...input, actionArgs: input.actionArgs });
   }
   const review = spec.approvalPresentation;
+  const liveApprovalInput = requiresLiveApprovalInput(spec, input.actionArgs);
   const settled = input.status && ['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(input.status);
   // Safe presentation data is not executable input. Only terminal history or a
   // live-only continuation can read its declared schema from stored review.
   // Settling drops the preview; a live-only request's own arguments are that same safe projection.
-  const storedReview = review?.inputSchema && (settled || spec.approvalInputCustody === 'live_only')
-    ? review.inputSchema.safeParse(spec.approvalInputCustody === 'live_only'
+  const storedReview = review?.inputSchema && (settled || liveApprovalInput)
+    ? review.inputSchema.safeParse(liveApprovalInput
       ? readApprovalPresentationPreview(input)?.actionArgs ?? input.actionArgs : input.actionArgs) : null;
   if (review?.projectInput && !storedReview?.success && !spec.inputSchema.safeParse(input.actionArgs).success) {
     // History settled before this review was retained kept no operands to show.
@@ -1719,7 +1721,7 @@ export function describeApprovalActionFields(input: Readonly<{
   // unhinted review fields from that canonical projection, while an explicit
   // approval projection still defines its full reviewed-input contract.
   const observationInput = !spec.approvalPresentation?.projectInput && spec.projectObservationInput
-    ? spec.approvalInputCustody !== 'live_only' && readApprovalPresentationPreview(input)
+    ? !liveApprovalInput && readApprovalPresentationPreview(input)
       && spec.inputSchema.safeParse(input.actionArgs).success
       ? spec.projectObservationInput(input.actionArgs)
       : presentationInput
@@ -1881,7 +1883,7 @@ export function describeApprovalActionFields(input: Readonly<{
       // durable observation projection. Their presence is guaranteed by the
       // admitted invocation that retains the raw input; omission here means
       // withheld, not missing approval context.
-      const withheldByLiveOnlyCustody = spec.approvalInputCustody === 'live_only';
+      const withheldByLiveOnlyCustody = liveApprovalInput;
       if (field.visible && field.required && !declaredNull && !withheldByLiveOnlyCustody) {
         const reason = 'missing_required_context' as const;
         unrepresentable ??= { path: field.path, reason };
@@ -2461,7 +2463,7 @@ export function resolveApprovalRequestApproveAdmission(
     const actionId = ActionIdSchema.safeParse(request.actionId);
     if (actionId.success) {
       const spec = getActionSpec(actionId.data);
-      if (spec.projectObservationInput && spec.approvalInputCustody !== 'live_only') {
+      if (spec.projectObservationInput && !requiresLiveApprovalInput(spec, request.actionArgs)) {
         const admitted = parseRetainedApprovalActionInput(spec, request.actionArgs);
         if (!admitted.success) {
           const details = { path: admitted.error.issues[0]?.path.join('.') ?? '', reason: 'missing_required_context' as const };

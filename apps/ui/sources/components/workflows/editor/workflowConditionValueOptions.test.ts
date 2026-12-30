@@ -15,6 +15,17 @@ const step = (id: string): WorkflowStep => ({ kind: 'step', id, name: id,
     document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
 
 describe('workflow prompt reference scope', () => {
+    it('offers the reading path for the Command that declared it', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'report-values', blocks: [
+            { kind: 'action', id: 'command', actionId: 'machines.command.run', input: {} },
+            { kind: 'action', id: 'measure', actionId: 'machines.command.run', input: {}, report: { kind: 'reading' } },
+            step('use'),
+        ] });
+        const options = listWorkflowConditionValueOptions(draft, 'use').flatMap(({ reference }) =>
+            reference.kind === 'result' && reference.path[0] === 'reading' ? [reference.producer.blockId] : []);
+        expect(options).toEqual(['measure']);
+    });
+
     it('switches numeric comparisons to text rules when selecting either workspace field', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'workspace-rule', blocks: [step('producer'), step('consumer')] });
         const options = listWorkflowConditionValueOptions(draft, 'consumer');
