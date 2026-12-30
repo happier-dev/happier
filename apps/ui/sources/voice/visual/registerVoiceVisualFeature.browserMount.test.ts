@@ -306,7 +306,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             stt() { throw new Error('Expected text input in the socket probe'); },
             tts: { async *synthesize() {} },
         }, defaultVoiceBridgeLimits, (type, fields) => { replies.emit(type, fields); },
-        (code) => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true, audioInput: false });
+        (code) => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true });
         send({ type: 'session.update', session: { tools: [{ type: 'function', name: toolName, parameters: { type: 'object' } }] } });
         const respond = async () => {
             const done = once(replies, 'response.done', { signal: AbortSignal.timeout(3000) });

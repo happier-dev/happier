@@ -5,8 +5,8 @@ import { VOICE_REALTIME_AWAITING_SESSION_REPLY } from '@happier-dev/protocol/voi
 import { VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import WebSocket from 'ws';
-import { conversationPcmBytesPerSecond, createIngressBudget, geminiAudioTokensPerSecond, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
-import { LlmProviderRejection, record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession, type VoiceInputAudio, type VoiceInputImage, type VoiceInputPart } from './adapters.js';
+import { createIngressBudget, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
+import { LlmProviderRejection, record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession, type VoiceInputImage, type VoiceInputPart } from './adapters.js';
 import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedProviderTokens, type AccumulatedLlmUsage, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
@@ -67,16 +67,6 @@ function encodeToolArguments(call: ToolCall, nativeGemini: boolean): string {
   return args;
 }
 
-function pcmByteLength(pcm: string): number {
-  return pcm.length / 4 * 3 - (pcm.endsWith('==') ? 2 : pcm.endsWith('=') ? 1 : 0);
-}
-
-function readInputAudio(part: Record<string, unknown>): VoiceInputAudio {
-  const pcm = string(part.audio);
-  if (!isCanonicalPaddedBase64(pcm) || pcmByteLength(pcm) % 2 !== 0) throw new Error();
-  return { type: 'audio', pcm };
-}
-
 // {"messages":,"tools":} is 22 ASCII bytes; used for exact byte-length context budgeting.
 const CONTEXT_ENVELOPE_OVERHEAD_BYTES = 22;
 
@@ -93,7 +83,7 @@ function readTextOutput(value: unknown): boolean | undefined {
 export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send,
   stop: (code: HostedVoiceConversationStopCause, diagnostic?: { status: number }) => void,
   usage: VoiceProviderUsage = createProviderUsage(), budget: VoiceProviderBudget = {},
-  gemini?: { imageInput: boolean; audioInput: boolean }) {
+  gemini?: { imageInput: boolean }) {
   const dictation = purpose === 'dictation';
   const history: Message[] = [];
   const outputs = new Map<string, Output>();
@@ -141,7 +131,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let uncommittedAudioBytes = 0;
   let pendingContextBytes = 0;
   let pendingHistoryStart = 0; // First queued history item charged to pendingContextBytes.
-  const turnMedia = new Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; audioTokens: number; queued: boolean }>();
+  const turnMedia = new Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; queued: boolean }>();
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
@@ -187,14 +177,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     }
     if (attached && (message.role === 'user' || message.role === 'tool')) {
       let imageTokens = 0;
-      let audioTokens = 0;
       for (const part of Array.isArray(attached) ? attached : [attached]) {
         if (part.type === 'image') imageTokens += geminiHighImageResolution.tokens;
-        if (part.type === 'audio') {
-          audioTokens += Math.ceil(pcmByteLength(part.pcm) * geminiAudioTokensPerSecond / conversationPcmBytesPerSecond);
-        }
       }
-      turnMedia.set(message, { bytes: mediaBytes, attachedTextBytes, imageTokens, audioTokens, queued: true });
+      turnMedia.set(message, { bytes: mediaBytes, attachedTextBytes, imageTokens, queued: true });
     }
     return true;
   }
@@ -263,7 +249,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     let mediaBytes = 0;
     let attachedTextBytes = 0;
     let imageTokens = 0;
-    let audioTokens = 0;
     let firstMediaIndex = Infinity;
     for (let i = 0; i < history.length; i++) {
       const item = history[i]!;
@@ -273,7 +258,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           mediaBytes += media.bytes;
           attachedTextBytes += media.attachedTextBytes;
           imageTokens += media.imageTokens;
-          audioTokens += media.audioTokens;
           firstMediaIndex = Math.min(firstMediaIndex, i);
         }
       }
@@ -294,7 +278,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       const totalCount = contextCount + (hasSystem ? 1 : 0);
       const totalSum = contextBytesSum + systemBytes;
       const messagesBytes = totalCount === 0 ? 2 : 2 + totalSum + (totalCount - 1);
-      inputTokens = (totalCount === 0 ? 0 : Math.ceil((messagesBytes + attachedTextBytes) / 4)) + toolTokens + imageTokens + audioTokens;
+      inputTokens = (totalCount === 0 ? 0 : Math.ceil((messagesBytes + attachedTextBytes) / 4)) + toolTokens + imageTokens;
       fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + mediaBytes + serializedToolsBytes <= limits.maxContextBytes;
       return Boolean(exactSpeech) || (fitsContext && inputTokens < remainingTokens);
     }, index => {
@@ -304,7 +288,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
     }, firstMediaIndex);
     if (!trimmed) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
-    const hasMedia = !exactSpeech && (imageTokens > 0 || audioTokens > 0);
+    const hasMedia = !exactSpeech && imageTokens > 0;
     const projectedMediaRefusal = () => hasMedia
       ? providerBudgetRefusal({ ...usage, inputTokens: usage.inputTokens + inputTokens }, budget)
       : undefined;
@@ -424,7 +408,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             }
             turnUsage = value;
             turn.awaitingUsage = event.usage.output === undefined
-              || (imageTokens > 0 && !value.imageInputTokens) || (audioTokens > 0 && !value.audioInputTokens);
+              || (imageTokens > 0 && !value.imageInputTokens);
             const refusal = providerBudgetRefusal(usage, budget);
             if (refusal) return stop(refusal);
           }
@@ -729,32 +713,30 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           } else if (messageParts) {
             const parts = messageParts;
             const hasImage = parts.some(part => part.type === 'input_image');
-            const hasAudio = parts.some(part => part.type === 'input_audio');
             if (hasImage && (item.role !== 'user' || !gemini?.imageInput)) {
               send('error', { error: { code: 'voice_image_input_unavailable' } });
               return;
             }
-            if (hasAudio && (item.role !== 'user' || !gemini?.audioInput)) {
+            if (parts.some(part => part.type === 'input_audio')) {
               send('error', { error: { code: 'voice_audio_input_unavailable' } });
               return;
             }
             // Settled tools wait only for the next reply, which this turn asks for.
             const toolsRunning = pendingTools !== undefined && pendingTools.results.size !== pendingTools.calls.length;
-            if ((hasImage || hasAudio) && (active || toolsRunning)) {
-              send('error', { error: { code: hasImage ? 'voice_image_turn_started' : 'voice_audio_turn_started' } });
+            if (hasImage && (active || toolsRunning)) {
+              send('error', { error: { code: 'voice_image_turn_started' } });
               return;
             }
             const firstImage = parts.findIndex(part => part.type === 'input_image');
             const spokenParts = firstImage < 0 ? parts : parts.slice(0, firstImage);
             const content = spokenParts.map(part => string(part.text)).filter(Boolean).join(' ');
-            if (!content && !hasImage && !hasAudio) throw new Error();
+            if (!content && !hasImage) throw new Error();
             const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content }
               : item.role === 'assistant' ? { role: 'assistant', content } : { role: 'user', content };
             let attachedTextBytes = 0;
-            if (message.role === 'user' && (hasImage || hasAudio)) {
+            if (message.role === 'user' && hasImage) {
               message.parts = parts.flatMap<VoiceInputPart>((part, index) => {
                 if (part.type === 'input_image') return [readInputImage(part)];
-                if (part.type === 'input_audio') return [readInputAudio(part)];
                 const text = string(part.text);
                 // Earlier text is already represented by the retained message content.
                 if (text && firstImage >= 0 && index > firstImage) attachedTextBytes += Buffer.byteLength(JSON.stringify(text)) - 2;

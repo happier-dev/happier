@@ -4,14 +4,13 @@ import type { ClientRequest, IncomingMessage } from 'node:http';
 import { TextDecoder } from 'node:util';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, type HostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
-import { conversationPcmBytesPerSecond, conversationPcmSampleRate, defaultVoiceBridgeLimits, geminiFlashLiteModel, geminiHighImageResolution } from './limits.js';
+import { defaultVoiceBridgeLimits, geminiFlashLiteModel, geminiHighImageResolution } from './limits.js';
 import { promptTokenFieldsByModality, type LlmUsage } from './usage.js';
 
 export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string }; extra_content?: unknown; providerId?: string };
 export type Tool = { type: 'function'; function: { name: string; description?: string; parameters?: Record<string, unknown> } };
 export type VoiceInputImage = { type: 'image'; mimeType: string; data: string };
-export type VoiceInputAudio = { type: 'audio'; pcm: string };
-export type VoiceInputPart = { type: 'text'; text: string } | VoiceInputImage | VoiceInputAudio;
+export type VoiceInputPart = { type: 'text'; text: string } | VoiceInputImage;
 export type Message =
   | { role: 'system' | 'context'; content: string }
   | { role: 'user'; content: string; parts?: VoiceInputPart[] }
@@ -183,24 +182,6 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
   };
 }
 
-function pcmAsWav(pcmBase64: string): string {
-  const pcm = Buffer.from(pcmBase64, 'base64');
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write('WAVEfmt ', 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); // Linear PCM
-  header.writeUInt16LE(1, 22); // Mono
-  header.writeUInt32LE(conversationPcmSampleRate, 24);
-  header.writeUInt32LE(conversationPcmBytesPerSecond, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write('data', 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]).toString('base64');
-}
-
 function emittedTextForPart(emittedText: string, offset: number, partText: string): string {
   if (emittedText.startsWith(partText, offset)) return partText;
   // Synthesis trims each batch and rejoins the transcript with spaces.
@@ -260,7 +241,6 @@ function geminiContents(messages: Message[], useImageResolution: boolean) {
     } else if (message.role === 'user' && message.parts) {
       for (const part of message.parts) {
         if (part.type === 'text') user.parts.push({ text: part.text });
-        else if (part.type === 'audio') user.parts.push({ inlineData: { mimeType: 'audio/wav', data: pcmAsWav(part.pcm) } });
         else user.parts.push({
           inlineData: { mimeType: part.mimeType, data: part.data },
           ...(useImageResolution ? { mediaResolution: { level: geminiHighImageResolution.level } } : {}),

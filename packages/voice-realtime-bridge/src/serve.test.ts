@@ -417,7 +417,6 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
   const image = budgetTestImage;
   const imagePart = { type: 'input_image', image_url: `data:image/png;base64,${image}` };
   const imageOnOpeningTurn = delivery === 'user turn';
-  const pcm = Buffer.alloc(48_000, 1);
   const nativePath = '/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent';
   const requests: Array<{ url: URL; body: unknown; apiKey: string | null; redirect?: RequestRedirect }> = [];
   const reports: unknown[] = [];
@@ -447,17 +446,14 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
       return new Response('data: {"choices":[{"delta":{"content":"Compatible response."}}]}\n\ndata: [DONE]\n\n');
     }
     const imageTokens = requests.length === 2 || (requests.length === 1 && imageOnOpeningTurn) ? 4 : 0;
-    const audioTokens = imageOnOpeningTurn && requests.length <= 2 ? 3 : 0;
     const usageMetadata = {
       promptTokenCount: 12, candidatesTokenCount: 5, thoughtsTokenCount: 2,
-      ...(imageTokens ? { cachedContentTokenCount: audioTokens ? 3 : 2, cacheTokensDetails: [
+      ...(imageTokens ? { cachedContentTokenCount: 2, cacheTokensDetails: [
         { modality: 'TEXT', tokenCount: 1 }, { modality: 'IMAGE', tokenCount: 1 },
-        ...(audioTokens ? [{ modality: 'AUDIO', tokenCount: 1 }] : []),
       ] } : {}),
       promptTokensDetails: [
-        { modality: 'TEXT', tokenCount: 12 - imageTokens - audioTokens },
+        { modality: 'TEXT', tokenCount: 12 - imageTokens },
         ...(imageTokens ? [{ modality: 'IMAGE', tokenCount: imageTokens }] : []),
-        ...(audioTokens ? [{ modality: 'AUDIO', tokenCount: audioTokens }] : []),
       ],
     };
     const parts = requests.length === 1 ? [{ functionCall, thoughtSignature }] : [{ text: 'Run one is ready.' }];
@@ -510,9 +506,11 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
     socket = connection;
     const fundedSession = once(connection, 'message');
     const completions: Array<{ status: string; output: Array<{ call_id?: string }> }> = [];
+    const errors: unknown[] = [];
     connection.on('message', data => {
       const event = JSON.parse(String(data));
       if (event.type === 'response.done') completions.push(event.response);
+      if (event.type === 'error') errors.push(event.error);
     });
     await once(connection, 'open');
     expect(JSON.parse(String((await fundedSession)[0]))).toMatchObject({
@@ -525,14 +523,27 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
     connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
       type: 'message', role: 'system', content: [{ type: 'input_text', text: context }],
     } }));
+    if (imageOnOpeningTurn) {
+      connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+        type: 'message', role: 'user', content: [
+          { type: 'input_text', text: 'Reject this mixed item.' },
+          imagePart,
+          { type: 'input_audio', audio: Buffer.alloc(48_000, 1).toString('base64') },
+        ],
+      } }));
+    }
     connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
       type: 'message', role: 'user', content: [
         { type: 'input_text', text: 'Check the run in this image.' },
-        ...(imageOnOpeningTurn ? [imagePart, { type: 'input_audio', audio: pcm.toString('base64') }] : []),
+        ...(imageOnOpeningTurn ? [imagePart] : []),
       ],
     } }));
     connection.send(JSON.stringify({ type: 'response.create' }));
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(JSON.stringify(requests[0]?.body).includes('audio/wav')).toBe(false);
+    expect(JSON.stringify(requests[0]?.body)).not.toContain('Reject this mixed item.');
     await vi.waitFor(() => expect(completions).toHaveLength(1));
+    expect(errors).toEqual(imageOnOpeningTurn ? [{ code: 'voice_audio_input_unavailable' }] : []);
 
     expect(requests.map(({ url }) => url.pathname)).toEqual([nativePath]);
     expect(requests[0]?.url.searchParams.get('alt')).toBe('sse');
@@ -543,18 +554,10 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
         { text: 'Check the run in this image.' },
         ...(imageOnOpeningTurn ? [
           { inlineData: { mimeType: 'image/png', data: image }, mediaResolution: { level: 'MEDIA_RESOLUTION_HIGH' } },
-          { inlineData: { mimeType: 'audio/wav', data: expect.stringMatching(/^UklGR/) } },
         ] : []),
       ]) })]),
     });
     expect(JSON.stringify(requests[0]?.body).includes(image)).toBe(imageOnOpeningTurn);
-    if (imageOnOpeningTurn) {
-      const { contents } = requests[0]!.body as { contents: Array<{ parts: Array<{ inlineData?: { data: string; mimeType: string } }> }> };
-      const audio = contents.flatMap(content => content.parts).find(part => part.inlineData?.mimeType === 'audio/wav')!.inlineData!;
-      const wav = Buffer.from(audio.data, 'base64');
-      expect(wav.readUInt32LE(24)).toBe(24_000);
-      expect(wav.subarray(44)).toEqual(pcm);
-    }
     expect(JSON.stringify(requests[0]?.body)).toContain(context);
     expect(completions[0]).toMatchObject({ status: 'completed', output: [
       { type: 'function_call', name: functionCall.name, arguments: JSON.stringify(functionCall.args) },
@@ -614,10 +617,9 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
     await vi.waitFor(() => expect(reports).toEqual([
       expect.objectContaining({ providerUsage: expect.objectContaining({
         inputTokens: 36, imageInputTokens: imageOnOpeningTurn ? 8 : 4,
-        audioInputTokens: imageOnOpeningTurn ? 6 : 0,
-        textInputTokens: imageOnOpeningTurn ? 22 : 32,
-        cachedInputTokens: imageOnOpeningTurn ? 6 : 2, cachedImageInputTokens: imageOnOpeningTurn ? 2 : 1,
-        cachedAudioInputTokens: imageOnOpeningTurn ? 2 : 0, cachedTextInputTokens: imageOnOpeningTurn ? 2 : 1,
+        audioInputTokens: 0, textInputTokens: imageOnOpeningTurn ? 28 : 32,
+        cachedInputTokens: imageOnOpeningTurn ? 4 : 2, cachedImageInputTokens: imageOnOpeningTurn ? 2 : 1,
+        cachedAudioInputTokens: 0, cachedTextInputTokens: imageOnOpeningTurn ? 2 : 1,
         outputTokens: 21, llmUsageIncomplete: false,
       }) }),
     ]));
@@ -921,8 +923,10 @@ it.each([
 
   const recognition = speechStarts ? createServer() : undefined;
   const recognizers = recognition && new WebSocketServer({ server: recognition });
+  let recognitionAudio: unknown;
   if (recognition && recognizers) {
-    recognizers.on('connection', socket => socket.once('message', () => {
+    recognizers.on('connection', socket => socket.once('message', (data, isBinary) => {
+      if (isBinary) recognitionAudio = data;
       socket.send(JSON.stringify({ type: 'SpeechStarted' }));
       socket.send(JSON.stringify({
         type: 'Results', is_final: true, speech_final: true,
@@ -1004,12 +1008,15 @@ it.each([
       return;
     }
     if (speechStarts) {
-      send('input_audio_buffer.append', { audio: Buffer.alloc(4_800).toString('base64') });
+      const pcm = Buffer.alloc(4_800, 1);
+      send('input_audio_buffer.append', { audio: pcm.toString('base64') });
       await vi.waitFor(() => expect(completions).toHaveLength(1));
       expect(completions[0]?.status).toBe('completed');
+      expect(recognitionAudio).toEqual(pcm);
       expect(requests).toHaveLength(1);
       expect(requests[0]).toContain('Question from the same turn');
       expect(requests[0]).toContain(voiceImage);
+      expect(requests[0]).not.toContain('audio/wav');
       await closeAndReport();
       return;
     }

@@ -38,9 +38,12 @@ for the required secrets, provider settings and defaults.
   durable usage after the reconnect window or original expiry. The bridge emits
   `error.error.code = voice_lease_expired` and closes with code 4001 at the
   earlier of token expiry and exhausted connected time.
-- The socket carries 24 kHz mono PCM16. Tools execute on the client. The bridge
-  forwards the tool definitions supplied by the existing client and waits for
-  every result in a tool batch before generating the next reply.
+- The socket carries 24 kHz mono PCM16 to speech recognition. The Hosted
+  reasoning model receives the transcript, shared context, and supported pictures.
+  A conversation item containing raw audio receives `voice_audio_input_unavailable`.
+  Tools execute on the client. The bridge forwards the tool definitions supplied
+  by the existing client and waits for every result in a tool batch before
+  generating the next reply.
 - A dictation lease accepts audio, commit, and clear. Its commit flushes the
   recognition stream and emits a final transcript, including an empty transcript
   for silence. Ship matching Home and bridge builds for dictation support.

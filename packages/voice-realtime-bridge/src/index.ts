@@ -237,7 +237,6 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         if (stillAdmitted()) stop(code, Date.now(), 1008, diagnostic);
       }, providerUsage, options.providerBudget, options.nativeGemini && {
         imageInput: options.nativeGemini.pricedMedia && claim.supportsImageInput === true,
-        audioInput: options.nativeGemini.pricedMedia,
       });
       if (finished) dispose();
       else scheduleExpiry();
