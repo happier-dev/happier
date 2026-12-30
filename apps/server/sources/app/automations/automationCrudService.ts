@@ -5971,19 +5971,25 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             ?? (inputSuppliesTemplate && effectiveTemplateCiphertext !== existing.templateCiphertext)) || targetTypeChanged;
         const restrictedArmingGrant = params.input.restrictedArmingGrant;
         const effectiveAssignments = params.input.assignments ?? existing.assignments;
-        const { armedWorkflowGrant: retainedGrant } = await tx.automation.findUniqueOrThrow({
-            where: { id: existing.id }, select: { armedWorkflowGrant: true },
-        });
-        const retainedKept = readAutomationKeptStartGrant(retainedGrant);
-        const movesKept = retainedKept && (
-            effectiveAssignments.filter(assignment => assignment.enabled !== false).length !== 1
-            || !effectiveAssignments.some(assignment => assignment.enabled !== false && assignment.machineId === retainedKept.machineId)
-        );
         const revisionUpdate = templateSemanticsWritten
             ? { templateVersion: existing.templateVersion + 1 }
             : (dispatchChanged || restrictedArmingGrant)
                 ? advanceAutomationDefinitionRevision(existing)
                 : undefined;
+        const clearsArmedWorkflowGrant = (!effectiveEnabled && existing.enabled)
+            || revisionUpdate !== undefined
+            || effectiveScopeSessionId !== existing.scopeSessionId
+            || effectiveWorkflowDefinitionId !== existing.workflowDefinitionId;
+        const retainedGrant = !restrictedArmingGrant && clearsArmedWorkflowGrant
+            ? null
+            : (await tx.automation.findUniqueOrThrow({
+                where: { id: existing.id }, select: { armedWorkflowGrant: true },
+            })).armedWorkflowGrant;
+        const retainedKept = readAutomationKeptStartGrant(retainedGrant);
+        const movesKept = retainedKept && (
+            effectiveAssignments.filter(assignment => assignment.enabled !== false).length !== 1
+            || !effectiveAssignments.some(assignment => assignment.enabled !== false && assignment.machineId === retainedKept.machineId)
+        );
         const armedWorkflowGrant = restrictedArmingGrant
             ? await prepareArmedWorkflowGrantInTx(tx, {
                 accountId: params.accountId, automationId: existing.id, enabled: effectiveEnabled,
@@ -5991,8 +5997,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
                 templateVersion: existing.templateVersion + 1, grant: restrictedArmingGrant,
                 assignments: effectiveAssignments, retainedGrant,
             })
-            : (!effectiveEnabled && existing.enabled || revisionUpdate || effectiveScopeSessionId !== existing.scopeSessionId
-                || effectiveWorkflowDefinitionId !== existing.workflowDefinitionId || movesKept)
+            : (clearsArmedWorkflowGrant || movesKept)
                 ? prismaRuntime.DbNull
                 : undefined;
         const observationBoundaryNow = new Date();
