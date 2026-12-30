@@ -824,7 +824,16 @@ A connected GitHub token can let Happier use GitHub REST APIs for:
 
 The local `gh` CLI is not stored as a connected service. If `gh` is installed and authenticated with `gh auth login`, Happier can use it as an optional fallback for GitHub source-control workflows.
 
-GitLab is not currently documented as a connected service in Happier. GitLab merge-request workflows use an authenticated local `glab` CLI when available, or a no-auth compare URL fallback.
+### GitLab, Bitbucket and Azure DevOps
+
+In 0.3 development builds you can connect these accounts too, for pull requests or merge requests. GitLab also brings its issues.
+
+- **GitLab.com:** a personal access token.
+- **Self-managed GitLab:** a personal access token from that deployment, plus its HTTPS address.
+- **Bitbucket:** your email or username, plus an API token.
+- **Azure DevOps:** your organization or collection address, plus a personal access token.
+
+A GitLab token needs `read_api` to read merge requests and issues, and `api` to change them. See [Pull requests](/code/pull-requests#provider-support) for what each provider supports. Older versions use an authenticated local `glab` CLI for GitLab instead.
 
 ### Why web behaves differently
 
@@ -855,8 +864,9 @@ Important limitations:
 | --- | --- | --- |
 | Publish repository to GitHub | Connected `github` token when enabled | Authenticated `gh` CLI |
 | GitHub pull requests | Connected `github` token when enabled | Authenticated `gh` CLI, then compare URL |
-| GitLab merge requests | Not a connected service today | Authenticated `glab` CLI, then compare URL |
-| Bitbucket pull requests | Not a connected service today | Compare URL only |
+| GitLab merge requests | Connected GitLab account (0.3 development) | Compare URL; older versions use an authenticated `glab` CLI |
+| Bitbucket pull requests | Connected Bitbucket account (0.3 development) | Compare page in the browser |
+| Azure DevOps pull requests | Connected Azure DevOps account (0.3 development) | Compare page in the browser |
 
 This means a user who already has `gh` installed and authenticated can use GitHub PR/publish features without connecting GitHub in Happier first when the source-control integration supports that fallback. Connecting GitHub is still the preferred cross-machine path where available because the credential can be reused by the daemon on the target machine.
 

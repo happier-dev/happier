@@ -96,7 +96,7 @@ In **0.3 development**, publishing reuses an existing repository only when its v
 Current scope:
 
 - GitHub repository publishing is supported.
-- GitLab and Bitbucket repository creation are not currently supported from Happier.
+- In 0.3 development, Happier can also create repositories on GitLab, Bitbucket and Azure DevOps with a connected account. Released versions create them on GitHub only.
 - Publishing is explicit; Happier does not create a repository, remote, commit, or push without a user action.
 
 ## Commit-message suggestions in Projects
@@ -382,7 +382,7 @@ Happier refuses an operation rather than attempting one that could lose work:
 
 - Line-level staging works on text diffs; binary and conflict cases fall back to whole-file actions.
 - The commit-message generator needs daemon support for execution runs.
-- Publishing a repository is supported for GitHub. GitLab and Bitbucket repository publishing are not.
+- Released versions publish a repository to GitHub only. 0.3 development adds GitLab, Bitbucket and Azure DevOps.
 
 ## Sapling
 
