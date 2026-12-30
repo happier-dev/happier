@@ -630,25 +630,23 @@ describe('handleNewMessageSocketUpdate', () => {
         expect(onMessageGapDetected).not.toHaveBeenCalled();
     });
 
-    it('defers a possible Claude shell row until its session identity is available', async () => {
-        const markSessionTranscriptStale = vi.fn();
-        const { params, applyMessages, markSessionMaterializedMaxSeq, fetchSessions } = buildHarness({
+    it('keeps shell-like text literal when an existing Session has no known Agent after hydration', async () => {
+        const { params, applyMessages } = buildHarness({
             updateData: buildUpdate({
                 sid: 's1', messageId: 'shell', messageSeq: 2,
                 content: { t: 'plain', v: {
                     role: 'user', content: { type: 'text', text: '<bash-input>pwd</bash-input>' }, meta: { sentFrom: 'cli' },
                 } },
             }),
-            getSession: () => undefined,
-            markSessionTranscriptStale,
+            getSession: () => ({ ...buildSession('s1'), encryptionMode: 'plain' }),
+            hydrateSessionAgent: async () => null,
         });
 
         await handleNewMessageSocketUpdate(params);
 
-        expect(applyMessages).not.toHaveBeenCalled();
-        expect(markSessionMaterializedMaxSeq).not.toHaveBeenCalled();
-        expect(markSessionTranscriptStale).toHaveBeenCalledWith('s1', { updateType: 'new-message', seq: 2, messageId: 'shell' });
-        expect(fetchSessions).toHaveBeenCalledTimes(1);
+        expect(applyMessages).toHaveBeenCalledWith('s1', [expect.objectContaining({
+            id: 'shell', role: 'user', content: { type: 'text', text: '<bash-input>pwd</bash-input>' },
+        })]);
     });
 
     it('does not log an error when session encryption is missing for an unknown session (fetches sessions)', async () => {

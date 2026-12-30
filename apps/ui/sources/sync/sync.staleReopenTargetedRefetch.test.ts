@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 // C6/D2a (stale-reopen targeted refetch): when a session becomes visible with stale-message
 // markers (rows edited while hidden), onSessionVisible must refetch only the stale region and
@@ -165,9 +166,10 @@ async function flushAsyncWork(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-async function seedLoadedHistorySession(options: { withStreamSegment?: boolean } = {}): Promise<{ sync: typeof import('./sync').sync }> {
+async function seedLoadedHistorySession(options: { withStreamSegment?: boolean; sessionId?: string } = {}): Promise<{ sync: typeof import('./sync').sync }> {
     const { sync } = await import('./sync');
     const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
+    const sessionId = options.sessionId ?? SESSION_ID;
     sync.disconnectServer();
 
     const history = Array.from({ length: 20 }, (_unused, index) => buildMessage(`mm${index + 1}`, index + 1));
@@ -182,15 +184,15 @@ async function seedLoadedHistorySession(options: { withStreamSegment?: boolean }
             } },
         };
     }
-    storage.getState().applySessions([createSession(SESSION_ID, 20)]);
-    storage.getState().applyMessages(SESSION_ID, history);
-    storage.getState().applyMessagesLoaded(SESSION_ID);
+    storage.getState().applySessions([createSession(sessionId, 20)]);
+    storage.getState().applyMessages(sessionId, history);
+    storage.getState().applyMessagesLoaded(sessionId);
 
     syncForTest.encryption = { getSessionEncryption: () => null };
-    syncForTest.activeServerSessionIds = new Set<string>([SESSION_ID]);
+    syncForTest.activeServerSessionIds = new Set<string>([sessionId]);
     syncForTest.hasFetchedSessionsSnapshotForActiveServer = true;
     syncForTest.isForeground = true;
-    syncForTest.sessionMaterializedMaxSeqById = { [SESSION_ID]: 20 };
+    syncForTest.sessionMaterializedMaxSeqById = { [sessionId]: 20 };
     requestMock.mockImplementation(() => Promise.resolve(emptyMessagesResponse()));
     requestMock.mockClear();
     return { sync };
@@ -396,8 +398,9 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
         expect(syncForTest.deferredTranscriptState.staleMessageSeqsBySessionId[SESSION_ID]).toEqual({ mm15: 15 });
     });
 
-    it('repairs a deferred shell row when a mounted Session learns its Agent', async () => {
-        const { sync } = await seedLoadedHistorySession();
+    it.each([false, true])('loads a shell row after the Session learns its Agent (overlapping page: %s)', async (loadPage) => {
+        const sessionId = loadPage ? 's-shell-with-page' : 's-shell-without-page';
+        const { sync } = await seedLoadedHistorySession({ sessionId });
         const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
         syncForTest.credentials = { token: 'hdr.eyJzdWIiOiJ0ZXN0In0.sig', secret: 'secret' };
         const row = {
@@ -406,10 +409,12 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
                 role: 'user', content: { type: 'text', text: '<bash-input>pwd</bash-input>' }, meta: { sentFrom: 'cli' },
             } },
         };
+        const hydration = createDeferred<void>();
         requestMock.mockImplementation(async (path: string) => {
-            if (path === `/v2/sessions/${SESSION_ID}`) {
+            if (path === `/v2/sessions/${sessionId}`) {
+                await hydration.promise;
                 return Response.json({ session: {
-                    ...createSession(SESSION_ID, 21),
+                    ...createSession(sessionId, 21),
                     dataEncryptionKey: null,
                     metadata: JSON.stringify({ path: '/workspace', host: 'dev', flavor: 'claude' }),
                     metadataVersion: 2,
@@ -421,19 +426,30 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             }
             return emptyMessagesResponse();
         });
-        const releaseVisibleSurface = registerSessionVisibleSurface(SESSION_ID);
+        const releaseVisibleSurface = registerSessionVisibleSurface(sessionId);
         try {
-            await syncForTest.handleUpdate({
+            const socketUpdate = syncForTest.handleUpdate({
                 id: 'new-shell-21', seq: 21, createdAt: 21,
-                body: { t: 'new-message', sid: SESSION_ID, message: row },
+                body: { t: 'new-message', sid: sessionId, message: row },
             });
-            await expect.poll(() => storage.getState().sessions[SESSION_ID]?.metadata?.flavor).toBe('claude');
+            await expect.poll(() => requestMock.mock.calls.some(([path]) => path === `/v2/sessions/${sessionId}`)).toBe(true);
+            const page = loadPage ? sync.loadNewerMessages(sessionId) : null;
+            if (page) {
+                await expect.poll(() => messagesRequestPaths().length).toBeGreaterThan(0);
+                await flushAsyncWork();
+            }
+            hydration.resolve();
+            await socketUpdate;
+            await page;
+            await expect.poll(() => storage.getState().sessions[sessionId]?.metadata?.flavor).toBe('claude');
             await expect.poll(() => {
-                const transcript = storage.getState().sessionMessages[SESSION_ID];
+                const transcript = storage.getState().sessionMessages[sessionId];
                 return Object.values(transcript?.messagesById ?? {}).find((message) => message.realID === row.id);
             }).toMatchObject({ text: '!pwd' });
-            expect(storage.getState().sessionMessages[SESSION_ID].messageIdsOldestFirst).toHaveLength(21);
+            expect(storage.getState().sessionMessages[sessionId].messageIdsOldestFirst).toHaveLength(21);
+            expect(requestMock.mock.calls.filter(([path]) => path === `/v2/sessions/${sessionId}`)).toHaveLength(1);
         } finally {
+            hydration.resolve();
             releaseVisibleSurface();
             sync.disconnectServer();
         }

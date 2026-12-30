@@ -1643,13 +1643,21 @@ class Sync {
           });
       }
 
-      private getMessageDecryptBatchOptions() {
+      private getSessionMessagesPageOptions() {
           return {
               initialMessageDecryptBatchSize: this.syncTuning.initialMessageDecryptBatchSize,
               messageDecryptBatchSize: this.syncTuning.messageDecryptBatchSize,
               messageDecryptYieldDelayMs: this.syncTuning.messageDecryptYieldDelayMs,
+              hydrateSessionAgent: this.hydrateSessionAgentForTranscript,
           };
       }
+
+      private hydrateSessionAgentForTranscript = async (sessionId: string, serverId?: string): Promise<string | null> => {
+          const hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, serverId });
+          return hydration.kind === 'available'
+              ? resolveAgentIdFromSessionMetadata(storage.getState().sessions[sessionId]?.metadata)
+              : null;
+      };
 
       private syncJsThreadLagTelemetryRuntime(): void {
           if (!this.jsThreadLagTelemetry) {
@@ -2368,7 +2376,20 @@ class Sync {
             if (storage.getState().sessionMessages[sessionId]?.isLoaded === true) {
                 this.explicitSessionTailProbeIds.add(sessionId);
             }
-            this.requestDeferredStaleTranscriptRepair(sessionId);
+            if (hasStaleTranscriptMarkers(this.deferredTranscriptState, sessionId)) {
+                // C6/D2a: a row was edited while hidden. Refetch only the stale region and merge
+                // it in place (applyMessages upserts) instead of wiping the whole transcript —
+                // the previous full reset discarded all paginated older history to repair an edit.
+                const staleMinSeq = readStaleTranscriptMinSeq(this.deferredTranscriptState, sessionId);
+                const staleMessageIds = readStaleTranscriptMessageIds(this.deferredTranscriptState, sessionId);
+                fireAndForget(this.repairDeferredStaleTranscriptRegion(sessionId, {
+                    minSeq: staleMinSeq,
+                    messageIds: staleMessageIds,
+                    messageSeqs: readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId),
+                }), {
+                    tag: 'Sync.onSessionVisible.staleRefetch',
+                });
+            }
             if (hasDeferredSessionStateHydration(this.deferredSessionStateHydrationState, sessionId)) {
                 fireAndForget(this.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true }), {
                     tag: 'Sync.onSessionVisible.deferredSessionStateHydration',
@@ -6059,7 +6080,7 @@ class Sync {
                           deferHistoryStartCoverage: true,
                       });
                   },
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
               // A loaded zero-row transcript is warm state, not a first-ever load. When the
@@ -6139,7 +6160,7 @@ class Sync {
                               afterSeq: cursor, expectedGap, page,
                           });
                       },
-                      ...this.getMessageDecryptBatchOptions(),
+                      ...this.getSessionMessagesPageOptions(),
                       log,
                   });
 
@@ -6183,7 +6204,7 @@ class Sync {
                               afterSeq: prefixMaxSeqBeforeSnapshot, expectedGap, page,
                           });
                       },
-                      ...this.getMessageDecryptBatchOptions(),
+                      ...this.getSessionMessagesPageOptions(),
                       log,
                   });
               },
@@ -7027,7 +7048,7 @@ class Sync {
                   request: requestMessages,
                   sessionReceivedMessages: this.sessionReceivedMessages,
                   applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
 
@@ -7204,7 +7225,7 @@ class Sync {
                   getWindowState: () => this.getSessionTargetWindowState(normalizedSessionId),
                   setWindowState: (state) => this.setSessionTargetWindowState(normalizedSessionId, state),
                   now: () => Date.now(),
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
           } catch (error) {
@@ -7304,7 +7325,7 @@ class Sync {
                           { allowHasMoreInference: true },
                       );
                   },
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
               if (!shouldContinue()) return 'not_ready';
@@ -7745,7 +7766,7 @@ class Sync {
                           afterSeq, expectedGap, page,
                       });
                   },
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
 
@@ -7818,7 +7839,7 @@ class Sync {
                   sessionReceivedMessages: this.sessionReceivedMessages,
                   applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
                   onNormalizedMessages: (messages) => ingestWorkspaceMutationMessages(sessionId, messages),
-                  ...this.getMessageDecryptBatchOptions(),
+                  ...this.getSessionMessagesPageOptions(),
                   log,
               });
           } catch (error) {
@@ -7827,18 +7848,6 @@ class Sync {
               storage.getState().endSessionCatchUpNewer(sessionId);
           }
           return new Set();
-      }
-
-      private requestDeferredStaleTranscriptRepair(sessionId: string): void {
-          if (!hasStaleTranscriptMarkers(this.deferredTranscriptState, sessionId)) return;
-          // Merge the stale rows in place and preserve paginated history.
-          fireAndForget(this.repairDeferredStaleTranscriptRegion(sessionId, {
-              minSeq: readStaleTranscriptMinSeq(this.deferredTranscriptState, sessionId),
-              messageIds: readStaleTranscriptMessageIds(this.deferredTranscriptState, sessionId),
-              messageSeqs: readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId),
-          }), {
-              tag: 'Sync.repairDeferredStaleTranscriptRegion',
-          });
       }
 
       private async repairDeferredStaleTranscriptRegion(
@@ -8387,7 +8396,6 @@ class Sync {
         const stagedSessionDataKeys = new Map(this.sessionDataKeys);
         const stagedSessionDataKeyEnvelopes = new Map(this.sessionDataKeyEnvelopes);
         fireAndForget((async () => {
-            let existingSessionNeededAgent = false;
             const result = await fetchSessionByIdWithServerScope({
                 sessionId: normalized,
                 serverId: scopedServerId,
@@ -8399,8 +8407,6 @@ class Sync {
                 getExistingSession: (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
                 applySessions: (sessions) => {
                     if (!shouldContinue()) return;
-                    const previousSession = storage.getState().sessions[normalized];
-                    existingSessionNeededAgent = !!previousSession && !resolveAgentIdFromSessionMetadata(previousSession.metadata);
                     this.applySessions(sessions);
                 },
                 log,
@@ -8425,12 +8431,6 @@ class Sync {
             const activeServerId = String(getActiveServerSnapshot().serverId ?? '').trim();
             if (!hydratedServerId || areServerProfileIdentifiersEquivalent(hydratedServerId, activeServerId)) {
                 this.activeServerSessionIds.add(normalized);
-            }
-            // An already-mounted Session does not get another visibility event when its Agent arrives.
-            if (existingSessionNeededAgent
-                && resolveAgentIdFromSessionMetadata(storage.getState().sessions[normalized]?.metadata)
-                && resolveSessionLiveConsumption(normalized, scopedServerId).isFullContentConsumer) {
-                this.requestDeferredStaleTranscriptRepair(normalized);
             }
         })(), {
             tag: `Sync.socketHydrateSession.${reason}`,
@@ -8477,6 +8477,7 @@ class Sync {
               hydrateSessionById: (sessionId, reason) => {
                   this.hydrateSessionShellByIdFromSocket(sessionId, reason, sourceServerId, shouldContinue);
               },
+              hydrateSessionAgent: (sessionId) => this.hydrateSessionAgentForTranscript(sessionId, sourceServerId ?? undefined),
               applyMessages: (sessionId, messages) => this.applyMessages(sessionId, messages),
                 onSessionVisible: (sessionId) => this.onSessionVisible(sessionId),
               onPendingQueueSettled: (sessionId) => this.requestTranscriptReconciliationForUncommittedLocalOutbound(

@@ -1,7 +1,6 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { readClaudeRelayedShellRow } from '@happier-dev/protocol';
 import type { NormalizedMessage } from '@/sync/typesRaw';
-import { normalizeRawMessage } from '@/sync/typesRaw';
+import { isPossibleClaudeRelayedShellRow, normalizeRawMessage } from '@/sync/typesRaw';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ApiMessage } from '@/sync/api/types/apiTypes';
@@ -106,6 +105,8 @@ type HandleSessionMessageSocketUpdateParams = {
     updateData: any;
     getSessionEncryption: (sessionId: string) => SessionMessageEncryption | null;
     getSession: (sessionId: string) => Session | undefined;
+    hydrateSessionAgent?: (sessionId: string) => Promise<string | null>;
+    shouldContinue?: () => boolean;
     getSessionProjection?: (sessionId: string) => SessionRealtimeProjectionCandidate | undefined;
     applySessions: (sessions: Array<Omit<Session, 'presence'> & { presence?: 'online' | number }>) => void;
     applyCacheOnlySessionProjectionPatch?: (params: Readonly<{
@@ -511,7 +512,7 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
         if (session && !sessionAfterRead) {
             return;
         }
-        const sessionForApply = sessionAfterRead ?? session;
+        let sessionForApply = sessionAfterRead ?? session;
         if (decrypted) {
             if (isLegacyMemoryArtifactTranscriptRow(decrypted)) {
                 return;
@@ -524,18 +525,13 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                             ? Math.trunc(decrypted.seq)
                             : undefined
                     );
-            const agentId = resolveAgentIdFromSessionMetadata(sessionForApply?.metadata);
+            let agentId: string | null = resolveAgentIdFromSessionMetadata(sessionForApply?.metadata);
             const raw = decrypted.content;
-            // Keep a possible CLI shell row out of transcript dedupe until its Session can identify the Agent.
-            if (!agentId && raw?.role === 'user' && raw.content?.type === 'text'
-                && typeof raw.content.text === 'string'
-                && readClaudeRelayedShellRow({ text: raw.content.text, agentId: 'claude', sentFrom: raw.meta?.sentFrom })) {
-                params.markSessionTranscriptStale?.(sessionId, {
-                    updateType, seq: normalizedSeq ?? null, messageId: rawMessage.id,
-                });
-                if (params.requestSessionShellRefresh) params.requestSessionShellRefresh(sessionId);
-                else fetchSessions();
-                return;
+            if (!agentId && params.hydrateSessionAgent && isPossibleClaudeRelayedShellRow(raw)) {
+                agentId = await params.hydrateSessionAgent(sessionId);
+                if (params.shouldContinue?.() === false) return;
+                sessionForApply = getSession(sessionId);
+                if (!sessionForApply) return;
             }
             const normalizeMessage = () => normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, raw, {
                 agentId,

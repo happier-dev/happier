@@ -223,6 +223,7 @@ export async function fetchAndApplyTargetWindowMessages(params: {
         applyMessages: params.applyMessages,
         log: params.log,
         sessionEncryptionMode: params.sessionEncryptionMode,
+        hydrateSessionAgent: params.hydrateSessionAgent,
         initialMessageDecryptBatchSize: params.initialMessageDecryptBatchSize,
         messageDecryptBatchSize: params.messageDecryptBatchSize,
         messageDecryptYieldDelayMs: params.messageDecryptYieldDelayMs,

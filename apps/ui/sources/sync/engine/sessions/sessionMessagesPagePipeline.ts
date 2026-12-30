@@ -11,7 +11,7 @@ import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionConten
 import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
-import { normalizeRawMessage, type NormalizedMessage } from '@/sync/typesRaw';
+import { isPossibleClaudeRelayedShellRow, normalizeRawMessage, type NormalizedMessage } from '@/sync/typesRaw';
 import { applyTranscriptObservationMetadata } from '@/sync/domains/messages/transcriptObservationProvenance';
 import { getTaskLifecycleEventFromRawContent, type TaskLifecycleEvent } from './taskLifecycle';
 
@@ -46,6 +46,7 @@ export type MessageDecryptBatchOptions = {
 
 export type SessionMessagesPageOptions = MessageDecryptBatchOptions & {
     sessionEncryptionMode?: SessionMessagesEncryptionMode;
+    hydrateSessionAgent?: (sessionId: string) => Promise<string | null>;
 };
 
 type MessagePageTelemetryKind = 'initial' | 'older' | 'newer';
@@ -423,14 +424,24 @@ export async function runSessionMessagesPagePipeline(params: {
         throw new SessionMessagePageDecryptionError();
     }
 
+    let agentId = params.agentId !== undefined
+        ? params.agentId
+        : resolveAgentIdFromSessionMetadata(readRegisteredStorageState()?.sessions[params.sessionId]?.metadata);
+    const hydrateAgent = params.agentId === undefined && !agentId && params.hydrateSessionAgent
+        && decryptedMessages.some((message) => isPossibleClaudeRelayedShellRow(message?.content))
+        ? params.hydrateSessionAgent
+        : undefined;
+    if (hydrateAgent) {
+        agentId = await hydrateAgent(params.sessionId);
+        if (params.shouldContinue?.() === false) return skippedPageResult(params.page.direction, 'superseded');
+        if (params.isSessionKnown?.(params.sessionId) === false) return skippedPageResult(params.page.direction, 'missing-session');
+    }
+
     const normalizedMessages: NormalizedMessage[] = [];
     const receivedRevisions = new Map<string, number>();
     const lifecycleEvents: TaskLifecycleEvent[] = [];
     let decryptedWithContent = 0;
     measureMessageNormalization(params.purpose, decryptedMessages.length, () => {
-        const agentId = params.agentId !== undefined
-            ? params.agentId
-            : resolveAgentIdFromSessionMetadata(readRegisteredStorageState()?.sessions[params.sessionId]?.metadata);
         for (let i = 0; i < decryptedMessages.length; i++) {
             const decrypted = decryptedMessages[i];
             if (!decrypted) continue;
@@ -442,6 +453,8 @@ export async function runSessionMessagesPagePipeline(params: {
             const inputUpdatedAt = inputMessage
                 ? (typeof inputMessage.updatedAt === 'number' ? inputMessage.updatedAt : inputMessage.createdAt)
                 : decrypted.createdAt;
+            // A page waiting for Session identity may now have a newer materialized sibling.
+            if (hydrateAgent && (existingMessages.get(decrypted.id) ?? -Infinity) >= inputUpdatedAt) continue;
             receivedRevisions.set(decrypted.id, inputUpdatedAt);
             if (isLegacyMemoryArtifactTranscriptRow(decrypted)) {
                 continue;
