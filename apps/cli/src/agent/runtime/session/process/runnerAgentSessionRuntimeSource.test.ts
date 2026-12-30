@@ -1615,7 +1615,7 @@ describe('runner Agent session runtime source', () => {
         };
         let gatewayPort: number | undefined;
         mocks.closeProviderGateway.mockImplementationOnce(() => { throw closeFailure; });
-        const warning = vi.spyOn(logger, 'warn');
+        const warning = vi.spyOn(logger, 'warnLocalFile');
         mocks.prepareRunnerDaemonPluginServices.mockImplementationOnce(async (
             { onManagedProviderStarted }: Parameters<typeof prepareRunnerDaemonPluginServices>[0],
         ) => {
@@ -2760,7 +2760,8 @@ describe('runner Agent session runtime source', () => {
             } },
         });
         mocks.disposeDaemonFacets.mockRejectedValueOnce(new Error('Daemon facet retirement failed'));
-        const warning = vi.spyOn(logger, 'warn');
+        const warning = vi.spyOn(logger, 'warnLocalFile');
+        const terminal = vi.spyOn(logger, 'warn');
         try {
             await expect(createRunnerAgentSessionRuntimeSource({
                 happyHomeDir: '/tmp/happier-runner-source',
@@ -2774,7 +2775,9 @@ describe('runner Agent session runtime source', () => {
                 expect.stringContaining('Runner Agent source cleanup failed'),
                 expect.objectContaining({ errorClass: expect.any(String) }),
             );
-        } finally { warning.mockRestore(); }
+            // The person may be looking at their own terminal while the Agent closes.
+            expect(terminal).not.toHaveBeenCalled();
+        } finally { warning.mockRestore(); terminal.mockRestore(); }
     });
 
     it('retires an exact claimed source when the bootstrap G declaration differs from verified authority', async () => {

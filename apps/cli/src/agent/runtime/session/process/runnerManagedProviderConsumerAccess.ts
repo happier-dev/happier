@@ -274,7 +274,7 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
         });
     } catch (error) {
         await consumer.cleanup().catch(cleanupError => {
-            logger.warn('[agent-session] Runner Provider consumer cleanup failed', readUnexpectedActionErrorDiagnosticV1(cleanupError));
+            logger.warnLocalFile('[agent-session] Runner Provider consumer cleanup failed', readUnexpectedActionErrorDiagnosticV1(cleanupError));
         });
         throw error;
     }

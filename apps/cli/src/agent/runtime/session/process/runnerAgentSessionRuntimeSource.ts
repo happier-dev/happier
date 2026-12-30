@@ -155,7 +155,7 @@ function createRunnerSourceUnavailableError(message: string): Error {
 }
 
 function reportRunnerSourceCleanupFailure(error: unknown): void {
-    logger.warn('[agent-session] Runner Agent source cleanup failed', readUnexpectedActionErrorDiagnosticV1(error));
+    logger.warnLocalFile('[agent-session] Runner Agent source cleanup failed', readUnexpectedActionErrorDiagnosticV1(error));
 }
 
 function requireClaimedRunnerSource(
