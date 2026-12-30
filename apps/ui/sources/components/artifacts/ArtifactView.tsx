@@ -98,6 +98,8 @@ export function ArtifactView(props: Readonly<{
     onChooseVersion?: (bodyVersion: number) => void;
     /** Told the entry as it stands now once it is read, for a head outside the view. */
     onOpened?: (latest: DecryptedArtifact) => void;
+    /** Told whether the entry isn't there for this person, so a head outside the view offers nothing on it. */
+    onNotFound?: (notFound: boolean) => void;
     /** The conversation a pane stands beside. */
     besideSessionId?: string;
 }>): React.ReactElement {
@@ -324,6 +326,9 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const onRelink = useAccountContentRelink(useRouter(), scope);
     const known = artifact ?? props.pressed ?? null;
     const kind = known?.isDecrypted ? classifyArtifactViewKind(known) : null;
+    const notFound = body.state === 'missing' || (artifact === null && body.state === 'ready');
+    const { onNotFound } = props;
+    React.useEffect(() => { onNotFound?.(notFound); }, [notFound, onNotFound]);
     const failure = body.state === 'failed' ? <ArtifactBodyReadFailure kind={kind} failure={body.failure} onRetry={body.retry} onRelink={onRelink} /> : null;
     // A state standing in for the page names the phone header itself (its route title is only the parent's "Artifacts"):
     // leave the header title empty while the Artifact is unknown, then name the Artifact once it settles, so the header never

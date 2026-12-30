@@ -47,6 +47,7 @@ function OpenedArtifact(props: ArtifactDetailsTabProps & Readonly<{ artifact: De
     const { resource, serverId } = props;
     // The store may hold neither its name nor its newest version until the entry itself is read.
     const [opened, setOpened] = React.useState<DecryptedArtifact | null>(null);
+    const [notFound, setNotFound] = React.useState(false);
     const artifact = props.artifact ?? opened;
     const router = useRouter();
     const title = artifact?.title?.trim() || props.title;
@@ -58,12 +59,12 @@ function OpenedArtifact(props: ArtifactDetailsTabProps & Readonly<{ artifact: De
     const choose = (bodyVersion: number) => props.onChooseVersion(bodyVersion, title);
     return <View style={styles.root}>
         <DetailsTabHeader testID="artifact:tab" title={title}
-            actions={resource.bodyVersion === undefined ? undefined : <ArtifactVersionChoice artifactId={resource.artifactId} bodyVersion={resource.bodyVersion}
+            actions={notFound || resource.bodyVersion === undefined ? undefined : <ArtifactVersionChoice artifactId={resource.artifactId} bodyVersion={resource.bodyVersion}
                 latestVersion={opened?.bodyVersion ?? artifact?.bodyVersion} home={props.lifetime?.scope} onChoose={choose} />}
-            menuActions={[{ id: 'page', title: t('artifacts.browser.openAsPage'), testID: 'artifact:tab.openAsPage',
+            menuActions={notFound ? undefined : [{ id: 'page', title: t('artifacts.browser.openAsPage'), testID: 'artifact:tab.openAsPage',
                 onSelect: () => router.push(artifactViewRoute(resource.artifactId, { serverId: serverId ?? undefined, bodyVersion: resource.bodyVersion }) as never) }]} />
         <ArtifactView artifactId={resource.artifactId} artifact={props.artifact} presentation="pane" besideSessionId={props.sessionId} bodyVersion={resource.bodyVersion}
-            lifetime={props.lifetime} onChooseVersion={choose} onOpened={setOpened} onDeleted={props.onClose} />
+            lifetime={props.lifetime} onChooseVersion={choose} onOpened={setOpened} onNotFound={setNotFound} onDeleted={props.onClose} />
     </View>;
 }
 

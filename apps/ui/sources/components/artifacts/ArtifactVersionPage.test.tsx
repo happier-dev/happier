@@ -246,6 +246,17 @@ describe('An Artifact opened at the version its link names', () => {
         await screen.unmount();
     });
 
+    it.each([['report', true], ['not-shared', false]] as const)('offers versions and the page in the head only of a result that is there (%s)', async (artifactId, there) => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.',
+            render: serverId => <ArtifactDetailsTabView resource={{ kind: 'artifact', artifactId, bodyVersion: 2 }} title="Customer update" serverId={serverId}
+                sessionId="maker" onChooseVersion={() => {}} onNamed={() => {}} onClose={() => {}} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(there ? 'Two customers replied.' : t('artifacts.notFoundReason')));
+        expect(screen.getTextContent()).toContain('Customer update');
+        expect(screen.findByTestId('artifact:version') !== null).toBe(there);
+        expect(screen.findByTestId('artifact:tab.menu') !== null).toBe(there);
+        await screen.unmount();
+    });
+
     it('downloads the bytes of the older file, not of the current one', async () => {
         const older = text('older archive'), newer = text('newer archive, longer');
         const v2 = reference('e704b26f-9c31-4728-9590-858378e34ed2', older), v3 = reference('e704b26f-9c31-4728-9590-858378e34ed3', newer);
