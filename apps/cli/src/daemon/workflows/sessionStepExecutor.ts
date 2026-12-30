@@ -817,7 +817,7 @@ function renderSessionStepPrompt(
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
     : '';
   const tryItGuidance = targets && tryIt ? `\n\n${viewInstruction}
-Make these calls as they stand, in this order, with this Session's own ID as browserSessionId. If opening answers accepted or in_progress, the browser is still starting: repeat browser.automation.snapshot until the page answers, then set the size and start the recording. If opening or the snapshot reports a failure other than still starting, open once more, then report could_not_do. If a requested size is unavailable, explain the missing coverage.
+Make these calls as they stand, in this order, with this Session's own ID as browserSessionId. Opening answers once the page is open. On a new computer that can take a minute, because the browser is installed first. If it reports a failure, open once more, then report could_not_do. Judge the app by what its page shows. Reading the source never replaces a step. If a requested size is unavailable, explain the missing coverage.
 ${targets.flatMap(target => describeTryItViewCalls(tryIt, target)).join('\n')}
 ${tryIt.signIn ? "Follow the Browser's ordinary sign-in and approval controls.\n" : ''}Keep the Browser open until you return the report and keep workspace files read-only.
 Every browser.automation call except status and cancelActive also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time.

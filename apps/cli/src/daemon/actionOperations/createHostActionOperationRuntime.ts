@@ -1,3 +1,4 @@
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -774,10 +775,13 @@ export async function runHostActionOperation(
   // Enrollment consumes the guest's administrator policy result on the same call.
   const observesEnrollmentAdmin = request.actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1
     && binding?.actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 && binding.managedContinuation !== undefined;
+  // An agent's next call needs the page it opened. A receipt before the page exists
+  // makes that call fail, also when the Browser is installed first.
+  const observesOpenedPage = toolOperationReceipt && request.actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1;
   return observeExecution({ actionId: request.actionId, input: request.input, semanticInput: request.semanticInput,
     rpcContext: rpcContext ?? context, actionContext: context,
     ...(creationContinuationResult ? { creationContinuationResult } : {}),
-    ...(observesExecWake || observesEnrollmentAdmin ? { response: 'terminal' as const }
+    ...(observesExecWake || observesEnrollmentAdmin || observesOpenedPage ? { response: 'terminal' as const }
       // Setup completion retains this host receipt before observing terminal
       // output, regardless of whether the Workflow originated from UI, Agent,
       // MCP, or PAT (`api`). Other Workflow Actions retain their own declared

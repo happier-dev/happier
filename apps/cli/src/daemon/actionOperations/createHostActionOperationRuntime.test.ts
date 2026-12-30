@@ -118,6 +118,23 @@ describe('finite host operation custody', () => {
     expect(await runtime.handlers.getV2({ operationId: 'source-open' })).toMatchObject({ kind: 'found', operation: { result: opened } });
   });
 
+  it.each(['agent', 'mcp'] as const)('answers an %s that opens a page once the page is open, also when the Browser is installed first', async surface => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home',
+      resolveAccountId: async () => 'account', generateOperationId: () => 'open-page' });
+    const opened = { ok: true as const, result: { v: 1, commandId: 'open', status: 'dispatched' } };
+    // Installing and opening the Browser is the external effect; admission and result observation stay real.
+    const result = await runtime.runActionOperation({ actionId: 'browser.view.open',
+      input: { kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'page', platform: 'web', engineOverride: 'managed',
+        target: { kind: 'externalUrl', targetId: 'app', url: 'http://localhost:5173/' } },
+      context: { surface, actionRequestId: 'open-page' },
+      execute: async context => {
+        context.operationAcceptance?.accept({ v: 1, status: 'in_progress' });
+        await new Promise(resolve => setImmediate(resolve));
+        return opened;
+      } });
+    expect(result).toEqual(opened);
+  });
+
   it('preserves a Workflow deployment result instead of substituting setup admission', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home',
       resolveAccountId: async () => 'account', generateOperationId: () => 'workflow-deploy' });
