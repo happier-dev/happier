@@ -245,7 +245,9 @@ async function presentBoundPermissionRequest(
                     ? { source: request.allowedPersistenceScopes?.includes('session') === true
                         ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
                     : {}),
-                ...(request.kind === 'approval' && toolCallId ? { toolCallId } : {}),
+                // Helper questions keep their occurrence ID and foreground behavior, without a main transcript binding.
+                ...((request.kind === 'approval' || (request.kind === 'questions' && !permissionContext?.sidechainId)) && toolCallId
+                    ? { toolCallId } : {}),
                 ...(request.kind === 'approval' && permissionContext?.sidechainId
                     ? { sidechainId: permissionContext.sidechainId } : {}),
                 ...(request.kind === 'approval' ? bindNativePermissionChoices({

@@ -168,7 +168,7 @@ function normalizeLegacyQuestion(value: Record<string, unknown>): Question | nul
         ...(header ? { header } : {}),
         options: options as QuestionOption[],
         multiSelect: value.multiSelect === true,
-        required: true,
+        required: value.required !== false,
         ...(value.isSecret === true ? { isSecret: true } : {}),
         selection: value.multiSelect === true ? 'multiple' : (options.length === 0 ? 'text' : 'single'),
         ...(freeform || options.length === 0

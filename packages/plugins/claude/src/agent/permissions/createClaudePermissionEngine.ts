@@ -28,6 +28,7 @@ export type ClaudePermissionEngine = Readonly<{
             requestId?: string | null;
             signal?: AbortSignal;
             toolUseId?: string | null;
+            agentId?: string | null;
             requireExplicitApproval?: true;
             nativeSubagentInheritsPlan?: true;
             allowSessionEditGrant?: false;
@@ -156,8 +157,9 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 normalizeAskUserQuestionInputForPublication(toolName, normalizedInput),
             );
             const requestId = resolveRequestId(toolName, options.toolUseId, options.requestId);
-            const requireExplicitApproval = options.requireExplicitApproval === true
-                && !isAskUserQuestionToolName(toolName);
+            const isQuestion = isAskUserQuestionToolName(toolName);
+            const toolCallId = isQuestion ? options.toolUseId?.trim() : requestId;
+            const requireExplicitApproval = options.requireExplicitApproval === true && !isQuestion;
             // Claude always requires an answer to a plan. That answer still chooses the next Mode.
             const onceOnly = requireExplicitApproval && !isExitPlanModeToolName(toolName);
             const choiceInput = {
@@ -173,16 +175,16 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             const result = await ctx.sessions.current.permissions.requestDecision({
                 provider: 'claude',
                 requestId,
-                toolCallId: requestId,
+                ...(toolCallId && (!isQuestion || !options.agentId) ? { toolCallId } : {}),
                 toolName,
                 input: publishedInput,
                 ...(requireExplicitApproval ? {
                     requireExplicitApproval: true,
                     ...(onceOnly ? { source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } : {}),
                 } : {}),
-                ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices(choiceInput) } : {}),
+                ...(!isQuestion ? { nativeChoices: buildClaudePermissionChoices(choiceInput) } : {}),
             }, { signal: options.signal,
-                ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices } : {}),
+                ...(!isQuestion ? { buildNativeChoices } : {}),
             });
             if (
                 result.decision === 'approved'

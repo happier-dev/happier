@@ -1,4 +1,5 @@
 import { readWorkspaceWriteRefusalReasonV1, type WorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
@@ -2241,13 +2242,20 @@ export class AgentStateRequestStore {
         const completed = 'status' in request ? request : undefined;
         const reason = completed?.status === 'denied' ? readWorkspaceWriteRefusalReasonV1(completed.reason) : undefined;
         const raisedQuestion = source === SESSION_NEEDS_YOU_REQUEST_SOURCE;
-        if ((!nativeChoices && !reason && !raisedQuestion) || typeof createdAt !== 'number') return;
+        const boundQuestion = !raisedQuestion && !nativeChoices && toolCallId === requestId && isStoredQuestion(request);
+        // Only a tool call in the main transcript's turn can carry a shared question offer.
+        if (boundQuestion && !turnId) return;
+        if ((!nativeChoices && !reason && !raisedQuestion && !boundQuestion) || typeof createdAt !== 'number') return;
         // A shared Run transcript can show why its visible call did not execute.
         const scopedRefusal = sidechainId && completed?.status === 'denied'
             && (reason || (toolCallId && completed.decision === 'denied'));
         if (!publishDetached && !scopedRefusal && (sidechainId || readRunScopedExecutionPermissionRequestIdentity(requestId))) return;
         const link = toolCallId && (turnId || scopedRefusal) ? { toolCallId, ...(turnId ? { turnId } : {}) } : {};
         const localId = `permission-request:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
+        const questionFormV1 = !completed && boundQuestion
+            ? buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: tool, toolInput: request.arguments })
+                .questions.map(({ allowCustom, required, selection }) => ({ allowCustom, required, multiple: selection === 'multiple' }))
+            : undefined;
         const nativeChoice = completed?.nativeChoice;
         const permission = completed ? {
             id: requestId, status: completed.status, ...link,
@@ -2258,13 +2266,14 @@ export class AgentStateRequestStore {
             ...(completed.decision ? { decision: completed.decision } : {}),
             ...(reason ? { reason } : {}),
         } : {
-            id: requestId, status: 'pending' as const, ...(source ? { source } : {}),
+            id: requestId, status: 'pending' as const, ...(source && !boundQuestion ? { source } : {}),
             ...(turnId ? { turnId } : {}), ...link, ...(nativeChoices ? { nativeChoices } : {}),
+            ...(questionFormV1 ? { questionFormV1 } : {}),
         };
         const body: ACPMessageData = {
             type: 'tool-call', callId: requestId, id: localId, name: tool,
             ...(scopedRefusal ? { sidechainId } : {}),
-            input: completed ? {} : raisedQuestion
+            input: completed || boundQuestion ? {} : raisedQuestion
                 ? readOfferedQuestionInput(request.arguments)
                 : readOfferedToolInput(tool, request.arguments),
             permission,

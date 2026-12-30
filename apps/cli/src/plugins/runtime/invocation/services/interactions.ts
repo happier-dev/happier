@@ -202,12 +202,13 @@ export function createPluginInteractionsService(
             ? true : options?.requireExplicitApproval === true ? 'provider' : undefined;
         const nativeSubagentInheritsPlan = options?.nativeSubagentInheritsPlan === true;
         const permissionContext = params.permissionOwner || activeTurnPermissionContext !== undefined
-            || lifetime !== undefined || options?.toolCallId !== undefined
+            || lifetime !== undefined || options?.toolCallId !== undefined || options?.sidechainId !== undefined
             || requireExplicitApproval || nativeSubagentInheritsPlan
             ? Object.freeze({
                 ...(params.permissionOwner ? { owner: params.permissionOwner } : {}),
                 ...(lifetime ? { lifetime } : {}),
                 ...(options?.toolCallId ? { toolCallId: options.toolCallId } : {}),
+                ...(options?.sidechainId ? { sidechainId: options.sidechainId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
                 ...(nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(activeTurnPermissionContext !== undefined

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { InteractionsService } from '@happier-dev/plugin-sdk/interactions';
 
+import type { CanCallToolCallback } from '../sdk/types.js';
 import { createClaudeNativePermissionEngine } from './nativePermissionEngine.js';
 
 describe('createClaudeNativePermissionEngine', () => {
@@ -55,7 +56,7 @@ describe('createClaudeNativePermissionEngine', () => {
     expect(result).toEqual({ behavior: 'allow', updatedInput: {} });
   });
 
-  it('routes AskUserQuestion through the canonical interactions service and preserves every provider-native answer', async () => {
+  it.each([undefined, 'claude-helper'])('routes AskUserQuestion and preserves provider-native answers (helper: %s)', async (agentId) => {
     const askQuestions = vi.fn<InteractionsService['askQuestions']>(async () => ({
       requestId: 'questions-1',
       kind: 'questions' as const,
@@ -79,6 +80,9 @@ describe('createClaudeNativePermissionEngine', () => {
     } as unknown as AgentSessionRuntimeContext;
     const engine = createClaudeNativePermissionEngine(context);
 
+    const options: Parameters<CanCallToolCallback>[2] = {
+      toolUseId: 'claude-question-call', signal: new AbortController().signal, ...(agentId ? { agentId } : {}),
+    };
     await expect(engine.canCallTool('AskUserQuestion', {
       questions: [{
         question: 'Which framework?',
@@ -97,7 +101,7 @@ describe('createClaudeNativePermissionEngine', () => {
         ],
         multiSelect: true,
       }],
-    })).resolves.toEqual({
+    }, options)).resolves.toEqual({
       behavior: 'allow',
       updatedInput: {
         questions: [expect.any(Object), expect.any(Object)],
@@ -109,6 +113,9 @@ describe('createClaudeNativePermissionEngine', () => {
     });
     expect(askQuestions).toHaveBeenCalledOnce();
     expect(askQuestions.mock.calls[0]?.[0]).not.toHaveProperty('title');
+    expect(askQuestions.mock.calls[0]?.[1]).toEqual({
+      signal: options.signal, toolCallId: options.toolUseId, ...(agentId ? { sidechainId: agentId } : {}),
+    });
   });
 
   it('preserves the native tool identity and input at the canonical approval owner', async () => {

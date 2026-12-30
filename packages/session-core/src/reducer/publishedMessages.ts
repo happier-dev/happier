@@ -1,6 +1,7 @@
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
-import type { Message } from '../messages/messageTypes.js';
+import { asRecord } from '../tools/normalization/normalize/_shared.js';
+import type { Message, ToolCall } from '../messages/messageTypes.js';
 import type { TranscriptObservationMetadata } from '../messages/transcriptObservationProvenance.js';
 import type { ReducerMessage, ReducerState } from './reducer.js';
 import { readTranscriptIndex } from './helpers/transcriptIndex.js';
@@ -120,6 +121,32 @@ export function convertReducerMessageToMessage(
         ancestorIds: ancestorMeta.ancestorIds,
     });
     return retained;
+}
+
+function projectQuestionForm(tool: ToolCall): unknown {
+    const form = tool.permission?.status === 'pending' ? tool.permission.questionFormV1 : undefined;
+    if (!form) return tool.input;
+    const input = asRecord(tool.input);
+    if (!input || !Array.isArray(input.questions) || input.questions.length !== form.length) return tool.input;
+
+    return {
+        ...input,
+        questions: input.questions.map((field: unknown, index: number) => {
+            const question = asRecord(field);
+            if (!question) return field;
+            const { allowCustom, required, multiple } = form[index]!;
+            const selection = question.selection;
+            return {
+                ...question,
+                allowCustom,
+                required,
+                ...(selection === 'single' || selection === 'multiple' ? { selection: multiple ? 'multiple' : 'single' } : {}),
+                multiSelect: multiple,
+                ...(Object.hasOwn(question, 'multiple') ? { multiple } : {}),
+                freeform: allowCustom ? asRecord(question.freeform) ?? {} : false,
+            };
+        }),
+    };
 }
 
 function projectReducerMessage(
@@ -274,6 +301,7 @@ function projectReducerMessage(
             kind: 'tool-call',
             tool: {
                 ...reducerMsg.tool,
+                input: projectQuestionForm(reducerMsg.tool),
                 ...(subagentModelId ? { subagentModelId } : {}),
                 ...(reducerMsg.tool.permission ? { permission: { ...reducerMsg.tool.permission } } : {}),
             },

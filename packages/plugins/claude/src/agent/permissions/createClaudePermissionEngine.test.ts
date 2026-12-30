@@ -137,9 +137,9 @@ describe('createClaudePermissionEngine', () => {
         expect(result).toEqual({ behavior: 'allow', updatedInput: input });
     });
 
-    it('projects single- and multi-select AskUserQuestion arrays into Claude answer strings', async () => {
-        const requestDecision = vi.fn(async () => ({
-            decision: 'approved' as const,
+    it.each([undefined, 'child'])('projects AskUserQuestion answers and binds only the main tool call (agentId %s)', async (agentId) => {
+        const requestDecision = vi.fn<ClaudePermissionContext['sessions']['current']['permissions']['requestDecision']>(async () => ({
+            decision: 'approved',
             answers: {
                 'Continue with cleanup?': ['Keep the files'],
                 checks: ['types', 'unit'],
@@ -154,11 +154,16 @@ describe('createClaudePermissionEngine', () => {
                 { id: 'unit', label: 'Unit tests, then integration' }, { id: 'types', label: 'Say \"typecheck\"' },
             ] },
         ];
-        const result = await engine.canCallTool('AskUserQuestion', {
-            questions,
-        }, {
-            toolUseId: 'toolu_ask_1',
-        });
+        const options = { toolUseId: 'toolu_ask_1', agentId };
+        const result = await engine.canCallTool('AskUserQuestion', { questions }, options);
+
+        const request = requestDecision.mock.calls[0]?.[0];
+        expect(request).toHaveProperty('requestId', 'toolu_ask_1');
+        if (agentId) {
+            expect(request).not.toHaveProperty('toolCallId');
+        } else {
+            expect(request).toHaveProperty('toolCallId', 'toolu_ask_1');
+        }
 
         expect(requestDecision).toHaveBeenCalledWith(expect.objectContaining({
             input: {

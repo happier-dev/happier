@@ -88,7 +88,7 @@ export function GivenRequestForm(props: React.PropsWithChildren<Readonly<{
         {shown.map((question, index) => {
             const chosen = state.selections.get(index) ?? NOTHING;
             const notes = chosen.size > 0 && question.allowNote;
-            const takesWords = !open || question.options.length === 0 || Boolean(question.freeform) || question.allowNote;
+            const takesWords = open && (Boolean(question.freeform) || notes);
             return <AskedQuestionCard key={index} testID={`${testID}.${index}`} messageId={messageId} index={index} from={request.sources[0]?.title}
                 question={question.question} description={question.description} choices={question.options.map(({ label, description }) => ({ label, description: description ?? '' }))}
                 multiSelect={question.multiSelect} selected={chosen} closed={closed} onSubmit={submit}

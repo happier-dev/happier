@@ -127,13 +127,18 @@ async function answerClaudeQuestions(
   }
   // The question and Claude's own tool call share one id, so the transcript shows one row.
   const toolCallId = readString(options.toolUseId);
+  const sidechainId = 'agentId' in options ? readString(options.agentId) : null;
   const result = await context.services.interactions.askQuestions({
     kind: 'questions',
     questions: [
       toHostQuestion(firstQuestion),
       ...remainingQuestions.map(toHostQuestion),
     ],
-  }, { ...(options.signal ? { signal: options.signal } : {}), ...(toolCallId ? { toolCallId } : {}) });
+  }, {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(sidechainId ? { sidechainId } : {}),
+  });
   if (result.status === 'userCancelled') {
     return { behavior: 'deny', message: 'The user dismissed this question', interrupt: false };
   }

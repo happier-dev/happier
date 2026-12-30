@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createClaudePermissionHookHandler } from './permissionHookHandler.js';
+import type { ClaudePermissionContext } from '../../permissions/createClaudePermissionEngine.js';
 import type { PermissionHookData, SessionHookData } from '../../hooks/protocol.js';
 
 describe('Claude permission hook delivery', () => {
@@ -14,7 +15,9 @@ describe('Claude permission hook delivery', () => {
   function fixture(overrides: Partial<NonNullable<Parameters<typeof createClaudePermissionHookHandler>[1]>> = {}) {
     const nativePrompts: SessionHookData[] = [];
     const lifecycle: SessionHookData[] = [];
-    const requestDecision = vi.fn(async () => ({ decision: 'approved' as const }));
+    const requestDecision = vi.fn<ClaudePermissionContext['sessions']['current']['permissions']['requestDecision']>(
+      async () => ({ decision: 'approved' }),
+    );
     const before = vi.fn<AgentSessionHostServices['toolExecution']['before']>(async (request) => ({
       status: 'continue' as const, input: request.input,
     }));
@@ -58,16 +61,23 @@ describe('Claude permission hook delivery', () => {
   });
 
   it.each([
-    { name: 'app only', ingress: { responseLocations: { question: 'app_only', permission: 'app_only' } as const }, data: question },
-    { name: 'headless', ingress: { unifiedTerminalActive: false }, data: question },
-    { name: 'subagent', ingress: {}, data: { ...question, agent_id: 'child' } },
-    { name: 'terminal-only subagent', ingress: { responseLocations: { question: 'terminal_only', permission: 'terminal_only' } as const }, data: { ...question, agentId: 'child' } },
-    { name: 'confined', ingress: { unlistedTools: 'deny' as const }, data: { ...question, tool_name: 'Read', tool_input: { file_path: '/secret' } } },
-  ])('retains the permission authority for $name', async ({ ingress, data }) => {
+    { name: 'app only', bindsToolCall: true, ingress: { responseLocations: { question: 'app_only', permission: 'app_only' } as const }, data: question },
+    { name: 'headless', bindsToolCall: true, ingress: { unifiedTerminalActive: false }, data: question },
+    { name: 'subagent', bindsToolCall: false, ingress: {}, data: { ...question, agent_id: 'child' } },
+    { name: 'terminal-only subagent', bindsToolCall: false, ingress: { responseLocations: { question: 'terminal_only', permission: 'terminal_only' } as const }, data: { ...question, agentId: 'child' } },
+    { name: 'confined subagent approval', bindsToolCall: true, ingress: { unlistedTools: 'deny' as const }, data: { ...question, agent_id: 'child', tool_name: 'Read', tool_input: { file_path: '/secret' } } },
+  ])('retains the permission authority for $name', async ({ ingress, data, bindsToolCall }) => {
     const f = fixture(ingress);
     await expect(f.handler(data)).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
     expect(f.nativePrompts).toEqual([]);
-    expect(f.requestDecision).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: 'toolu_exact_question' }), expect.any(Object));
+    expect(f.requestDecision).toHaveBeenCalledOnce();
+    const request = f.requestDecision.mock.calls[0]?.[0];
+    expect(request).toHaveProperty('requestId', 'toolu_exact_question');
+    if (bindsToolCall) {
+      expect(request).toHaveProperty('toolCallId', 'toolu_exact_question');
+    } else {
+      expect(request).not.toHaveProperty('toolCallId');
+    }
     expect(f.lifecycle.map(row => row.hook_event_name)).toEqual(['PermissionRequest', 'PermissionRequestCompleted']);
   });
 
@@ -102,7 +112,7 @@ describe('Claude permission hook delivery', () => {
 
   it('tells Claude why a confined call was refused before it ran', async () => {
     const f = fixture({ unlistedTools: 'deny' });
-    f.requestDecision.mockResolvedValueOnce({ decision: 'denied', rationale: 'Not available in this Session' } as never);
+    f.requestDecision.mockResolvedValueOnce({ decision: 'denied', rationale: 'Not available in this Session' });
     const response = await f.handler({ ...question, tool_name: 'Read', tool_input: { file_path: '/secret' } });
     // Claude reads a PreToolUse refusal from this field; without it the model only hears "Blocked by hook".
     expect(response.hookSpecificOutput).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: 'Not available in this Session' });

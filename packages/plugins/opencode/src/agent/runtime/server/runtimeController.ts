@@ -1962,7 +1962,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const result = await params.ctx.ui.askQuestions({
         kind: 'questions',
         questions: hostQuestions as [typeof hostQuestions[number], ...typeof hostQuestions[number][]],
-      }, { ...(toolCallId ? { toolCallId } : {}), lifetime: 'occurrence' as const,
+      }, { ...(toolCallId ? { toolCallId } : {}), ...(childAttention ? { sidechainId: providerSessionId } : {}),
+        lifetime: 'occurrence' as const,
         signal: params.ctx.abort.compose([params.ctx.abort.signal, answeredElsewhere.signal, ...(childAttention ? [childAttention.signal] : [])]) })
         .catch(() => undefined)
         .finally(() => presentedNativeRequests.delete(requestKey));

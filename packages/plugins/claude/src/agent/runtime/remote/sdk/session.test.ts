@@ -473,8 +473,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   it('confines native SDK tools and all-call permission hooks despite ambient bypass options', async () => {
     const exec = createSdkExecFixture();
     const hooks = createSessionHooksFixture();
-    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
-      { exec: exec.service, sessionHooks: hooks.service });
+    const requestDecision = vi.fn(async () => ({ decision: 'approved' as const }));
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: hooks.service,
+      toolExecution: { before: async request => ({ status: 'continue', input: request.input }) } satisfies AgentSessionHostServices['toolExecution'],
+      sessionPermissions: { requestDecision, getMode: () => 'default' },
+    });
     const params = {
       ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'sdk-confined',
       permissionMode: 'yolo', allowedTools: ['read(//tmp/attachments/**)', 'websearch', 'mcp__wilson__*'],
@@ -495,6 +499,22 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(installedHooks.hooks.PreToolUse[0].matcher).toBe('*');
       const fallback = hooks.service.startServer.mock.calls[0]?.[0].defaultPermissionHookResponse;
       expect(fallback({ hook_event_name: 'PreToolUse', tool_name: 'Read' }).hookSpecificOutput.permissionDecision).toBe('deny');
+
+      const handlePermission = hooks.service.startServer.mock.calls[0]?.[0].onPermissionHook;
+      if (!handlePermission) throw new Error('Expected the confined SDK permission hook');
+      await expect(handlePermission({
+        hook_event_name: 'PreToolUse', tool_name: 'AskUserQuestion',
+        tool_use_id: 'toolu_confined_question', agent_id: 'child',
+        tool_input: { questions: [{ question: 'Which color?', header: 'Color', options: [{ label: 'Blue' }] }] },
+      })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow' } });
+      expect(requestDecision).toHaveBeenCalledOnce();
+      expect(requestDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId: 'toolu_confined_question' }), expect.any(Object),
+      );
+      expect(requestDecision).not.toHaveBeenCalledWith(
+        expect.objectContaining({ toolCallId: expect.anything() }), expect.any(Object),
+      );
+
       const terminal = await operations.prepareTerminalPresentation();
       if (terminal.kind !== 'terminal_launch') throw new Error('Expected native terminal launch');
       expect(terminal.plan.argv[terminal.plan.argv.indexOf('--tools') + 1]).toBe('Read,WebSearch');

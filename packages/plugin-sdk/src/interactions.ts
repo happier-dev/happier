@@ -66,6 +66,8 @@ export type InteractionOptions = PluginCancellationOptions & Readonly<{
     lifetime?: 'turn' | 'occurrence';
     /** The Agent's own tool call whose transcript row holds the interaction's answer. */
     toolCallId?: string;
+    /** The native helper whose sidechain owns the tool call. */
+    sidechainId?: string;
 }>;
 
 /** Local producer callback; only its returned choices enter the persisted request. */

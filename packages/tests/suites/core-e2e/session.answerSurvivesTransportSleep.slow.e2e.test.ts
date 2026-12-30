@@ -46,7 +46,7 @@ const daemonReplacementPhaseTimeoutMs = resolveDaemonStartupPhaseTimeoutMs(proce
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
 const connectedServices = { v: 2, bindingsByServiceId: {} } as const;
 const questionArguments = z.object({
-  questions: z.tuple([z.object({ id: z.string(), options: z.array(z.object({ id: z.string(), label: z.string() })) })]),
+  questions: z.tuple([z.object({ id: z.string(), options: z.array(z.object({ id: z.string(), label: z.string() })), allowCustom: z.boolean().optional() })]),
 });
 const nativeRecord = z.object({
   event: z.string(),
@@ -876,10 +876,13 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
         try {
           await waitFor(async () => (await page.questions()).some(row => row.id === given.question.id), {
             timeoutMs: 60_000, context: 'Sam sees the given question in the shared Session' });
+          const samQuestion = (await page.questions()).find(row => row.id === given.question.id)!;
+          const [field] = questionArguments.parse(samQuestion.arguments).questions;
+          expect(field.allowCustom).toBe(true);
           const answered = await execute(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
-            sessionId, requestId: given.question.id, ...(given.question.turnId ? { turnId: given.question.turnId } : {}),
+            sessionId, requestId: samQuestion.id, ...(samQuestion.turnId ? { turnId: samQuestion.turnId } : {}),
             handoverLocalId: localId,
-            answers: [{ question: questionArguments.parse(given.question.arguments).questions[0].id, values: [], freeText }],
+            answers: [{ question: field.id, values: [], freeText }],
           });
           expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
           await waitFor(async () => (await page.questions()).length === 0, { timeoutMs: 60_000, context: 'the answered question is settled' });

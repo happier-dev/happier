@@ -7,6 +7,14 @@ import * as sessionPermissions from './v1.js';
 
 const NonemptyText = z.string().check(z.trim(), z.minLength(1));
 
+/** Form facts paired by position with the question fields already in the Agent's tool row. */
+export const TranscriptQuestionFormV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+    allowCustom: z.boolean(),
+    required: z.boolean(),
+    multiple: z.boolean(),
+})));
+export type TranscriptQuestionFormV1 = z.infer<typeof TranscriptQuestionFormV1Schema>;
+
 /** The one ordinary message that gave this question away; the giver's own client makes the id before giving and posts it afterwards. */
 export const SessionQuestionHandoverMessageV1Schema = lazyZodSchema(() => z.strictObject({
     localId: NonemptyText,

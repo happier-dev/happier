@@ -219,11 +219,18 @@ function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermiss
     if (tool.permission && (tool.permission.status !== 'pending' || hasDifferentRequestTime(tool.permission, permission))) return false;
     if (permission.status === 'pending') {
         // A call that already has its outcome is no longer waiting for anybody.
-        if (tool.permission || tool.state !== 'running') return false;
+        if (tool.state !== 'running') return false;
+        if (tool.permission) {
+            const { questionFormV1 } = permission;
+            if (tool.permission.id !== options.toolId || !questionFormV1
+                || sameStrictJsonValue(tool.permission.questionFormV1, questionFormV1)) return false;
+            tool.permission = { ...tool.permission, questionFormV1 };
+            return true;
+        }
         tool.permission = { id: options.toolId, ...permission };
         // A call can arrive before its command is known; whoever answers must see what the request asks for.
         const requested = asRecord(options.input);
-        if (requested) tool.input = { ...asRecord(tool.input), ...requested };
+        if (requested && !permission.questionFormV1) tool.input = { ...asRecord(tool.input), ...requested };
         tool.startedAt = null;
         return true;
     }

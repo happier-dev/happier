@@ -1,5 +1,6 @@
 import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { TranscriptQuestionFormV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { formatClaudeShellOutputMarkdown, readClaudeAssistantModelId, readClaudeRelayedShellRow, readClaudeShellOutputText } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
@@ -55,7 +56,7 @@ type NormalizedAgentContent =
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
         /** Present on a permission row: it annotates the call with this id and is no call itself. */
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice' | 'questionFormV1'>;
         name: string;
         input: any;
         description: string | null;
@@ -1234,6 +1235,8 @@ function normalizeParsedRawRecord(
                 const pending = ownPermission?.status === 'pending' ? ownPermission : null;
                 const choices = ownPermission?.nativeChoices !== undefined
                     ? NativePermissionChoicesV1Schema.safeParse(ownPermission.nativeChoices) : null;
+                const questionForm = pending?.questionFormV1 === undefined
+                    ? null : TranscriptQuestionFormV1Schema.safeParse(pending.questionFormV1);
                 const nativeChoice = outcome && ownPermission?.nativeChoice !== undefined
                     ? NativePermissionChoiceAnswerV1Schema.safeParse(ownPermission.nativeChoice) : null;
                 const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
@@ -1253,6 +1256,7 @@ function normalizeParsedRawRecord(
                     ...(choices?.success ? { nativeChoices: choices.data } : {}),
                     ...link,
                     ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
+                    ...(questionForm?.success ? { questionFormV1: questionForm.data } : {}),
                 } : undefined;
                 if (shouldSuppressEmptyCanonicalTurnDiffToolCall({
                     toolName,
