@@ -3519,14 +3519,14 @@ export function createCodexAppServerRuntime(
     if (params.initialProviderBinding) {
       publishCurrentModel(observedModelId);
     } else if (modelsBinding) {
-      const modelForControls = observedModelId ?? trimStringValue(commonFields.model);
       const controls = await readCodexAppServerModels({ client: appServerClient,
-        currentModelId: modelForControls,
-        currentReasoningEffort, currentServiceTier });
+        currentModelId: threadModelId,
+        currentReasoningEffort: currentReasoningEffort ?? nativeThreadEffort?.value,
+        currentServiceTier });
       if (!disposed && client === appServerClient) {
         if (controls.modelsObserved) {
           modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(),
-            currentModelId: modelForControls ?? controls.currentModelId,
+            currentModelId: threadModelId ?? controls.currentModelId,
             currentModelEvidence: observedModelId ? 'provider_observed' : 'request_ack' };
           for (const listener of modelListeners) listener(modelsSnapshot);
         } else {

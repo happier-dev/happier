@@ -146,15 +146,16 @@ function buildReasoningEffortModelOption(params: Readonly<{
         ?? params.record.supported_reasoning_efforts
         ?? params.record.supported_reasoning_effort;
     const values = normalizeReasoningEffortChoices(supportedReasoningEffortsRaw);
-    if (values.length === 0) return null;
+    const [firstChoice] = values;
+    if (!firstChoice) return null;
     const defaultReasoningEffortRaw =
         params.record.defaultReasoningEffort
         ?? params.record.default_reasoning_effort;
-    const defaultValue = normalizeString(defaultReasoningEffortRaw) ?? values[0]?.value ?? null;
-    if (!defaultValue) return null;
-    const currentValue = params.modelId === params.currentModelId
-        ? (params.currentReasoningEffort ?? defaultValue)
-        : defaultValue;
+    const defaultReasoningEffort = normalizeString(defaultReasoningEffortRaw);
+    const currentReasoningEffort = params.modelId === params.currentModelId ? params.currentReasoningEffort : null;
+    const currentValue = values.find(({ value }) => value === currentReasoningEffort)?.value
+        ?? values.find(({ value }) => value === defaultReasoningEffort)?.value
+        ?? firstChoice.value;
     return {
         id: CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID,
         name: 'Thinking',
@@ -405,10 +406,17 @@ export async function readCodexAppServerModels(params: Readonly<{
             : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
     ]);
     const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
+    const configResponse = configSettled.status === 'fulfilled' ? asRecord(configSettled.value) : null;
+    const config = asRecord(configResponse?.config);
+    const configuredModelId = normalizeString(config?.model);
+    const configuredEffort = normalizeString(config?.model_reasoning_effort);
+    const configuredEffortModelId = configuredModelId ?? (configuredEffort ? resolveCurrentId(modelsResponse, []) : null);
+    const modelIdForOptions = params.currentModelId ?? configuredEffortModelId;
     const availableModels = normalizeSessionModelMasks({
         value: modelsResponse,
-        currentModelId: params.currentModelId ?? null,
-        currentReasoningEffort: params.currentReasoningEffort,
+        currentModelId: modelIdForOptions,
+        currentReasoningEffort: params.currentReasoningEffort
+            ?? (modelIdForOptions === configuredEffortModelId ? configuredEffort : null),
         currentServiceTier: params.currentServiceTier,
     }).map(({ isDefault, ...entry }) => entry);
     const currentModelId = availableModels.some((entry) => entry.id === params.currentModelId)
@@ -417,9 +425,6 @@ export async function readCodexAppServerModels(params: Readonly<{
 
     const modelList = readList(modelsResponse);
     const modelsObserved = modelList !== null && (modelList.entries.length === 0 || availableModels.length > 0);
-    const configResponse = configSettled.status === 'fulfilled' ? asRecord(configSettled.value) : null;
-    const configuredModelId = modelsObserved && !modelList.hasNextPage
-        ? normalizeString(asRecord(configResponse?.config)?.model) : null;
     const modelError = modelsSettled.status === 'rejected' ? modelsSettled.reason : undefined;
     let modelFailureCause: CodexAppServerModelsSnapshot['modelFailureCause'];
     if (!modelsObserved) {
@@ -433,7 +438,7 @@ export async function readCodexAppServerModels(params: Readonly<{
     return {
         availableModels,
         modelsObserved,
-        ...(configuredModelId ? { configuredModelId } : {}),
+        ...(modelsObserved && !modelList.hasNextPage && configuredModelId ? { configuredModelId } : {}),
         ...(modelFailureCause ? { modelFailureCause } : {}),
         currentModelId,
     };

@@ -1235,6 +1235,39 @@ describe('native Codex attachment preparation', () => {
       models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } } });
   });
 
+  it('publishes the observed native Thinking value before the first Default turn', async () => {
+    let readModels: AgentSessionModelsSource['read'] | undefined;
+    await withFixture(async ({ openConfiguredSession, requests }) => {
+      const session = await openConfiguredSession();
+      try {
+        await session.prepareTerminalPresentation?.();
+        const observedEffort = readModels?.().models?.find(({ id }) => id === 'fixture-model')
+          ?.modelOptions?.find(({ id }) => id === 'reasoning_effort')?.currentValue;
+        await session.send({
+          inputIds: ['native-effort'],
+          input: { text: 'Reply OK.' },
+          delivery: { kind: 'newTurn', turnId: 'native-effort' },
+        });
+        const turn = requests.find(({ method }) => method === 'turn/start');
+        expect(turn?.params).toBeDefined();
+        expect(turn?.params).not.toHaveProperty('collaborationMode');
+        expect(turn?.params).not.toHaveProperty('effort');
+        expect(observedEffort).toBe('low');
+      } finally {
+        await session.dispose();
+      }
+    }, {
+      configuration: { mode: { value: 'default', updatedAtMs: 1 }, options: {} },
+      models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } },
+      collaborationModeListResponse: { data: [{ name: 'Default', mode: 'default', reasoning_effort: null }] },
+      modelListResponse: { data: [{
+        id: 'fixture-model',
+        supportedReasoningEfforts: ['low', 'medium'],
+        defaultReasoningEffort: 'medium',
+      }] },
+    });
+  });
+
   it('shows a Codex warning once per different text, only for its own conversation', async () => {
     const shown: unknown[] = [];
     await withFixture(async ({ openConfiguredSession, emitNotification }) => {

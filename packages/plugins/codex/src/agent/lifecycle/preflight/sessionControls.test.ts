@@ -112,6 +112,33 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
     }
   });
 
+  it.each([
+    { model: 'configured-model', effort: 'high', configuredValue: 'high', catalogValue: 'medium' },
+    { model: 'configured-model', effort: 'xhigh', configuredValue: 'medium', catalogValue: 'medium' },
+    { model: null, effort: 'high', configuredValue: 'medium', catalogValue: 'high' },
+  ])('projects the configured Thinking value onto the applicable model ($model, $effort)', async ({
+    model, effort, configuredValue, catalogValue,
+  }) => {
+    const modelOptions = { supportedReasoningEfforts: ['medium', 'high'], defaultReasoningEffort: 'medium' };
+    const fixture = createPreflightContext({
+      request: async method => method === 'config/read' ? { config: { model, model_reasoning_effort: effort } }
+        : method === 'model/list' ? { data: [
+          { id: 'catalog-model', isDefault: true, ...modelOptions },
+          { id: 'configured-model', ...modelOptions },
+        ] } : {},
+    });
+    const result = await CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels({
+      ...fixture.context,
+      includeConfiguredDefaultModel: true,
+    });
+    const availableModels = Array.isArray(result) ? result : result?.availableModels;
+    expect(availableModels).toEqual([
+      expect.objectContaining({ id: 'default' }),
+      expect.objectContaining({ id: 'catalog-model', modelOptions: [expect.objectContaining({ currentValue: catalogValue })] }),
+      expect.objectContaining({ id: 'configured-model', modelOptions: [expect.objectContaining({ currentValue: configuredValue })] }),
+    ]);
+  });
+
   it('reads native skills before a first turn through the declared app-server scope', async () => {
     const fixture = createPreflightContext({
       request: async (method) => {

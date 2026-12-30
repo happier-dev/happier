@@ -1485,6 +1485,11 @@ then a valid predecessor scalar, then the account default; its variant and actua
 same decision. OpenCode uses its existing backend-mode resolver for both the probe variant and
 native discovery, selecting the managed server or declared ACP Session-controls owner consistently.
 
+In 0.3 development source, Codex app-server preflight reads the working directory's effective
+`model_reasoning_effort` for the applicable model. Native Session controls use the effort
+reported by the opened thread. Each model advertises its supported **Thinking** choices, and an
+explicit Happier selection takes precedence over the observed value.
+
 The shared runtime model publisher treats a complete Agent snapshot, including an empty list, as
 replacement membership. Canonical and legacy ACP metadata are observations of that same catalog;
 the newer observation wins instead of unioning historical rows. Current-model or context-only
