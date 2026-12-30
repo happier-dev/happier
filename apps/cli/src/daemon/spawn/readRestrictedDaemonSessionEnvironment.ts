@@ -82,7 +82,8 @@ export function describeMissingStartSecrets(names: readonly string[], startValue
 }
 
 /** What the start chose and its Home doesn't have: the person's Project alone, their Team credential, or the selected Saved Secrets by their names. */
-type MissingSessionGrants = Readonly<{ projectMissing: true } | { teamCredentialMissing: true } | { connectedAccountMissing: true } | { missingSecretNames: readonly string[] }>;
+type MissingSessionGrants = Readonly<{ projectMissing: true } | { teamCredentialMissing: true }
+  | { connectedAccountMissing: true; connectedAccountNotLent?: true } | { missingSecretNames: readonly string[] }>;
 
 /** One read of the new Session's grants: every selected Saved Secret and connected account, or what is missing. `null` says no more. */
 export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
@@ -197,7 +198,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,
         contents: new Map(skills?.kind === 'startSkills' ? skills.skills.map(skill => [skill.skillId, skill]) : []) } } : {}) });
   };
-  const readMissing = (missing: readonly MachineSessionSecretGrantSubjectV1['credential'][]): MissingSessionGrants | null => {
+  const readMissing = (missing: readonly MachineSessionSecretGrantSubjectV1['credential'][], connectedAccountNotLent?: true): MissingSessionGrants | null => {
     // The person's device can bring their Project again, so the caller learns when it is all that is missing.
     if (missing.every(({ kind }) => kind === 'startProject')) return { projectMissing: true };
     if (missing.some(({ kind }) => kind === 'teamCredential')) return { teamCredentialMissing: true };
@@ -205,7 +206,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     if (missingSecretNames.length > 0) return { missingSecretNames };
     if (!missing.some(({ kind }) => kind === 'connectedService')) return null;
     input.onRefusal?.('grants.connected_account_missing');
-    return { connectedAccountMissing: true };
+    return { connectedAccountMissing: true, ...(connectedAccountNotLent ? { connectedAccountNotLent } : {}) };
   };
   // An exact model pick consumes Home's accepted Direct application and effort.
   const readRecordedModel = async (grants: RestrictedDaemonSessionGrants, readSignal?: AbortSignal): Promise<RestrictedDaemonSessionGrants | null> => {
@@ -284,7 +285,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       // A birth can get a refusal before the requester publishes its access key and grants.
       // Keep that refusal as the result if publication never makes the read succeed.
       missing = grants && ('refusal' in grants || 'projectAuthenticationFailure' in grants)
-        ? grants : grants && 'missing' in grants ? readMissing(grants.missing) : null;
+        ? grants : grants && 'missing' in grants ? readMissing(grants.missing, grants.connectedAccountNotLent) : null;
       const opened = grants && !('refusal' in grants) && !('projectAuthenticationFailure' in grants) && !('missing' in grants)
         ? readSelectedGrants(new Map([...grants, ...openedAdmitted])) : null;
       if (grants instanceof Map && !opened && input.automaticConnectedServices?.length) missing = { connectedAccountMissing: true };

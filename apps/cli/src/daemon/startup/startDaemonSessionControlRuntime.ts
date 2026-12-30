@@ -15432,6 +15432,14 @@ export async function startDaemonSessionControlRuntime(
     const read = await readScopedSessionGrants({
       token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
     }, input.sessionId, requester, choices, signal);
+    if (read && 'connectedAccountMissing' in read && read.connectedAccountNotLent) {
+      const receipt = { ok: false, errorCode: 'profile_action_required' } as const;
+      return {
+        ...receipt,
+        error: "This account hasn't been lent to this computer yet. Choose it for this Session in the Happier App, then send your message again.",
+        details: receipt,
+      };
+    }
     if (!read || !('grants' in read) || read.grants.connectedServices.size !== size) {
       return { ok: false, errorCode: 'profile_action_required' };
     }

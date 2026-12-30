@@ -51,6 +51,8 @@ import { readScopedConnectedAccountChoices } from '../spawn/scopedSessionLaunch'
 import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { sealMachineSessionSecretGrantV1, sessionConnectedAccountPickProofRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { formatCliActionFailureText } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
@@ -667,6 +669,16 @@ it.each([
                   .toEqual({ ok: false, errorCode: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED });
                 return;
               }
+              if (boundaryRefused) {
+                const refusal = readActionFailureEnvelope(await runtime.switchScopedSessionConnectedAccount(pick, admitted));
+                if (!refusal) throw new Error('Expected the account pick refusal');
+                expect(refusal.errorCode).toBe('profile_action_required');
+                expect(formatCliActionFailureText(undefined, {
+                  errorCode: refusal.errorCode,
+                  errorMessage: refusal.error,
+                  details: refusal.details,
+                })).toBe("This account hasn't been lent to this computer yet. Choose it for this Session in the Happier App, then send your message again.");
+              }
               await publishGrant(2);
               const proved = selectedGrant!;
               const { scopedWorkProofs: _proof, ...unproved } = proved;
@@ -865,7 +877,7 @@ it.each([
               lastGrant = undefined;
               const selected = [{ ...selection[0]!, credential: { ...selection[0]!.credential, accountId: winningProfile } }];
               expect(await readScopedSessionGrants(sessionHome, sessionId, kept.scopedSessionRequester, { connectedSelection: selected }))
-                .toEqual({ connectedAccountMissing: true });
+                .toEqual({ connectedAccountMissing: true, connectedAccountNotLent: true });
               const automatic = await readScopedSessionGrants(sessionHome, sessionId, kept.scopedSessionRequester, {
                 connectedSelection: [], automaticConnectedServices: [selection[0]!.serviceId],
               });

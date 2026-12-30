@@ -118,7 +118,7 @@ export async function readInstalledRestrictedSessionGrants(input: InstalledRestr
    * publishes both. `null` for a plain Session, `undefined` when it can't be opened. */
   readSessionCipher(): Promise<SessionDataKeyCipher | null | undefined>;
 }>): Promise<ReadonlyMap<string, OpenedRestrictedSessionGrant> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }>
+  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][]; connectedAccountNotLent?: true }>
   | RestrictedSessionGrantRefusal | ProjectSessionGrantAuthenticationFailure | null> {
   const result = await readInstalledRestrictedSessionGrantEnvelopes(input);
   if (!result || 'refusal' in result) return result;
@@ -159,7 +159,11 @@ export async function readInstalledRestrictedSessionGrants(input: InstalledRestr
     if (candidates?.length === 1) matches.set(subjectKey(credential), candidates[0]!);
     else if (!input.optional?.includes(credential)) missing.push(credential);
   }
-  if (missing.length > 0) return { missing };
+  if (missing.length > 0) {
+    const connectedAccountNotLent = missing.some(credential => credential.kind === 'connectedService'
+      && !result.grants.some(grant => subjectKey(grant.credential) === subjectKey(credential)));
+    return { missing, ...(connectedAccountNotLent ? { connectedAccountNotLent: true } : {}) };
+  }
   const sessionCipher = await input.readSessionCipher();
   if (sessionCipher === undefined) return null;
   const automatic = new Set(input.automaticConnectedServices);
