@@ -26,7 +26,7 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 - `Lines you changed also changed in v0.3`: put both changes in the file and land it with `--merged <file>@<commit>`, as the refusal says.
 - `This would undo what others landed`: your copy is older than v0.3. Put your change into the newest version. Use `--merged` only when these lines shall go.
 - The message follows Conventional Commits and has a `Lane:` line. It names no AI as author.
-- `--catch-up` brings a checkout to the newest version. `--dry-run` only checks.
+- `--catch-up` brings a checkout to the newest version. `--dry-run` checks what would land and pushes nothing.
 - It refuses what looks like a key or token, changes to a landed migration, a new file, or a name exported only in an open edit, that a landed file imports by relative path or `@/` but that isn't landed, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`). It doesn't check that the code loads or that its tests pass: that is yours, before you land.
 
 ## 3. See what broke after landing

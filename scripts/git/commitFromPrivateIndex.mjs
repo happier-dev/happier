@@ -714,8 +714,6 @@ function main(args) {
     else if (arg === '--patch-file' && !options.patchFile) options.patchFile = resolve(args[++i]);
     else if (arg === '--merged') options.merged.push(args[++i]);
     else if (arg === '--dry-run' || arg === '--dry') options.dry = true;
-    else if (arg === '--queue-first') continue; // Written in many notes. There is no queue any more.
-    else if (arg === '--base') i += 1; // The merge finds the base itself.
     else if (arg === '--') { options.paths = args.slice(i + 1); break; } else throw new Error(usage);
   }
   if (!options.messageFile) throw new Error(usage);

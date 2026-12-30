@@ -59,7 +59,6 @@ parse() {
       --local|--local-reason=*) local=1 ;;
       --required-tools=docker) docker=docker ;;
       --required-tools=*) say "$1: only docker can be asked for"; exit 64 ;;
-      --allow-target) ;;
       -*) say "unknown option $1. Use --worker or --target=NAME for another computer, --large for more memory, --base=COMMIT for another commit, and put the command after --"; exit 64 ;;
       *) break ;;
     esac
@@ -408,6 +407,23 @@ trim_cache() { # mark bytes folders...
     nice find "$@" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
 }
 
+# Removes what runs kept and none used lately. Started with every run, and whenever a launcher asks this worker for room: one
+# that is full, or that is set to take no runs, would otherwise keep up to 24 GB and never get room again.
+# What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
+# on 28 December 2026 looking took 6 seconds on a full worker, and deleting the 16 GB that no run had used for 6 hours 90.
+trim_kept() {
+  cd "$HOME/.happier-stack/run" 2>/dev/null || return 0
+  # Below 40 GB both keep less: on 30 December 2026 they held 24 GB of a disk with 10 free, and runs need 20 to start.
+  local left most=12e9 unused=360; left=$(free_disk_mb .); [ "$left" -ge 40000 ] || { most=4e9; unused=60; }
+  if [ "$left" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
+    # Those with more links are in the folder of a place, and deleting them would free nothing.
+    touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
+    nice find files -type f -links 1 -cmin "+$unused" -delete </dev/null >/dev/null 2>&1 &
+  fi
+  # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
+  trim_cache trimmed-cache "$most" cache
+}
+
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
 # Sets memory to the GB a run can get now, and what to the words for it. All runs share a slice. Where that has a limit
@@ -474,6 +490,7 @@ probe_worker() { # caller size needs places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null || { echo 'pnpm is missing'; return; }
+  trim_kept
   disk=$(($(free_disk_mb "$HOME") / 1000)); [ "$disk" -ge "$needed_disk" ] || { echo "$disk GB of disk free, needs $needed_disk"; return; }
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   # Only against a collapse: more runs than cores still finish sooner than runs that wait.
@@ -506,21 +523,10 @@ serve() { # checkout-id folder wait size places needs command...
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
   mkdir -p "$base/places" "$base/runs" "$base/files" "$base/cache" "$mirror" && cd "$base" || exit 1
   # Folders of runs that ended without cleaning up, and the installations of checkouts that nobody used for three days.
-  # "copy" are folders of 29 December 2026, which no run uses again.
-  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || { [ -e "$old/.git/kept" ] && [ "${old%.copy}" = "$old" ]; } || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
+  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || [ -e "$old/.git/kept" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
-  # What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
-  # on 28 December 2026 looking took 6 seconds on a full worker, and deleting the 16 GB that no run had used for 6 hours 90.
-  # Below 40 GB both keep less: on 30 December 2026 they held 24 GB of a disk with 10 free, and runs need 20 to start.
-  local most=12e9 unused=360; [ "$(free_disk_mb "$base")" -ge 40000 ] || { most=4e9; unused=60; }
-  if [ "$(free_disk_mb "$base")" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
-    # Those with more links are in the folder of a place, and deleting them would free nothing.
-    touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
-    nice find files -type f -links 1 -cmin "+$unused" -delete </dev/null >/dev/null 2>&1 &
-  fi
-  # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
-  trim_cache trimmed-cache "$most" cache
+  trim_kept
   places=${places:-$(default_places)}
   said=''
   while :; do
@@ -723,7 +729,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

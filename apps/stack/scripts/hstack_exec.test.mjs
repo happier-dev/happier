@@ -1490,6 +1490,19 @@ test('a worker with little disk left keeps only the newest of what runs translat
   }
 });
 
+test('a worker with too little disk for a run still removes what runs kept', { skip, timeout: 60_000 }, async t => {
+  const { base, run, start, worker } = checkout(t);
+  const kept = join(worker, '.happier-stack/run/cache/kept');
+  assert.equal(run('--target=w', '--', 'true').status, 0);
+  mkdirSync(dirname(kept), { recursive: true });
+  writeFileSync(kept, ''); truncateSync(kept, 5e9);
+  rmSync(join(worker, '.happier-stack/run/trimmed-cache'), { force: true });
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 19000000 0% /\n', { mode: 0o755 });
+  const waiting = start('--worker', '--', 'true');
+  t.after(() => waiting.kill());
+  while (existsSync(kept)) await sleep(50, null, { signal: t.signal });
+});
+
 test('runs that come together to a worker without the files receive each content once', { skip, timeout: 90_000 }, async t => {
   const { base, start, write } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 3 }] }));
