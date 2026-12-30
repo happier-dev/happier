@@ -1531,7 +1531,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         blockKind: props.selectedInvocationProgress?.blockKind,
         execution: props.selectedInvocationProgress?.execution,
         wait: props.selectedInvocationProgress?.wait,
-        machine: { name: machineLabel, reachable: props.machineReachable },
+        machine: machineLabel === null ? null : { name: machineLabel, reachable: props.machineReachable },
     });
     const workspaceSourceLabel = workspaceSourceBlockLabel === null
         ? null
