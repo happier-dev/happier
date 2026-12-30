@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { buildCheckMessage, buildViewCheckCondition, buildViewCheckWrite, checkLimitStep, defaultCheckSchedule, readCheckTellings, readViewChecks,
+import { AT_ONCE, buildCheckMessage, buildViewCheckWrite, checkLimitStep, defaultCheckSchedule, readCheckTellings, readViewChecks,
     renderCheckMessage, roundToStep, suggestCheckLimit, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
 const start = Date.UTC(2026, 1, 23);
 const source = { viewRef: { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 2 } }, granularity: 'day' as const };
-const value: ViewCheckValue = { side: 'below', limit: 50, title: 'Baskets below 50', sendTo: [], when: defaultCheckSchedule('day'),
+const value: ViewCheckValue = { side: 'below', limit: 50, title: 'Baskets below 50', sendTo: [], when: defaultCheckSchedule('day'), care: AT_ONCE,
     message: buildCheckMessage(number => `${number}. You wanted to know below 50.`, 'Value') };
-const readings = (values: readonly number[]) => ({
-    periods: values.map((entry, index) => ({ period: { from: start + index * day, to: start + (index + 1) * day }, value: entry })),
+const readings = (values: readonly number[], counts?: readonly number[]) => ({
+    series: { periods: values.map((entry, index) => ({ period: { from: start + index * day, to: start + (index + 1) * day }, value: entry,
+        ...(counts ? { sampleCount: counts[index]! } : {}) })), provenance: { queryRef: { rowId: 'baskets' }, completeness: { complete: true } } },
     previewRange: { from: start, to: start + values.length * day },
 });
 const saved = (check: ViewCheckValue): WorkflowTriggerSetV1 => {
@@ -52,12 +52,37 @@ describe('a check of a saved Data View', () => {
         const told = readCheckTellings(readings([60, 48, 47, 46, 62, 49, 70]), 'below', 50);
         expect(told.map(entry => entry.value)).toEqual([48, 49]);
         expect(readCheckTellings(readings([60, 50, 60]), 'below', 50)).toEqual([]);
-        // The saved rule stays quiet for as long as the breach lasts, like the preview says.
-        const condition = buildViewCheckCondition('below', 50);
-        const first = decideWorkflowMetricAlertObservation({ condition, evaluation: { kind: 'anomaly' }, periodTo: start, prior: null, now: start });
-        if (first.kind !== 'deliver') throw new Error('Expected a notice');
-        expect(decideWorkflowMetricAlertObservation({ condition, evaluation: { kind: 'anomaly' }, periodTo: start + 400 * day,
-            prior: { ...first.state, lastDeliveredAt: start }, now: start + 400 * day }).kind).toBe('cooldown');
+    });
+
+    it('waits for days in a row, passes over days with too small a count, and tells right away at the second limit', () => {
+        const values = [60, 48, 60, 48, 47, 39, 38, 62];
+        const told = (care: Partial<typeof AT_ONCE>, counts?: readonly number[]) =>
+            readCheckTellings(readings(values, counts), 'below', 50, { ...AT_ONCE, ...care }).map(entry => entry.value);
+        expect(told({})).toEqual([48, 48]);
+        expect(told({ readings: 2 })).toEqual([47]);
+        expect(told({ readings: 3, secondLimit: 40 })).toEqual([39]);
+        expect(told({ secondLimit: 40 })).toEqual([48, 48, 39]);
+        // One that is closer than the first can't be saved, so it changes nothing.
+        expect(told({ readings: 2, secondLimit: 60 })).toEqual([47]);
+        // The first dip and the 47 have too few behind them: neither counts, and neither starts the count again.
+        expect(told({ readings: 2, atLeast: 10 }, [90, 3, 90, 90, 3, 90, 90, 90])).toEqual([39]);
+    });
+
+    it('keeps how long it waits, the least count and the second limit through a Save', () => {
+        const check = { ...value, care: { readings: 2, atLeast: 100, secondLimit: 40 } };
+        expect(readViewChecks([saved(check)], 'view-1')).toMatchObject([{ kind: 'window', value: check }]);
+        expect(buildViewCheckWrite(source, { ...value, care: { ...AT_ONCE, secondLimit: 60 } }, 'machine-1')).toMatchObject({ missing: 'second_limit' });
+    });
+
+    it('asks for one reading at once, also for a check saved before it could wait', () => {
+        const set = saved(value);
+        if (set.target?.kind !== 'inline') throw new Error('Expected steps');
+        const [numbers, notice] = set.target.definition.blocks;
+        if (notice?.kind !== 'action' || notice.onlyWhen?.kind !== 'threshold') throw new Error('Expected a notice');
+        const { consecutiveReadings, ...before } = notice.onlyWhen;
+        expect(consecutiveReadings).toBe(1);
+        const older = { ...set, target: { ...set.target, definition: { ...set.target.definition, blocks: [numbers!, { ...notice, onlyWhen: before }] } } };
+        expect(readViewChecks([older], 'view-1')).toMatchObject([{ kind: 'window', value }]);
     });
 
     it('writes the number it read into the message', () => {
@@ -65,7 +90,7 @@ describe('a check of a saved Data View', () => {
     });
 
     it('starts at a round number the chart can show', () => {
-        const { periods } = readings([61, 59, 63, 60, 48, 62, 71, 70, 47, 66]);
+        const { series: { periods } } = readings([61, 59, 63, 60, 48, 62, 71, 70, 47, 66]);
         expect(suggestCheckLimit(periods, 'below')).toBe(48);
         expect(suggestCheckLimit([], 'below')).toBeNull();
         expect(checkLimitStep(47, 71)).toBe(0.5);

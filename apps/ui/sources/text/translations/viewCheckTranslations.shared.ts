@@ -13,6 +13,22 @@ export type ViewCheckCopy = Readonly<{
     chart: (params: Named & Limit) => string;
     /** `dates` names the days while they are few enough to read. */
     would: (params: Readonly<{ count: number; since: string; dates: string | null }>) => string;
+    howLong: string;
+    atOnce: string;
+    /** `count` readings one after another, each of them a day, a week or an hour. */
+    inARow: (params: Readonly<{ count: number; unit: 'hour' | 'day' | 'week' | 'reading' }>) => string;
+    /** How often an answer would have told you. */
+    times: (params: Readonly<{ count: number }>) => string;
+    more: string;
+    less: string;
+    secondLimit: string;
+    secondLimitLine: string;
+    secondLimitCloser: string;
+    /** The least the View has to have counted behind a number before it is judged. */
+    atLeast: string;
+    atLeastLine: string;
+    noSecondLimit: string;
+    noLeast: string;
     startsNow: string;
     tooFew: string;
     noNumbers: string;
@@ -23,8 +39,8 @@ export type ViewCheckCopy = Readonly<{
     asExample: string;
     messageTitle: string;
     defaultTitle: (params: Named & Limit) => string;
-    /** `value` is the number the check read. */
-    message: (params: Limit & Readonly<{ value: string }>) => string;
+    /** Under a title that already says the side; short enough for one line of a phone. `value` is the number the check read. */
+    message: (params: Readonly<{ value: string; limit: string }>) => string;
     /** What the number is called where it is a token in a text. */
     value: string;
     looks: string;

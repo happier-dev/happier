@@ -53,7 +53,7 @@ export function useCheckPreview(artifactId: string, lifetime: ServerAccountScope
                     parseResult: WorkflowAnomalyBacktestResultV1Schema.parse, accountLifetime: lifetime, signal: controller.signal });
                 if (controller.signal.aborted) return;
                 setRead(result.kind === 'available'
-                    ? { ...known, kind: 'ready', preview: { periods: result.source.periods, missing: result.source.missingPeriods ?? [], previewRange: result.previewRange } }
+                    ? { ...known, kind: 'ready', preview: { series: result.source, previewRange: result.previewRange } }
                     : { ...known, ...(WITHOUT_NUMBERS.has(result.reason) ? { kind: 'no_numbers' } : { kind: 'failed', message: null }) });
             } catch (error) {
                 if (controller.signal.aborted) return;

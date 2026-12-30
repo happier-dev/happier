@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: '時間', day: '日', week: '週', reading: '回' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: '知らせてほしいとき…',
     sentence: ({ name, side, limit }) => `${name}が${limit}${side}ら知らせて`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: 'しきい値',
     chart: ({ name, side, limit }) => `${name}、しきい値は${limit}より${side === 'above' ? '上' : '下'}`,
     would: ({ count, since, dates }) => count === 0 ? `${since}以降、お知らせはありませんでした。` : `${since}以降、${count}回お知らせしていました${dates ? `（${dates}）` : ''}。`,
+    howLong: '続く長さ',
+    atOnce: 'すぐに',
+    inARow: ({ count, unit }) => `${count}${UNITS[unit]}連続`,
+    times: ({ count }) => count === 0 ? 'なし' : `${count}回`,
+    more: '詳細',
+    less: '閉じる',
+    secondLimit: '2つ目のしきい値',
+    secondLimitLine: 'ここまで達すると、すでに知らせた後でもすぐに知らせます',
+    secondLimitCloser: '2つ目のしきい値は1つ目より離れた値にしてください',
+    atLeast: '最低件数',
+    atLeastLine: 'ビューの集計件数がこれより少ない数値は判定しません',
+    noSecondLimit: 'なし',
+    noLeast: '件数を問わない',
     startsNow: 'まだ数値がありません。次の数値から始まります。',
     tooFew: 'まだ数値が少なく、何回お知らせしていたかを示せません。',
     noNumbers: 'このビューには時系列の数値がないため、しきい値と比べるものがありません。',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: '例',
     messageTitle: 'タイトル',
     defaultTitle: ({ name, side, limit }) => `${name}が${limit}を${side === 'above' ? '上回りました' : '下回りました'}`,
-    message: ({ value, side, limit }) => `現在${value}です。${limit}を${side === 'above' ? '上回った' : '下回った'}ときのお知らせです。`,
+    message: ({ value, limit }) => `現在${value}です。しきい値：${limit}`,
     value: '数値',
     looks: '確認する時刻',
     computerLooks: ({ computer }) => `${computer}が、起動している間に確認します`,

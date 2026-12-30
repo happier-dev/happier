@@ -43,14 +43,15 @@ export const CheckLimitChart = React.memo(function CheckLimitChart(props: Readon
     const chartTheme = usePluginUiTheme(theme);
     const { name, preview, side, limit, told, daily, onLimitChange } = props;
     const shown = React.useMemo(() => {
-        const { from } = preview.previewRange;
-        const all = [...preview.periods.map(({ period, value }) => ({ period, value: value as number | null })),
-            ...preview.missing.map(period => ({ period, value: null }))]
+        const { series, previewRange: { from } } = preview;
+        const all = [...series.periods.map(({ period, value }) => ({ period, value: value as number | null })),
+            // A period the View has no number for is a gap in the line, never a zero.
+            ...(series.missingPeriods ?? []).map(period => ({ period, value: null }))]
             .filter(({ period }) => period.to > from).sort((a, b) => a.period.from - b.period.from);
         // It begins where the numbers do: a View younger than the look back would otherwise open on empty room.
         const points = all.slice(Math.max(0, all.findIndex(({ value }) => value !== null)));
         return { points, ats: points.map(({ period }) => period.from),
-            periods: preview.periods.filter(({ period }) => period.to > from) };
+            periods: series.periods.filter(({ period }) => period.to > from) };
     }, [preview]);
     // While the line is pulled the scale holds still under it, also where the pull brings a far limit back into the numbers.
     const [held, setHeld] = React.useState<ReturnType<typeof checkDomain> | null>(null);

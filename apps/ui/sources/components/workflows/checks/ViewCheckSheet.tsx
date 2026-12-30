@@ -38,11 +38,12 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import { CheckCareFields } from './CheckCareFields';
 import { CheckLimitChart, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
-import { buildCheckMessage, buildViewCheckWrite, defaultCheckSchedule, readCheckTellings, readViewChecks, renderCheckMessage, suggestCheckLimit,
+import { AT_ONCE, buildCheckMessage, buildViewCheckWrite, defaultCheckSchedule, readCheckTellings, readViewChecks, renderCheckMessage, suggestCheckLimit,
     type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 type ViewCheckSheetProps = Readonly<{
@@ -53,7 +54,7 @@ type ViewCheckSheetProps = Readonly<{
 type WindowRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
-const MISSING = { limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule' } as const satisfies Record<ViewCheckMissing, string>;
+const MISSING = { limit: 'viewChecks.needsLimit', machine: 'viewChecks.needsMachine', schedule: 'viewChecks.needsSchedule', second_limit: 'viewChecks.secondLimitCloser' } as const satisfies Record<ViewCheckMissing, string>;
 /** Below this many numbers, "it would have told you never" would say more than is known. */
 const FEWEST_TELLING_PERIODS = 3;
 
@@ -139,7 +140,7 @@ function CheckBellGlyph() {
 function defaultTexts(name: string, side: CheckSide, limit: number | null) {
     const shown = limit === null ? '…' : formatCheckNumber(limit);
     return { title: limit === null ? name : t('viewChecks.defaultTitle', { name, side, limit: shown }),
-        message: buildCheckMessage(value => t('viewChecks.message', { value, side, limit: shown }), t('viewChecks.value')) };
+        message: buildCheckMessage(value => t('viewChecks.message', { value, limit: shown }), t('viewChecks.value')) };
 }
 
 type CheckWindowProps = Pick<ViewCheckSheetProps, 'name'> & CustomModalInjectedProps & Readonly<{
@@ -162,7 +163,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
     const [side, setSide] = React.useState<CheckSide>(stored?.side ?? 'below');
     // undefined: nobody chose a limit yet, so the window suggests one from the numbers.
     const [chosenLimit, setLimit] = React.useState<number | null | undefined>(stored?.limit);
-    const periods = read.kind === 'ready' ? read.preview.periods : null;
+    const periods = read.kind === 'ready' ? read.preview.series.periods : null;
     const suggested = React.useMemo(() => periods ? suggestCheckLimit(periods, side) : null, [periods, side]);
     const limit = chosenLimit === undefined ? suggested : chosenLimit;
     const texts = React.useMemo(() => defaultTexts(name, side, limit), [name, side, limit]);
@@ -174,6 +175,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
             message: stored.message.document.text === usual.message.document.text ? null : stored.message };
     });
     const [sendTo, setSendTo] = React.useState(stored?.sendTo ?? []);
+    const [care, setCare] = React.useState(stored?.care ?? AT_ONCE);
     const [chosenWhen, setWhen] = React.useState(stored?.when ?? null);
     const source = read.source;
     const defaultWhen = React.useMemo(() => defaultCheckSchedule(source?.granularity ?? 'day'), [source?.granularity]);
@@ -192,14 +194,15 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId);
 
     const value = React.useMemo<ViewCheckValue>(() => ({ side, limit, title: own.title?.trim() ? own.title : texts.title,
-        message: own.message ?? texts.message, sendTo, when }), [side, limit, own, texts, sendTo, when]);
+        message: own.message ?? texts.message, sendTo, when, care }), [side, limit, own, texts, sendTo, when, care]);
     const built = React.useMemo(() => source ? buildViewCheckWrite(source, value, machineId) : null, [source, value, machineId]);
-    const told = React.useMemo(() => read.kind === 'ready' && limit !== null ? readCheckTellings(read.preview, side, limit) : [], [read, side, limit]);
+    const told = React.useMemo(() => read.kind === 'ready' && limit !== null ? readCheckTellings(read.preview, side, limit, care) : [], [read, side, limit, care]);
     const daily = source === null || source.granularity === 'day' || source.granularity === 'week'
         || (typeof source.granularity === 'number' && source.granularity >= 86_400_000);
     const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : built && !built.ready ? t(MISSING[built.missing]) : null;
     const change = React.useCallback(<Args extends readonly unknown[]>(set: (...args: Args) => void) => (...args: Args) => { setStatus(null); set(...args); }, []);
     const onSideChange = React.useMemo(() => change(setSide), [change]);
+    const onCareChange = React.useMemo(() => change(setCare), [change]);
     const onLimitChange = React.useMemo(() => change((next: number | null) => setLimit(next)), [change]);
 
     const act = React.useCallback(async (kind: 'save' | 'stop' | 'undo', run: () => Promise<unknown>, fallback: string) => {
@@ -262,8 +265,8 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
                 footer: <ModalCardFooterActions note={null}><RoundButton testID="view-check.done" title={t('common.close')} onPress={onClose} /></ModalCardFooterActions> });
             return;
         }
-        // Reading the numbers isn't something the person must fix, so the button waits without a reason.
-        const line = status ?? (read.kind === 'loading' ? null : missing);
+        // Reading the numbers isn't something the person must fix, and a second limit says at its field what is wrong.
+        const line = status ?? (read.kind === 'loading' || (built && !built.ready && built.missing === 'second_limit') ? null : missing);
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', subtitle: null,
             title: <CheckSentence testID="view-check" name={name} side={side} limit={limit} onSideChange={onSideChange} onLimitChange={onLimitChange} />,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }} status={line} statusTestID="view-check.status"
@@ -275,8 +278,8 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
                 <RoundButton testID="view-check.submit" title={t(record ? 'common.save' : 'viewChecks.start')} disabled={!built?.ready || pending !== null}
                     accessibilityHint={missing ?? undefined} loading={pending === 'save'} onPress={save} />
             </ModalCardFooterActions> });
-    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, missing, side, limit, onSideChange, onLimitChange, record, stop, where,
-        built?.ready, save, styles, theme]);
+    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, missing, side, limit, onSideChange, onLimitChange, record, stop, where,
+        save, styles, theme]);
 
     if (stopped) return null;
     const example = told.at(-1) ?? (limit === null ? undefined : periods?.at(-1));
@@ -285,7 +288,9 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
     return <CorePluginUiPresentationScope><ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             <View style={styles.part}>
-                <CheckNumbers read={read} retry={retry} phone={phone} name={name} side={side} limit={limit} told={told} daily={daily} onLimitChange={onLimitChange} />
+                <CheckNumbers read={read} retry={retry} phone={phone} name={name} side={side} limit={limit} told={told} daily={daily} onLimitChange={onLimitChange}>
+                    {read.kind === 'ready' && source ? <CheckCareFields preview={read.preview} granularity={source.granularity} side={side} limit={limit} care={care} phone={phone} onChange={onCareChange} /> : null}
+                </CheckNumbers>
             </View>
             {read.kind === 'no_numbers' ? null : <>
                 <View style={styles.part}>
@@ -337,6 +342,7 @@ function CheckNumbers(props: Readonly<{
     told: readonly CheckPeriod[];
     daily: boolean;
     onLimitChange: (limit: number) => void;
+    children?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -350,12 +356,13 @@ function CheckNumbers(props: Readonly<{
     if (read.kind === 'loading') return <View style={[styles.state, room]}>
         <SurfaceStateCard testID="view-check.reading" kind="loading" size="line" title={t('common.loading')} />
     </View>;
-    const { periods, previewRange } = read.preview;
+    const { series: { periods }, previewRange } = read.preview;
     const known = periods.filter(({ period }) => period.to > previewRange.from);
     if (known.length === 0) return <Text testID="view-check.starts-now" variant="reading">{t('viewChecks.startsNow')}</Text>;
     return <>
         <CheckLimitChart testID="view-check" name={props.name} preview={read.preview} side={props.side} limit={limit} told={told} daily={daily}
             phone={props.phone} onLimitChange={props.onLimitChange} />
+        {props.children}
         <View style={styles.would}>
             {told.length > 0 ? <View style={[styles.wouldRing, { borderColor: theme.colors.state.warning.textForeground }]} /> : null}
             <Text testID="view-check.would" variant="reading" accessibilityLiveRegion="polite" style={styles.wouldText}>

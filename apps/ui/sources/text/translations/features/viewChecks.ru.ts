@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: 'ч.', day: 'дн.', week: 'нед.', reading: 'знач.' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: 'Сообщить, когда…',
     sentence: ({ name, side, limit }) => `Скажи, когда ${name} будет ${side} ${limit}`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: 'Предел',
     chart: ({ name, side, limit }) => `${name}, предел ${side === 'above' ? 'выше' : 'ниже'} ${limit}`,
     would: ({ count, since, dates }) => count === 0 ? `С ${since} сообщений не было бы.` : `С ${since} сообщение пришло бы ${count % 10 === 1 && count % 100 !== 11 ? `${count} раз` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} раза` : `${count} раз`}${dates ? `: ${dates}` : ''}.`,
+    howLong: 'Как долго',
+    atOnce: 'Сразу',
+    inARow: ({ count, unit }) => `${count} ${UNITS[unit]} подряд`,
+    times: ({ count }) => count === 0 ? 'ни разу' : `${count} ${count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14) ? 'раза' : 'раз'}`,
+    more: 'Ещё',
+    less: 'Меньше',
+    secondLimit: 'Второй предел',
+    secondLimitLine: 'Сообщит сразу, когда число дойдёт сюда, даже если уже сообщало',
+    secondLimitCloser: 'Второй предел должен быть дальше первого',
+    atLeast: 'Только если не меньше',
+    atLeastLine: 'Сколько должно быть учтено в представлении. Число, за которым стоит меньше, пропускается',
+    noSecondLimit: 'Нет',
+    noLeast: 'Сколько угодно',
     startsNow: 'Чисел пока нет. Проверка начнётся со следующего.',
     tooFew: 'Чисел пока слишком мало, чтобы показать, как часто приходили бы сообщения.',
     noNumbers: 'В этом представлении нет числа во времени, поэтому сравнивать с пределом нечего.',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Например',
     messageTitle: 'Заголовок',
     defaultTitle: ({ name, side, limit }) => `${name} ${side === 'above' ? 'выше' : 'ниже'} ${limit}`,
-    message: ({ value, side, limit }) => `Сейчас ${value}. Вы хотели знать, когда будет ${side === 'above' ? 'выше' : 'ниже'} ${limit}.`,
+    message: ({ value, limit }) => `Сейчас ${value}. Предел: ${limit}.`,
     value: 'число',
     looks: 'Смотрит',
     computerLooks: ({ computer }) => `Смотрит ${computer}, пока включён`,

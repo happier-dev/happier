@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: '小時', day: '天', week: '週', reading: '次' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: '何時告訴我…',
     sentence: ({ name, side, limit }) => `當${name}${side}${limit}時告訴我`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: '界限',
     chart: ({ name, side, limit }) => `${name}，界限為${side === 'above' ? '高於' : '低於'} ${limit}`,
     would: ({ count, since, dates }) => count === 0 ? `自 ${since} 以來，它不會通知你。` : `自 ${since} 以來，它會通知你 ${count} 次${dates ? `：${dates}` : ''}。`,
+    howLong: '持續多久',
+    atOnce: '立即',
+    inARow: ({ count, unit }) => `連續 ${count} ${UNITS[unit]}`,
+    times: ({ count }) => count === 0 ? '從未' : `${count} 次`,
+    more: '更多',
+    less: '收合',
+    secondLimit: '第二個界限',
+    secondLimitLine: '到達這裡時會立即通知你，即使之前已經通知過',
+    secondLimitCloser: '第二個界限必須比第一個更遠',
+    atLeast: '僅當至少有',
+    atLeastLine: '檢視至少要統計到這麼多。依據更少的數字會被略過',
+    noSecondLimit: '無',
+    noLeast: '數量不限',
     startsNow: '還沒有數字。從下一個數字開始。',
     tooFew: '數字還太少，無法顯示它會通知你多少次。',
     noNumbers: '此檢視沒有隨時間變化的數字，因此沒有可與界限比較的內容。',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: '例如',
     messageTitle: '標題',
     defaultTitle: ({ name, side, limit }) => `${name}${side === 'above' ? '高於' : '低於'} ${limit}`,
-    message: ({ value, side, limit }) => `現在是 ${value}。你想在${side === 'above' ? '高於' : '低於'} ${limit} 時知道。`,
+    message: ({ value, limit }) => `現在是 ${value}。界限：${limit}。`,
     value: '數字',
     looks: '查看時間',
     computerLooks: ({ computer }) => `由 ${computer} 在開機時查看`,

@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: 'hores', day: 'dies', week: 'setmanes', reading: 'valors' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: 'Avisa’m quan…',
     sentence: ({ name, side, limit }) => `Avisa’m quan ${name} estigui ${side} ${limit}`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: 'Límit',
     chart: ({ name, side, limit }) => `${name}, amb un límit ${side === 'above' ? 'per sobre de' : 'per sota de'} ${limit}`,
     would: ({ count, since, dates }) => count === 0 ? `No t’hauria avisat des del ${since}.` : `T’hauria avisat ${count === 1 ? 'una vegada' : count === 2 ? 'dues vegades' : `${count} vegades`} des del ${since}${dates ? `: ${dates}` : ''}.`,
+    howLong: 'Durant quant de temps',
+    atOnce: 'De seguida',
+    inARow: ({ count, unit }) => `${count} ${UNITS[unit]} ${unit === 'day' || unit === 'reading' ? 'seguits' : 'seguides'}`,
+    times: ({ count }) => count === 0 ? 'mai' : count === 1 ? 'una vegada' : `${count} vegades`,
+    more: 'Més',
+    less: 'Menys',
+    secondLimit: 'Segon límit',
+    secondLimitLine: 'T’avisa de seguida quan arriba fins aquí, encara que ja t’hagi avisat',
+    secondLimitCloser: 'El segon límit ha de ser més lluny que el primer',
+    atLeast: 'Només amb almenys',
+    atLeastLine: 'Quant ha d’haver comptat la vista. Un número amb menys al darrere se salta',
+    noSecondLimit: 'Cap',
+    noLeast: 'Qualsevol quantitat',
     startsNow: 'Encara no hi ha xifres. Comença amb la següent.',
     tooFew: 'Encara hi ha massa poques xifres per mostrar quantes vegades t’hauria avisat.',
     noNumbers: 'Aquesta vista no té cap xifra al llarg del temps, així que no hi ha res per comparar amb un límit.',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Per exemple',
     messageTitle: 'Títol',
     defaultTitle: ({ name, side, limit }) => `${name} està ${side === 'above' ? 'per sobre de' : 'per sota de'} ${limit}`,
-    message: ({ value, side, limit }) => `Ara és ${value}. Ho volies saber ${side === 'above' ? 'per sobre de' : 'per sota de'} ${limit}.`,
+    message: ({ value, limit }) => `Ara és ${value}. Límit: ${limit}.`,
     value: 'la xifra',
     looks: 'Mira',
     computerLooks: ({ computer }) => `${computer} mira, mentre està encès`,

@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: 'horas', day: 'días', week: 'semanas', reading: 'valores' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: 'Avísame cuando…',
     sentence: ({ name, side, limit }) => `Avísame cuando ${name} esté ${side} ${limit}`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: 'Límite',
     chart: ({ name, side, limit }) => `${name}, con un límite ${side === 'above' ? 'por encima de' : 'por debajo de'} ${limit}`,
     would: ({ count, since, dates }) => count === 0 ? `No te habría avisado desde el ${since}.` : `Te habría avisado ${count === 1 ? 'una vez' : count === 2 ? 'dos veces' : `${count} veces`} desde el ${since}${dates ? `: el ${dates}` : ''}.`,
+    howLong: 'Durante cuánto tiempo',
+    atOnce: 'Enseguida',
+    inARow: ({ count, unit }) => `${count} ${UNITS[unit]} seguid${unit === 'day' || unit === 'reading' ? 'o' : 'a'}s`,
+    times: ({ count }) => count === 0 ? 'nunca' : count === 1 ? 'una vez' : `${count} veces`,
+    more: 'Más',
+    less: 'Menos',
+    secondLimit: 'Segundo límite',
+    secondLimitLine: 'Te avisa enseguida cuando llega hasta aquí, aunque ya te haya avisado',
+    secondLimitCloser: 'El segundo límite tiene que estar más lejos que el primero',
+    atLeast: 'Solo con al menos',
+    atLeastLine: 'Cuánto tiene que haber contado la vista. Un número con menos detrás se salta',
+    noSecondLimit: 'Ninguno',
+    noLeast: 'Cualquier cantidad',
     startsNow: 'Todavía no hay números. Empieza con el próximo.',
     tooFew: 'Todavía hay muy pocos números para mostrar cuántas veces te habría avisado.',
     noNumbers: 'Esta vista no tiene un número a lo largo del tiempo, así que no hay nada que comparar con un límite.',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Por ejemplo',
     messageTitle: 'Título',
     defaultTitle: ({ name, side, limit }) => `${name} está ${side === 'above' ? 'por encima de' : 'por debajo de'} ${limit}`,
-    message: ({ value, side, limit }) => `Está en ${value}. Querías saberlo ${side === 'above' ? 'por encima de' : 'por debajo de'} ${limit}.`,
+    message: ({ value, limit }) => `Está en ${value}. Límite: ${limit}.`,
     value: 'el número',
     looks: 'Mira',
     computerLooks: ({ computer }) => `${computer} mira mientras está encendido`,

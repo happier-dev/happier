@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: 'Stunden', day: 'Tage', week: 'Wochen', reading: 'Werte' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: 'Sag mir, wenn…',
     sentence: ({ name, side, limit }) => `Sag mir, wenn ${name} ${side} ${limit} liegt`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: 'Grenze',
     chart: ({ name, side, limit }) => `${name}, mit einer Grenze ${side === 'above' ? 'über' : 'unter'} ${limit}`,
     would: ({ count, since, dates }) => count === 0 ? `Seit dem ${since} hätte es sich nicht gemeldet.` : `Seit dem ${since} hätte es sich ${count === 1 ? 'einmal' : count === 2 ? 'zweimal' : `${count}-mal`} gemeldet${dates ? `: am ${dates}` : ''}.`,
+    howLong: 'Wie lange',
+    atOnce: 'Sofort',
+    inARow: ({ count, unit }) => `${count} ${UNITS[unit]} hintereinander`,
+    times: ({ count }) => count === 0 ? 'nie' : count === 1 ? 'einmal' : count === 2 ? 'zweimal' : `${count}-mal`,
+    more: 'Mehr',
+    less: 'Weniger',
+    secondLimit: 'Zweite Grenze',
+    secondLimitLine: 'Meldet sich sofort, wenn es so weit kommt, auch nach der ersten Nachricht',
+    secondLimitCloser: 'Die zweite Grenze muss weiter weg liegen als die erste',
+    atLeast: 'Nur ab',
+    atLeastLine: 'So viel muss die Ansicht gezählt haben. Ein Wert mit weniger dahinter wird übersprungen',
+    noSecondLimit: 'Keine',
+    noLeast: 'Jede Anzahl',
     startsNow: 'Es gibt noch keine Zahlen. Es beginnt mit der nächsten.',
     tooFew: 'Es gibt noch zu wenige Zahlen, um zu zeigen, wie oft es sich gemeldet hätte.',
     noNumbers: 'Diese Ansicht hat keine Zahl im Zeitverlauf, also gibt es nichts, was sich mit einer Grenze vergleichen lässt.',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Zum Beispiel',
     messageTitle: 'Titel',
     defaultTitle: ({ name, side, limit }) => `${name} liegt ${side === 'above' ? 'über' : 'unter'} ${limit}`,
-    message: ({ value, side, limit }) => `Der Wert ist ${value}. Du wolltest es ${side === 'above' ? 'über' : 'unter'} ${limit} wissen.`,
+    message: ({ value, limit }) => `Jetzt ${value}. Grenze: ${limit}.`,
     value: 'die Zahl',
     looks: 'Schaut nach',
     computerLooks: ({ computer }) => `${computer} schaut nach, solange er an ist`,

@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: 'heures', day: 'jours', week: 'semaines', reading: 'valeurs' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: 'Me prévenir quand…',
     sentence: ({ name, side, limit }) => `Préviens-moi quand ${name} est ${side} ${limit}`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: 'Limite',
     chart: ({ name, side, limit }) => `${name}, avec une limite ${side === 'above' ? 'au-dessus de' : 'en dessous de'} ${limit}`,
     would: ({ count, since, dates }) => count === 0 ? `Il ne t’aurait pas prévenu depuis le ${since}.` : `Il t’aurait prévenu ${count === 1 ? 'une fois' : count === 2 ? 'deux fois' : `${count} fois`} depuis le ${since}${dates ? ` : le ${dates}` : ''}.`,
+    howLong: 'Pendant combien de temps',
+    atOnce: 'Tout de suite',
+    inARow: ({ count, unit }) => `${count} ${UNITS[unit]} de suite`,
+    times: ({ count }) => count === 0 ? 'jamais' : count === 1 ? 'une fois' : `${count} fois`,
+    more: 'Plus',
+    less: 'Moins',
+    secondLimit: 'Deuxième limite',
+    secondLimitLine: 'Te prévient tout de suite quand elle est atteinte, même s’il t’a déjà prévenu',
+    secondLimitCloser: 'La deuxième limite doit être plus loin que la première',
+    atLeast: 'Seulement à partir de',
+    atLeastLine: 'Ce que la vue doit avoir compté. Un nombre qui repose sur moins est ignoré',
+    noSecondLimit: 'Aucune',
+    noLeast: 'Peu importe',
     startsNow: 'Il n’y a pas encore de chiffres. Ça commence avec le prochain.',
     tooFew: 'Il y a encore trop peu de chiffres pour montrer combien de fois il t’aurait prévenu.',
     noNumbers: 'Cette vue n’a pas de chiffre dans le temps, il n’y a donc rien à comparer à une limite.',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Par exemple',
     messageTitle: 'Titre',
     defaultTitle: ({ name, side, limit }) => `${name} est ${side === 'above' ? 'au-dessus de' : 'en dessous de'} ${limit}`,
-    message: ({ value, side, limit }) => `On est à ${value}. Tu voulais le savoir ${side === 'above' ? 'au-dessus de' : 'en dessous de'} ${limit}.`,
+    message: ({ value, limit }) => `On est à ${value}. Limite : ${limit}.`,
     value: 'le chiffre',
     looks: 'Regarde',
     computerLooks: ({ computer }) => `${computer} regarde, tant qu’il est allumé`,

@@ -60,9 +60,10 @@ const ARTIFACT = 'daily-orders';
 const MACHINE = 'orders-computer';
 
 /** An Account with one saved View of daily orders and the computer that reads it. */
-async function restoreOrders(values: readonly number[]) {
+async function restoreOrders(values: readonly number[], counted?: number) {
     const today = Math.floor(Date.now() / DAY) * DAY;
-    const periods = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value }));
+    const periods = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value,
+        ...(counted === undefined ? {} : { sampleCount: counted }) }));
     const series: WorkflowMetricSeriesV1 = { periods, missingPeriods: [], provenance: { queryRef: { rowId: 'orders' }, completeness: { complete: true } } };
     const action = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
     const sourceCustody = { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'views-build' } };
@@ -116,7 +117,7 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     await app.type('view-check.limit-field', '50');
     expect(app.find('view-check.would')?.textContent).toContain('It would have told you twice');
     expect(app.find('view-check.message')?.textContent).toContain('Orders is below 50');
-    expect(app.find('view-check.message')?.textContent).toContain('It’s 41. You wanted to know below 50.');
+    expect(app.find('view-check.message')?.textContent).toContain('It’s 41. Limit: 50.');
     await app.press('view-check.submit');
     await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
     expect(automations.creates[0]).toMatchObject({ enabled: true, assignments: [expect.objectContaining({ machineId: MACHINE })] });
@@ -177,6 +178,32 @@ it('switches a paused check on again with Save', async () => {
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 2 && !app.find('view-check.submit'));
     expect(automations.rows.get(id)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });
+});
+
+it('waits as long as the person chose, and asks for a least count only where the View counts', async () => {
+    await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60, 63, 62, 41, 40, 61, 62, 63, 64]);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    expect(app.find('view-check.readings:1')?.textContent).toContain('twice');
+    await app.press('view-check.readings:2');
+    expect(app.find('view-check.would')?.textContent).toContain('It would have told you once');
+    await app.press('view-check.more');
+    expect(app.find('view-check.second.field')).not.toBeNull();
+    expect(app.find('view-check.at-least.field')).toBeNull();
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1);
+    expect(JSON.stringify(automations.creates[0])).toContain('"consecutiveReadings":2');
+});
+
+it('offers the least count for a View that counts what is behind its number', async () => {
+    await restoreOrders([60, 62, 61, 64, 63, 47, 62], 340);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.press('view-check.more');
+    expect(app.find('view-check.at-least.field')).not.toBeNull();
 });
 
 it('names where the notice goes, as chosen under Send to', async () => {

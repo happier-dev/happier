@@ -1,5 +1,7 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
+const UNITS = { hour: 'hours', day: 'days', week: 'weeks', reading: 'readings' } as const;
+
 export const viewChecks = createViewCheckTranslations({
     open: 'Tell me when…',
     sentence: ({ name, side, limit }) => `Tell me when ${name} is ${side} ${limit}`,
@@ -9,6 +11,19 @@ export const viewChecks = createViewCheckTranslations({
     limit: 'Limit',
     chart: ({ name, side, limit }) => `${name}, with a limit ${side === 'above' ? 'above' : 'below'} ${limit}`,
     would: ({ count, since, dates }) => count === 0 ? `It wouldn’t have told you since ${since}.` : `It would have told you ${count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`} since ${since}${dates ? `: on ${dates}` : ''}.`,
+    howLong: 'For how long',
+    atOnce: 'At once',
+    inARow: ({ count, unit }) => `${count} ${UNITS[unit]} in a row`,
+    times: ({ count }) => count === 0 ? 'never' : count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`,
+    more: 'More',
+    less: 'Less',
+    secondLimit: 'Second limit',
+    secondLimitLine: 'Tells you right away when it gets this far, even if it told you before',
+    secondLimitCloser: 'The second limit has to be further away than the first',
+    atLeast: 'Only with at least',
+    atLeastLine: 'How much the view must have counted. A number with less behind it is skipped',
+    noSecondLimit: 'None',
+    noLeast: 'Any count',
     startsNow: 'There are no numbers yet. It starts with the next one.',
     tooFew: 'There are too few numbers yet to show how often it would have told you.',
     noNumbers: 'This view has no number over time, so there is nothing to compare with a limit.',
@@ -18,7 +33,7 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'For example',
     messageTitle: 'Title',
     defaultTitle: ({ name, side, limit }) => `${name} is ${side === 'above' ? 'above' : 'below'} ${limit}`,
-    message: ({ value, side, limit }) => `It’s ${value}. You wanted to know ${side === 'above' ? 'above' : 'below'} ${limit}.`,
+    message: ({ value, limit }) => `It’s ${value}. Limit: ${limit}.`,
     value: 'the number',
     looks: 'When it looks',
     computerLooks: ({ computer }) => `${computer} looks, while it is on`,

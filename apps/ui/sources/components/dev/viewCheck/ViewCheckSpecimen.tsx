@@ -11,16 +11,19 @@ const DAY = 86_400_000;
 const ORDERS = [61, 59, 63, 60, 62, 48, null, 49, 61, 59, 47, 60, 62, 59, 61, 63, 60, 62, 61, 68, 71, 70, 69, 72, 70, 71, 74, 63];
 const SOURCE = { viewRef: { artifactId: 'specimen', revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' } as const;
 
-function numbers(values: readonly (number | null)[]): CheckPreviewRead {
+function numbers(values: readonly (number | null)[], counted?: number): CheckPreviewRead {
     const today = Math.floor(Date.now() / DAY) * DAY;
     const all = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value }));
-    return { kind: 'ready', source: SOURCE, machineId: 'specimen', preview: { previewRange: { from: today - 30 * DAY, to: today },
-        periods: all.flatMap(({ period, value }) => value === null ? [] : [{ period, value }]), missing: all.filter(({ value }) => value === null).map(({ period }) => period) } };
+    return { kind: 'ready', source: SOURCE, machineId: 'specimen', preview: { previewRange: { from: today - 30 * DAY, to: today }, series: {
+        periods: all.flatMap(({ period, value }) => value === null ? [] : [{ period, value, ...(counted === undefined ? {} : { sampleCount: counted }) }]),
+        missingPeriods: all.filter(({ value }) => value === null).map(({ period }) => period),
+        provenance: { queryRef: { rowId: 'specimen' }, completeness: { complete: true } } } } };
 }
 
 const SCENES: Readonly<Record<string, CheckPreviewRead>> = {
     orders: numbers(ORDERS),
     revenue: numbers(ORDERS.map(value => value === null ? null : value * 1234.5)),
+    counted: numbers(ORDERS, 340),
     few: numbers([61, 47]),
     first: numbers([]),
     loading: { kind: 'loading', source: null, machineId: null },

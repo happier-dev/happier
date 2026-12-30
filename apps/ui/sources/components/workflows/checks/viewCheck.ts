@@ -5,8 +5,8 @@ import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
-import { workflowSeriesConditionBacktestPolicy, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
-import { backtestMetricAnomaly, decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
+import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -28,6 +28,9 @@ export type ViewCheckSource = Readonly<{
     viewRef: AnalyticsViewSeriesInputV1['viewRef'];
     granularity: WorkflowAnomalyBacktestInputV1['granularity'];
 }>;
+/** How sure the check is before it tells: readings in a row, the least count behind a reading, and a further limit that tells right away. */
+export type CheckCare = Readonly<{ readings: number; atLeast: number | null; secondLimit: number | null }>;
+export const AT_ONCE: CheckCare = { readings: 1, atLeast: null, secondLimit: null };
 export type ViewCheckValue = Readonly<{
     side: CheckSide;
     /** Null while nothing or no number is typed. */
@@ -36,6 +39,7 @@ export type ViewCheckValue = Readonly<{
     message: WorkflowActionTextBindingV1;
     sendTo: readonly NotificationSendTo[];
     when: CheckSchedule;
+    care: CheckCare;
 }>;
 export type ViewCheckRecord =
     | Readonly<{ kind: 'window'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
@@ -53,8 +57,20 @@ const DAY_MS = 86_400_000;
 const seriesResult = (path: readonly (string | number)[]) => ({ kind: 'result' as const,
     producer: { blockId: SERIES_STEP_ID, scope: { kind: 'current' as const } }, path: [...path] });
 
-export function buildViewCheckCondition(side: CheckSide, limit: number, cooldownMs = ONCE_PER_BREACH_MS): Extract<WorkflowSeriesCondition, { kind: 'threshold' }> {
-    return { kind: 'threshold', direction: side, threshold: limit, seasonality: 'none', cooldownMs, series: seriesResult([]) };
+export function buildViewCheckCondition(side: CheckSide, limit: number, care = AT_ONCE, cooldownMs = ONCE_PER_BREACH_MS): Extract<WorkflowSeriesCondition, { kind: 'threshold' }> {
+    return { kind: 'threshold', direction: side, threshold: limit, seasonality: 'none', cooldownMs, series: seriesResult([]),
+        // Written for one reading too: without it the rule looks at the latest period only and can miss one between two looks.
+        consecutiveReadings: care.readings, ...(care.atLeast === null ? {} : { minimumSampleCount: care.atLeast }),
+        ...(care.secondLimit === null ? {} : { severeThreshold: care.secondLimit }) };
+}
+
+function readCare(condition: Extract<WorkflowSeriesCondition, { kind: 'threshold' }>): CheckCare {
+    return { readings: condition.consecutiveReadings ?? 1, atLeast: condition.minimumSampleCount ?? null, secondLimit: condition.severeThreshold ?? null };
+}
+
+/** A second limit lies further out than the first, or it would tell before it. */
+export function isSecondLimitFurther(side: CheckSide, limit: number, secondLimit: number): boolean {
+    return isWorkflowMetricSevereThresholdStricter({ kind: 'threshold', direction: side, threshold: limit, severeThreshold: secondLimit });
 }
 
 /** The message's words around the number the check read; `write` puts the number's token where its language wants it. */
@@ -78,7 +94,12 @@ export function defaultCheckSchedule(granularity: ViewCheckSource['granularity']
         everyMs: TRIGGER_INTERVAL_UNIT_MS.hours, intervalUnit: 'hours' } : daily;
 }
 
-export type ViewCheckMissing = 'limit' | 'machine' | 'schedule';
+export type ViewCheckMissing = 'limit' | 'second_limit' | 'machine' | 'schedule';
+
+function missingLimit({ side, limit, care }: Pick<ViewCheckValue, 'side' | 'limit' | 'care'>): 'limit' | 'second_limit' | null {
+    if (limit === null) return 'limit';
+    return care.secondLimit === null || isSecondLimitFurther(side, limit, care.secondLimit) ? null : 'second_limit';
+}
 
 function buildCheckOpenBinding(source: ViewCheckSource) {
     const { artifactId, revision } = source.viewRef;
@@ -94,14 +115,15 @@ function buildDefinition(source: ViewCheckSource, value: ViewCheckValue, limit: 
         { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
             title: { kind: 'literal', value: value.title }, message: value.message, open: buildCheckOpenBinding(source),
             ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
-        }, onlyWhen: buildViewCheckCondition(value.side, limit, cooldownMs) },
+        }, onlyWhen: buildViewCheckCondition(value.side, limit, value.care, cooldownMs) },
     ] });
     return parsed.kind === 'parsed' ? parsed.definition : null;
 }
 
 /** The one write behind Start checking and Save, or what it still needs. */
 export function buildViewCheckWrite(source: ViewCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
-    if (value.limit === null) return { ready: false, missing: 'limit' } as const;
+    const missing = missingLimit(value);
+    if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
     if (machineId === null) return { ready: false, missing: 'machine' } as const;
     const trigger = buildTriggerDefinition({ when: value.when, enabled: true, sessionId: null });
     const definition = buildDefinition(source, value, value.limit, cooldownMs);
@@ -138,12 +160,16 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): E
     const { title, message } = notice.input;
     if (when?.kind !== 'schedule' || title?.kind !== 'literal' || typeof title.value !== 'string' || message?.kind !== 'text') return null;
     const { direction, threshold, cooldownMs } = notice.onlyWhen;
-    const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when,
+    const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care: readCare(notice.onlyWhen),
         sendTo: readNotificationSendTo(Object.fromEntries(Object.entries(notice.input)
             .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))) };
     // Anything this window can't show would be lost by its Save, so only an exact round trip opens here.
+    // One saved before it could wait has no count of readings; that means one, and its Save writes it.
     const rebuilt = buildViewCheckWrite(source, value, machineId, cooldownMs);
-    return rebuilt.ready && set.target && sameStrictJsonValue(rebuilt.write.target, set.target)
+    const target = notice.onlyWhen.consecutiveReadings === undefined && set.target?.kind === 'inline' ? { ...set.target,
+        definition: { ...set.target.definition, blocks: set.target.definition.blocks.map(block => block === notice
+            ? { ...notice, onlyWhen: { ...notice.onlyWhen, consecutiveReadings: 1 } } : block) } } : set.target;
+    return rebuilt.ready && target && sameStrictJsonValue(rebuilt.write.target, target)
         ? { kind: 'window', set, triggerId: trigger.id, value, machineId } : null;
 }
 
@@ -159,28 +185,16 @@ export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId
 
 export type CheckPeriod = WorkflowMetricSeriesV1['periods'][number];
 export type CheckPreview = Readonly<{
-    periods: readonly CheckPeriod[];
-    /** Periods the View has no number for: a gap in the line, never a zero. */
-    missing: readonly CheckPeriod['period'][];
+    series: WorkflowMetricSeriesV1;
     previewRange: Readonly<{ from: number; to: number }>;
 }>;
 
-/** The periods it would have told you about: the evaluation and the notice decision both belong to the rule's own owner. */
-export function readCheckTellings({ periods, previewRange }: Pick<CheckPreview, 'periods' | 'previewRange'>, side: CheckSide, limit: number): readonly CheckPeriod[] {
-    const condition = buildViewCheckCondition(side, limit);
-    const policy = workflowSeriesConditionBacktestPolicy(condition);
-    let prior: Parameters<typeof decideWorkflowMetricAlertObservation>[0]['prior'] = null;
-    const told: CheckPeriod[] = [];
-    const byEnd = new Map(periods.map(period => [period.period.to, period]));
-    for (const { period, evaluation } of backtestMetricAnomaly(periods, policy, previewRange)) {
-        const decision = decideWorkflowMetricAlertObservation({ condition, evaluation, periodTo: period.to, prior, now: period.to });
-        if (decision.kind === 'skip') continue;
-        const delivers = decision.kind === 'deliver';
-        prior = delivers ? { ...decision.state, lastDeliveredAt: period.to } : decision.state;
-        const reading = delivers ? byEnd.get(period.to) : undefined;
-        if (reading) told.push(reading);
-    }
-    return told;
+/** The periods it would have told you about, as the rule's own owner reads them. */
+export function readCheckTellings({ series, previewRange }: CheckPreview, side: CheckSide, limit: number, care = AT_ONCE): readonly CheckPeriod[] {
+    // A second limit still being put right can't be saved, so it tells nothing here either.
+    const usable = care.secondLimit === null || isSecondLimitFurther(side, limit, care.secondLimit) ? care : { ...care, secondLimit: null };
+    return readWorkflowMetricAlertSeries({ series, previewRange, prior: null, now: previewRange.to, condition: buildViewCheckCondition(side, limit, usable) })
+        .flatMap(({ period, value, decision }) => decision.kind === 'deliver' ? [{ period, value }] : []);
 }
 
 /** A round number just past the ordinary range: a starting point to pull, never saved unseen. */
