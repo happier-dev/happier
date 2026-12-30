@@ -55,10 +55,10 @@ export type MachinePresetsActionInputById = {
         retention?: ActionDtoShape_356f021077171815;
         setupRevision?: number | undefined;
         configurationRevision?: number | undefined;
+        wakeOnAcceptedMessage?: boolean | undefined;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         workflowRunEndEffect?: 'delete' | 'keep' | 'stop' | undefined;
-        wakeOnAcceptedMessage?: boolean | undefined;
         teamAcquireDelegated?: boolean | undefined;
         simultaneousLimit?: undefined | {
             maximum: number;

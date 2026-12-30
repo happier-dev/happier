@@ -129,23 +129,23 @@ export type SessionServerStartSpawnDraftV1 = {
     directory: ActionDtoShape_57f4261280d9de66;
     terminal?: ActionDtoShape_f5d883072f32068b;
     manager?: ActionDtoShape_79a33c9da1502d9e;
-    roleId?: string | undefined;
-    sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
     executionTarget: {
         serverId: string;
         machineId: string;
     };
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
     agentTarget: ActionDtoShape_b219889d3bedadb8;
+    roleId?: string | undefined;
+    sessionPlacement?: ActionDtoShape_b91c767c0ea89c89;
+    modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
+    connectedServices?: ActionDtoShape_79cba83f81f119b1;
     crewId?: string | undefined;
     unlistedTools?: 'ask' | 'deny' | undefined;
     capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
     placementOrigin?: ActionDtoShape_7422862546408acd;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
-    modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
     secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
     agentModeId?: string | undefined;
-    connectedServices?: ActionDtoShape_79cba83f81f119b1;
     multiProviderPoolId?: null | string | undefined;
     initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
     codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
@@ -153,10 +153,9 @@ export type SessionServerStartSpawnDraftV1 = {
     checkoutCreationDraft?: ActionDtoShape_cc0fb58e1e5db216;
     teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
     initialTriggers?: ActionDtoShape_448167f1f93f09ed;
-    profileRevision?: ActionDtoShape_8d772d247f79ccb9;
-    promptStack?: ActionDtoShape_455403265fc74056;
     crewRowId?: string | undefined;
     keepRunningAsBot?: boolean | undefined;
+    profileRevision?: ActionDtoShape_8d772d247f79ccb9;
     recordAssociationKey?: string | undefined;
     machineSetupPlanInput?: ActionDtoShape_da87e382a1e1c912;
     managedTargetPlacement?: ActionDtoShape_574900dd7ab957d9;
@@ -166,6 +165,7 @@ export type SessionServerStartSpawnDraftV1 = {
     };
     managedCreation?: ActionDtoShape_abab25127a501f0b;
     discussionParticipant?: ActionDtoShape_5e01244afb866c77;
+    promptStack?: ActionDtoShape_455403265fc74056;
     initialAccess?: ActionDtoShape_6400ccb6a65e7661;
     agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
     initialVoiceConversation?: ActionDtoShape_dc2bede32550c990;
@@ -8176,6 +8176,7 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
     cooldownMs: number;
     consecutiveReadings?: number | undefined;
     minimumSampleCount?: number | undefined;
+    notifyOnMissingUpdates?: boolean | undefined;
 }> | Readonly<{
     kind: "percent_change";
     direction: "absolute" | "decrease" | "increase";
@@ -8196,6 +8197,7 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
     cooldownMs: number;
     consecutiveReadings?: number | undefined;
     minimumSampleCount?: number | undefined;
+    notifyOnMissingUpdates?: boolean | undefined;
 }> | Readonly<{
     kind: "threshold";
     direction: "above" | "below";
@@ -8215,6 +8217,7 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
     severeThreshold?: number | undefined;
     consecutiveReadings?: number | undefined;
     minimumSampleCount?: number | undefined;
+    notifyOnMissingUpdates?: boolean | undefined;
 }> : Readonly<{
     kind: "anomaly";
     robustScoreThreshold: number;
@@ -8234,6 +8237,7 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
     cooldownMs: number;
     consecutiveReadings?: number | undefined;
     minimumSampleCount?: number | undefined;
+    notifyOnMissingUpdates?: boolean | undefined;
 }> | Readonly<{
     kind: "percent_change";
     direction: "absolute" | "decrease" | "increase";
@@ -8254,6 +8258,7 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
     cooldownMs: number;
     consecutiveReadings?: number | undefined;
     minimumSampleCount?: number | undefined;
+    notifyOnMissingUpdates?: boolean | undefined;
 }> | Readonly<{
     kind: "threshold";
     direction: "above" | "below";
@@ -8273,6 +8278,7 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
     severeThreshold?: number | undefined;
     consecutiveReadings?: number | undefined;
     minimumSampleCount?: number | undefined;
+    notifyOnMissingUpdates?: boolean | undefined;
 }>;
 export type PluginDeclarativeDataNodeV1 = {
     data: ActionDtoShape_118cc29fc7f2cefa;
