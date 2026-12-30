@@ -152,7 +152,8 @@ it('retires sends on draft replacement and ignores the earlier draft’s compose
     const draftIdentity = {};
     const newSession = { lifetime, draftIdentity, agent: { agentId: 'codex', agentName: 'Codex' },
         async submit() { return { kind: 'sent', sessionId: 'previous-editor-session' } as const; } };
-    const hook = await renderHook((input: Readonly<{ lifetime: ServerAccountScopeLifetime | null; draftIdentity: object | null }>) =>
+    type EditorIdentity = Pick<Parameters<typeof usePageEditorSay>[0], 'lifetime' | 'draftIdentity'>;
+    const hook = await renderHook<ReturnType<typeof usePageEditorSay>, EditorIdentity>((input) =>
         usePageEditorSay({ ...input, readBrowser: () => browser, newSession }), { initialProps: { lifetime, draftIdentity } });
     const previous = hook.getCurrent().session!;
     expect(hook.getCurrent().agent).toEqual({ agentId: 'codex', agentName: 'Codex' });
