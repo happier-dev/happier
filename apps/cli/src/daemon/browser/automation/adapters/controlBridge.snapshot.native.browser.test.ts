@@ -589,7 +589,11 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                 } finally { unsubscribe(); }
                 const evaluateProtected = (expression: string) => evaluate(expression, protectedPage);
                 await evaluateProtected('document.querySelector("#secret").focus()');
-                const identity = await transport.readFocusedCredentialTarget(installedView);
+                const { readFocusedCredentialTarget, prepareConfidentialFill } = transport;
+                if (!readFocusedCredentialTarget || !prepareConfidentialFill) {
+                    throw new Error('Expected the native protected-field transport to support credential fill');
+                }
+                const identity = await readFocusedCredentialTarget(installedView);
                 expect(identity).toMatchObject({ origin, field: { locator: '#secret' } });
                 if (!identity) throw new Error('Expected the native protected field to be identified');
                 const submitNode = await cdp.dispatchPageCommand({ ...protectedPage, method: 'DOM.getDocument', params: {} }) as { root: { nodeId: number } };
@@ -600,7 +604,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     ...protectedPage, method: 'DOM.describeNode', params: { nodeId },
                 }) as { node: { backendNodeId: number } };
                 const prepare = async (locator = '#submit') => {
-                    const value = await transport.prepareConfidentialFill({ ...identity, serverId: 'home',
+                    const value = await prepareConfidentialFill({ ...identity, serverId: 'home',
                         sessionId: 'session', machineId: 'machine', purpose: 'Sign in',
                         submit: { controlId: String(node.backendNodeId), locator, label: 'Sign in', consequence: 'Submit fixture' },
                     });

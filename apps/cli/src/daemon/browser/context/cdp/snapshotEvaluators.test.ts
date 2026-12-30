@@ -9,6 +9,20 @@ import { interactiveElementsExpression, parseAxNodes, parseInteractiveElements }
 import { readSnapshotMasking, snapshotTextMasker } from './snapshotMasking';
 import { createSnapshotMaskingFixture } from './snapshotMasking.testkit';
 
+// Vitest installs these JSDOM globals for this file. Keep their types local to the fixture.
+interface FixtureElement {
+  innerHTML: string;
+  after(element: FixtureElement): void;
+  querySelector(selector: string): FixtureElement | null;
+}
+
+declare const document: { implementation: { createHTMLDocument(): {
+  body: FixtureElement;
+  querySelector(selector: string): FixtureElement | null;
+  querySelectorAll(selector: string): Iterable<FixtureElement>;
+} } };
+declare const window: { CSS?: { escape(value: string): string } };
+
 describe('CDP editable AX values', () => {
   it('excludes secret fields and omits values without DOM evidence', () => {
     const tree = { nodes: [1, 2, 3].map(id => ({ backendDOMNodeId: id, role: { value: 'textbox' },
