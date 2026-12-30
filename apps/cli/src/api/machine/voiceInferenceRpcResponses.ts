@@ -10,6 +10,7 @@ function toVoiceInferencePublicErrorMessage(errorCode: string): string {
   switch (errorCode) {
     case 'runtime_unavailable':
     case 'model_not_installed':
+    case 'stt_language_unavailable':
     case 'machine_unreachable':
     case 'request_timeout':
     case 'invalid_audio_input':
@@ -32,6 +33,7 @@ export function toVoiceInferenceErrorCode(error: unknown): DaemonVoiceInferenceE
   switch (code) {
     case 'runtime_unavailable':
     case 'model_not_installed':
+    case 'stt_language_unavailable':
     case 'machine_unreachable':
     case 'request_timeout':
     case 'invalid_audio_input':

@@ -22886,6 +22886,7 @@ const voiceReadinessTranslations = { ja: defineVoiceReadinessTranslation({
     model_missing: 'この音声プロバイダーのモデルをインストールまたは選択してください。',
     model_installing: '選択した音声モデルはまだインストール中です。',
     model_incompatible: '選択したモデルはこの音声プロバイダーに対応していません。',
+    language_unavailable: 'この言語を理解できる音声モデルはまだありません。別の言語か別のサービスを選んでください。',
     model_unknown: '音声プロバイダーのモデルを確認できませんでした。',
     device_stt_unavailable: 'このデバイスでは音声認識を利用できません。',
     voice_capture_recovered: 'Voice が聞けなかった言葉をもう一度。',

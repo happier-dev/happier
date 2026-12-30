@@ -4,7 +4,7 @@ import {
   resolvePartialDownloadRemoveRow,
 } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import * as React from 'react';
-import { resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { resolveLocalVoiceDaemonSttPackId } from '@/voice/local/localVoiceSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceSttPurpose, useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 
@@ -47,6 +47,7 @@ export function LocalNeuralSttSettings(props: {
   const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: !usesDaemonExecution })
     : getConversationSttPackOptions(executionPolicy.preferredExecution);
   const effectivePackId = props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
+  const daemonPackId = resolveLocalVoiceDaemonSttPackId(effectivePackId, props.recognitionLanguage ?? null);
 
   const setLocalNeural = (patch: Partial<VoiceLocalSttSettings['localNeural']>) => {
     props.setCfg({
@@ -119,13 +120,13 @@ export function LocalNeuralSttSettings(props: {
       />
       </SettingAnchor>
 
-      {usesDaemonExecution ? (
+      {usesDaemonExecution ? (daemonPackId && (
         <SelectedDaemonModelPackRow
-          packId={resolveSttModelPackId(effectivePackId, props.recognitionLanguage ?? null, false) ?? effectivePackId}
+          packId={daemonPackId}
           kind="stt_sherpa"
           setting={settings.sttPrepareModel}
         />
-      ) : (
+      )) : (
         <>
           <SettingAnchor setting={settings.sttPrepareModel}>
           <Item

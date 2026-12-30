@@ -17,6 +17,7 @@ import {
 } from './providerRegistry';
 
 export type VoiceReadinessFact = 'ready' | 'missing' | 'installing' | 'incompatible' | 'unknown';
+export type VoiceModelReadinessFact = VoiceReadinessFact | 'language_unavailable';
 export type VoiceServerFeatureReadinessFact = VoiceReadinessFact | 'policy_disabled';
 /** `machine_required`: only a Machine can use this key, and none is reachable. */
 export type VoiceCredentialReadinessFact = VoiceReadinessFact | 'approval_required' | 'machine_required';
@@ -37,7 +38,7 @@ export type VoiceRoleReadinessFacts = Readonly<{
   /** Canonical endpoint-policy fact, including exact-origin + selected-machine-bound consent. */
   endpoint?: VoiceReadinessFact;
   runtime?: VoiceSelectedAgentRuntimeReadiness;
-  model?: VoiceReadinessFact;
+  model?: VoiceModelReadinessFact;
 }>;
 
 export type VoiceRoleReadiness = Readonly<{
@@ -134,7 +135,7 @@ export function projectVoiceReadinessRequirement(
   role: VoiceReadinessRole,
   providerId: string,
   requirement: VoiceReadinessRequirement,
-  fact: VoiceCredentialReadinessFact | VoiceServerFeatureReadinessFact | VoiceSelectedAgentRuntimeReadiness | undefined,
+  fact: VoiceModelReadinessFact | VoiceCredentialReadinessFact | VoiceServerFeatureReadinessFact | VoiceSelectedAgentRuntimeReadiness | undefined,
 ): VoiceRoleReadiness | null {
   if (fact === 'ready') return null;
   if (requirement === 'server_feature' && fact === 'policy_disabled') {
@@ -155,6 +156,9 @@ export function projectVoiceReadinessRequirement(
       return result(role, providerId, 'unavailable', 'server_feature_disabled', RECOVERY_BY_REQUIREMENT[requirement]);
     }
     return result(role, providerId, 'needs_setup', `${requirement}_missing`, RECOVERY_BY_REQUIREMENT[requirement]);
+  }
+  if (requirement === 'model' && fact === 'language_unavailable') {
+    return result(role, providerId, 'incompatible', fact, 'switch_provider');
   }
   if (fact === 'incompatible') {
     return result(role, providerId, 'incompatible', `${requirement}_incompatible`, RECOVERY_BY_REQUIREMENT[requirement]);

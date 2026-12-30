@@ -47,7 +47,7 @@ function useReadinessProjection(
   const { happierVoiceSupported, hostedVoiceUnavailableCause, daemonModelCatalog, observed } = observation;
   const { loading, errorCode, statuses } = daemonModelCatalog.state;
   const localAvailability = React.useMemo(() => {
-    const { selectedSttPackId, selectedTtsPackId } = models;
+    const { selectedSttPackId, selectedTtsPackId, sttLanguageUnavailable } = models;
     const catalog = { loading, errorCode, statuses };
     const { modelState, runtimeState } = resolveVoiceDaemonModelAvailabilityFromCatalogState({ ...catalog, ...models });
     return resolveVoiceProviderLocalAvailability({
@@ -55,7 +55,9 @@ function useReadinessProjection(
       daemonModelState: modelState,
       daemonRuntimeState: runtimeState,
       daemonSpeech: {
-        stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ ...catalog, kind: 'stt_sherpa', selectedPackId: selectedSttPackId }),
+        stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
+          ...catalog, kind: 'stt_sherpa', selectedPackId: selectedSttPackId, languageUnavailable: sttLanguageUnavailable,
+        }),
         tts: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ ...catalog, kind: 'tts_sherpa', selectedPackId: selectedTtsPackId }),
       },
     });

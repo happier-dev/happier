@@ -28,6 +28,7 @@ export type VoiceProviderUnavailableReason =
     | 'models_missing'
     | 'models_installing'
     | 'models_error'
+    | 'language_unavailable'
     | 'models_unknown'
     | 'native_device_unavailable_on_web'
     | 'native_device_speech_recognition_unavailable'
@@ -94,7 +95,7 @@ export type VoiceProviderAvailability = Readonly<{
 }>;
 
 export type VoiceDaemonRouteAvailability = 'direct' | 'relay' | 'relay_disabled' | 'relay_capped' | 'unavailable';
-export type VoiceDaemonModelAvailability = 'ready' | 'missing' | 'installing' | 'error' | 'unknown';
+export type VoiceDaemonModelAvailability = 'ready' | 'missing' | 'installing' | 'error' | 'language_unavailable' | 'unknown';
 export type VoiceDaemonRuntimeAvailability = 'available' | 'unavailable' | 'unknown';
 export type VoiceDaemonPcmCaptureAvailability = 'available' | 'unavailable' | 'unknown';
 export type VoiceDaemonSpeechAvailability = Readonly<Partial<Record<'stt' | 'tts', Readonly<{
@@ -323,13 +324,13 @@ function resolveDaemonPath(
             reason: 'models_installing',
         };
     }
-    if (daemon.modelState === 'error') {
+    if (daemon.modelState === 'error' || daemon.modelState === 'language_unavailable') {
         return {
             pathId: 'daemon',
             selectable: true,
             runnable: false,
             readiness: 'error',
-            reason: 'models_error',
+            reason: daemon.modelState === 'language_unavailable' ? daemon.modelState : 'models_error',
         };
     }
     return {

@@ -101,7 +101,7 @@ describe('createVoiceInferenceWorkerExecution request lifecycle', () => {
 
   it.each([
     ['fr', 'model_not_installed'],
-    ['ja', 'runtime_unavailable'],
+    ['ja', 'stt_language_unavailable'],
   ])('returns typed unavailability for absent %s STT instead of invoking English STT', async (language, code) => {
     const runtime: VoiceInferenceRuntime = {
       synthesizeTts: async () => { throw new Error('unused'); },
@@ -130,7 +130,7 @@ describe('createVoiceInferenceWorkerExecution request lifecycle', () => {
     await expect(worker.createStreamingTranscriptionSession({
       requestId: 'french-stream', packId: sttPackId, language: 'fr',
       format: { sampleRateHz: 16_000, channelCount: 1, bitsPerSample: 16, ffmpegCodec: 'pcm_s16le' },
-    })).rejects.toMatchObject({ code: 'runtime_unavailable' });
+    })).rejects.toMatchObject({ code: 'stt_language_unavailable' });
   });
 
   it('warms a receiver model while the sender keeps its streaming lease and PCM progress', async () => {

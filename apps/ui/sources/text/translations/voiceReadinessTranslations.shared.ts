@@ -62,6 +62,7 @@ export type VoiceReadinessCopy = {
   model_missing: string;
   model_installing: string;
   model_incompatible: string;
+  language_unavailable: string;
   model_unknown: string;
   voice_capture_recovered: string;
   device_stt_unavailable: string;
@@ -169,6 +170,7 @@ export const voiceReadinessTranslationsEnglish = { en: defineVoiceReadinessTrans
     model_missing: 'Install or choose a speech model to start.',
     model_installing: 'The selected Voice model is still being installed.',
     model_incompatible: 'The selected model is incompatible with this Voice provider.',
+    language_unavailable: 'No speech model understands this language yet. Choose another language or another service.',
     model_unknown: 'The Voice provider model could not be checked.',
     voice_capture_recovered: 'Repeat what Voice missed.',
     device_stt_unavailable: 'Speech recognition is not available on this device.',

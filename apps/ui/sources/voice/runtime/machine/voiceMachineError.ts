@@ -67,6 +67,7 @@ function retainsVoiceFailureDuringMachineOutage(
         || error.uxDiagnostic !== undefined
         || code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.MACHINE_REACH_DENIED
         || code === 'model_not_installed' || code === 'runtime_unavailable' || code === 'provider_unavailable'
+        || error.reason === 'stt_language_unavailable'
         || isVoiceSpeechModelMissing(code) || isVoiceSpeechModelMissing(error.reason)
         || error.providerError?.action === 'choose_model'
         || error.providerError?.action === 'load_model'
@@ -211,7 +212,7 @@ export function createVoiceMachineError(params: Readonly<{
             ? { usageLimit: { usageLimitRecovery: quota.data.usageLimitRecovery,
                 usageLimitResetAtMs: quota.data.usageLimitResetAtMs } } : {}),
         ...policy,
-        ...(isVoiceSpeechModelMissing(reason) || (kind === 'tts_failed' && reason === 'model_not_installed')
+        ...(reason === 'stt_language_unavailable' || isVoiceSpeechModelMissing(reason) || (kind === 'tts_failed' && reason === 'model_not_installed')
             ? { recoveryAction: 'select_speech_engine' as const, retryPolicy: 'never' as const } : {}),
         ...(unsupportedBinding
             ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),

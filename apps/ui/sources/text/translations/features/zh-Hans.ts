@@ -22826,6 +22826,7 @@ const voiceReadinessTranslations = { 'zh-Hans': defineVoiceReadinessTranslation(
     model_missing: '请为此语音提供商安装或选择模型。',
     model_installing: '所选语音模型仍在安装中。',
     model_incompatible: '所选模型与此语音提供商不兼容。',
+    language_unavailable: '目前没有语音模型能听懂这种语言。请选择其他语言或其他服务。',
     model_unknown: '无法检查语音提供商模型。',
     device_stt_unavailable: '此设备无法使用语音识别。',
     voice_capture_recovered: '请重复 Voice 没听到的话。',

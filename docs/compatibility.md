@@ -3429,7 +3429,13 @@ typed phase, class, closed native codes and HTTP status without publishing
 exception text or arbitrary native code strings. Authored typed causes retain
 their declared codes.
 Replies without a cause remain valid. Matching 0.3 daemon and UI peers reload
-together; no persisted format, error-code vocabulary or retry policy changes.
+together.
+
+STT requests now return `stt_language_unavailable` when the selected language
+has no compatible catalog pack. The App offers speech setup for this code.
+Older daemons can still send `runtime_unavailable`. Earlier App schemas reject
+the new enum member, so reload the daemon and App together. No persisted
+format changes.
 
 ## Retained public model pack status (unreleased 0.3)
 

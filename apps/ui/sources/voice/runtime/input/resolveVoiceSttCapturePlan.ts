@@ -1,9 +1,8 @@
-import { resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
-
 import {
     parseLocalVoiceSttSettings,
     resolveLocalSttProvider,
     resolveLocalVoiceAdapterSettings,
+    resolveLocalVoiceDaemonSttPackId,
 } from '@/voice/local/localVoiceSettings';
 import {
     resolveLocalNeuralExecutionPolicy,
@@ -39,7 +38,7 @@ export function resolveVoiceSttCapturePlan(settings: any): VoiceSttCapturePlan {
         });
         const { assetId, language } = stt.localNeural;
         const usesRecordedAudio = policy.preferredExecution === 'daemon'
-            && isWholeUtteranceSttPack(resolveSttModelPackId(assetId, language, false) ?? assetId);
+            && isWholeUtteranceSttPack(resolveLocalVoiceDaemonSttPackId(assetId, language));
         return {
             provider: usesRecordedAudio ? 'recorded_audio' : 'local_neural',
             localNeuralExecution: policy.preferredExecution,

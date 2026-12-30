@@ -22963,6 +22963,7 @@ const voiceReadinessTranslations = { ca: defineVoiceReadinessTranslation({
     model_missing: 'Instal·la o tria un model per a aquest proveïdor de veu.',
     model_installing: 'El model de veu seleccionat encara s’està instal·lant.',
     model_incompatible: 'El model seleccionat no és compatible amb aquest proveïdor de veu.',
+    language_unavailable: 'Cap model de veu entén encara aquest idioma. Tria un altre idioma o un altre servei.',
     model_unknown: 'No s’ha pogut comprovar el model del proveïdor de veu.',
     device_stt_unavailable: 'El reconeixement de veu no està disponible en aquest dispositiu.',
     voice_capture_recovered: 'Repeteix el que Voice no ha sentit.',

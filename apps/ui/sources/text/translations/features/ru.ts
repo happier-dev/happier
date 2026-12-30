@@ -22989,6 +22989,7 @@ const voiceReadinessTranslations = { ru: defineVoiceReadinessTranslation({
     model_missing: 'Установите или выберите модель для этого голосового провайдера.',
     model_installing: 'Выбранная голосовая модель ещё устанавливается.',
     model_incompatible: 'Выбранная модель несовместима с этим голосовым провайдером.',
+    language_unavailable: 'Ни одна речевая модель пока не понимает этот язык. Выберите другой язык или другой сервис.',
     model_unknown: 'Не удалось проверить модель голосового провайдера.',
     device_stt_unavailable: 'Распознавание речи недоступно на этом устройстве.',
     voice_capture_recovered: 'Повторите то, что Voice пропустил.',

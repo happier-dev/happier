@@ -8,12 +8,12 @@ import {
     parseLocalVoiceSttSettings,
     parseLocalVoiceTtsSettings,
     resolveLocalVoiceAdapterSettings,
+    resolveLocalVoiceDaemonSttPackId,
 } from '@/voice/local/localVoiceSettings';
 import { resolveKokoroDaemonTtsPackId } from '@/voice/kokoro/assets/resolveKokoroDaemonTtsPackId';
 import { captureDaemonVoiceModelCatalogObservation } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 
 import { createDaemonVoiceInferenceClientError } from './daemonVoiceInferenceErrors';
-import { resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { resolveDaemonVoiceInferenceExecution, resolveLocalNeuralExecutionPolicy } from './daemonVoiceInferencePolicy';
 
@@ -85,8 +85,7 @@ async function resolveWarmPackIds(params: Readonly<{
         packIds.push(resolveKokoroDaemonTtsPackId(tts.localNeural.assetId));
     }
     if (warmStt) {
-        const packId = typeof stt.localNeural.assetId === 'string' ? stt.localNeural.assetId.trim() : '';
-        const compatiblePackId = resolveSttModelPackId(packId || null, stt.localNeural.language, false);
+        const compatiblePackId = resolveLocalVoiceDaemonSttPackId(stt.localNeural.assetId, stt.localNeural.language);
         if (compatiblePackId) packIds.push(compatiblePackId);
     }
 

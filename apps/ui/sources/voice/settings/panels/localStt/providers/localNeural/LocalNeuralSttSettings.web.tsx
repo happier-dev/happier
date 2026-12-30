@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { resolveLocalVoiceDaemonSttPackId } from '@/voice/local/localVoiceSettings';
 
 import type { VoiceLocalSttSettings } from '@/sync/domains/settings/voiceLocalSttSettings';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
@@ -32,6 +32,7 @@ export function LocalNeuralSttSettings(props: {
   }), [props.cfg.localNeural.execution]);
   const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: false })
     : getConversationSttPackOptions(executionPolicy.preferredExecution);
+  const daemonPackId = resolveLocalVoiceDaemonSttPackId(props.cfg.localNeural.assetId, props.recognitionLanguage ?? null);
   return (
     <>
       <SettingAnchor setting={settings.sttExecution}>
@@ -82,8 +83,8 @@ export function LocalNeuralSttSettings(props: {
           localNeural: { ...props.cfg.localNeural, language },
         })}
       />}
-      {executionPolicy.preferredExecution === 'daemon' ? <SelectedDaemonModelPackRow
-        packId={resolveSttModelPackId(props.cfg.localNeural.assetId, props.recognitionLanguage ?? null, false) ?? props.cfg.localNeural.assetId}
+      {executionPolicy.preferredExecution === 'daemon' && daemonPackId ? <SelectedDaemonModelPackRow
+        packId={daemonPackId}
         kind="stt_sherpa"
         setting={settings.sttAssetId}
       /> : null}

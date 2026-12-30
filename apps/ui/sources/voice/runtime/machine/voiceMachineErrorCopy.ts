@@ -90,6 +90,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     daemon_streaming_stt_pack_missing: 'voice.readiness.model_missing',
     daemon_voice_inference_model_not_installed: 'voice.readiness.model_missing',
     local_neural_pack_missing: 'voice.readiness.model_missing',
+    stt_language_unavailable: 'voice.readiness.language_unavailable',
     stt_model_not_installed: 'voice.readiness.model_missing',
     voice_missing: 'voice.readiness.model_missing',
     voice_inference_tts_voice_unavailable: 'voice.readiness.model_missing',

@@ -22847,6 +22847,7 @@ const voiceReadinessTranslations = { 'zh-Hant': defineVoiceReadinessTranslation(
     model_missing: '請為此語音提供者安裝或選擇模型。',
     model_installing: '所選語音模型仍在安裝中。',
     model_incompatible: '所選模型與此語音提供者不相容。',
+    language_unavailable: '目前沒有語音模型能聽懂這種語言。請選擇其他語言或其他服務。',
     model_unknown: '無法檢查語音提供者模型。',
     device_stt_unavailable: '此裝置無法使用語音辨識。',
     voice_capture_recovered: '請重複 Voice 沒聽到的話。',

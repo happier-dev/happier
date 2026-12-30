@@ -175,6 +175,7 @@ export type DaemonVoiceInferenceModelStatus = z.infer<typeof DaemonVoiceInferenc
 export const DaemonVoiceInferenceErrorCodeSchema = lazyZodSchema(() => z.enum([
   'runtime_unavailable',
   'model_not_installed',
+  'stt_language_unavailable',
   'machine_unreachable',
   'request_timeout',
   'invalid_audio_input',

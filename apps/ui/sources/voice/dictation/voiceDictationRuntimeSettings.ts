@@ -58,10 +58,15 @@ export function refreshVoiceDictationRetryPack<T extends Readonly<{ voice: Voice
   const current = readLocalConversationVoiceSettings(runtimeSettings.voice).stt;
   if (previous.stt.provider !== 'local_neural' || current.provider !== 'local_neural') return retained;
   const { assetId } = current.localNeural;
-  if (assetId === previous.stt.localNeural.assetId) return retained;
-  return { ...retained, voice: writeLocalConversationVoiceSettings(retained.voice, {
-    ...previous, stt: { ...previous.stt, localNeural: { ...previous.stt.localNeural, assetId } },
-  }) };
+  const { language } = runtimeSettings.voice.dictation;
+  if (assetId === previous.stt.localNeural.assetId && language === retained.voice.dictation.language) return retained;
+  return {
+    ...retained,
+    voice: writeLocalConversationVoiceSettings(
+      { ...retained.voice, dictation: { ...retained.voice.dictation, language } },
+      { ...previous, stt: { ...previous.stt, localNeural: { ...previous.stt.localNeural, assetId } } },
+    ),
+  };
 }
 
 export function resolveVoiceDictationSttCapturePlan<T extends DictationSettingsInput>(settings: T): Readonly<{

@@ -52,6 +52,7 @@ export function resolveRecordedAudioTranscriptionFailureReason(error: unknown): 
   const machineCode = readMachineRequestReachabilityFailureCodeV1(error);
   if (machineCode) return `stt_${machineCode}`;
   const code = readSafeVoiceRuntimeFailureCode(error);
+  if (code === 'stt_language_unavailable') return code;
   if (code && RECORDED_AUDIO_STT_FAILURE_CODES.has(code)) return `stt_${code.toLowerCase()}`;
   if (isVoiceHomeUnreachableFailure(error)) return SERVER_UNREACHABLE_ERROR_CODE;
   return 'stt_failed';

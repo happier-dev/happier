@@ -156,7 +156,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         capturePurpose: purpose,
         platformOs: platform,
     });
-    const { requireStt, requireTts, selectedSttPackId, selectedTtsPackId } = modelsForSpeech;
+    const { requireStt, requireTts, selectedSttPackId, selectedTtsPackId, sttLanguageUnavailable } = modelsForSpeech;
     const [hostedEnabled, daemonFeatureEnabled, accountGroupsEnabled] = await Promise.all([
         context.isFeatureEnabled?.('voice.happierVoice') ?? false,
         context.isFeatureEnabled?.('voice.daemonInference') ?? false, context.isFeatureEnabled?.('connectedServices.accountGroups') ?? false,
@@ -177,9 +177,9 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         (async () => {
             let models: readonly DaemonVoiceInferenceModelStatus[] = [];
             let modelError: Parameters<typeof resolveVoiceDaemonModelAvailabilityFromCatalogState>[0]['errorCode'] = null;
-            if ((requireStt || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
+            if (((requireStt && selectedSttPackId) || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
                 try {
-                    const packIds = [requireStt ? selectedSttPackId ?? getDefaultModelPackId('stt_sherpa') : null,
+                    const packIds = [requireStt ? selectedSttPackId : null,
                         requireTts ? selectedTtsPackId ?? getDefaultModelPackId('tts_sherpa') : null]
                         .filter((id): id is string => Boolean(id));
                     models = await captureDaemonVoiceModelCatalogObservation(machine.machineId).read({
@@ -208,7 +208,8 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         daemonModelState: modelAvailability.modelState, daemonRuntimeState: modelAvailability.runtimeState,
         daemonSpeech: {
             stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
-                statuses: models, kind: 'stt_sherpa', selectedPackId: selectedSttPackId }),
+                statuses: models, kind: 'stt_sherpa', selectedPackId: selectedSttPackId,
+                languageUnavailable: sttLanguageUnavailable }),
             tts: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
                 statuses: models, kind: 'tts_sherpa', selectedPackId: selectedTtsPackId }),
         },

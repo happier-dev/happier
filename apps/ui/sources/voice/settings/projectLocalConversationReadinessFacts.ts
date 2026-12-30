@@ -10,6 +10,7 @@ import {
 } from '@/voice/local/localVoiceSettings';
 import type {
   VoiceCredentialReadinessFact,
+  VoiceModelReadinessFact,
   VoiceReadinessFact,
   VoiceRoleReadiness,
   VoiceSettingsReadinessFact,
@@ -131,7 +132,7 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   serverFeature: VoiceServerFeatureReadinessFact;
   executionMachine: VoiceReadinessFact;
   runtime: VoiceSelectedAgentRuntimeReadiness;
-  model: VoiceReadinessFact;
+  model: VoiceModelReadinessFact;
   endpoint: VoiceReadinessFact;
   credential: VoiceCredentialReadinessFact;
   daemonRouteReadiness: VoiceRoleReadiness | null;
@@ -373,9 +374,10 @@ export function projectLocalConversationReadinessFacts(input: Readonly<{
   }
 
   const nativeModels = input.localInput?.nativeDevice?.speechModels;
-  const modelFacts = [nativeModels?.stt, nativeModels?.tts];
+  const modelFacts: (VoiceModelReadinessFact | undefined)[] = [nativeModels?.stt, nativeModels?.tts];
   if (requiresDaemon) modelFacts.push(projectVoiceDaemonModelReadinessFact(input.localInput?.daemon));
-  const model: VoiceReadinessFact = modelFacts.find(fact => fact && fact !== 'ready' && fact !== 'unknown')
+  const model: VoiceModelReadinessFact = modelFacts.find(fact => fact === 'language_unavailable')
+    ?? modelFacts.find(fact => fact && fact !== 'ready' && fact !== 'unknown')
     ?? (modelFacts.includes('unknown') || (selectedExecutions.length > 0 && modelFacts.every(fact => fact === undefined))
       ? 'unknown' : 'ready');
 

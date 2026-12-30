@@ -36,7 +36,7 @@ import {
 } from '@/voice/input/deviceSpeechRecognitionAvailability';
 import { isDaemonVoiceModelRuntimeSupported } from '@/voice/modelPacks/daemonVoiceModelRuntimeSupport';
 import { resolveDaemonSpeechPcmCaptureAvailability } from '@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability';
-import { projectVoiceReadinessRequirement, type VoiceReadinessFact, type VoiceRoleReadiness, type VoiceServerFeatureReadinessFact } from '@/voice/registry/readiness';
+import { projectVoiceReadinessRequirement, type VoiceModelReadinessFact, type VoiceReadinessFact, type VoiceRoleReadiness, type VoiceServerFeatureReadinessFact } from '@/voice/registry/readiness';
 
 import type {
     ResolveVoiceProviderAvailabilityInput,
@@ -157,7 +157,8 @@ export function projectVoiceDaemonExecutionMachineReadinessFact(
 
 export function projectVoiceDaemonModelReadinessFact(
     daemon: Readonly<{ modelState: VoiceDaemonModelAvailability }> | null | undefined,
-): VoiceReadinessFact {
+): VoiceModelReadinessFact {
+    if (daemon?.modelState === 'language_unavailable') return 'language_unavailable';
     if (daemon?.modelState === 'ready') return 'ready';
     if (daemon?.modelState === 'missing') return 'missing';
     if (daemon?.modelState === 'installing') return 'installing';
@@ -288,7 +289,9 @@ export function resolveVoiceDaemonModelKindAvailabilityFromCatalogState(input: R
     statuses: readonly DaemonVoiceInferenceModelStatus[];
     kind: ModelPackKind;
     selectedPackId: string | null;
+    languageUnavailable?: boolean;
 }>): VoiceDaemonModelCatalogAvailability {
+    if (input.languageUnavailable) return { modelState: 'language_unavailable', runtimeState: 'available' };
     if (
         input.errorCode === 'runtime_unavailable'
         || input.errorCode === 'unsupported_runtime_family'
@@ -314,6 +317,7 @@ export function resolveVoiceDaemonModelKindAvailabilityFromCatalogState(input: R
 }
 
 function combineModelStates(states: readonly VoiceDaemonModelAvailability[]): VoiceDaemonModelAvailability {
+    if (states.includes('language_unavailable')) return 'language_unavailable';
     if (states.some((state) => state === 'error')) {
         return 'error';
     }
@@ -337,6 +341,7 @@ export function resolveVoiceDaemonModelAvailabilityFromCatalogState(input: Reado
     selectedTtsPackId: string | null;
     requireStt?: boolean;
     requireTts?: boolean;
+    sttLanguageUnavailable?: boolean;
 }>): VoiceDaemonModelCatalogAvailability {
     const requireStt = input.requireStt ?? true;
     const requireTts = input.requireTts ?? true;
@@ -346,6 +351,7 @@ export function resolveVoiceDaemonModelAvailabilityFromCatalogState(input: Reado
     const roles = [
         ...(requireStt ? [resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
             ...input, kind: 'stt_sherpa', selectedPackId: input.selectedSttPackId,
+            languageUnavailable: input.sttLanguageUnavailable,
         })] : []),
         ...(requireTts ? [resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
             ...input, kind: 'tts_sherpa', selectedPackId: input.selectedTtsPackId,

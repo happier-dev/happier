@@ -101,6 +101,7 @@ function resolveDaemonStreamingSttMachineFailureReason(code: string | null): str
 
 function resolveDaemonStreamingSttStartErrorReason(error: unknown): string {
     const code = readSafeVoiceRuntimeFailureCode(error);
+    if (code === 'stt_language_unavailable') return code;
     const machineReason = resolveDaemonStreamingSttMachineFailureReason(code);
     if (machineReason) return machineReason;
     if (code && DAEMON_STT_START_ERROR_REASONS.has(code)) {

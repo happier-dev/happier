@@ -22618,6 +22618,7 @@ const voiceReadinessTranslations = { de: defineVoiceReadinessTranslation({
     model_missing: 'Installiere oder wähle ein Modell für diesen Voice-Provider.',
     model_installing: 'Das gewählte Voice-Modell wird noch installiert.',
     model_incompatible: 'Das gewählte Modell ist mit diesem Voice-Provider nicht kompatibel.',
+    language_unavailable: 'Bisher versteht kein Spracherkennungsmodell diese Sprache. Wähle eine andere Sprache oder einen anderen Dienst.',
     model_unknown: 'Das Modell des Voice-Providers ließ sich nicht prüfen.',
     device_stt_unavailable: 'Auf diesem Gerät gibt es keine Spracherkennung.',
     voice_capture_recovered: 'Wiederhole, was Voice verpasst hat.',

@@ -1,5 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { resolveSttPackId } from '../../../../cli/src/daemon/voiceInference/resolveSttPackId';
+import { toVoiceInferenceError } from '../../../../cli/src/api/machine/voiceInferenceRpcResponses';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createExpoFileSystemFileMock } from '@/dev/testkit/mocks/expoFileSystem';
@@ -122,6 +125,7 @@ let speechHome: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
 let speechReply: (() => Promise<string | null | undefined>) | null = null;
 type SpeechFault = 'credential_unavailable' | 'machine_unavailable' | 'transfer_failed' | 'provider_secret_raw_error' | 'model_not_installed';
 let speechFault: SpeechFault | null = null;
+let resolveDaemonLanguage = false;
 let unavailableSpeechPackId: string | null = null;
 /** The spy observes the public call and delegates every decision to the real owner. */
 function createTranscriptionProbe(reply: (observed: RecordedAudioTranscriptionRequest) => Promise<string | null | undefined> = async () => null,
@@ -151,7 +155,7 @@ beforeEach(async ({ task }) => {
     (Platform as unknown as { OS: string }).OS = webCase ? 'web' : ORIGINAL_PLATFORM_OS;
     files = createExpoFileSystemFileMock();
     physicalRecognition.start.mockClear();
-    speechReply = null; speechFault = null; unavailableSpeechPackId = null;
+    speechReply = null; speechFault = null; unavailableSpeechPackId = null; resolveDaemonLanguage = false;
     network.resetRequests();
     const serverUrl = 'https://dictation-controller.test';
     await network.addHome(serverUrl, 'artifact-account');
@@ -198,6 +202,15 @@ beforeEach(async ({ task }) => {
                 : { ...result, path: '/tmp/controller.m4a' };
         }
         if (method.endsWith('stt.transcribe') || method === 'daemon.voice.speech.transcribe') {
+            if (resolveDaemonLanguage && method.endsWith('stt.transcribe')) {
+                try {
+                    const modelPackId = resolveSttPackId(request.packId as string, request.language as string, false);
+                    return { ok: true, requestId: request.requestId, text: 'recovered from the same recording',
+                        language: request.language, modelPackId };
+                } catch (error) {
+                    return toVoiceInferenceError(error);
+                }
+            }
             if (speechFault === 'model_not_installed' || (unavailableSpeechPackId && request.packId === unavailableSpeechPackId)) {
                 return { ok: false, error: 'model not installed', errorCode: 'model_not_installed' };
             }
@@ -1265,6 +1278,7 @@ describe('createVoiceDictationController', () => {
 
     it.each([
         ['provider_error', 'device_stt_unavailable', 'provider_unavailable'],
+        ['provider_error', 'stt_language_unavailable', 'stt_language_unavailable'],
         ['mic_ended', 'web_mic_track_ended', 'mic_ended'],
         ['mic_permission_revoked', 'web_mic_track_ended', 'mic_permission_revoked'],
     ] as const)('projects %s from the capture owner separately from silent cancellation', async (kind, reason, expected) => {
@@ -1657,6 +1671,44 @@ describe('createVoiceDictationController', () => {
         expect(voiceDictationFailureNeedsSetup(failure!.reason)).toBe(true);
         if (enabled) expect(resolveVoiceDictationFailureTranslationKey(failure!.reason)).toBe('voice.readiness.model_missing');
         else expect(network.requests).toHaveLength(0);
+    });
+
+    it('sends the same recording in English when Retry follows a change from Arabic', async () => {
+        resolveDaemonLanguage = true;
+        let language = 'ar';
+        const packId = getDefaultModelPackId('stt_sherpa')!;
+        const captureOwner = createRealCaptureBoundary({ recordedUri: () => 'file:///arabic-retry.m4a' });
+        const transcribeRecordedAudio = createTranscriptionProbe();
+        const controller = createVoiceDictationController({
+            captureOwner,
+            getSettings: () => ({ voice: { dictation: { sttBinding: 'explicit', language, stt: {
+                provider: 'local_neural', localNeural: { execution: 'daemon', assetId: packId },
+            } } } }),
+            ...TEST_RECORDED_AUDIO_BOUNDARY,
+            transcribeRecordedAudio,
+        });
+        expect(await controller.toggle('session-1')).toEqual({ kind: 'started' });
+        expect(await controller.toggle('session-1')).toEqual({ kind: 'cancelled' });
+        const failure = controller.getSnapshot().failure;
+        expect(failure).toMatchObject({ reason: 'stt_language_unavailable', canRetry: true });
+        const { resolveVoiceDictationFailureTranslationKey, voiceDictationFailureNeedsSetup } = await import('./voiceDictationErrorCopy');
+        const { t } = await import('@/text');
+        expect(t(resolveVoiceDictationFailureTranslationKey(failure!.reason))).toBe(
+            'No speech model understands this language yet. Choose another language or another service.');
+        expect(voiceDictationFailureNeedsSetup(failure!.reason)).toBe(true);
+
+        language = 'en';
+        const outcome = await controller.retry('session-1');
+        expect(captureOwner.startCapture).toHaveBeenCalledOnce();
+        expect(transcribeRecordedAudio.mock.calls.map(([request]) => request.uri))
+            .toEqual(['file:///arabic-retry.m4a', 'file:///arabic-retry.m4a']);
+        const chunks = network.requests.filter(request => request.method.endsWith('upload.chunk')).map(request => request.payload);
+        expect(chunks).toHaveLength(2);
+        expect(chunks[1]).toEqual(chunks[0]);
+        const requestedLanguages = network.requests.filter(request => request.method.endsWith('stt.transcribe'))
+            .map(request => (request.payload as { language: string }).language);
+        expect.soft(requestedLanguages).toEqual(['ar', 'en']);
+        expect(outcome).toEqual({ kind: 'completed', text: 'recovered from the same recording' });
     });
 
     it('retries the same recording and Machine with the repaired local neural pack', async () => {

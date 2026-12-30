@@ -7,6 +7,6 @@ export function resolveSttPackId(packId: string | null, language: string | null,
   const selectedPackId = normalizePackId(packId);
   if (!selectedPackId) throw createVoiceInferenceError('model_not_installed');
   const resolvedPackId = resolveSttModelPackId(selectedPackId, language, streaming);
-  if (!resolvedPackId) throw createVoiceInferenceError('runtime_unavailable', 'voice_inference_stt_language_unavailable');
+  if (!resolvedPackId) throw createVoiceInferenceError('stt_language_unavailable');
   return resolvedPackId;
 }

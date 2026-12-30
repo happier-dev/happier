@@ -172,8 +172,13 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         });
     });
 
-    it.each([false, true])('publishes returned warm models without another probe or stale read overwrite (pending=%s)', async (pendingRead) => {
-        const packId = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
+    it.each([
+        { pendingRead: false, assetId: null, packId: 'sherpa-onnx-streaming-zipformer-en-2023-06-26' },
+        { pendingRead: true, assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
+            packId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' },
+    ])('publishes returned warm models without another probe or stale read overwrite (pending=$pendingRead, asset=$assetId)', async ({
+        pendingRead, assetId, packId,
+    }) => {
         const cold = DaemonVoiceInferenceModelStatusSchema.parse({
             packId, kind: 'stt_sherpa', model: 'zipformer_transducer', version: null,
             executionSupport: ['daemon'], runtimeFamily: 'sherpa_zipformer_streaming',
@@ -197,7 +202,7 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         const { warmDaemonVoiceInferenceOnVoiceHomeAttach } = await import('./warmDaemonVoiceInferenceOnVoiceHomeAttach');
         await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings: { voice: {
             providerId: 'local_conversation', providers: { local_conversation: { schemaVersion: 1, config: {
-                stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: packId } },
+                stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId } },
             } } },
         } }, sessionId: 'voice-home-session' });
         expect(observation.getSnapshot()).toMatchObject({ statuses: [warmed], errorCode: null, loading: false });

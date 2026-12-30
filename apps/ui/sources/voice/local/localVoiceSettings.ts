@@ -1,4 +1,4 @@
-import { resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { getDefaultModelPackId, resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import {
@@ -40,6 +40,10 @@ export function resolveLocalVoiceAdapterSettingsFromVoice(voice: VoiceSettings) 
   };
 }
 
+export function resolveLocalVoiceDaemonSttPackId(assetId: string | null, language: string | null): string | null {
+  return resolveSttModelPackId(normalizeNonEmptyString(assetId) ?? getDefaultModelPackId('stt_sherpa'), language, false);
+}
+
 export function resolveLocalVoiceDaemonSpeechModels(
   voice: VoiceSettings,
   roles: Readonly<{ recognition: boolean; synthesis: boolean; capturePurpose?: 'conversation' | 'dictation'; platformOs?: string }>,
@@ -53,9 +57,12 @@ export function resolveLocalVoiceDaemonSpeechModels(
     && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution, platformOs: roles.platformOs }).preferredExecution === 'daemon';
   const { assetId, language } = stt.localNeural;
   const selectedSttPackId = requireStt
-    ? resolveSttModelPackId(assetId, roles.capturePurpose === 'dictation' ? voice.dictation.language : language, false) ?? assetId
+    ? resolveLocalVoiceDaemonSttPackId(assetId, roles.capturePurpose === 'dictation' ? voice.dictation.language : language)
     : assetId;
-  return { selectedSttPackId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts };
+  return {
+    selectedSttPackId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts,
+    sttLanguageUnavailable: requireStt && selectedSttPackId === null,
+  };
 }
 
 export function readLocalConversationSettingsFromAccountSettings(settings: any) {
