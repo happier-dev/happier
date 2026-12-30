@@ -516,17 +516,18 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (waitingForTeamPlan) return waitingForTeamPlan;
     if (code === 'team_seats_required' || isTeamSeatPriceConfirmationRequiredV1(code, record.details)) return t('teams.billing.neededOnSeats');
     if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE && options?.transportTarget !== 'home') return t('errors.networkError');
+    // Send had yet to run when the schema read failed.
+    const schemaRead = asRecord(record.failureCause);
+    if (schemaRead?.phase === 'session.message.input_schema') {
+        if (isActionOutcomeUnknownErrorCodeV1(schemaRead.errorCode)) return t('errors.tryAgain');
+        const availability = readTransientAvailabilityFailure(schemaRead.errorCode, { safeToRetry: true });
+        if (availability) return availability.message;
+    }
     // Refused before anything ran, for a cause the Machine could not name: the same press can simply be given again.
     if (code === 'action_not_admitted') return `${t('ui.pluginUi.actionFailed')} ${t('errors.tryAgain')}`;
     if (code === INPUT_STOPPED_BEFORE_READ) return t('session.runtimeFailure.inputStopped');
     if (code === 'database_outcome_unknown') return t('plugins.database.failure.database_outcome_unknown');
     const transient = readTransientFailure(record, options);
-    // This read comes before the send: whatever became of the read, nothing was sent, and the Ask record says so too.
-    const read = code === 'session_input_target_unavailable' ? asRecord(record.failureCause) : null;
-    if (read?.phase === 'session.message.input_schema'
-        && (transient?.effectMayHaveApplied || isActionOutcomeUnknownErrorCodeV1(read.errorCode))) {
-        return t('session.pendingMessages.admissionRejected.targetUnavailable');
-    }
     if (transient) return !options?.safeToRetry && transient.effectMayHaveApplied ? t('toolView.pending.unknownDescription') : transient.message;
     // An unconfirmed effect keeps its recovery even when its transport cause is known.
     // One neutral sentence for every surface; drag-and-drop keeps its own list wording at its own call sites.

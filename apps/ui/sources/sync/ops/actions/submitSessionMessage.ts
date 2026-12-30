@@ -69,7 +69,8 @@ function readSendReceipt(result: ActionExecuteResult) {
     const sent = SessionMessageSendResultV1Schema.parse(result.result);
     if (sent.status === 'rejected' || sent.status === 'cancelled'
         || (sent.status === 'failed' && sent.code !== 'resume_failed')) {
-        throw new HappyError(sent.code, false, { code: sent.code, details: sent });
+        throw new HappyError(sent.code, false, { code: sent.code, details: sent,
+            ...(sent.status === 'rejected' ? { failureCause: sent.failureCause } : {}) });
     }
     return sent;
 }

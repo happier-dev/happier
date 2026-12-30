@@ -202,6 +202,7 @@ let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeo
 let sendReply: (input: ReturnType<typeof ExecutionRunSendRequestSchema.parse>) => Promise<unknown>;
 let loseRunSendReply: boolean;
 let loseNextSessionSendReply: boolean;
+let loseNextSessionInputSchemaReply: boolean;
 let waitReply: (() => Promise<unknown>) | undefined;
 let pendingVersion = 1;
 let keptRunAnswer: Readonly<Record<string, unknown>> | undefined;
@@ -410,6 +411,7 @@ beforeEach(async ({ task }) => {
     sendReply = async () => ({ ok: true });
     loseRunSendReply = false;
     loseNextSessionSendReply = false;
+    loseNextSessionInputSchemaReply = false;
     waitReply = undefined;
     boundary.call.mockReset();
     boundary.requests.length = 0;
@@ -567,6 +569,10 @@ beforeEach(async ({ task }) => {
             const response = await accountActions.handle(request.url, { method: request.method,
                 ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
             if (response && loseRunSendReply && request.path === '/v1/actions/execution.run.send') {
+                return new Response('', { status: 502 });
+            }
+            if (response && loseNextSessionInputSchemaReply && request.path === '/v1/actions/action.spec.get') {
+                loseNextSessionInputSchemaReply = false;
                 return new Response('', { status: 502 });
             }
             if (response && loseNextSessionSendReply && request.path === '/v1/actions/session.message.send') {
@@ -3064,6 +3070,38 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput)))
             .toBe(firstOutcome === 'accepted' ? '' : 'Check the links'));
         if (firstOutcome === 'accepted') expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { failure: 'the input schema reply is lost', expected: 'errors.tryAgain' },
+        { failure: 'the Run is missing', expected: 'session.pendingMessages.admissionRejected.targetUnavailable' },
+    ] as const)('restores an attached Run draft and reports why when $failure', async ({ failure, expected }) => {
+        runState = liveRun({ intent: 'agent', turnInFlight: true });
+        const lostSchemaReply = failure === 'the input schema reply is lost';
+        loseNextSessionInputSchemaReply = lostSchemaReply;
+        if (!lostSchemaReply) {
+            admitSentMessage = async () => ({
+                status: 'rejected', code: 'session_input_target_unavailable',
+                failureCause: { phase: 'session.message.pending_delivery', errorClass: 'Error',
+                    errorCode: 'execution_run_not_found', httpStatus: null },
+            });
+        }
+        await mount(); await loaded();
+        const draft = 'Explain the next line';
+        const input = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        await act(async () => input.props.onChangeText(draft));
+        await selectRunDelivery('steer_now');
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: draft }));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith('common.error', expected));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
+        const addressedMessage = expect.objectContaining({ message: draft, recipient: { kind: 'execution_run', runId: 'run_1' } });
+        expect(sentMessages).toEqual(lostSchemaReply ? [] : [addressedMessage]);
+
+        if (lostSchemaReply) {
+            await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: draft }));
+            await vi.waitFor(() => expect(sentMessages).toEqual([addressedMessage]));
+            expect(readComposerText(screen.findByType(AgentInput))).toBe('');
+        }
     });
 
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {

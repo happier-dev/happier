@@ -240,12 +240,14 @@ describe('Action failure presentation', () => {
         expect(said).toMatch(/take it over first/i);
     });
 
-    it.each(['action_outcome_unknown', 'database_transaction_timeout'])('says that nothing was sent when the read before the send ended in %s', errorCode => {
+    it.each([
+        ['action_outcome_unknown', 'errors.tryAgain'],
+        ['database_transaction_timeout', 'approvals.transientFailureTitle'],
+    ] as const)('offers a safe retry when the schema read ended in %s', (errorCode, key) => {
         const said = (phase: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_input_target_unavailable', error: 'x',
             failureCause: { phase, errorClass: 'Error', errorCode, httpStatus: null } }, 'Fallback');
-        expect(said('session.message.input_schema')).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
-        // The send itself is another matter: it may have arrived.
-        expect(said('session.message.send')).not.toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
+        expect(said('session.message.input_schema')).toBe(t(key));
+        expect(said('session.message.send')).not.toBe(t(key));
     });
 
     it('says an API token is gone when the Home no longer has the selected one', () => {

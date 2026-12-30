@@ -3,7 +3,7 @@ import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/manage
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
-import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -547,14 +547,21 @@ export function createSessionMessageDelivery(params: Readonly<{
         } catch (error) {
           throwIfAborted(signal);
           account.assertCurrent();
-          const refusal = normalizeActionExecutorThrownError(error);
+          const refusal = normalizeActionExecutorThrownError(error, 'session.message.input_schema');
           const queued = isApprovalResult ? await queueIfAway(refusal.errorCode) : null;
           if (queued) return queued;
           const waiting = waitAfterSignInRefusal(refusal);
           if (waiting) return await waiting;
           if (waitsAfterRefusal(refusal)) return await waitWithFiles(machineId, asksForStart ? true : undefined);
-          const failureCause = projectActionFailureCauseV1(error, 'session.message.input_schema');
-          return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', failureCause };
+          if (personAuthoredInApp && !isApprovalResult) {
+            // Only the schema read ran. A lost read receipt leaves Send unadmitted.
+            if (isActionOutcomeUnknownErrorCodeV1(refusal.errorCode)) {
+              return { ...refusal, ...projectUnexpectedActionFailureV1(false), effectAttempted: false };
+            }
+            return { ok: false, ...refusal, effectAttempted: false };
+          }
+          return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+            failureCause: refusal.failureCause };
         }
         account.assertCurrent();
         throwIfAborted(signal);

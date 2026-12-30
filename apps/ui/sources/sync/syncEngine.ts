@@ -1059,17 +1059,18 @@ function logSessionTranscriptReadFailure(sessionId: string, error: unknown, issu
 }
 
 function createSessionMessageSubmitFailureError(
-    result: Pick<SubmitSessionUserMessageResult, 'errorCode' | 'errorMessage' | 'errorDetail' | 'details' | 'wakeFailureReceipt'>,
+    result: Pick<SubmitSessionUserMessageResult, 'errorCode' | 'errorMessage' | 'errorDetail' | 'details' | 'wakeFailureReceipt' | 'failureCause' | 'requestId'>,
     fallbackMessage: string,
 ): Error {
-    const { errorCode, errorMessage, errorDetail, details, wakeFailureReceipt } = result;
+    const { errorCode, errorMessage, errorDetail, details, wakeFailureReceipt, failureCause, requestId } = result;
     const resolvedMessage = errorCode === 'action-conflict'
         ? t('session.pendingMessages.errors.actionConflict')
         : errorMessage ?? fallbackMessage;
     if (!errorCode) return new Error(resolvedMessage);
-    return Object.assign(new Error(resolvedMessage, {
-        cause: { ok: false, errorCode, error: resolvedMessage },
-    }), { code: errorCode, details: wakeFailureReceipt ?? (errorDetail ? { errorDetail } : details) });
+    const failure = { ok: false, errorCode, error: resolvedMessage, failureCause, requestId } as const;
+    return Object.assign(new Error(resolvedMessage, { cause: failure }), {
+        code: errorCode, details: wakeFailureReceipt ?? (errorDetail ? { errorDetail } : details), failureCause, requestId,
+    });
 }
 
 type SyncSocketSessionHydrationReason = SocketSessionHydrationReason;
