@@ -138,6 +138,9 @@ const PhaseMini = React.memo(function PhaseMini({ phase }: Readonly<{ phase: Tri
   return <PiecePictureMini marks={React.useMemo(() => triageJobPhaseMarks(phase), [phase])} />;
 });
 
+/** A card's name stays readable from here on, as on Work's Board; columns that don't fit scroll sideways. */
+const BOARD_CARD_MIN_WIDTH_PX = 188;
+
 function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   pieces: readonly TriageJobPiece[];
   search?: Readonly<{ value: string; onValueChange: (value: string) => void; label: string }>;
@@ -187,6 +190,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   }, [editing, model, text]);
   return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')}
     presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none" withinSection
+    {...(view === 'board' ? { minCardWidth: BOARD_CARD_MIN_WIDTH_PX } : {})}
     {...(props.search === undefined ? {} : { search: { ...props.search, placeholder: props.search.label } })}
     minListWidth={280} minDetailWidth={320} preferredListRatio={1}
     empty={<EmptyState titleKey="plugins.triage.tasks.job.phaseEmpty" title="Nothing in it yet" />} />;

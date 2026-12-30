@@ -33,7 +33,10 @@ const HappierUiTypographyContext = createContext<HappierUiTypography | null>(nul
 const HappierUiPaletteContext = createContext<HappierUiPalette | null>(null);
 const HappierUiAnimationActivityContext = createContext(true);
 
-/** @internal The surface bridge re-provides this across the host's details pane (`components/surfaceBridge.tsx`). */
+/**
+ * @internal The surface bridge re-provides this across the host's details pane (`components/surfaceBridge.tsx`).
+ * Activity is absent: whether content is on screen is a fact of the place it stands in, not of the page it came from.
+ */
 export const HAPPIER_UI_ENVIRONMENT_CONTEXTS_INTERNAL: readonly Context<unknown>[] = [
   HappierUiThemeContext,
   HappierUiLocalizationContext,
@@ -42,7 +45,6 @@ export const HAPPIER_UI_ENVIRONMENT_CONTEXTS_INTERNAL: readonly Context<unknown>
   HappierUiInsetsContext,
   HappierUiTypographyContext,
   HappierUiPaletteContext,
-  HappierUiAnimationActivityContext,
 ] as readonly Context<unknown>[];
 
 /**

@@ -6,9 +6,11 @@ import { HappierBreadcrumb, happierPageTextMetrics } from '@happier-dev/plugin-u
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { PluginUiPresentationActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiDetailsPaneHost, PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { PaneHeader } from '../PaneHeader';
@@ -186,6 +188,8 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
 }>) {
     const body = React.useSyncExternalStore(props.store.subscribeBody, props.store.getBody, props.store.getBody);
     const phone = useDeviceType() === 'phone';
+    // The page behind a detail that fills the width is covered; the detail itself is on screen while this pane is.
+    const presented = useLayoutPresentationActive();
     // The retained phone sheet owns the same route controls as a freshly pushed detail's Back row.
     const routeActions = useClaimedStackHeaderActions({
         scopeOnly: true,
@@ -194,6 +198,7 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
     const actions = routeActions == null ? body?.actions : <>{body?.actions}{routeActions}</>;
     const testID = props.frame.testID ?? 'details-pane';
     return (
+        <PluginUiPresentationActivityProvider active={presented}>
         <View ref={props.store.setFocusRoot} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <PaneHeaderScrollScope>
             {props.frame.title ? (
@@ -228,6 +233,7 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
             <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{body?.children}</View>
             </PaneHeaderScrollScope>
         </View>
+        </PluginUiPresentationActivityProvider>
     );
 });
 

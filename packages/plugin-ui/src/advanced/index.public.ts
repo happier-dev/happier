@@ -18,6 +18,8 @@ export { useListSelectionBarPresence } from '../components/ListMultiSelection.js
 export { useHappierFocusableRef } from '../presentation/interaction/focusRef.js';
 /** Host overlays carry the originating surface values to their native render root. */
 export { usePluginUiSurfaceBridge } from '../components/surfaceBridge.js';
+/** The host place that takes bridged content (the details pane) says whether that place is on screen. */
+export { HappierUiAnimationActivityProviderInternal as PluginUiPresentationActivityProvider } from '../environment/context.js';
 export { resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageMetrics.js';
 export {
   PluginUiHostPresentationScope,
