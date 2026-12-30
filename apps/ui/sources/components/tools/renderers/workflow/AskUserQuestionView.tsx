@@ -264,7 +264,7 @@ export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool
         const answers = describeRecordedAnswers(input.questions, keptAnswer);
         return input.questions.flatMap((question, index) => [
             ...toolTextBlock(`tool-question-${index}-answer-label`, question.question),
-            ...toolTextBlock(`tool-question-${index}-answer`, answers?.[question.answerKey] ?? '-'),
+            ...toolTextBlock(`tool-question-${index}-answer`, answers?.[question.answerKey]),
             ...toolTextBlock(`tool-question-${index}-meaning`, describeChosenMeaning(question, readRecordedChoiceValues(question, keptAnswer))),
         ]);
     }
@@ -1062,7 +1062,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const answerRows = questions.map((q, qIndex) => {
             // Only that it was given; the form can't be sent without it, so this device knows before the receipt arrives.
             if (q.isSecret) return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, question: q.question,
-                value: submissionOutcome === 'answered' || secretAnswers?.includes(q.answerKey) ? t('tools.askUserQuestion.secretGiven') : '-', meaning: undefined, choiceValue: undefined };
+                value: submissionOutcome === 'answered' || secretAnswers?.includes(q.answerKey) ? t('tools.askUserQuestion.secretGiven') : '', meaning: undefined, choiceValue: undefined };
             // A recorded answer comes from the Home, where another device may have answered.
             const selected = recordedAnswer ? undefined : selections.get(qIndex);
             const options = Array.isArray(q.options) ? q.options : [];
@@ -1093,7 +1093,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             const hasAnswer = chosenValues.some(value => value.trim())
                 || Boolean((recordedAnswer ? recordedDetails?.[q.answerKey]?.freeText : freeform.value)?.trim());
             return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, question: q.question,
-                value: selectedLabels ?? '-', answer: hasAnswer ? selectedLabels : undefined,
+                value: selectedLabels ?? '', answer: hasAnswer ? selectedLabels : undefined,
                 meaning: describeChosenMeaning(q, chosenValues), choiceValue: chosenValues.length === 1 ? chosenValues[0] : undefined };
         });
         const thisClient = readAnsweringClientCategory();
@@ -1124,7 +1124,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         {answerRows.map((row) => (
                             <View key={row.key} style={styles.submittedItem}>
                                 <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-answer-label`} text={row.question} style={styles.submittedQuestion} />
-                                <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-answer`} text={row.value} style={styles.submittedValue} />
+                                {row.value ? <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-answer`} text={row.value} style={styles.submittedValue} /> : null}
                                 {row.meaning ? <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-meaning`}
                                     testID={`ask-user-question.meaning:${row.qIndex}`} text={row.meaning} style={styles.submittedMeaning} /> : null}
                             </View>

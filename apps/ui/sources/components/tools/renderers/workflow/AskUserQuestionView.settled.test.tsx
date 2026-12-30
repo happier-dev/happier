@@ -168,6 +168,19 @@ it.each(questionRows)('shows both pending prompts once to a read-only viewer wit
     expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
 });
 
+it.each(questionRows)('says that a question is answered before its answer is known, without a stand-in for it, in a %s row', async (_chrome, Row) => {
+    const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'completed', createdAt: 12, completedAt: 40, result: null,
+        input: { questions: [{ ...question, header: undefined }] },
+        permission: { id, turnId, status: 'approved', kind: 'user_action' } });
+    const screen = await renderWithSessionTranscriptSource(
+        <AppPaneProvider><Row tool={tool} sessionId="worker" serverId={serverId} messageId="answered-question" metadata={null} /></AppPaneProvider>,
+        createTestSessionTranscriptSource({ sessionId: 'worker', serverId }),
+    );
+    expect(screen.getTextContent()).toContain(prompt);
+    expect(screen.getTextContent()).toContain(t('tools.askUserQuestion.answered'));
+    expect(screen.getTextContent()).not.toContain('-');
+});
+
 it.each(questionRows)('keeps what was asked and says once that it ended without an answer in a %s row', async (_chrome, Row) => {
     const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'error', createdAt: 12, completedAt: 40, result: null,
         input: { questions: [{ ...question, header: undefined }] },
