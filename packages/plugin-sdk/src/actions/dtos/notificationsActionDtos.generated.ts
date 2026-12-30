@@ -19,6 +19,10 @@ export type NotificationsActionInputById = {
             revision: number;
             kind: 'data_view';
         } | ActionDtoShape_07cf7febdec961ca | ActionDtoShape_76600ef31f2b415c;
+        allowTaskWork?: undefined | {
+            taskId: string;
+            expectedVersion: number;
+        };
         channels?: string[] | undefined;
         channelDestinations?: ActionDtoShape_72c108cd08944e69;
     };

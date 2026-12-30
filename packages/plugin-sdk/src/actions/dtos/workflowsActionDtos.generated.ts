@@ -2416,6 +2416,7 @@ export type WorkflowsActionResultById = {
             instruction?: string | undefined;
             inputName?: string | undefined;
             participantInputName?: string | undefined;
+            blockId?: string | undefined;
         }[];
         inputs: Record<string, JsonValue>;
         unresolved: {

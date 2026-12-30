@@ -3386,6 +3386,7 @@
 | `./protocol` | `WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1` | value | any |
 | `./protocol` | `WorkerKeptArtifactAddressV1ProtocolSchema` | value | any |
 | `./protocol` | `WorkflowMetricSeriesResultV1ProtocolSchema` | value | any |
+| `./protocol` | `admitSelectedTaskStartsV1` | value | any |
 | `./protocol` | `applyDeploymentPreviewHeadV1` | value | any |
 | `./protocol` | `areDeploymentSourceLabelsEqualV1` | value | any |
 | `./protocol` | `buildComposerExpressionAttachmentV1` | value | any |
