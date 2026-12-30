@@ -28,6 +28,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionE
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { MachineServiceLogsReadInputV1Schema } from '../../local/services/nativeLogsV1.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
+import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { isDaemonIndependentSessionRead } from '../originalExecution.js';
 import { isMachinePresetFiniteOperationActionIdV1 } from '../../machines/managed/machinePresetActionIdsV1.js';
 
@@ -253,7 +254,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   const envelope = params.context.originalActionEnvelope;
   const proposalKeyEvidence = params.requesterConfirmation && caller.kind === 'session' && inputAuthorization && !keepExactEnvelope
     && !inputAuthorization.invocationTransportKey && isOwnEncryptedSessionApprovalProposalV1(inputAuthorization.binding)
-    && envelope?.v === 2 && !envelope.invocationKeys && !envelope.managedCreationCodec ? envelope : undefined;
+    && envelope?.v === 2 && !envelope.invocationKeys && !envelope.managedCreationCodec ? envelope
+    : !envelope && params.actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1
+      ? params.context.prepareDeploymentSaveApprovalKeyEvidence?.(params.input) : undefined;
   let externalAuthorization = inputAuthorization;
   if (inputAuthorization?.invocationTransportKey && !keepExactEnvelope) {
     const { invocationTransportKey: _key, ...authorization } = inputAuthorization;

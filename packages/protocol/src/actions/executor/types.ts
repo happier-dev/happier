@@ -1159,6 +1159,9 @@ export type ActionExecutorContext = Readonly<{
   externalActionContinuation?: true;
   /** Exact admitted public envelope retained locally for closed Project SOURCE routing. */
   originalActionEnvelope?: import('../externalActionApi.js').ExternalActionRequestEnvelope;
+  /** Host-private Account proof for a prepared Save whose original transport contained the draft. */
+  prepareDeploymentSaveApprovalKeyEvidence?: (preparedInput: unknown) =>
+    import('../externalActionApi.js').ExternalActionRequestEnvelopeV2 | undefined;
   /** Encrypted App continuation of this admitted recap handoff. */
   continueHandoffRecap?: (frame: import('../../sessions/control/handoff/workspaceSyncSchemas.js').SessionHandoffRecapFrameV1)
     => Promise<import('../../sessions/control/handoff/workspaceSyncSchemas.js').SessionHandoffRecapReplyV1>;
@@ -3013,6 +3016,11 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<Readonly<{ input: import('../../deployments/deploymentActionsV1.js').DeploymentEnvironmentCreateInputV1
       | import('../../deployments/deploymentActionsV1.js').DeploymentEnvironmentCreateIntentInputV1;
     preview: import('../../json/strictJsonValue.js').JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1 }> | ActionExecuteFailure>;
+  prepareDeploymentVersionSave?: (request: Readonly<{
+    input: import('../../deployments/deploymentVersionsV1.js').DeploymentVersionSaveInputV1;
+    context: ActionExecutorContext;
+    forApproval: boolean;
+  }>) => Promise<Readonly<{ input: import('../../deployments/deploymentVersionsV1.js').DeploymentVersionSaveInputV1 }> | ActionExecuteFailure>;
   /** Exact current Source/Environment admission; invalid preview provenance never falls back to global policy. */
   resolveEnvironmentApprovalScope?: (args: Readonly<{
     actionId: ActionId | QualifiedPluginActionId;

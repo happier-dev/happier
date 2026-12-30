@@ -38,7 +38,8 @@ import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
 import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
-import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DeploymentVersionSaveInputV1Schema } from '../../deployments/deploymentVersionsV1.js';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
   DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
   DeploymentDeployIntentInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentPromoteIntentInputV1Schema,
@@ -216,6 +217,7 @@ export function readWorkflowInvocationForDeployment(deps: Pick<ActionExecutorDep
 export async function readDeploymentPreparation(deps: ActionExecutorDeps, actionId: ActionId, input: unknown,
   context: ActionExecutorContext, retainedReview?: JsonValue,
   executeCanonicalAction?: ExecutePreparationAction,
+  forApproval = true,
 ): Promise<
   | Readonly<{ input: unknown; preview: JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1;
     placement?: import('./types.js').MachineSetupApplyPlacement; defaultUiConfirmation?: boolean }>
@@ -225,6 +227,19 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
 > {
   // Hosted operations already carry the exact content and credential references for Home admission.
   if (isPreparedHostedDeploymentActionV1(actionId, input)) return null;
+  if (actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1) {
+    const parsed = DeploymentVersionSaveInputV1Schema.safeParse(input);
+    if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    if (!parsed.data.draft) return null;
+    if (!deps.prepareDeploymentVersionSave) return forApproval
+      ? { ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' } : null;
+    const candidate = await deps.prepareDeploymentVersionSave({ input: parsed.data, context, forApproval });
+    if ('errorCode' in candidate) return candidate;
+    const prepared = DeploymentVersionSaveInputV1Schema.safeParse(candidate.input);
+    if (!prepared.success || forApproval && !prepared.data.content)
+      return { ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' };
+    return { input: prepared.data, preview: projectNativeJsonValueForTransport(prepared.data.content ?? null) };
+  }
   if (actionId === 'deployments.environments.create' && deps.prepareDeploymentEnvironmentCreate) {
     const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
     if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -674,7 +689,8 @@ export async function prepareApprovalRequest(params: Readonly<{
     }
   }
   const deployment = params.deploymentReview === undefined
-    ? params.actionId === 'machines.setup.apply' && params.deps.prepareMachineSetupApply
+    ? params.actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1
+      || params.actionId === 'machines.setup.apply' && params.deps.prepareMachineSetupApply
       || params.actionId === 'deployments.templates.instantiate' && params.deps.prepareDeploymentTemplateInstantiation
       || params.actionId === 'deployments.environments.create' && params.deps.prepareDeploymentEnvironmentCreate
       || params.actionId === 'deployments.backups.restore' && params.deps.prepareDeploymentRestore

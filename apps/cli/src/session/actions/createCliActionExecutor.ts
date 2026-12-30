@@ -49,6 +49,7 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttp
 import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { prepareDeploymentSaveApprovalKeyEvidence } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -934,6 +935,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
     surface,
     authority,
     ...(signExternalActionApprovalInput ? { signExternalActionApprovalInput } : {}),
+    ...(canSignOriginalSessionApproval && authorization && credentials && context?.originalActionEnvelope
+      ? { prepareDeploymentSaveApprovalKeyEvidence: prepareDeploymentSaveApprovalKeyEvidence(
+          authorization, context.originalActionEnvelope, credentials) } : {}),
     // Token-only callers retain this host's existing Account binding. The
     // shared harness stamps credentialed hosts; Session-only MCP has no such credentials.
     ...(!params.credentials && surface !== 'rpc' && !context?.machineAdmission

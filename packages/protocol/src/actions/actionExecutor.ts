@@ -334,7 +334,7 @@ import { SecretFillSettlementV1Schema } from '../computer/v1.js';
 import { executeWaitActionV1 } from './executor/waitAction.js';
 import { projectDeploymentTelemetryReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
-  DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+  DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { executeUsageAction, type UsageActionReadChild } from './executor/usageActions.js';
 import { isUsageActionIdV1, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_HISTORY_ACTION_IDS, USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID, USAGE_QUERY_ACTION_ID_V1, USAGE_EXPORT_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { isPublicProfilePreparationActionIdV1 } from '../account/publicProfileActionIds.js';
@@ -6099,6 +6099,33 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const refusal = deps.readBrowserNavigationRefusal?.({ actionId, input: admittedInput, context: ctx });
       if (refusal) return refusal;
     }
+    // Continued executions already ran Before checks. In-flow confirmations carry their own review.
+    const admitBeforeActionChecks = !approvalRouting.required && !approvalRouting.uiConfirmationRequired && !isApprovalAction
+      && !options?.approvalReplay && !ctx.approvedActionReplay?.artifactId
+      && !existingAdmission?.admittedExecutionContinued && !existingAdmission?.operationObserved;
+    const checks = admitBeforeActionChecks ? automaticChecksFor(ctx, false) : undefined;
+    const beforeActions = checks?.selected.filter(row => row.phase === 'before') ?? [];
+    const pendingCheckConsent = checks?.consents.some(row => row.decision === 'pending') === true;
+    const shouldRunBeforeChecks = beforeActions.length > 0 || pendingCheckConsent;
+    const onlyNotifyBeforeAction = !pendingCheckConsent && beforeActions.every(row => row.mode === 'notify');
+    if (actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 && !existingAdmission
+      && options?.approvalReplay !== true && !ctx.approvedActionReplay) {
+      const prepared = await readDeploymentPreparation(deps, actionId, admittedInput, ctx, undefined, undefined,
+        approvalRouting.required || approvalRouting.uiConfirmationRequired === true || confirmedReviewDigest !== undefined
+          || shouldRunBeforeChecks && !onlyNotifyBeforeAction);
+      if (prepared) {
+        if ('errorCode' in prepared) return prepared;
+        if ('input' in prepared) {
+          admittedInput = prepared.input;
+          if (prepared.preview !== null) {
+            deploymentReview = prepared.preview;
+            // Keep the Home admission. The daemon signs the prepared approval input;
+            // retaining its original envelope would carry the unprepared draft into replay.
+            if (ctx.originalActionEnvelope) ctx = { ...ctx, originalActionEnvelope: undefined };
+          }
+        }
+      }
+    }
     // The one approval builder: an approval request, the native confirmation, and a review this host carries back.
     const prepareCurrentApproval = (forCarriedReview = false, forLiveConfirmation = false) => prepareApprovalRequest({
       deps,
@@ -6245,22 +6272,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
 
     try {
-      // A continued execution or observed operation re-enters after its admitting
-      // pass already ran these checks; starting them again duplicates Before runs.
-      // An in-flow confirmation can carry review details before automatic checks run.
-      if (!approvalRouting.required && !approvalRouting.uiConfirmationRequired && !isApprovalAction
-        && !options?.approvalReplay && !ctx.approvedActionReplay?.artifactId
-        && !existingAdmission?.admittedExecutionContinued && !existingAdmission?.operationObserved) {
-        const checks = automaticChecksFor(ctx, false);
-        if (checks && (checks.selected.some(row => row.phase === 'before')
-          || checks.consents.some(row => row.decision === 'pending'))) {
+      if (admitBeforeActionChecks) {
+        if (shouldRunBeforeChecks) {
           if (options?.prepareOnly) return ready(retainPreparedAdmission(admittedInput, ctx),
             () => executeCoreTerminal(actionId, admittedInput, ctx, true, legacyMetadataLabel,
               retainPreparedAdmission(admittedInput, ctx)));
-          const onlyNotify = checks.consents.every(row => row.decision !== 'pending')
-            && checks.selected.filter(row => row.phase === 'before').every(row => row.mode === 'notify');
-          if (onlyNotify) {
-            const started = await deps.actionAutomations?.start?.({ selected: checks.selected.filter(row => row.phase === 'before'),
+          if (onlyNotifyBeforeAction) {
+            const started = await deps.actionAutomations?.start?.({ selected: beforeActions,
               actionId, input: admittedInput, context: ctx });
             if (started?.notices.length && ctx.actionAutomationAdmission && deps.actionAutomations) {
               const continuation = { actionId: ctx.actionAutomationAdmission.actionId,

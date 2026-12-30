@@ -141,8 +141,11 @@ import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { readCliMemoryInheritedContext, readCliMemoryScopeContext } from './readCliMemoryInheritedContext';
+import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import axios from '@/api/client/credentialAxios';
-import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -1776,6 +1779,37 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read());
     },
     resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope ?? deploymentStorageDeps.resolveEnvironmentApprovalScope,
+    prepareDeploymentVersionSave: async ({ input, context, forApproval }) => {
+      const denied = await admitAccountStorage(input.serverId, context);
+      if (denied) return denied;
+      const authorization = context.externalActionExecutionAuthorization;
+      const store = authorization ? readRequesterDeploymentArtifactStore(authorization) : roleArtifactStore;
+      if (!store) return executionRunActionFailure('deployment_content_unavailable');
+      const serverId = authorization?.binding.serverIdentityId ?? projectHomeId;
+      const path = `/v1/deployments/environments/${encodeURIComponent(input.environmentId)}?serverId=${encodeURIComponent(serverId)}&projection=approvalScope&versionDraft=true`;
+      const headers = (request: Parameters<ArtifactRequestAuthorizationHeaders>[0]) =>
+        requireAccountStorageHeaders(context, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, request);
+      try {
+        const response = await axios.get<unknown>(`${normalizeServerHttpBaseUrl(todoHomeBaseUrl)}${path}`, {
+          headers: await headers({ method: 'GET', path }), signal: context.signal, validateStatus: () => true,
+        });
+        const scope = DeploymentApprovalEnvironmentResultV1Schema.safeParse(response.data);
+        if (!scope.success) return executionRunActionFailure('deployment_access_denied');
+        if (!scope.data.ok) return executionRunActionFailure(scope.data.error);
+        const { draft, ...operands } = input;
+        if (!draft) return { input };
+        const written = await withProjectHome(() => store.createUnlessPlain({
+          ...(authorization ? { artifactId: createDeploymentEnvironmentContentArtifactIdV1({
+            ...authorization.binding, environmentId: input.environmentId,
+          }) } : {}),
+          header: { kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId: input.environmentId, title: draft.title ?? '' },
+          body: JSON.stringify(draft), signal: context.signal, authorizationHeaders: headers,
+        }, forApproval));
+        return written ? { input: { ...operands, content: { artifactId: written.artifactId, ...written.revision } } } : { input };
+      } catch (error) {
+        return readActionFailureEnvelope(error) ?? executionRunActionFailure('deployment_content_unavailable');
+      }
+    },
     deploymentTelemetrySet: params.deploymentTelemetrySet ?? (async (input, context) => {
       const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
       const explicitTarget = readExplicitDeploymentTarget(context);

@@ -74,12 +74,15 @@ type AcceptedDeploymentRead = NonNullable<VerifiedExternalActionExecutionRequest
 
 /** Approval needs the admitted relationship, never private definition or Link content. */
 export async function readDeploymentApprovalEnvironmentInTx(tx: Tx, actorAccountId: string,
-    input: Readonly<{ serverId: string; environmentId: string }>, authentication: DeploymentAuthentication,
+    input: Readonly<{ serverId: string; environmentId: string; versionDraft?: 'true' }>, authentication: DeploymentAuthentication,
     admittedEnvironmentId?: string,
 ) {
-    const loaded = admittedEnvironmentId === undefined
+    const loaded = input.versionDraft || admittedEnvironmentId === undefined
         ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication)
         : null;
+    if (input.versionDraft && (!loaded?.ok || loaded.row.deletedAt
+        || loaded.admission.owner.kind !== 'account' || loaded.admission.owner.accountId !== actorAccountId
+        || !canDeployDeploymentEnvironment(loaded.admission, loaded.row))) return deploymentFailure('deployment_access_denied');
     if (loaded && !loaded.ok) return loaded;
     const environment = loaded?.row ?? await tx.deploymentEnvironment.findUnique({ where: { id: admittedEnvironmentId ?? input.environmentId },
         select: { id: true, projectSourceId: true, purpose: true, previewTemplateEnvironmentId: true,

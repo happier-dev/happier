@@ -86,6 +86,7 @@ export const DeploymentVersionDraftV1Schema = z.object({
 }).strict();
 export type DeploymentVersionDraftV1 = z.infer<typeof DeploymentVersionDraftV1Schema>;
 const writeFields = { serverId: identifier, environmentId: identifier, key: storedText, expectedRevision: revision };
+export type DeploymentVersionSaveInputV1 = z.infer<typeof DeploymentVersionSaveInputV1Schema>;
 export const DeploymentVersionSaveInputV1Schema = z.object({
     ...writeFields, expectedRevision: revision.nullable(), serving: DeploymentVersionPublicationV1Schema.optional(),
     content: contentRef.optional(), draft: DeploymentVersionDraftV1Schema.optional(),

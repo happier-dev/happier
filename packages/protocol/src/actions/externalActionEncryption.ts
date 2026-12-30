@@ -198,7 +198,7 @@ export function projectExternalActionAccountMaterialV2(material: AccountScopedCo
 }
 type RequestSealOptions = Readonly<{
   material: Material;
-  writePolicy: AdmittedAccountWritePolicy | 'invocation';
+  writePolicy: AdmittedAccountWritePolicy | 'invocation' | Readonly<{ requestCiphertext: string }>;
   randomBytes: (length: number) => Uint8Array;
 }>;
 type ResponseSealOptions = Readonly<{ material: Material; randomBytes: (length: number) => Uint8Array }>;
@@ -296,7 +296,9 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const payload = proofSecretKey ? RequestSchema.parse({ ...content, limitedApiToken: { ...limitedApiToken,
     signature: encodeBase64(signEd25519Message(limitedApiTokenSignedBytes({ ...content, limitedApiToken }), proofSecretKey), 'base64url') } }) : content;
   // Independently keyed invocations use their existing transport frame.
-  const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;
+  const framing = params.writePolicy;
+  const writeRule = framing === 'invocation' ? 'predecessor'
+    : 'requestCiphertext' in framing ? frameOf(framing.requestCiphertext) : framing.writeRule;
   if (writeRule === 'predecessor' && (params.material.type !== 'dataKey' || params.material.machineKey.length !== 32)) {
     throw new TypeError('Invalid external Action material');
   }
@@ -353,7 +355,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
     ...(sessionDirectTeamModel === undefined ? {} : { sessionDirectTeamModel }),
     payload: { t: 'encrypted', c: sealExternalActionTransportCiphertext({ material: params.material, randomBytes: params.randomBytes,
-      framing: params.writePolicy, payload }) },
+      framing, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),

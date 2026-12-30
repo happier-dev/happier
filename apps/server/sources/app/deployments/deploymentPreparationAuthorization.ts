@@ -39,7 +39,8 @@ import { DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentTargetLinkIn
     DeploymentDomainGetInputV1Schema,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, hasDeploymentEnvironmentContentPatchV1 } from '@happier-dev/protocol';
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, deploymentVersionWriteHttpPathV1, DeploymentVersionSaveInputV1Schema,
+    hasDeploymentEnvironmentContentPatchV1 } from '@happier-dev/protocol';
 import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1,
@@ -55,7 +56,7 @@ import { createDeploymentCandidatePublicationV1, createDeploymentLinkContentArti
     createDeploymentEnvironmentContentArtifactIdV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     type DeploymentTelemetryNativeAdmissionV1,
     computeDeploymentEnvironmentUpdateInputDigestV1, computeDeploymentEnvironmentUpdateMetadataDigestV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import {
@@ -727,13 +728,16 @@ export async function isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx: Tx,
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
     const url = new URL(proof.path, 'http://home.invalid');
     const path = /^\/v1\/deployments\/environments\/([^/?#]+)$/u.exec(url.pathname);
-    if (!path || url.hash || url.searchParams.size !== (approvalProjection ? 2 : 1)) return false;
+    const versionDraft = url.searchParams.get('versionDraft');
+    if (versionDraft !== null && (!approvalProjection || versionDraft !== 'true'
+        || binding.actionId !== deploymentActionIds.DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1)) return false;
+    if (!path || url.hash || url.searchParams.size !== (approvalProjection ? 2 : 1) + Number(versionDraft !== null)) return false;
     let environmentId: string;
     try { environmentId = decodeURIComponent(path[1]!); } catch { return false; }
     if (path[1] !== encodeURIComponent(environmentId)) return false;
     const parsed = approvalProjection
         ? DeploymentApprovalEnvironmentInputV1Schema.safeParse({ serverId: url.searchParams.get('serverId'), environmentId,
-            projection: url.searchParams.get('projection') })
+            projection: url.searchParams.get('projection'), ...(versionDraft === null ? {} : { versionDraft }) })
         : DeploymentEnvironmentGetInputV1Schema.safeParse({ serverId: url.searchParams.get('serverId'), environmentId });
     return parsed.success && parsed.data.serverId === binding.serverIdentityId
         && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, parsed.data))
@@ -1761,6 +1765,29 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
     isHttpOperation?: (actionId: string) => boolean,
 ): Promise<boolean | null> {
+    if (binding.actionId === deploymentActionIds.DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1
+        && effectActionId === binding.actionId && binding.environmentId) {
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+        const environmentId = binding.environmentId;
+        if (isHttpOperation?.(effectActionId)) {
+            const save = DeploymentVersionSaveInputV1Schema.safeParse(proof.body);
+            return save.success && save.data.serverId === binding.serverIdentityId
+                && save.data.environmentId === environmentId
+                && proof.path === deploymentVersionWriteHttpPathV1(binding.actionId)
+                    .replace(':environmentId', encodeURIComponent(environmentId));
+        }
+        if (proof.path !== '/v1/artifacts') return null;
+        const artifact = readBodyRecord(proof.body);
+        if (!artifact || artifact.owner !== undefined || artifact.recipientKeyEnvelopes !== undefined || artifact.idScope !== undefined)
+            return false;
+        const id = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId });
+        if (await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, environmentId, proof,
+            id, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) !== true) return false;
+        const environment = await tx.deploymentEnvironment.findFirst({ where: { id: environmentId, deletedAt: null },
+            select: { projectSourceId: true } });
+        const owner = environment ? await readProjectSourceOwnerInTx(tx, environment.projectSourceId) : null;
+        return owner?.kind === 'account' && owner.accountId === binding.accountId;
+    }
     const native = binding.deploymentNativeAdmission;
     if (binding.actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
         && isDeploymentEnvironmentUpdateNativeAdmissionV1(native) && native.workerBuilds) {

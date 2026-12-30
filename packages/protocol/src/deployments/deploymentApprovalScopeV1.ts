@@ -22,7 +22,7 @@ import { DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Sch
 
 export const DeploymentApprovalEnvironmentInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema,
-  projection: z.literal('approvalScope'),
+  projection: z.literal('approvalScope'), versionDraft: z.optional(z.literal('true')),
 }));
 export const DeploymentApprovalEnvironmentResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), environment: z.strictObject({

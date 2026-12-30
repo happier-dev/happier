@@ -2260,11 +2260,11 @@ export function createAccountArtifactStore(params: Readonly<{
     });
   };
   /** One creation body; writeNotice passes the notice id it already derived, so creation never derives it twice. */
-  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string): Promise<AccountArtifactCreateResult> => {
+  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string, admittedMode?: ConnectedServiceAccountEncryptionMode): Promise<AccountArtifactCreateResult> => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
       throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
-    const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
+    const mode = admittedMode ?? await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
     let createOwnerSealRecipient: ReturnType<typeof readOwnerSealRecipient> | undefined;
     const readCreateOwnerSealRecipient = () => createOwnerSealRecipient ??= readOwnerSealRecipient(input.signal, input.authorizationHeaders);
     if (params.reviewKey && (mode !== 'e2ee' || input.header.kind !== REVIEW_ARTIFACT_KIND_V1
@@ -2982,6 +2982,11 @@ export function createAccountArtifactStore(params: Readonly<{
       }, options, true);
     },
     create: (input: Parameters<typeof create>[0]) => create(input),
+    // A personal draft can travel inline on a plain Account when no review must retain it.
+    createUnlessPlain: async (input: Parameters<typeof create>[0], retain: boolean) => {
+      const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
+      return mode === 'plain' && !retain ? null : create(input, undefined, mode);
+    },
     /** The mode `create` seals a new Artifact with, for a caller that must refuse before costly work. An encrypted
      * Account whose key cannot seal gets the same refusal `create` would give after that work. */
     readCreateMode: async (options?: Parameters<typeof readAccountMode>[0]) => {
