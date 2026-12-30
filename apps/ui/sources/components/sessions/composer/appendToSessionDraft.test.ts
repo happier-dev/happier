@@ -138,6 +138,26 @@ describe('appendToSessionDraft', () => {
     beforeEach(() => prepareDraftFixture());
     afterEach(disposeDraftFixture);
 
+    it('keeps the issued checkpoint when an already uploaded document is added as an ordinary attachment', async () => {
+        const { admitAttachmentDraftSources } = await import('../attachments/attachmentDraftAdmission');
+        const { uploadAttachmentDraftsToSession } = await import('../attachments/uploadAttachmentDraftsToSession');
+        const source = { kind: 'memory' as const, bytes: new Uint8Array([9, 8, 7]), name: 'kept-result.docx',
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+        let draft = admitAttachmentDraftSources({ sources: [source], maxFileBytes: 1024 }).drafts[0]!;
+        const attachmentHandle = { v: 1 as const, sessionId: sessionTarget.sessionId, id: 'uploaded_kept_result' };
+        const path = '.happier/uploads/messages/kept-result.docx';
+        const sha256 = 'a'.repeat(64);
+        const uploadFile = vi.fn(async () => ({ success: true as const, path, sha256, sizeBytes: 3, attachmentHandle }));
+        await uploadAttachmentDraftsToSession({ sessionId: sessionTarget.sessionId, sessionTarget, drafts: [draft],
+            config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'none',
+                vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, uploadFile,
+            applyDraftPatch: (_id, patch) => { draft = { ...draft, ...patch }; },
+        });
+        const file = { kind: 'file' as const, source, draft };
+        expect(await appendToSessionDraft({ sessionTarget, items: [file] })).toMatchObject({ status: 'applied', attachmentIds: [draft.id] });
+        expect(readSessionAttachmentDrafts(attachmentScope)).toMatchObject([{ id: draft.id, uploadedPath: path, sha256, attachmentHandle }]);
+    });
+
     it('attaches a frozen browser document through one capture, flatten, upload and composer publication', async () => {
         const admissionOwner = await import('../attachments/attachmentDraftAdmission');
         const configOwner = await import('../attachments/useAttachmentsUploadConfig');

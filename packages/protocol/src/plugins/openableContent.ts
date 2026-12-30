@@ -2,6 +2,9 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
+import { asProtocolZod } from './actions/internalProtocolZodAdapter.js';
+import { SessionIdSchema } from '../sessions/idsV1.js';
+import { WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
 import {
   OpenableContentClassV1Schema,
   normalizeOpenableContentExactMimeTypeV1 as normalizedExactMimeType,
@@ -247,3 +250,24 @@ export const OpenableContentSaveResultV1Schema = lazyZodSchema(() => z.discrimin
   }),
 ]));
 export type OpenableContentSaveResultV1 = z.infer<typeof OpenableContentSaveResultV1Schema>;
+
+const OpenableContentSha256V1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$/u)));
+
+/** Upload the mounted Artifact's exact opened edition as an ordinary attachment for this Session. Without a Session the host answers whether one has to be chosen. */
+export const AttachOpenableContentToSessionRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: OpenableContentRefV1Schema,
+  expectedRevision: OpenableContentRevisionV1Schema,
+  sha256: OpenableContentSha256V1Schema,
+  name: z.string().check(z.minLength(1)),
+  sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+}));
+export type AttachOpenableContentToSessionRequestV1 = z.infer<typeof AttachOpenableContentToSessionRequestV1Schema>;
+
+export const AttachOpenableContentToSessionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('attached'), workspaceId: z.string().check(z.minLength(1)),
+    machineId: z.string().check(z.minLength(1)), path: WorkspaceManifestRelativePathSchema,
+    sha256: OpenableContentSha256V1Schema }),
+  z.strictObject({ status: z.enum(['ownComputer', 'chooseSession', 'changed', 'cancelled']) }),
+  OpenableContentUnavailableResultV1Schema,
+]));
+export type AttachOpenableContentToSessionResultV1 = z.infer<typeof AttachOpenableContentToSessionResultV1Schema>;

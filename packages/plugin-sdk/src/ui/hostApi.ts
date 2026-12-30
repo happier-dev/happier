@@ -152,6 +152,8 @@ import type {
     ComposerMentionRefV1,
     ComposerMediaContentCapabilityV1,
     CurrentUiContextBoundedIncompletenessV1,
+    AttachOpenableContentToSessionRequestV1,
+    AttachOpenableContentToSessionResultV1,
     OpenableContentBodyV1,
     OpenableContentReadRequestInputV1,
     OpenableContentReadResultV1,
@@ -698,6 +700,13 @@ export interface PluginUiHostApi {
         request: OpenableContentSaveRequest,
         options?: PluginCancellationOptions,
     ): Promise<OpenableContentSaveResult>;
+
+    /** Prepare the opened Artifact edition as an ordinary attachment in the selected Session. */
+    attachOpenableContentToSession?(
+        request: AttachOpenableContentToSessionRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<AttachOpenableContentToSessionResultV1>;
+
     /**
      * Select an exactly qualified destination, optionally with a bounded launch
      * argument and, for a full-page destination, a location under its page root.

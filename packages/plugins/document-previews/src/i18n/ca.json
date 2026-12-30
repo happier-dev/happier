@@ -133,5 +133,8 @@
   "plugins.documentPreviews.officePage.newWords": "Text nou en aquest paràgraf",
   "plugins.documentPreviews.officePage.restAsWas": "Tota la resta és com abans.",
   "plugins.documentPreviews.word.contents": "Els números de pàgina s’actualitzen quan el Word obre el fitxer.",
+  "plugins.documentPreviews.word.keepReturns": "Conserva ho posa a la teva carta.",
+  "plugins.documentPreviews.word.keepReturnsAll": "Conserva ho posa a la teva carta, amb els canvis anteriors d’aquesta còpia.",
+  "plugins.documentPreviews.word.letterChanged": "La teva carta ha canviat des que es va fer aquesta còpia, així que no s’ha desat res. La còpia continua aquí.",
   "plugins.documentPreviews.word.gone": "La versió anterior ja no es conserva, així que no hi ha Desfés ni còpia amb canvis marcats."
 }

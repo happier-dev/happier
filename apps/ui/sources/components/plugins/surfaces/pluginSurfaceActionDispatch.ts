@@ -201,6 +201,7 @@ import {
     createPluginSurfaceOpenableContentHandlers,
     type PluginSurfaceOpenableContentBinding,
 } from './pluginSurfaceOpenableContent';
+import { createAttachOpenableContentToSessionHandler } from './attachOpenableContentToSession';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { executePreparedPluginSurfaceAction, type PluginSurfaceSpokenActionRequest } from './pluginSurfaceActionPreparation';
@@ -3979,6 +3980,8 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     /** Exact selected workspace-file viewer binding; absent means no file custody. */
     openableContent?: PluginSurfaceOpenableContentBinding;
     viewerMethods?: ReadonlySet<PluginUiHostApiRequestEnvelopeV1['method']>;
+    /** The mounted Word file as an edit names it; Keep on a copy of a kept letter returns to that letter. */
+    mountedWordFile?: Parameters<typeof import('@/components/artifacts/wordCopyReturn').createWordCopyReturn>[0]['file'];
     /** Exact mounted provenance for app-scope transient presentation. */
     interactionRequester?: InteractionTransientRequesterV1;
     /**
@@ -4017,9 +4020,32 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     const readForeignPage = () => readForeignPluginPage(input.callerPageOrigin,
         input.actionAccountLifetime?.scope ?? (openableHandlers ? input.accountLifetime?.scope : undefined));
     const { watchOpenableContent, saveOpenableContent, ...openableReadHandlers } = openableHandlers ?? {};
+    const uploadLifetime = input.actionAccountLifetime ?? input.accountLifetime;
+    const requester = input.interactionRequester;
+    const mountSignal = input.resourceLifetimeSignal;
+    const attachOpenableContentToSession = input.openableContent?.ref.kind === 'artifact'
+        && uploadLifetime && requester && mountSignal && input.viewerMethods?.has('attachOpenableContentToSession')
+        ? createAttachOpenableContentToSessionHandler({
+            binding: input.openableContent, scope: uploadLifetime.scope,
+            isCurrent: () => !mountSignal.aborted && uploadLifetime.isCurrent() && input.isCurrent?.() !== false,
+            async confirmCopy({ computerName, ownerName, sessionTitle }, signal) {
+                const { createAppShellTransientInteractions } = await import('@/components/appShell/plugins/appShellQuestionInteractions');
+                const interactions = createAppShellTransientInteractions({ requester, signal: mountSignal,
+                    isCurrent: () => uploadLifetime.isCurrent() && input.isCurrent?.() !== false });
+                const result = await interactions.confirm({ kind: 'confirmation',
+                    message: ownerName
+                        ? t('pluginSurfaces.wordCopyConfirmation.messageOwner', { computer: computerName, owner: ownerName, session: sessionTitle })
+                        : t('pluginSurfaces.wordCopyConfirmation.message', { computer: computerName, session: sessionTitle }),
+                }, { signal, presentationContext: {
+                    title: t('pluginSurfaces.wordCopyConfirmation.title'),
+                    confirmLabel: t('pluginSurfaces.wordCopyConfirmation.confirm'),
+                } });
+                return result.status === 'approved';
+            },
+        }) : undefined;
     const readOpenableHandlers = (): PluginSurfaceHostApiHandlers => readForeignPage()
         ? openableReadHandlers
-        : openableHandlers ?? {};
+        : attachOpenableContentToSession ? { ...openableHandlers, attachOpenableContentToSession } : openableHandlers ?? {};
     const refuseRequest = (request: PluginUiHostApiRequestEnvelopeV1) => {
         if (openableHandlers && request.method !== 'saveOpenableContent' && !input.viewerMethods?.has(request.method)) return undefined;
         const page = readForeignPage();
@@ -4160,9 +4186,22 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
     });
     let executeCurrentAction = createExecuteAction(machineBindings);
-    const executeAction: PluginSurfaceHostApiMethodHandler = (request, options) =>
-        executeWithHostedTermsConsent(request, options, (next, nextOptions) => executeCurrentAction(next, nextOptions),
+    let returnWordCopy: ReturnType<typeof import('@/components/artifacts/wordCopyReturn').createWordCopyReturn> | undefined;
+    const executeAction: PluginSurfaceHostApiMethodHandler = async (request, options) => {
+        const execute = () => executeWithHostedTermsConsent(request, options, (next, nextOptions) => executeCurrentAction(next, nextOptions),
             requestHostedTermsAcceptance);
+        const { mountedWordFile: file, openableContent: content } = input;
+        if (!file || !content || !uploadLifetime?.isCurrent() || readForeignPage()) return execute();
+        const { createWordCopyReturn } = await import('@/components/artifacts/wordCopyReturn');
+        returnWordCopy ??= createWordCopyReturn({ file, content, scope: uploadLifetime.scope,
+            isCurrent: () => uploadLifetime.isCurrent() && input.isCurrent?.() !== false });
+        const cancellation = mergeAbortSignals([input.resourceLifetimeSignal, options?.signal]);
+        try {
+            return await returnWordCopy(request, cancellation.signal, execute);
+        } finally {
+            cancellation.dispose();
+        }
+    };
     const localHostHandlers = createPluginSurfaceLocalHostHandlers({
         surfaceContext: input.surfaceContext,
         ...(input.actionAccountLifetime ? { deviceScope: input.actionAccountLifetime.scope } : {}),
@@ -4276,11 +4315,12 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             const mounted = readMountedHandlers();
             if (openableHandlers) {
                 if (readForeignPage()) return openableReadHandlers;
-                const handlers: PluginSurfaceHostApiHandlers = { ...openableHandlers };
+                const handlers: PluginSurfaceHostApiHandlers = { ...readOpenableHandlers() };
                 for (const method of input.viewerMethods ?? []) {
                     if (method === 'context') continue;
                     const handler = method === 'executeAction' ? executeAction
-                        : method === 'writeClipboard' ? localHostHandlers.writeClipboard : mounted[method];
+                        : method === 'writeClipboard' ? localHostHandlers.writeClipboard
+                        : method === 'selectActionInput' ? machineHandlers.selectActionInput : mounted[method];
                     if (handler) handlers[method] = handler;
                 }
                 return handlers;

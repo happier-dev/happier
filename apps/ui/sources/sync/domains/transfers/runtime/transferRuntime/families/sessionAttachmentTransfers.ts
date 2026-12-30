@@ -26,9 +26,10 @@ export type SessionAttachmentTransferContext = Readonly<{
 }>;
 
 /** The Protocol schema owns the method/direction relation; transport adds no parallel map. */
-export function createSessionAttachmentTransferRouting(sessionId: string, method: string): SessionTransferRoutingV1 {
-    const upload = SessionTransferRoutingV1Schema.safeParse({ sessionId, method, t: 'session_attachment_upload_v1' });
-    return upload.success ? upload.data : SessionTransferRoutingV1Schema.parse({ sessionId, method, t: 'session_attachment_download_v1' });
+export function createSessionAttachmentTransferRouting(sessionId: string, method: string, machineId?: string): SessionTransferRoutingV1 {
+    const target = { sessionId, method, ...(machineId ? { machineId } : {}) };
+    const upload = SessionTransferRoutingV1Schema.safeParse({ ...target, t: 'session_attachment_upload_v1' });
+    return upload.success ? upload.data : SessionTransferRoutingV1Schema.parse({ ...target, t: 'session_attachment_download_v1' });
 }
 
 type SessionRpcFailure = Readonly<{ success: false; error: string; errorCode?: string }>;

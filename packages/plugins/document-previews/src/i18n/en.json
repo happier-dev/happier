@@ -133,5 +133,8 @@
   "plugins.documentPreviews.officePage.newWords": "New words in this paragraph",
   "plugins.documentPreviews.officePage.restAsWas": "Everything else is as it was.",
   "plugins.documentPreviews.word.contents": "Page numbers update when Word opens it.",
+  "plugins.documentPreviews.word.keepReturns": "Keep puts this into your letter.",
+  "plugins.documentPreviews.word.keepReturnsAll": "Keep puts this into your letter, with the earlier changes in this copy.",
+  "plugins.documentPreviews.word.letterChanged": "Your letter has changed since this copy was made, so nothing was saved. The copy is still here.",
   "plugins.documentPreviews.word.gone": "The earlier version is no longer kept, so there is no Undo and no copy with tracked changes."
 }

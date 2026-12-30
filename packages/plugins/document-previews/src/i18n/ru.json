@@ -133,5 +133,8 @@
   "plugins.documentPreviews.officePage.newWords": "Новый текст в этом абзаце",
   "plugins.documentPreviews.officePage.restAsWas": "Всё остальное как было.",
   "plugins.documentPreviews.word.contents": "Номера страниц обновятся, когда файл откроет Word.",
+  "plugins.documentPreviews.word.keepReturns": "«Оставить» вносит это в ваше письмо.",
+  "plugins.documentPreviews.word.keepReturnsAll": "«Оставить» вносит это в ваше письмо вместе с прежними изменениями в этой копии.",
+  "plugins.documentPreviews.word.letterChanged": "Ваше письмо изменилось после создания этой копии, поэтому ничего не сохранено. Копия осталась здесь.",
   "plugins.documentPreviews.word.gone": "Предыдущая версия больше не хранится, поэтому нет ни отмены, ни копии с исправлениями."
 }

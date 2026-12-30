@@ -361,6 +361,78 @@ it('opens the chooser from the Project workbook even with a Session composer ope
     expect(readComposer).not.toHaveBeenCalled();
 });
 
+it('puts a copy of a kept letter beside the message when only a colleague\'s computer can edit it', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const letter = zipSync({ 'word/document.xml': strToU8('<document>Orders must be received by 27 March.</document>') });
+    const sha256 = computeSha256HexDigest(letter);
+    const source = { kind: 'artifact', artifactId: 'letter', revision: '7' } as const;
+    const ref = { kind: 'artifact', handle: 'letter-7' } as const;
+    page.stat.mockResolvedValue({ status: 'ready', sizeBytes: letter.length, contentClass: 'binary',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', revision: 'artifact:7' });
+    page.read.mockResolvedValue({ status: 'ready', revision: 'artifact:7', content: { kind: 'base64', base64: Buffer.from(letter).toString('base64') } });
+    const place = { format: 'docx', paragraph: 3, text: 'Orders must be received by 27 March.' } as const;
+    const chooseSession = vi.fn(async () => ({ kind: 'sessionAddress', session: { sessionId: 'chosen' } }));
+    const attach = vi.fn(async (request: { sessionId?: string }) => request.sessionId
+        ? { status: 'attached', workspaceId: 'letters', machineId: 'colleague-computer', path: 'uploads/Letter.docx', sha256 }
+        : { status: 'chooseSession' });
+    const applyComposer = vi.fn(async (_composer: unknown, _transaction: unknown) => ({ status: 'applied', revision: 2 }));
+    const point = async (launchInput: Parameters<typeof readOfficeFile>[0]['launchInput'],
+        target: Parameters<typeof createSurfaceContextFixture>[0]['target'] = { kind: 'app' }) => {
+        const bound = readOfficeFile({ launchInput });
+        if (!bound) throw new Error('Expected the mounted letter');
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        mounted.push(root);
+        await act(async () => root.render(officeSurface({ file: bound, loadAdapter: page.loadAdapter })({
+            surface: createSurfaceContextFixture({ target }), launchInput,
+            plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+            hostApi: { ...page.options.host, attachOpenableContentToSession: attach, selectActionInput: chooseSession,
+                activeComposer: async () => null, readResource: vi.fn(), applyComposer, focusComposer: async () => null,
+                readComposer: async () => ({ status: 'ready', snapshot: { revision: 1 } }) } as unknown as RenderContext['hostApi'],
+        })));
+        await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+        await page.select({ kind: 'paragraph', place, rects: [], cells: [] });
+        await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="office-add-to-message"]')!.click(); });
+        return container;
+    };
+    const kept = { ref, source, name: 'Letter.docx' };
+    await point({ ...kept, writable: true });
+    // The message names the same paragraph in the copy, and which letter the copy was made from.
+    await settle(() => expect(applyComposer).toHaveBeenCalledWith({ kind: 'session', sessionId: 'chosen' }, expect.objectContaining({
+        operations: [expect.objectContaining({ value: expect.objectContaining({ value: expect.objectContaining({ address: expect.objectContaining({
+            sha256, place, source: { kind: 'workspaceFile', workspaceId: 'letters', machineId: 'colleague-computer', path: 'uploads/Letter.docx',
+                keptFrom: { artifactId: 'letter', revision: '7', sha256 } },
+        }) }) }) })],
+    })));
+    expect(attach.mock.calls.map(([request]) => request.sessionId)).toEqual([undefined, 'chosen']);
+    attach.mockClear();
+    // Somebody who can't save the letter sends no copy of it anywhere.
+    await point(kept);
+    expect(attach).not.toHaveBeenCalled();
+    // "Now shorter", pointed at in the copy while its first correction waits: still for that letter, from that edition.
+    applyComposer.mockClear();
+    const copied = { workspaceId: 'letters', machineId: 'colleague-computer', path: 'uploads/Letter.docx' };
+    const inCopy = { kind: 'workspaceFile', ...copied, keptFrom: { artifactId: 'letter', revision: '7', sha256: 'c'.repeat(64) } } as const;
+    const correctionOf = (before: string) => page.action.mockResolvedValue({ kind: 'review', state: 'prepared', change: { changeId, source: inCopy,
+        before: { sha256: before }, after: { sha256 }, consequences: [], notices: [],
+        changes: [{ place, label: 'Paragraph 4', before: 'Orders by 27 March.', after: place.text }] } });
+    const openCopy = () => point({ ref: { kind: 'workspaceFile', handle: 'opened-copy' }, workspaceFile: copied }, { kind: 'session', sessionId: 'chosen' });
+    correctionOf('c'.repeat(64));
+    const first = await openCopy();
+    await settle(() => expect(applyComposer).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        operations: [expect.objectContaining({ value: expect.objectContaining({ value: expect.objectContaining({
+            address: expect.objectContaining({ sha256, place, source: inCopy }) }) }) })],
+    })));
+    expect(first.textContent).toContain('Everything else is as it was.');
+    expect(first.textContent).toContain('Keep puts this into your letter.');
+    // Somebody typed in the copy before this correction: Keep brings that too, and the card says so.
+    correctionOf('d'.repeat(64));
+    const later = await openCopy();
+    expect(later.textContent).not.toContain('Everything else is as it was.');
+    expect(later.textContent).toContain('Keep puts this into your letter, with the earlier changes in this copy.');
+});
+
 it('opens the preview and viewer from one returned body and follows a new edition only while open', async () => {
     const page = await setup();
     await page.mount();

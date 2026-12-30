@@ -312,7 +312,14 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                     if (signal.aborted || changeId !== requested) return;
                     await refresh();
                     if (review?.change?.changeId === requested) {
-                        showReview({ ...review, code: documentFailureCode(error, 'office_edit_unavailable') });
+                        const code = documentFailureCode(error, 'office_edit_unavailable');
+                        const change = review.change;
+                        if (kind === 'undo' && file.source.kind === 'artifact' && code === 'not_found'
+                            && !change.notices.includes('earlier_version_gone')) {
+                            showReview({ ...review, code, change: { ...change, notices: [...change.notices, 'earlier_version_gone'] } });
+                        } else {
+                            showReview({ ...review, code });
+                        }
                     }
                 } finally {
                     actionPending = false;

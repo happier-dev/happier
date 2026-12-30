@@ -301,6 +301,8 @@ export type PluginUiResourceSubscriptionEventV1 =
     });
 
 export type {
+    AttachOpenableContentToSessionRequestV1,
+    AttachOpenableContentToSessionResultV1,
     OpenableContentBodyV1,
     OpenableContentReadRequestInputV1,
     OpenableContentReadResultV1,

@@ -11,7 +11,9 @@ const nonempty = string({ minLength: 1 });
 export const OfficeHashSchema = string({ pattern: '^[0-9a-f]{64}$' });
 
 export const OfficeSourceSchema = union([
-    object({ kind: literal('workspaceFile'), workspaceId: nonempty, machineId: nonempty, path: nonempty }, closed),
+    object({ kind: literal('workspaceFile'), workspaceId: nonempty, machineId: nonempty, path: nonempty,
+        keptFrom: object({ artifactId: nonempty, revision: nonempty, sha256: OfficeHashSchema }, closed).optional(),
+    }, closed),
     object({ kind: literal('artifact'), artifactId: nonempty, revision: nonempty }, closed),
 ]);
 

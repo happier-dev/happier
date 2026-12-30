@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { OfficeSource } from '../../office/address.js';
 import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page/useOfficeDocument.js';
 import { hasTypingSeat, useOfficeTypingState } from '../../office/typing/useOfficeTyping.js';
@@ -91,6 +92,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const seat = useMemo(() => pointed && container && !narrow ? selectionSeat(pointed, container) : undefined, [container, narrow, pointed]);
 
     // A change that waits is answered first; until then nobody types over it.
+    // A copy of a kept letter goes back whole, also with what was changed in it before this.
+    const keptFrom = review?.change?.source.kind === 'workspaceFile' ? review.change.source.keptFrom : undefined;
+    const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
     const typed = useOfficeTypingState(ready && !review ? office.typing : null);
     const { typing } = office;
     const editing = typed?.editing ?? null;
@@ -108,10 +112,41 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
         if (!pointed || content.status !== 'ready') return;
         const label = officePlaceWords(copy, pointed.place, pointed.kind, pointed.paragraph);
         setMessage({ of: pointed, adding: true, status: null });
-        const result = await addOfficeSelectionToMessage(context.hostApi, {
-            address: { v: 1, source: file.source, sha256: content.sha256, place: pointed.place, label },
-            cells: [...pointed.cells ?? []], outline: [...parts?.labels ?? []],
-        }, context.surface.target).catch(() => ({ status: 'failed' as const }));
+        const host = context.hostApi;
+        const result = await (async () => {
+            // A further correction in a copy belongs to the same letter.
+            let source: OfficeSource = review?.change?.source.kind === 'workspaceFile' ? review.change.source : file.source;
+            let target: { kind: 'session'; sessionId: string } | undefined;
+            const launch = context.launchInput;
+            const letter = launch && typeof launch === 'object' && 'name' in launch && typeof launch.name === 'string'
+                && 'writable' in launch && launch.writable === true ? launch.name : undefined;
+            // Only a letter this person can save gets a copy on somebody else's computer.
+            if (letter && file.format === 'docx' && source.kind === 'artifact' && host.attachOpenableContentToSession) {
+                const opened = { ref: file.ref, expectedRevision: content.revision, sha256: content.sha256, name: letter };
+                const attach = (sessionId?: string) => host.attachOpenableContentToSession!(
+                    { ...opened, ...(sessionId ? { sessionId } : {}) }, { signal: context.signal });
+                const active = await host.activeComposer();
+                if (active?.kind === 'session') target = active;
+                let prepared = await attach(target?.sessionId);
+                if (prepared.status === 'chooseSession') {
+                    const chosen = await host.selectActionInput({
+                        hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' },
+                    }, { signal: context.signal });
+                    if (chosen.kind !== 'sessionAddress') return { status: 'cancelled' } as const;
+                    target = { kind: 'session', sessionId: chosen.session.sessionId };
+                    prepared = await attach(target.sessionId);
+                }
+                if (prepared.status === 'attached') {
+                    source = { kind: 'workspaceFile', workspaceId: prepared.workspaceId, machineId: prepared.machineId,
+                        path: prepared.path,
+                        keptFrom: { artifactId: source.artifactId, revision: source.revision, sha256: content.sha256 } };
+                } else if (prepared.status !== 'ownComputer') return prepared;
+            }
+            return addOfficeSelectionToMessage(host, {
+                address: { v: 1, source, sha256: content.sha256, place: pointed.place, label },
+                cells: [...pointed.cells ?? []], outline: [...parts?.labels ?? []],
+            }, target ?? context.surface.target);
+        })().catch(() => ({ status: 'failed' as const }));
         if (result.status === 'applied') { setMessage(null); setDismissed(pointed); return; }
         if (result.status === 'cancelled') { setMessage(null); return; }
         setMessage({ of: pointed, adding: false, status: copy(result.status === 'composerUnavailable' ? 'officePage.noMessage' : 'officePage.notAdded') });
@@ -171,8 +206,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
             notes={paragraph ? [
                 ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')]
-                    : review.change?.changes.length === 1 ? [copy('officePage.restAsWas')] : [],
+                    : review.change?.changes.length === 1 && !earlierInCopy ? [copy('officePage.restAsWas')] : [],
                 ...office.earlierVersionGone ? [copy('word.gone')] : [],
+                ...keptFrom ? [copy(earlierInCopy ? 'word.keepReturnsAll' : 'word.keepReturns')] : [],
             ] : []}
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
             onChoose={index => { void office.showChange(index); }}

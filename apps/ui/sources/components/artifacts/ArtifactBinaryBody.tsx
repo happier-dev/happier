@@ -62,9 +62,10 @@ type ArtifactViewerMountProps = Pick<React.ComponentProps<typeof PluginSurfacePl
     maxHeight: number;
     prepare?: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['prepare'];
     authorName?: string;
+    launch?: JsonObject;
 }>;
 
-function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, authorName, ...host }: ArtifactViewerMountProps) {
+function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, authorName, launch, ...host }: ArtifactViewerMountProps) {
     const [mounted] = React.useState(() => ({ bind, source, prepare }));
     const [openableContent, setOpenableContent] = React.useState<ReturnType<typeof bind>>();
     const [reviewLaunch, setReviewLaunch] = React.useState<JsonObject>();
@@ -83,7 +84,7 @@ function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, autho
     }, [mounted]);
     const binding = React.useMemo(() => openableContent ? { openableContent } : undefined, [openableContent]);
     const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source,
-        ...reviewLaunch, ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, reviewLaunch, authorName]);
+        ...launch, ...reviewLaunch, ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, launch, reviewLaunch, authorName]);
     if (!binding) return fallback;
     return <View style={{ maxHeight }}>
         <PluginSurfacePlacementHost {...host} optionalContent={fallback} binding={binding}
@@ -221,7 +222,7 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
                 key={JSON.stringify([scope?.serverId, scope?.accountId, key, props.bodyVersion, props.name,
                     pluginViewer.placement.id, props.writableRevision?.headerVersion])}
                 bind={pluginViewer.bind} source={pluginViewer.source} placement={pluginViewer.placement}
-                prepare={pluginViewer.prepare} authorName={wordAuthorName} pluginUiProjection={projection}
+                prepare={pluginViewer.prepare} authorName={wordAuthorName} launch={pluginViewer.launch} pluginUiProjection={projection}
                 serverId={scope?.serverId} platform={platform} formFactor={formFactor}
                 fallback={binaryFallback} maxHeight={scrollingWellHeight} /> : binaryFallback : card}
         {!hasBodyActions || hosted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>

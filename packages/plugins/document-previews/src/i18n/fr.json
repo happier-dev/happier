@@ -133,5 +133,8 @@
   "plugins.documentPreviews.officePage.newWords": "Nouveau texte dans ce paragraphe",
   "plugins.documentPreviews.officePage.restAsWas": "Tout le reste est comme avant.",
   "plugins.documentPreviews.word.contents": "Les numéros de page se mettront à jour à l’ouverture dans Word.",
+  "plugins.documentPreviews.word.keepReturns": "Conserver met ceci dans votre lettre.",
+  "plugins.documentPreviews.word.keepReturnsAll": "Conserver met ceci dans votre lettre, avec les changements précédents de cette copie.",
+  "plugins.documentPreviews.word.letterChanged": "Votre lettre a changé depuis la création de cette copie : rien n’a été enregistré. La copie est toujours là.",
   "plugins.documentPreviews.word.gone": "La version précédente n’est plus conservée : ni annulation, ni copie avec suivi des modifications."
 }

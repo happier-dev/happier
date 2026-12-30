@@ -2627,6 +2627,12 @@ export const ja: TranslationStructure = {
     ...commitProposalTranslations.ja,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ja,
     pluginSurfaces: {
+        wordCopyConfirmation: {
+            title: "このコンピューターにコピーを送信しますか？",
+            message: ({ computer, session }: { computer: string; session: string }) => `この文書は ${computer} に送信され、「${session}」に追加されます。このコンピューターの所有者とそのセッションの全員が読めます。`,
+            messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `この文書は ${owner} さんの ${computer} に送信され、「${session}」に追加されます。${owner} さんとそのセッションの全員が読めます。`,
+            confirm: "コピーを送信",
+        },
     openRefusal: {
         plugin_surface_open_destination_unknown: "このプラグインの移動先は利用できなくなりました。",
         plugin_surface_open_destination_ambiguous: "このリクエストに一致するプラグインの移動先が複数あります。",
@@ -13485,7 +13491,6 @@ localTailscale: {
             viewer: fileViewerTranslations.ja.viewer,
             kind: fileViewerTranslations.ja.kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} がこのファイルに書き込んでいます`,
-            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} が「${place}」を変更しています`,
             revealInFiles: "ファイルで表示",
             openChanges: "変更を開く",
     searchPlaceholder: "ファイルを検索...",

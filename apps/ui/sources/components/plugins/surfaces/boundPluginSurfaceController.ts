@@ -141,7 +141,7 @@ import {
 } from './openPluginConnectedAccounts';
 import { createPluginContextualResourceReadClient, type PluginSurfaceResourceReadTransport } from './pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient, type PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
-import { readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding, type PluginSurfaceOpenableWorkspaceFile } from './pluginSurfaceOpenableContent';
+import { readMountedDatabaseWorkbenchOpenableTarget, readMountedWorkspaceFileViewerLaunch, type PluginSurfaceOpenableContentBinding, type PluginSurfaceOpenableWorkspaceFile } from './pluginSurfaceOpenableContent';
 import {
     createPluginActionInputSelectionHostApiHandler,
 } from './pluginActionInputSelectionHostApi';
@@ -1007,7 +1007,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ? input.facts.openableContentRequiredHostMethods?.filter(method =>
             method === 'executeAction' || method === 'downloadFile' || method === 'activeComposer'
             || method === 'readComposer' || method === 'applyComposer' || method === 'focusComposer'
-            || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop' || method === 'writeClipboard')
+            || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop' || method === 'writeClipboard'
+            || method === 'selectActionInput' || method === 'attachOpenableContentToSession')
         : []);
     const allowsMountedHandlers = !isOpenableContentViewer
         || viewerMethods.has('activeComposer') || viewerMethods.has('readComposer')
@@ -1983,6 +1984,10 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         });
     };
     let machineApiBindings = createMachineApiBindings();
+    const mountedWordFile = surfaceContext.pluginId === 'happier.document-previews'
+        && opaqueOpenableContent?.workspaceFile?.path.toLowerCase().endsWith('.docx')
+        ? readMountedWorkspaceFileViewerLaunch({ target: input.facts.surfaceTarget, account: accountLifetime?.scope,
+            file: opaqueOpenableContent.workspaceFile, allowNestedRoot: true })?.workspaceFile : undefined;
     const hostApi = createPluginSurfaceActionHostApi({
         ...(accountLifetime ? { accountLifetime } : {}),
         ...(homeFamilyScope && accountLifetime ? { actionAccountLifetime: accountLifetime } : {}),
@@ -2048,6 +2053,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             : {}),
         ...(clientAction ? { clientAction } : {}),
         ...(opaqueOpenableContent ? { openableContent: opaqueOpenableContent, viewerMethods } : {}),
+        ...(mountedWordFile ? { mountedWordFile } : {}),
         ...(binding?.openSurface ? { openSurface: binding.openSurface } : {}),
         ...(binding?.resourceNavigation ? { resourceNavigation: binding.resourceNavigation } : {}),
         readMountedHostApiHandlers: () => ({ ...readHostApiMountedHandlers(),

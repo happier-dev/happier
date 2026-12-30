@@ -1443,6 +1443,12 @@ const enSessionRemotePermissionGrants =
   sessionRemotePermissionGrantTranslations.en;
 
 const enPluginSurfaces = {
+  wordCopyConfirmation: {
+    title: "Send a copy to this computer?",
+    message: ({ computer, session }: { computer: string; session: string }) => `This document goes to ${computer} and is added to "${session}". The owner of this computer and everybody in that Session can read it.`,
+    messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `This document goes to ${computer} of ${owner} and is added to "${session}". ${owner} and everybody in that Session can read it.`,
+    confirm: "Send copy",
+  },
   openRefusal: {
     plugin_surface_open_destination_unknown: "This plugin destination is no longer available.",
     plugin_surface_open_destination_ambiguous: "More than one plugin destination matches this request.",
@@ -14115,7 +14121,6 @@ const enFiles = {
   viewer: fileViewerTranslations.en.viewer,
   kind: fileViewerTranslations.en.kind,
   agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} is writing this file`,
-  agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} is changing ${place}`,
   revealInFiles: 'Reveal in Files',
   openChanges: 'Open Changes',
   searchPlaceholder: 'Search files...',

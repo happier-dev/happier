@@ -2481,6 +2481,12 @@ export const pl: TranslationStructure = {
     ...commitProposalTranslations.pl,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.pl,
     pluginSurfaces: {
+        wordCopyConfirmation: {
+            title: "Wysłać kopię na ten komputer?",
+            message: ({ computer, session }: { computer: string; session: string }) => `Ten dokument zostanie wysłany na komputer ${computer} i dodany do sesji „${session}”. Właściciel komputera i wszyscy w tej sesji mogą go czytać.`,
+            messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `Ten dokument zostanie wysłany na komputer ${computer} (właściciel: ${owner}) i dodany do sesji „${session}”. ${owner} i wszyscy w tej sesji mogą go czytać.`,
+            confirm: "Wyślij kopię",
+        },
     openRefusal: {
         plugin_surface_open_destination_unknown: "To miejsce we wtyczce nie jest już dostępne.",
         plugin_surface_open_destination_ambiguous: "Do tego żądania pasuje więcej niż jedno miejsce we wtyczce.",
@@ -13014,7 +13020,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
             viewer: fileViewerTranslations.pl.viewer,
             kind: fileViewerTranslations.pl.kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} zapisuje ten plik`,
-            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} zmienia ${place}`,
             revealInFiles: "Pokaż w plikach",
             openChanges: "Otwórz zmiany",
     searchPlaceholder: "Wyszukaj pliki...",

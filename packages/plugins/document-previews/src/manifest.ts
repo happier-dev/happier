@@ -104,7 +104,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             requiredHostMethods: officeHostMethods,
         })), {
             id: 'office-kept-word', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'office-docx' }, mountedRender: true,
-            requiredHostMethods: officeHostMethods.filter(method => method !== 'watchOpenableContent'),
+            requiredHostMethods: [...officeHostMethods.filter(method => method !== 'watchOpenableContent'),
+                'selectActionInput', 'attachOpenableContentToSession'],
         }],
     },
 });

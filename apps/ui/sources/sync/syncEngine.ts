@@ -3323,7 +3323,7 @@ class Sync {
 
     public getSessionAttachmentTransferContext(sessionId: string, options?:
         | Readonly<{ purpose: 'attachmentPreview'; target?: ExactSessionMachineTargetIdentity }>
-        | Readonly<{ purpose: 'attachmentUpload'; target: ExactSessionMachineTargetIdentity }>
+        | Readonly<{ purpose: 'attachmentUpload'; target: ExactSessionMachineTargetIdentity; machineId?: string }>
     ): SessionAttachmentTransferContext | undefined {
         const scope = this.embedSessionScope;
         if (!scope) {
@@ -3337,7 +3337,7 @@ class Sync {
             const isCurrent = () => current() && lifetime.isCurrent() && this.encryption === encryption;
             return { kind: 'sessionBound', sessionId, call: async <T>(method: string, request: unknown, signal?: AbortSignal | null): Promise<T> => {
                 if (!isCurrent()) throw new StaleServerGenerationError();
-                const transferRouting = createSessionAttachmentTransferRouting(sessionId, method);
+                const transferRouting = createSessionAttachmentTransferRouting(sessionId, method, options?.machineId);
                 const response = await this.withSessionRequestLifetime(signal ?? undefined, ownedSignal => target
                     ? sessionRpcWithServerAccountScope<T, unknown>({ sessionId, scope: target, method, payload: request,
                         signal: ownedSignal, transferRouting })
@@ -3357,7 +3357,7 @@ class Sync {
                 if (this.embedSessionScope !== scope || !scope.isCurrent()) throw new StaleServerGenerationError();
                 const response = await this.withSessionRequestLifetime(signal ?? undefined,
                     ownedSignal => apiSocket.sessionRPC<T, unknown>(sessionId, method, request, { signal: ownedSignal,
-                        transferRouting: createSessionAttachmentTransferRouting(sessionId, method) }));
+                        transferRouting: createSessionAttachmentTransferRouting(sessionId, method, options?.machineId) }));
                 if (this.embedSessionScope !== scope || !scope.isCurrent()) throw new StaleServerGenerationError();
                 return response;
             },

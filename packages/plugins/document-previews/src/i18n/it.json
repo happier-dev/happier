@@ -133,5 +133,8 @@
   "plugins.documentPreviews.officePage.newWords": "Nuovo testo in questo paragrafo",
   "plugins.documentPreviews.officePage.restAsWas": "Tutto il resto è come prima.",
   "plugins.documentPreviews.word.contents": "I numeri di pagina si aggiornano quando Word apre il file.",
+  "plugins.documentPreviews.word.keepReturns": "Mantieni lo inserisce nella tua lettera.",
+  "plugins.documentPreviews.word.keepReturnsAll": "Mantieni lo inserisce nella tua lettera, con le modifiche precedenti di questa copia.",
+  "plugins.documentPreviews.word.letterChanged": "La tua lettera è cambiata da quando è stata fatta questa copia, quindi non è stato salvato nulla. La copia è ancora qui.",
   "plugins.documentPreviews.word.gone": "La versione precedente non è più conservata, quindi non ci sono né Annulla né la copia con revisioni."
 }

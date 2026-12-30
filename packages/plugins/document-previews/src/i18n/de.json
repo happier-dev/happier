@@ -133,5 +133,8 @@
   "plugins.documentPreviews.officePage.newWords": "Neuer Text in diesem Absatz",
   "plugins.documentPreviews.officePage.restAsWas": "Alles andere ist wie vorher.",
   "plugins.documentPreviews.word.contents": "Die Seitenzahlen stimmen wieder, sobald Word die Datei öffnet.",
+  "plugins.documentPreviews.word.keepReturns": "„Behalten“ übernimmt das in deinen Brief.",
+  "plugins.documentPreviews.word.keepReturnsAll": "„Behalten“ übernimmt das in deinen Brief, mit den früheren Änderungen in dieser Kopie.",
+  "plugins.documentPreviews.word.letterChanged": "Dein Brief hat sich geändert, seit diese Kopie entstand. Darum wurde nichts gespeichert. Die Kopie ist noch da.",
   "plugins.documentPreviews.word.gone": "Die frühere Version ist nicht mehr da. Darum gibt es kein Rückgängig und keine Kopie mit markierten Änderungen."
 }

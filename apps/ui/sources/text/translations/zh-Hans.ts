@@ -2461,6 +2461,12 @@ export const zhHans: TranslationStructure = {
     ...walkthroughSettingsTranslations['zh-Hans'],
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations['zh-Hans'],
     pluginSurfaces: {
+        wordCopyConfirmation: {
+            title: "将副本发送到这台电脑？",
+            message: ({ computer, session }: { computer: string; session: string }) => `此文档将发送至 ${computer} 并添加到“${session}”。该计算机的所有者和该会话中的所有人都可以阅读。`,
+            messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `此文档将发送至 ${owner} 的 ${computer} 并添加到“${session}”。${owner} 和该会话中的所有人都可以阅读。`,
+            confirm: "发送副本",
+        },
     openRefusal: {
         plugin_surface_open_destination_unknown: "此插件目标已不可用。",
         plugin_surface_open_destination_ambiguous: "有多个插件目标匹配此请求。",
@@ -12837,7 +12843,6 @@ export const zhHans: TranslationStructure = {
             viewer: fileViewerTranslations['zh-Hans'].viewer,
             kind: fileViewerTranslations['zh-Hans'].kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} 正在写入此文件`,
-            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} 正在更改「${place}」`,
             revealInFiles: "在文件中显示",
             openChanges: "打开更改",
     searchPlaceholder: "搜索文件...",

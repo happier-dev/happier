@@ -2483,6 +2483,12 @@ export const ca: TranslationStructure = {
     ...commitProposalTranslations.ca,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ca,
     pluginSurfaces: {
+        wordCopyConfirmation: {
+            title: "Vols enviar una còpia a aquest ordinador?",
+            message: ({ computer, session }: { computer: string; session: string }) => `Aquest document s’envia a ${computer} i s’afegeix a «${session}». La persona propietària de l’ordinador i totes les persones d’aquesta sessió el poden llegir.`,
+            messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `Aquest document s’envia a ${computer} de ${owner} i s’afegeix a «${session}». ${owner} i totes les persones d’aquesta sessió el poden llegir.`,
+            confirm: "Envia la còpia",
+        },
     openRefusal: {
         plugin_surface_open_destination_unknown: "Aquesta destinació del connector ja no està disponible.",
         plugin_surface_open_destination_ambiguous: "Més d’una destinació del connector coincideix amb aquesta sol·licitud.",
@@ -12463,7 +12469,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             viewer: fileViewerTranslations.ca.viewer,
             kind: fileViewerTranslations.ca.kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} està escrivint aquest fitxer`,
-            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} està modificant ${place}`,
             revealInFiles: "Mostra a Fitxers",
             openChanges: "Obre els canvis",
           searchPlaceholder: 'Cerca fitxers...',

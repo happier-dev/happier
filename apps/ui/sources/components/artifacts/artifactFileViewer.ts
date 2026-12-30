@@ -37,6 +37,7 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     return {
         placement,
         keptWord,
+        launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}) } : undefined,
         prepare: marker ? (current: ReturnType<typeof createArtifactOpenableContentBinding>, signal: AbortSignal) =>
             resolveArtifactWordReviewBinding({ ...input, signal, marker, writable: input.writableRevision !== undefined }, current) : undefined,
         source: { kind: 'artifact' as const, artifactId: input.artifactId, revision: String(input.bodyVersion) },

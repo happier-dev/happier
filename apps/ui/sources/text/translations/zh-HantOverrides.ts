@@ -2593,6 +2593,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
   },
   pluginSurfaces: {
+    wordCopyConfirmation: {
+      title: "要將副本傳送到這部電腦嗎？",
+      message: ({ computer, session }: { computer: string; session: string }) => `此文件將傳送至 ${computer} 並加入「${session}」。該電腦的擁有者和該工作階段中的所有人都可以閱讀。`,
+      messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `此文件將傳送至 ${owner} 的 ${computer} 並加入「${session}」。${owner} 和該工作階段中的所有人都可以閱讀。`,
+      confirm: "傳送副本",
+    },
   openRefusal: {
     plugin_surface_open_destination_unknown: "此外掛目標已無法使用。",
     plugin_surface_open_destination_ambiguous: "有多個外掛目標符合這項要求。",
@@ -10978,7 +10984,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             viewer: fileViewerTranslations['zh-Hant'].viewer,
             kind: fileViewerTranslations['zh-Hant'].kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} 正在寫入此檔案`,
-            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} 正在變更「${place}」`,
             revealInFiles: "在檔案中顯示",
             openChanges: "開啟變更",
         searchPlaceholder: '搜尋檔案...',

@@ -2463,6 +2463,12 @@ export const it: TranslationStructure = {
     ...commitProposalTranslations.it,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.it,
     pluginSurfaces: {
+        wordCopyConfirmation: {
+            title: "Inviare una copia a questo computer?",
+            message: ({ computer, session }: { computer: string; session: string }) => `Questo documento viene inviato a ${computer} e aggiunto a «${session}». Il proprietario del computer e tutte le persone in quella sessione possono leggerlo.`,
+            messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `Questo documento viene inviato a ${computer} di ${owner} e aggiunto a «${session}». ${owner} e tutte le persone in quella sessione possono leggerlo.`,
+            confirm: "Invia copia",
+        },
     openRefusal: {
         plugin_surface_open_destination_unknown: "Questa destinazione del plugin non è più disponibile.",
         plugin_surface_open_destination_ambiguous: "Più destinazioni del plugin corrispondono a questa richiesta.",
@@ -13405,7 +13411,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             viewer: fileViewerTranslations.it.viewer,
             kind: fileViewerTranslations.it.kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} sta scrivendo questo file`,
-            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} sta modificando ${place}`,
             revealInFiles: "Mostra in File",
             openChanges: "Apri modifiche",
     searchPlaceholder: "Cerca file...",

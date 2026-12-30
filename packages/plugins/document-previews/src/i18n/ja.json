@@ -133,5 +133,8 @@
   "plugins.documentPreviews.officePage.newWords": "この段落の新しい文章",
   "plugins.documentPreviews.officePage.restAsWas": "ほかはすべて元のままです。",
   "plugins.documentPreviews.word.contents": "ページ番号は Word で開くと更新されます。",
+  "plugins.documentPreviews.word.keepReturns": "「残す」を押すと、あなたの手紙に反映されます。",
+  "plugins.documentPreviews.word.keepReturnsAll": "「残す」を押すと、このコピーのこれまでの変更も含めて、あなたの手紙に反映されます。",
+  "plugins.documentPreviews.word.letterChanged": "このコピーを作った後に手紙が変更されたため、何も保存されていません。コピーはここに残っています。",
   "plugins.documentPreviews.word.gone": "以前のバージョンは保存されていないため、元に戻すことも変更履歴付きのコピーもできません。"
 }

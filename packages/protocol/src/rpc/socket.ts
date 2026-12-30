@@ -251,6 +251,7 @@ export const SessionTransferRoutingV1Schema = lazyZodSchema(() => z.strictObject
   method: SessionTransferRpcMethodV1Schema,
   t: z.enum(['session_attachment_upload_v1', 'session_attachment_download_v1']),
   sessionId: asProtocolZod(SessionIdSchema),
+  machineId: z.optional(z.string().check(z.minLength(1))),
 }).check(z.refine(value => ([RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
   RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT] as readonly string[]).includes(value.method)
   ? value.t === 'session_attachment_upload_v1'

@@ -2482,6 +2482,12 @@ export const ru: TranslationStructure = {
     ...commitProposalTranslations.ru,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ru,
     pluginSurfaces: {
+        wordCopyConfirmation: {
+            title: "Отправить копию на этот компьютер?",
+            message: ({ computer, session }: { computer: string; session: string }) => `Этот документ будет отправлен на ${computer} и добавлен в «${session}». Владелец компьютера и все участники этой сессии смогут его прочитать.`,
+            messageOwner: ({ computer, owner, session }: { computer: string; owner: string; session: string }) => `Этот документ будет отправлен на ${computer} (владелец: ${owner}) и добавлен в «${session}». ${owner} и все участники этой сессии смогут его прочитать.`,
+            confirm: "Отправить копию",
+        },
     openRefusal: {
         plugin_surface_open_destination_unknown: "Этот раздел плагина больше недоступен.",
         plugin_surface_open_destination_ambiguous: "Этому запросу соответствует несколько разделов плагина.",
@@ -13035,7 +13041,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             viewer: fileViewerTranslations.ru.viewer,
             kind: fileViewerTranslations.ru.kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} записывает этот файл`,
-            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} изменяет «${place}»`,
             revealInFiles: "Показать в файлах",
             openChanges: "Открыть изменения",
     searchPlaceholder: "Поиск файлов...",
