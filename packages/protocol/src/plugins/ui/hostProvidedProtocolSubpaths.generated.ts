@@ -1347,6 +1347,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/deployments/deploymentBrokerGrantV1',
     '@happier-dev/protocol/deployments/deploymentBrokerRecoveryV1',
     '@happier-dev/protocol/deployments/deploymentBrokerScopeV1',
+    '@happier-dev/protocol/deployments/deploymentBrokerVariablesV1',
     '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1',
     '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1',
     '@happier-dev/protocol/deployments/deploymentChildRoutingV1',

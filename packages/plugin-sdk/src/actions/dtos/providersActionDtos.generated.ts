@@ -75,8 +75,8 @@ export type ProvidersActionInputById = {
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
         deployment?: ActionDtoShape_8a38464082810d9b;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         roleModels?: Record<string, string> | null | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
         savedSecretId: null | string;
@@ -106,20 +106,20 @@ export type ProvidersActionInputById = {
         expectedRevision: number;
         action: 'update';
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        connectionId: string;
         deployment?: ActionDtoShape_8a38464082810d9b;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
-        roleModels?: Record<string, string> | null | undefined;
+        connectionId: string;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        roleModels?: Record<string, string> | null | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
         endpointTemplateId: string;
         expectedRevision: number;
-        baseUrl?: null | string | undefined;
         action: 'setEndpointOverride';
+        baseUrl?: null | string | undefined;
         connectionId: string;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
@@ -160,9 +160,10 @@ export type ProvidersActionInputById = {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
-        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
+        teamCredentialResources?: ActionDtoShape_327a751be7510dc7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -171,7 +172,6 @@ export type ProvidersActionInputById = {
         includeSavedConnections?: true | undefined;
         sourceCatalog?: true | undefined;
         directCatalog?: ActionDtoShape_8df3cec293e8fca5;
-        teamCredentialResources?: ActionDtoShape_327a751be7510dc7;
         sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         favoriteConnectedAccountModels?: ActionDtoShape_030f1639b80cb564;
@@ -223,8 +223,8 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.manual.remove": {
         action: 'manualRemove';
-        connectionId: string;
         modelId: string;
+        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };

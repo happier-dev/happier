@@ -1348,6 +1348,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/deployments/deploymentBrokerGrantV1': () => require('@happier-dev/protocol/deployments/deploymentBrokerGrantV1'),
     '@happier-dev/protocol/deployments/deploymentBrokerRecoveryV1': () => require('@happier-dev/protocol/deployments/deploymentBrokerRecoveryV1'),
     '@happier-dev/protocol/deployments/deploymentBrokerScopeV1': () => require('@happier-dev/protocol/deployments/deploymentBrokerScopeV1'),
+    '@happier-dev/protocol/deployments/deploymentBrokerVariablesV1': () => require('@happier-dev/protocol/deployments/deploymentBrokerVariablesV1'),
     '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1': () => require('@happier-dev/protocol/deployments/deploymentCandidatePublicationV1'),
     '@happier-dev/protocol/deployments/deploymentChildExecutionProofV1': () => require('@happier-dev/protocol/deployments/deploymentChildExecutionProofV1'),
     '@happier-dev/protocol/deployments/deploymentChildRoutingV1': () => require('@happier-dev/protocol/deployments/deploymentChildRoutingV1'),
