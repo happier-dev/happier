@@ -1,6 +1,6 @@
 import { admitSelectedTaskStartsV1 } from '@happier-dev/plugin-sdk/protocol';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 
 import {
@@ -188,7 +188,7 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
         targets,
     ) : undefined;
     if (admission && admission.status !== 'ok') {
-        throw Object.assign(new Error('Task start admission failed'), { code: 'reason' in admission ? admission.reason : 'unavailable' });
+        throw new PluginError({ code: 'reason' in admission ? admission.reason : 'unavailable' });
     }
     const keyOf = (ownerAccountId: string, taskId: string) => JSON.stringify([ownerAccountId, taskId]);
     const held = new Set(admission?.todos.flatMap(todo => todo.readiness?.ready === false && todo.readiness.reason === 'on_hold'
