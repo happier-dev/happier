@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 
 // Frame measurement is an OS image boundary absent from the host renderer.
@@ -73,6 +74,53 @@ it('draws a controlling mouse viewer’s destination inside the picture and hide
     await act(async () => screen.findHostByTestId('hover-live')!.props.onPointerEnter({ nativeEvent: { pointerType: 'mouse' } }));
     await screen.update(view('phone', 'https://hover.test/next'));
     expect(screen.findByTestId('hover-hovered-link')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it.each([false, true])('picks a press from the displayed page while scroll still reaches Chrome (controlling=%s)', async controlling => {
+  const runtime = watchedRuntime();
+  const pick = vi.fn();
+  const send = vi.fn();
+  const sendInput = vi.fn();
+  const view = (editing: boolean) => <BrowserStreamedTarget
+    agentName="Agent" testID="edit-press" onPagePress={editing ? pick : undefined}
+    runtime={{ ...runtime, input: { ...runtime.input!, send, sendInput, viewerInput: { controlling, controlEpoch: 1 } } }}
+  />;
+  const screen = await renderScreen(view(true));
+  try {
+    await act(async () => screen.findHostByTestId('edit-press-live')!.props.onLayout({ nativeEvent: { layout: { width: 800, height: 500 } } }));
+    const press = async () => act(async () => {
+      const input = screen.findHostByTestId('edit-press-input-capture')!;
+      input.props.onFocus();
+      input.props.onResponderGrant({ nativeEvent: { locationX: 200, locationY: 250, timestamp: 1 } });
+      input.props.onResponderRelease({ nativeEvent: { locationX: 200, locationY: 250, timestamp: 2 } });
+    });
+    send.mockClear();
+    sendInput.mockClear();
+    await press();
+    await vi.waitFor(() => expect(pick).toHaveBeenCalled());
+    const layerBefore = screen.root.findByType(LiveStreamInputLayer);
+    for (const key of ['Enter', ' ', 'a']) await act(async () => {
+      screen.findHostByTestId('edit-press-input-capture')!.props.onKeyDown({ key, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect([layerBefore.props.onClipboardShortcut, layerBefore.props.onFileDrop]).toEqual([undefined, undefined]);
+    expect(pick.mock.calls).toEqual([[{ x: 320, y: 400 }]]);
+    expect(send).not.toHaveBeenCalled();
+    expect(sendInput).not.toHaveBeenCalled();
+
+    const layer = screen.root.findByType(LiveStreamInputLayer);
+    await act(async () => layer.props.onGesture({ eventId: 'wheel', action: {
+      kind: 'wheel', point: { x: 0.25, y: 0.5 }, deltaX: 0, deltaY: 42, viewport: layer.props.viewport, content: layer.props.content,
+    } }));
+    expect(sendInput.mock.calls.concat(send.mock.calls).map(([input]) => input))
+      .toEqual([expect.objectContaining({ kind: 'wheel', deltaY: 42 })]);
+    send.mockClear();
+    sendInput.mockClear();
+
+    await screen.update(view(false));
+    await press();
+    expect(pick).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(sendInput.mock.calls.length + send.mock.calls.length).toBeGreaterThan(0));
   } finally { await screen.unmount(); }
 });
 

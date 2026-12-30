@@ -13,7 +13,7 @@ import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlB
 import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { LiveStreamPlayer, useDisplayedFrameSize, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
-import type { LiveStreamInputGesture } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
+import type { LiveStreamInputGesture, LiveStreamPoint } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
@@ -300,12 +300,14 @@ function BrowserStreamInput(props: Readonly<{
     content: BrowserStreamedPageRect;
     /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
     probeEditable: boolean;
+    onPagePress?: (point: LiveStreamPoint) => void;
     controls: RemoteViewerStageControls;
     keyboard?: RemoteViewerKeyboard;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     testID: string;
 }>): React.ReactElement {
-    const { viewport, content, probeEditable } = props;
+    const { viewport, content, probeEditable, onPagePress } = props;
+    const picking = onPagePress !== undefined;
     const { send, sendInput, sourceId, streamId } = props.input;
     const sendGesture = React.useCallback((gesture: Readonly<{ eventId: string; action: LiveStreamInputGesture }>) => {
         const browserInput = buildBrowserViewerInput(gesture.action);
@@ -329,11 +331,20 @@ function BrowserStreamInput(props: Readonly<{
     const actions = useRemoteViewerActions({enabled: controlling, sendGesture: sendAction, clipboardShortcut: props.input.clipboardShortcut,
         keyboard: props.keyboard, supportedModifiers: BrowserInputModifierV1Schema.options});
     const onGesture = React.useCallback((gesture: Readonly<{eventId: string; action: LiveStreamInputGesture}>) => {
-        const action = !controlling || (gesture.action.kind === 'pointer' && gesture.action.phase === 'cancel') ? gesture.action : actions.prepareGesture(gesture.action);
+        const input = gesture.action;
+        if (onPagePress && input.kind === 'tap') {
+            const point = mapLiveStreamPointToContent(input);
+            const size = content.pageSize ?? props.input.viewport;
+            if (point && size) onPagePress({ x: point.x * size.width, y: point.y * size.height });
+            return;
+        }
+        const action = !controlling || (input.kind === 'pointer' && input.phase === 'cancel') ? input : actions.prepareGesture(input);
         if (action) sendGesture({...gesture, action});
-    }, [actions.prepareGesture, controlling, sendGesture]);
+    }, [actions.prepareGesture, content.pageSize, controlling, onPagePress, props.input.viewport, sendGesture]);
     const supports = React.useCallback((kind: LiveStreamInputGesture['kind']) => kind === 'move' ? controlling
-        : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, sendInput]);
+        // A pressed part is only picked: keys and drags would still act on the page.
+        : picking ? (kind === 'tap' || kind === 'wheel' || kind === 'swipe') && supportsBrowserInput(kind)
+            : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, picking, sendInput]);
     const published = React.useMemo(() => ({...actions, inputMode: {value: props.controls.mode, setMode: props.controls.setMode},
         resetZoom: props.controls.resetZoom}), [actions, props.controls.mode, props.controls.setMode, props.controls.resetZoom]);
     const publishActions = React.useRef(props.onRemoteActionsChange);
@@ -342,6 +353,8 @@ function BrowserStreamInput(props: Readonly<{
     return (
         <View style={stylesheet.inputOverlay}>
             <LiveStreamInputLayer
+                // Clear a buffered click and release any captured browser button when changing press owners.
+                key={picking ? 'pagePress' : 'browserInput'}
                 inputAccepted
                 supports={supports}
                 mode={props.controls.mode}
@@ -356,8 +369,8 @@ function BrowserStreamInput(props: Readonly<{
                 viewport={viewport}
                 content={content}
                 onGesture={onGesture}
-                onClipboardShortcut={props.input.clipboardShortcut}
-                onFileDrop={onFileDrop}
+                onClipboardShortcut={picking ? undefined : props.input.clipboardShortcut}
+                onFileDrop={picking ? undefined : onFileDrop}
                 accessibilityLabel={t('browserPresence.stream.inputA11y')}
                 testID={props.testID}
             />
@@ -430,6 +443,8 @@ export function BrowserStreamedTarget(props: Readonly<{
      * `contain`, so the agent cursor and viewer input both map through this one rect.
      */
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
+    /** Takes presses in picture pixels while the page editor is picking. */
+    onPagePress?: (point: LiveStreamPoint) => void;
     /** The page's host for the page's own dialogs ("localhost:5173 says"). */
     pageHost?: string | null;
     /** A person is driving the page; when that is not this viewer, another viewer answers the page. */
@@ -589,7 +604,7 @@ export function BrowserStreamedTarget(props: Readonly<{
                 enabled={Boolean(input && viewport && pageRect && surfaceState === 'live')}
                 testID={props.testID} renderInput={controls => input && viewport && pageRect && surfaceState === 'live' ? (
                     <BrowserStreamInput input={input} viewport={viewport} content={pageRect} controls={controls} keyboard={keyboardActions}
-                        onRemoteActionsChange={onRemoteActionsChange} probeEditable={phone} testID={`${props.testID}-input`} />
+                        onRemoteActionsChange={onRemoteActionsChange} onPagePress={props.onPagePress} probeEditable={phone} testID={`${props.testID}-input`} />
                 ) : null}>
             <StreamedPicture standing={surfaceState === 'stalled' ? 'stalled' : surfaceState === 'lastPicture' ? 'ended' : 'live'}
                 frame={pageRect && pageShape ? { left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height } : null}>
