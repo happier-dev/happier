@@ -60,7 +60,7 @@ import { createNativeComposeImagePreparation, NativeComposeBakeFailure, type Nat
 import { createNativeRailpackComposeModel, type NativeRailpackOverrides } from './nativeComposeRailpack';
 import type { NativeComposeImageArchive } from './nativeComposeImageIdentity';
 import { admitNativeServiceCommandForHost, bindDockerServiceCommandForHost, nativeServiceCommandArgs, type HostServiceCommandLaunch } from './serviceCommand';
-import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
+import { assertServiceOutputRedactionForHost, prepareServiceCommandOutputRedactionForHost } from './serviceOutputRedaction';
 import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from './serviceCommand';
 import type { HostDeploymentRuntimeProjectionV1 } from '@/deployments/secrets/deploymentExecEnvPort';
 import { createNativeRuntimeProjectionForHost, type NativeComposeTelemetryProjectionFact } from './candidateRuntimeProjection';
@@ -719,23 +719,25 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             return null;
         }
     };
-    const prepareServiceLaunch = async (args: readonly string[], signal?: AbortSignal,
-        environmentOverrides?: Readonly<Record<string, string>>, sensitiveValues: readonly string[] = [],
-        action?: Readonly<{ operationId: string; argv: readonly string[] }>): Promise<HostServiceCommandLaunch> => {
+    const prepareServiceLaunch = async (args: readonly string[], options: Readonly<{
+        signal?: AbortSignal; environmentOverrides?: Readonly<Record<string, string>>; sensitiveValues?: readonly string[];
+        allowIncompleteSecretMasking?: true; action?: Readonly<{ operationId: string; argv: readonly string[] }>;
+    }> = {}): Promise<HostServiceCommandLaunch> => {
+        const { signal, environmentOverrides, sensitiveValues = [], action } = options;
             signal?.throwIfAborted();
             const rows = await read(signal);
             if (!input.environment || !rows?.length || rows.length !== ids?.length || !input.retainLaunch) {
                 throw new PluginError({ code: 'deployment_generation_required', message: 'The admitted service generation is unavailable' });
             }
-            const retained = input.retainLaunch();
+            let retained: HostServiceCommandLaunch = input.retainLaunch();
             let released: Promise<void> | undefined;
             try {
                 signal?.throwIfAborted();
-                assertServiceOutputRedactionForHost(retained);
+                retained = prepareServiceCommandOutputRedactionForHost(retained,
+                    [...Object.values(environmentOverrides ?? {}), ...sensitiveValues], options.allowIncompleteSecretMasking);
                 // The retained observer is the finalized original host tuple,
                 // not the application overlay. Keep its admitted endpoint.
                 const env = retained.env;
-                retained.secretRedactionLease?.add([...Object.values(environmentOverrides ?? {}), ...sensitiveValues]);
                 if (!retained.cwd || !engineId || (await readNativeComposeEngine({ io: input.io, command: retained.command,
                     prefix, cwd: retained.cwd, env, signal })).id !== engineId) {
                     throw new PluginError({ code: 'deployment_generation_required', message: 'The admitted service engine is unavailable' });
@@ -755,14 +757,13 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             } catch (error) { await retained.release(); throw error; }
     };
     const lifecycle: ProjectBuiltinNativeLifecycle = {
-        shell: options => prepareServiceLaunch([...prefix, ...input.args, 'exec', '-it', target, '/bin/sh'], options?.signal),
+        shell: options => prepareServiceLaunch([...prefix, ...input.args, 'exec', '-it', target, '/bin/sh'], options),
         async admitServiceCommand(command, options) {
             if (command.mode !== 'exec') throw new PluginError({ code: 'service_admission_unavailable', message: 'A fresh admitted runtime environment is required for a one-off service command' });
             const args = nativeServiceCommandArgs([...prefix, ...input.args], target, command, Object.keys(options.environmentOverrides ?? {}));
             return admitNativeServiceCommandForHost({ ...options,
-                launch: () => prepareServiceLaunch(args, options.signal, options.environmentOverrides, options.sensitiveValues,
-                    options.context.operation.kind === 'serviceCommand'
-                        ? { operationId: options.context.operation.operationId, argv: command.argv } : undefined) });
+                launch: () => prepareServiceLaunch(args, { ...options, action: options.context.operation.kind === 'serviceCommand'
+                    ? { operationId: options.context.operation.operationId, argv: command.argv } : undefined }) });
         },
         async prepareStart(options) {
             if (input.environment) throw new PluginError({ code: 'deployment_generation_required', message: 'Environment services use their admitted deployment generation' });

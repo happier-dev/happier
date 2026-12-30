@@ -779,18 +779,23 @@ the original activation's exact service/container proof. Borrowing neither
 copies secret values nor retains or extends the launch's masking lifetime.
 The next normal deploy restores masking. Cold log discovery supplies only a
 read-only target, not a mounted service, source capability or control authority.
-Service shells, finite commands and command streams require the original active
-generation lease. When that custody is missing or closed, their shared output
-owner refuses before PTY/process creation with the non-retryable
-`secret_redaction_redeploy_required` reason. Redeploying the Environment through
-normal binding acquisition refreshes masking; reopening current grants alone
-does not prove the secret bytes delivered to the retained generation. Cold
-first-use service recovery only fills absent or ended observations: it joins a
+When the original masking lease is missing or closed, the Machine owner or an
+admitted Manage requester can run a finite service command, including a database
+command, with a verified direct present-user App invocation. The native command
+and stream mask the values already available to the admitted command. The live
+reply carries `secretMasking: 'incomplete'` and shows the same warning as logs.
+Activity and joined or replayed replies keep only the exit outcome and masking
+status. Other callers that pass command admission still need the original lease
+and receive `secret_redaction_redeploy_required` before process creation when it
+is missing or closed.
+Interactive service shells still require the original lease because terminal
+reads cannot verify the same direct-person authority. Normal redeploy refreshes
+masking. Current grants do not recover values delivered to a retained generation.
+Cold first-use service recovery only fills absent or ended observations: it joins a
 live observation instead of superseding it, so a later recovery read (including
 one whose Home view still names the previous receipt) cannot replace the
 redeploy's leased observation with a lease-less one. Terminal
-RPC preserves this domain reason in its existing error envelope. This remedy is
-development behavior, not automatic sanitizer recovery after daemon restart.
+RPC preserves this domain reason in its existing error envelope.
 Launch, prepare/build source checks and cold reads share the own-server native
 identity resolver: the Home's
 stable server id qualifies the Environment instance and Compose project, and

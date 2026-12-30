@@ -53,7 +53,7 @@ import type { ManagedServiceNativeLogReadOptionsForHost } from './managedService
 import type { MachineNativeEffectKey, MachineNativeEffectOperation } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { ManagedServiceNativeControlResult } from './managedServiceNativeControl';
 import { executeStoppableServiceCommand, withAdmittedServiceShellForHost, type ServiceCommandV1,
-    type ServiceCommandCancellation, type StoppableServiceCommandResultV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
+    type ServiceCommandEffectOptions, type StoppableServiceCommandResultV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
 
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import type {
@@ -229,7 +229,7 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     controlNative?(operation: 'start' | 'stop' | 'restart', options: Readonly<{ operation: MachineNativeEffectOperation;
         admittedContext?: import('@/daemon/local/services/launch/machineNativeEffectAdmission').MachineNativeEffectContext; signal?: AbortSignal }>): Promise<ManagedServiceNativeControlResult>;
     nativeControlCapabilities?: ManagedServiceProcessHandle['nativeControlCapabilities'];
-    executeServiceCommand?(command: ServiceCommandV1, options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal; cancellation?: ServiceCommandCancellation }>): Promise<StoppableServiceCommandResultV1>;
+    executeServiceCommand?(command: ServiceCommandV1, options: ServiceCommandEffectOptions): Promise<StoppableServiceCommandResultV1>;
     /** Host-private person-terminal handoff; no caller command/cwd/endpoint. */
     withServiceShell?<TTerminal>(options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal }>,
         consume: (launch: HostAuthorizedPluginExecLaunch) => Promise<ServiceShellObservation<TTerminal>>): Promise<ServiceShellObservation<TTerminal>>;
@@ -5021,7 +5021,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                             launch: () => shell({ signal }),
                         }, consume), notifyActivity);
                 },
-                async executeServiceCommand(command: ServiceCommandV1, options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal; cancellation?: ServiceCommandCancellation }>) {
+                async executeServiceCommand(command: ServiceCommandV1, options: ServiceCommandEffectOptions) {
                     const native = request.processSpec.mode;
                     if (native.kind !== 'native' || !native.builtinLifecycle?.admitServiceCommand) return fail('service_admission_unavailable', 'Service command admission is unavailable');
                     const admit = native.builtinLifecycle.admitServiceCommand;
@@ -5036,7 +5036,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     return runManagedServiceNativeControl(entry, { ...request.nativeEffects,
                         operation: { ...options.operation, signal } }, async context => {
                         const admitted = await admit(command, { context, keys: request.nativeEffects.keys, signal,
-                            assertCurrent: assertCommandCurrent });
+                            assertCurrent: assertCommandCurrent, allowIncompleteSecretMasking: options.allowIncompleteSecretMasking });
                         return executeStoppableServiceCommand(admitted, options.cancellation);
                     }, notifyActivity);
                 },

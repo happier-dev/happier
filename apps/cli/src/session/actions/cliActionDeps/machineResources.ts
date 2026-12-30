@@ -105,6 +105,11 @@ export function createCliMachineResourceActionDeps(
       ...(installationId ? { hostExecutionTarget: { machineId, installationId } } : {}) });
     return { context, root, custodianAccountId, installationId, identity };
   };
+  const canReadIncompleteServiceOutput = async (context: ActionExecutorContext,
+    requester: ReturnType<typeof selectServiceRequester>['identity']) => {
+    const { canReadIncompleteSecretMaskingForHost } = await import('@/plugins/runtime/invocation/services/managedServiceNativeLogs');
+    return canReadIncompleteSecretMaskingForHost(context) && requester.kind === 'owner_person';
+  };
   const admitMachineService = async (serverId: string, actionContext: ActionExecutorContext, machineId: string,
     method: string): Promise<CliProjectAdmissionFailure | null> => {
     const denied = await projectAccountAdmission(serverId, actionContext);
@@ -152,6 +157,8 @@ export function createCliMachineResourceActionDeps(
     machineServiceExec: createMachineServiceExecAction({
       ...(params.machineActionDirectTargetTransport ? { directMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
       serverId: projectHomeId, callMachineAction, admit: admitMachineService,
+      canReadIncompleteOutput: (context, machineId) =>
+        canReadIncompleteServiceOutput(context, selectServiceRequester(context, machineId).identity),
       assertCurrent: async context => {
         context.signal?.throwIfAborted();
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
@@ -421,10 +428,7 @@ export function createCliMachineResourceActionDeps(
         serverId: input.serverId, method: RPC_METHODS.MACHINES_SERVICE_LOGS_READ, request: input,
         authority: context.authority, context, effectActionId: 'machines.services.logs.read', exactMachine: true,
         ...(signal ? { signal } : {}) });
-      const [{ withMachineServiceLogTarget }, { canReadIncompleteSecretMaskingForHost }] = await Promise.all([
-        import('@/daemon/local/services/launch/machineServiceTarget'),
-        import('@/plugins/runtime/invocation/services/managedServiceNativeLogs'),
-      ]);
+      const { withMachineServiceLogTarget } = await import('@/daemon/local/services/launch/machineServiceTarget');
       const resource = context.machineServiceLogsResource;
       const logRequester = selectServiceRequester(context, direct.machineId).identity;
       return withMachineServiceLogTarget({ request: { ...input, ...(resource ? { expectedGeneration: resource.expectedGeneration } : {}) }, machineId: direct.machineId, serverId: projectHomeId,
@@ -455,9 +459,8 @@ export function createCliMachineResourceActionDeps(
             const allowed = await canReadServiceEnvironment(input.serverId, environmentId, context);
             if (allowed !== true) return allowed;
           }
+          const allowIncompleteSecretMasking = await canReadIncompleteServiceOutput(context, logRequester);
           observation?.signal.throwIfAborted();
-          const allowIncompleteSecretMasking = canReadIncompleteSecretMaskingForHost(context)
-            && logRequester.kind === 'owner_person';
           const result = await (handle.readLogs?.({ ...(input.cursor ? { cursor: input.cursor } : {}), ...(signal ? { signal } : {}),
             ...(allowIncompleteSecretMasking ? { allowIncompleteSecretMasking: true as const } : {}) })
             ?? { kind: 'unavailable' as const, reason: 'unsupported' as const });

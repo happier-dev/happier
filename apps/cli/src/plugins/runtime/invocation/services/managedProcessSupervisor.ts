@@ -83,7 +83,7 @@ import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provena
 import type { LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { throwNativeServiceControlFailure, type ManagedServiceNativeControlResult } from './managedServiceNativeControl';
 import type { MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol';
-import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from '@/daemon/local/services/launch/serviceCommand';
+import type { AdmittedServiceExecContextV1, ServiceCommandEffectOptions, ServiceCommandV1 } from '@/daemon/local/services/launch/serviceCommand';
 import type { MachineNativeEffectContext, MachineNativeEffectKey } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/processIdentity';
@@ -195,7 +195,8 @@ export type ProjectBuiltinNativeLifecycle = Readonly<{
     inspect(options?: Readonly<{ signal?: AbortSignal; refresh?: true }>): Promise<ManagedServiceNativeObservationV1>;
     admitServiceCommand?(command: ServiceCommandV1, options: Readonly<{ context: MachineNativeEffectContext;
         keys: readonly MachineNativeEffectKey[]; signal?: AbortSignal; environmentOverrides?: Readonly<Record<string, string>>;
-        sensitiveValues?: readonly string[]; assertCurrent(): Promise<void> }>): Promise<AdmittedServiceExecContextV1>;
+        sensitiveValues?: readonly string[]; assertCurrent(): Promise<void> }>
+        & Pick<ServiceCommandEffectOptions, 'allowIncompleteSecretMasking'>): Promise<AdmittedServiceExecContextV1>;
     /** Read-only native launch codec; the host retains its lease until shell-session settlement. */
     shell?(options?: Readonly<{ signal?: AbortSignal }>): Promise<HostAuthorizedPluginExecLaunch>;
     start?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeObservationV1>;

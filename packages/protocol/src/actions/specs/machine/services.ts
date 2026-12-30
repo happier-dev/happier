@@ -8,7 +8,8 @@ import { ManagedServiceNativeStateV1Schema } from '../../../local/services/nativ
 import { MachineServiceNativeRuntimeFactsV1Schema, DeploymentReviewServiceV1Schema } from '../../../local/services/nativeRuntimeFactsV1.js';
 export { MachineServiceNativeRuntimeFactsV1Schema, DeploymentReviewServiceV1Schema,
   type MachineServiceNativeRuntimeFactsV1, type DeploymentReviewServiceV1 } from '../../../local/services/nativeRuntimeFactsV1.js';
-import { MachineServiceExecInputV1Schema, MachineServiceExecResultV1Schema } from '../../../local/services/serviceExecV1.js';
+import { MachineServiceExecInputV1Schema, MachineServiceExecResultV1Schema,
+  projectMachineServiceCommandObservation } from '../../../local/services/serviceExecV1.js';
 export { MachineServiceExecInputV1Schema, MachineServiceExecResultV1Schema,
   type MachineServiceExecInputV1, type MachineServiceExecResultV1 } from '../../../local/services/serviceExecV1.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../../local/services/actionIdsV1.js';
@@ -251,6 +252,7 @@ function createMachineServiceActionSpecs() {
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
   bindings: { mcpToolName: 'machines_services_exec', rpcMethod: RPC_METHODS.MACHINES_SERVICE_EXEC },
   inputSchema: MachineServiceExecInputV1Schema, outputSchema: MachineServiceExecResultV1Schema,
+  projectObservationOutput: projectMachineServiceCommandObservation,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'exec'], visibility: 'canonical' }] },
   inputHints: { description: 'Run a reviewed command on the selected service and see its redacted output.', fields: [
     { path: 'serverId', title: 'Home', widget: 'text', required: true },

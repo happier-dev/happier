@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import type { DeploymentExecEnvPortV1, ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { TerminalProcessExitObservation } from '@/terminal/pty/sessions';
 import { spawnAuthorizedHostExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
-import { machineNativeEffectAdmission, type MachineNativeEffectContext } from './machineNativeEffectAdmission';
+import { machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectOperation } from './machineNativeEffectAdmission';
 import { executeServiceCommandStream } from './serviceCommandStream';
 import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
 import { readTransferPayloadChunk, resolveTransferPayloadSizeBytes, type TransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
@@ -15,6 +15,7 @@ import type { ActionOperationCancellation } from '@/daemon/actionOperations/acti
 export type ServiceCommandV1 = Readonly<{ mode: 'exec' | 'run'; argv: readonly string[] }>;
 type ServiceCommandOutput = Readonly<{ exitCode: number; stdout: string; stderr: string;
     stdoutTruncated: boolean; stderrTruncated: boolean;
+    secretMasking?: 'incomplete';
     stdoutBytes?: number; stdoutChecksumSha256?: string;
     producer?: Readonly<{ exitCode: number; bytes: number; checksumSha256: string; stderr: string; stderrTruncated: boolean }> }>;
 export type ServiceCommandResultV1 =
@@ -25,7 +26,11 @@ export type StoppableServiceCommandResultV1 = ServiceCommandResultV1 | (Readonly
 export type ServiceCommandRuntimeForHost = Readonly<{ exec: ExecService; envPort: DeploymentExecEnvPortV1;
     assertCurrent(): Promise<void>; settleNative(): Promise<void> }>;
 export type ServiceCommandCancellation = ActionOperationCancellation;
-export type HostServiceCommandLaunch = HostAuthorizedPluginExecLaunch & Readonly<{ stopNative?(): Promise<void> }>;
+export type ServiceCommandEffectOptions = Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal;
+    cancellation?: ServiceCommandCancellation; allowIncompleteSecretMasking?: true }>;
+export type HostServiceCommandLaunch = HostAuthorizedPluginExecLaunch & Readonly<{
+    stopNative?(): Promise<void>; secretMasking?: 'incomplete';
+}>;
 
 const stopDockerCommand = `
 pattern=HAPPIER_COMMAND_ID=$1
@@ -52,7 +57,7 @@ if signal_matching check; then exit 1; fi
 printf '%s' stopped
 `;
 
-export function bindDockerServiceCommandForHost(launch: HostAuthorizedPluginExecLaunch, input: Readonly<{
+export function bindDockerServiceCommandForHost(launch: HostServiceCommandLaunch, input: Readonly<{
     prefix: readonly string[]; container: string; argv: readonly string[]; operationId: string;
 }>): HostServiceCommandLaunch {
     const execArgs = [...input.prefix, 'exec'];
@@ -286,7 +291,7 @@ async function execute(capture: CommandCapture, cancellation?: ServiceCommandCan
             retainLaunch(value) { release = value; } });
         dispatched = true;
         // The process's own disposal ends this subscription.
-        if (capture.onOutput) process.handle.onOutput(({ stream, data }) => capture.onOutput!(stream, data));
+        if (capture.onOutput && !launch.secretMasking) process.handle.onOutput(({ stream, data }) => capture.onOutput!(stream, data));
         if (launch.stopNative) {
             unsubscribe = cancellation?.onRequest(request => request ? requestNativeStop() : undefined) ?? unsubscribe;
             signal?.addEventListener('abort', onNativeAbort, { once: true });
@@ -356,7 +361,8 @@ async function execute(capture: CommandCapture, cancellation?: ServiceCommandCan
         }
         const completed = { kind: stopped ? 'stopped' as const : 'completed' as const, exitCode: result.termination.observed.exitCode,
             stdout: Buffer.from(result.stdout).toString('utf8'), stderr: Buffer.from(result.stderr).toString('utf8'),
-            stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated, ...measurement };
+            stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated, ...measurement,
+            ...(launch.secretMasking ? { secretMasking: launch.secretMasking } : {}) };
         if (!custodyPending) await releaseOrMarkUnsettled();
         return completed;
     } catch (error) {

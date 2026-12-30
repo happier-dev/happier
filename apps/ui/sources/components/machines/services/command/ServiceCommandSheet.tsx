@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { buildLogIndexV1 } from '@happier-dev/forge-ci/runtime';
-import type { WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
+import type { MachineServiceCommandOutcomeV1 } from '@happier-dev/protocol/local/services/serviceExecV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { NativeLogLines, isNativeLogBlank } from '@/components/machines/services/MachineServiceLogs';
@@ -299,7 +299,7 @@ function ServiceCommandResult(
       }
     >
       {finished ? (
-        <CommandOutput output={finished.output} />
+        'stdout' in finished.output ? <CommandOutput output={finished.output} /> : null
       ) : (
         <SurfaceStateCard
           testID="service-command.waiting"
@@ -313,7 +313,7 @@ function ServiceCommandResult(
 }
 
 function CommandOutput(
-  props: Readonly<{ output: WorkflowMachineCommandOutputV1 }>,
+  props: Readonly<{ output: Extract<MachineServiceCommandOutcomeV1, { stdout: string }> }>,
 ) {
   const { theme } = useUnistyles();
   const { output } = props;
@@ -339,7 +339,11 @@ function CommandOutput(
     output.stdoutTruncated === true || output.stderrTruncated === true;
   return (
     <View style={styles.output}>
-      {/* The sheet's subtitle already says that secrets are hidden; only a shortened output needs a line of its own. */}
+      {output.secretMasking ? (
+        <Text variant="meta" style={{ color: theme.colors.state.warning.textForeground }}>
+          {t('machineServices.logs.maskingIncomplete')}
+        </Text>
+      ) : null}
       {truncated ? (
         <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
           {t('machineServices.command.redactedTruncated')}

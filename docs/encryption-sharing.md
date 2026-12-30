@@ -33,9 +33,14 @@ before native log I/O when that lease is absent or closed, with the
 `secret_redaction_unavailable` error, `secret_redaction_redeploy_required` cause
 and `redeploy_environment` remedy in the Action result. Only the Machine owner
 or an admitted Manage requester making a verified direct present-user host
-invocation can receive an explicitly incomplete-masking page. Approval replay
-and unknown requester authority retain the refusal. Normal redeploy restores
-masking; retrying or reopening current grants cannot recover that lease.
+invocation can receive an explicitly incomplete-masking log page. The same
+requesters acting directly in the App can run a finite service command after
+the lease is lost. The live reply warns that masking may be incomplete while
+Activity and joined replies keep only the outcome and masking status. Agents,
+MCP, API tokens, Use grantees, approval replay and unknown authority retain the
+command refusal. Interactive service shells require the original lease because
+terminal reads cannot verify a direct App requester. Normal redeploy restores
+masking. Retrying or reopening current grants cannot recover that lease.
 
 The bundled 1Password source is `happier.secret-source.onepassword/onepassword`.
 Its declaration supplies the editor's source choice; the personal Saved Secret

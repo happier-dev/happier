@@ -35,9 +35,9 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ProjectServiceRelocateInputV1, ProjectServiceMoveStartClaimResultV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
-import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/commandOutputV1';
 import { MACHINE_SERVICE_EXEC_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
-import { MachineServiceExecResultV1Schema } from '@happier-dev/protocol/local/services/serviceExecV1';
+import { MachineServiceCommandOutcomeV1Schema, MachineServiceExecResultV1Schema,
+  projectMachineServiceCommandObservation } from '@happier-dev/protocol/local/services/serviceExecV1';
 import { MachineStorageDockerPruneResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineAdminAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineRebootResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/reboot';
@@ -648,7 +648,9 @@ export function createActionOperationRunner(deps: Readonly<{
             ? MachineServiceAdoptResultV1Schema.safeParse(nativeOutcome.result).data : undefined;
           const failureResult = !executionResult.ok
             ? (executionResult.errorCode === 'cancelled'
-                ? action.actionId === MACHINE_SERVICE_EXEC_ACTION_ID ? WorkflowMachineCommandOutputV1Schema.safeParse(executionResult.details).data : undefined
+                ? action.actionId === MACHINE_SERVICE_EXEC_ACTION_ID
+                  ? MachineServiceCommandOutcomeV1Schema.safeParse(projectMachineServiceCommandObservation(executionResult.details)).data
+                  : undefined
                 : request.failureResult?.project(executionResult))
               ?? (adoptionProgress?.kind === 'partial' ? adoptionProgress : undefined)
               ?? projectDeploymentTargetLinkFailureV1(action.actionId, executionResult.details)?.details
@@ -664,7 +666,8 @@ export function createActionOperationRunner(deps: Readonly<{
             }
             deps.store.cancel(operationId, projectSessionHandoffFailureDetails(action.actionId, executionResult) ?? failureResult);
           } else if (executionResult.ok) {
-            deps.store.succeed(operationId, executionResult.result, completedBirth);
+            deps.store.succeed(operationId, action.actionId === MACHINE_SERVICE_EXEC_ACTION_ID
+              ? projectMachineServiceCommandObservation(executionResult.result) : executionResult.result, completedBirth);
             settleReviewedIsolationPredecessors({ store: deps.store, scope: request.scope, action, operationId,
               requestInput: request.input, result: executionResult.result, isActive: heldId => active.has(heldId) });
             const completed = deps.store.get(request.scope, operationId)?.domainRef;
@@ -800,7 +803,12 @@ export function createActionOperationRunner(deps: Readonly<{
       const invocation = active.get(existing.operationId);
       if (invocation) {
         if (existing.setupReview) invocation.resumeSetupReview();
-        return await observeInvocation(existing.operationId, invocation);
+        const observed = await observeInvocation(existing.operationId, invocation);
+        if (action.actionId !== MACHINE_SERVICE_EXEC_ACTION_ID) return observed;
+        if (observed.ok) return { ...observed, result: projectMachineServiceCommandObservation(observed.result) };
+        return observed.errorCode === 'cancelled'
+          ? { ...observed, details: projectMachineServiceCommandObservation(observed.details) }
+          : observed;
       }
       // Deferred approval is an intermediate result from the generic Action
       // executor, not the tracked Action's terminal effect. Retain its receipt as

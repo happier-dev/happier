@@ -288,7 +288,7 @@ it("hands the typed words and the person's press to the Machine once, then shows
   }
 });
 
-it('shows the retained service command exit while the original reply is held', async () => {
+it.each([false, true])('handles Activity settlement ahead of the live reply (incomplete masking: %s)', async incomplete => {
   const admitted = createDeferred<ActionOperationSnapshotV1>();
   const releaseReply = createDeferred<void>();
   operationRpc.request.mockImplementation(async request => {
@@ -306,9 +306,11 @@ it('shows the retained service command exit while the original reply is held', a
       version: 1, operationId: 'service-command-operation', requestId: envelope.requestId,
       revision: 2, actionId, state: 'succeeded', cancellation: 'supported', settledAt: 3,
       scope: { accountId: 'account', machineId: 'machine' }, title: 'Run a command', createdAt: 1, startedAt: 2,
-      result: { exitCode: 7, stdout: 'retained service output\n', stderr: 'command warning\n' },
+      result: incomplete ? { exitCode: 7, secretMasking: 'incomplete' }
+        : { exitCode: 7, stdout: 'retained service output\n', stderr: 'command warning\n' },
     });
     await releaseReply.promise;
+    if (incomplete) return { exitCode: 7, stdout: 'private live service output', stderr: '', secretMasking: 'incomplete' };
     throw new TypeError('Service command response lost');
   });
   const screen = await render();
@@ -317,6 +319,16 @@ it('shows the retained service command exit while the original reply is held', a
     await vi.waitFor(() => expect(screen.findHostByTestId('service-command.run')!.props.accessibilityState?.disabled).toBe(false));
     await screen.pressByTestIdAsync('service-command.run');
     await vi.waitFor(() => expect(received).toHaveLength(1));
+    if (incomplete) {
+      await vi.waitFor(() => expect(operationRpc.request.mock.calls.some(([request]) => request.method === ACTION_OPERATION_RPC_METHODS_V2.list)).toBe(true));
+      expect(screen.getTextContent()).not.toContain('private live service output');
+      releaseReply.resolve();
+      await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain('private live service output');
+        expect(screen.getTextContent()).toContain(t('machineServices.logs.maskingIncomplete'));
+      });
+      return;
+    }
     await vi.waitFor(() => {
       expect(screen.getTextContent()).toContain('retained service output');
       expect(screen.getTextContent()).toContain('command warning');

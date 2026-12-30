@@ -13,7 +13,7 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionI
 import { MachineSetupOperationReferenceV1Schema, MachineSetupReviewedStepV1Schema } from '../../machines/setup/machineSetupOperationV1.js';
 import { MachineSetupSourceProposalV1Schema } from '../../machines/setup/machineSetupSourcesV1.js';
 import { MachineServiceAdoptResultV1Schema } from '../../local/services/adoptionV1.js';
-import { WorkflowMachineCommandOutputV1Schema } from '../../workflows/commandOutputV1.js';
+import { MachineServiceCommandOutcomeV1Schema } from '../../local/services/serviceExecV1.js';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_EXEC_ACTION_ID } from '../../local/services/actionIdsV1.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import { ProjectSourceIdentityV1Schema } from '../../projects/sources/projectSourceIdentityV1.js';
@@ -782,7 +782,7 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     const handoffCancellation = snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1 && snapshot.state === 'cancelled'
       && SessionHandoffCancellationDetailsV1Schema.safeParse(snapshot.result).success;
     const stoppedServiceCommand = snapshot.state === 'cancelled' && snapshot.actionId === MACHINE_SERVICE_EXEC_ACTION_ID
-      && WorkflowMachineCommandOutputV1Schema.safeParse(snapshot.result).success;
+      && MachineServiceCommandOutcomeV1Schema.safeParse(snapshot.result).success;
     const backupSettlement = snapshot.state === 'failed' || snapshot.state === 'cancelled';
     const backup = backupSettlement && isDeploymentBackupActionIdV1(snapshot.actionId)
       ? DeploymentBackupFailureResultV1Schema.safeParse(snapshot.result) : null;
@@ -910,7 +910,7 @@ export function readActionOperationTerminalResultV1(snapshot: ActionOperationSna
   if (snapshot.state === 'cancelled') {
     const details = snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1
       ? SessionHandoffCancellationDetailsV1Schema.safeParse(snapshot.result).data
-      : snapshot.actionId === MACHINE_SERVICE_EXEC_ACTION_ID ? WorkflowMachineCommandOutputV1Schema.safeParse(snapshot.result).data
+      : snapshot.actionId === MACHINE_SERVICE_EXEC_ACTION_ID ? MachineServiceCommandOutcomeV1Schema.safeParse(snapshot.result).data
         : projectDeploymentBackupFailureResultV1(snapshot.actionId, 'cancelled', snapshot.result);
     return { ok: false, errorCode: 'cancelled', error: 'cancelled', ...(details ? { details } : {}), ...metadata };
   }
