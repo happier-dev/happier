@@ -24,7 +24,7 @@ import {
 import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 
-import { accountTriggerRemoval, type AccountTriggerRow } from './accountTriggerRows';
+import { accountTriggerRemoval, readRecurringDataViewDelivery, type AccountTriggerRow } from './accountTriggerRows';
 import { describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
 import { buildTriggerDefinition, readTriggerWhen, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
@@ -213,6 +213,10 @@ export function useAccountWorkflowEditor(props: Readonly<{
             } finally {
                 setPending((current) => { const next = new Set(current); next.delete(set.automationId); return next; });
             }
+            return;
+        }
+        if (readRecurringDataViewDelivery(set)?.id === row.triggerId) {
+            setOpen({ set, triggerId: row.triggerId, anchor });
             return;
         }
         if (readWorkflowTriggerSetForm(set, row.triggerId) === null) {

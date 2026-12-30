@@ -3,6 +3,11 @@ import * as React from 'react';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { WorkflowsColumn } from '@/components/workflows/column/WorkflowsColumn';
 import { WorkflowsGate } from '@/components/workflows/gating/WorkflowsGate';
+import { Item } from '@/components/ui/lists/Item';
+import { readRecurringDataViewDelivery } from '../triggers/accountTriggerRows';
+import { formatTriggerSummary } from '../triggers/formatTriggerSummary';
+import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
+import { useWorkflowTriggerSets } from '../triggers/useWorkflowTriggerSets';
 
 import { WorkflowsLibraryHome } from './WorkflowsLibraryHome';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -30,10 +35,22 @@ function DataViewSchedule(props: Readonly<{
         const retirement = lifetime?.onRetire(onRequestClose);
         return () => retirement?.dispose();
     }, [lifetime, onRequestClose]);
-    return lifetime ? <React.Suspense fallback={null}>
+    const read = useWorkflowTriggerSets({ scope: 'account_inline' }, lifetime);
+    const editor = useAccountWorkflowEditor({ read, accountLifetime: lifetime, titlesEnabled: false });
+    if (!lifetime) return null;
+    if (editor.popover) return editor.popover;
+    const schedules = read.sets.flatMap(set => {
+        if (set.hostedDataViewArtifactId !== props.artifactId) return [];
+        const trigger = readRecurringDataViewDelivery(set);
+        return trigger ? [<Item key={set.automationId} testID={`data-view-schedule:${set.automationId}`}
+            title={formatTriggerSummary(trigger)} subtitle={set.name}
+            onPress={() => { void editor.open({ automationId: set.automationId, triggerId: trigger.id }, props.anchorRef); }} />] : [];
+    });
+    return <React.Suspense fallback={null}>
         <LazyNewAccountTriggerPopover anchorRef={props.anchorRef} accountLifetime={lifetime} scheduleOnly
-            initialDataView={{ artifactId: props.artifactId, title: props.title }} onRequestClose={onRequestClose} />
-    </React.Suspense> : null;
+            initialDataView={{ artifactId: props.artifactId, title: props.title }} onRequestClose={onRequestClose}
+            savedSchedules={schedules} />
+    </React.Suspense>;
 }
 
 /**

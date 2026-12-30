@@ -194,6 +194,14 @@ export function readAccountCloudDataViewSchedule(
     return set.observationOnly && set.triggers.length === 1 && trigger?.kind === 'schedule' ? trigger : undefined;
 }
 
+export function readRecurringDataViewDelivery(
+    set: Pick<WorkflowTriggerSetV1, 'hostedDataViewArtifactId' | 'observationOnly' | 'triggers'>,
+) {
+    const trigger = readAccountCloudDataViewSchedule(set);
+    return set.hostedDataViewArtifactId && set.observationOnly?.brokerDelivery && trigger && trigger.schedule.kind !== 'once'
+        ? trigger : undefined;
+}
+
 /**
  * The `workflow.trigger.remove` request for Delete on an Account trigger row. A standalone Cloud
  * schedule or inline Workflow with just one trigger is removed as a whole. A saved Workflow keeps

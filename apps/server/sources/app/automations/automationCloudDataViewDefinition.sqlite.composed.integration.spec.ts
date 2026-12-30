@@ -114,7 +114,7 @@ describe('hosted Data View Automation definition', () => {
         }, { authentication: 'real' });
     });
 
-    it('admits a Broker delivery schedule only from the present Account sign-in', async () => {
+    it('sets and edits a Broker delivery schedule from the present Account sign-in', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const view = await db.dataView.create({ data: {
             accountId: owner.id, viewArtifactId: randomUUID(), sourceKind: 'broker_delivery',
@@ -127,6 +127,7 @@ describe('hosted Data View Automation definition', () => {
         ]);
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const automationId = randomUUID();
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
             const payload = {
                 automationId, name: 'Checkout', enabled: true, assignments: [],
                 cloudDataView: { dataViewId: view.id, revision: 1 },
@@ -135,8 +136,8 @@ describe('hosted Data View Automation definition', () => {
                     permission: { permissionId: randomUUID(), permissionDigest: Buffer.alloc(32, 0xaa).toString('base64url') },
                     input: { sealedOperand: { keyId: 'broker-key', ciphertext: 'YQ' } },
                 } },
-                triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
-                    kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 1_000_000 },
+                triggers: [{ triggerId, trigger: {
+                    kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 900_000, scheduleExpr: null, timezone: null },
                 } }],
             };
             const save = (credential: string) => app.inject({ method: 'POST', url: '/v3/automations',
@@ -149,6 +150,31 @@ describe('hosted Data View Automation definition', () => {
             const created = await save(personToken);
             expect(created.statusCode, created.body).toBe(200);
             expect(created.json()).toMatchObject({ id: automationId, observationOnly: payload.observationOnly });
+            const current = AutomationDefinitionDetailSchema.parse(created.json());
+            const headers = { authorization: `Bearer ${personToken}` };
+            const schedule = { kind: 'interval', everyMs: 1_800_000, scheduleExpr: null, timezone: null };
+            const preview = await app.inject({ method: 'POST', url: '/v3/automations/query', headers, payload: { proposedSchedule: schedule } });
+            expect(preview.statusCode, preview.body).toBe(200);
+            const nextRunAt = preview.json().nextRunAt;
+            const update = (intervalStartsAt: number) => app.inject({
+                method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
+                    expectedTemplateVersion: current.templateVersion,
+                    name: payload.name, description: null, enabled: true, cloudDataView: payload.cloudDataView,
+                    observationOnly: { ...payload.observationOnly, templateVersion: current.templateVersion + 1,
+                        brokerDeliveryReview: 'YQ', brokerDelivery: { ...payload.observationOnly.brokerDelivery,
+                            permission: { ...payload.observationOnly.brokerDelivery.permission, permissionId: randomUUID() } } },
+                    assignments: [], removedTriggers: [],
+                    triggers: [{ kind: 'existing', triggerId, expectedRevision: current.triggers[0]?.revision,
+                        enabled: true, intervalStartsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }],
+                },
+            });
+            const refusedStart = await update(Date.now() - 1);
+            expect(refusedStart.statusCode, refusedStart.body).toBe(400);
+            const saved = await update(nextRunAt);
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json()).toMatchObject({ id: automationId, triggers: [{ id: triggerId, nextRunAt, schedule }] });
+            const superseded = await update(nextRunAt);
+            expect(superseded.statusCode, superseded.body).toBe(409);
         }, { authentication: 'real' });
     });
 

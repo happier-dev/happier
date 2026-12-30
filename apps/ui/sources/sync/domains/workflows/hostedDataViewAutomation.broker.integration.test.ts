@@ -54,6 +54,8 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover'))
+    .createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 350, placement: 'bottom', presentation: 'sheet' }));
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 
@@ -90,8 +92,20 @@ it('retries the committed schedule and preserves report approvals through replac
 
     // The setup Action emits the real create request. The Home boundary retains its reviewed cursor.
     let startsAt = Date.now() - 86_400_000;
-    home.answer(serverId, 'POST /v3/automations/query', { select: () => ({ body: { status: 'ready', nextRunAt: startsAt } }) });
     const automations = createWorkflowAutomationHttpBoundary();
+    home.answer(serverId, 'POST /v3/automations/query', { select: async (raw, { url, init }) => {
+        if (typeof raw === 'object' && raw !== null && 'proposedSchedule' in raw) {
+            return { body: { status: 'ready', nextRunAt: startsAt } };
+        }
+        const response = await automations.handle(new URL(url), init);
+        if (!response?.ok) throw new Error('Expected the Home to list schedules');
+        return { body: await response.json() };
+    } });
+    home.answer(serverId, 'GET /v3/automations', { select: async (_raw, { url, init }) => {
+        const response = await automations.handle(new URL(url), init);
+        if (!response?.ok) throw new Error('Expected the Home to list schedules');
+        return { body: await response.json() };
+    } });
     home.answer(serverId, 'POST /v3/automations', { select: async (raw, request) => {
         const create = AutomationDefinitionCreateRequestSchema.parse(raw);
         const reviewedStart = create.triggers[0]?.intervalStartsAt;
@@ -528,8 +542,63 @@ it('retries the committed schedule and preserves report approvals through replac
                 expect(next.json(), next.body).toMatchObject({ ok: true });
                 expect(sends).toEqual([initialToken, replacementToken]);
 
+                await import('@/components/workflows/triggers/AccountTriggersSection');
+                const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+                const { useAccountWorkflowEditor } = await import('@/components/workflows/triggers/useAccountWorkflowEditor');
+                const { Pressable } = await import('react-native');
+                const { useRef } = await import('react');
+                function OpenSavedReport() {
+                    const anchor = useRef(null);
+                    const editor = useAccountWorkflowEditor({
+                        accountLifetime, read: { sets: [], retry: () => undefined, attachedPage: undefined },
+                    });
+                    return createElement(Fragment, null,
+                        createElement(Pressable, { testID: 'open-saved-report', onPress: () => editor.open(identity, anchor) }),
+                        editor.popover);
+                }
+                const { act } = await import('react');
+                const beforeEdit = automations.rows.get(automationId)!;
+                const editedSchedule = { ...schedule, everyMs: schedule.everyMs * 2 };
+                const originalStart = startsAt;
+                startsAt = Date.now() + editedSchedule.everyMs;
+                const editorScreen = await renderScreen(createElement(Fragment, null,
+                    createElement(OpenSavedReport), createElement(ModalProvider, null, null)));
+                try {
+                    await editorScreen.pressByTestIdAsync('open-saved-report');
+                    await vi.waitFor(() => {
+                        expect(editorScreen.findByTestId('workflows-column-new-trigger-destination'),
+                            editorScreen.getTextContent()).not.toBeNull();
+                        expect(editorScreen.getTextContent()).toContain(delivery.destination.endpoint.id);
+                    });
+                    const period = editorScreen.findAllByType(FieldValueItem)
+                        .find(node => node.props.testID === 'workflows-column-trigger-popover-period');
+                    expect(period?.props.value).toBe('15');
+                    await act(async () => { period?.props.onCommit('30'); });
+                    await act(async () => { editorScreen.pressByTestId('workflows-column-trigger-popover-submit'); });
+                    await vi.waitFor(() => expect(editorScreen.findByTestId('hosted-terms-accept'),
+                        editorScreen.getTextContent()).not.toBeNull());
+                    await editorScreen.pressByTestIdAsync('hosted-terms-accept');
+                    await editorScreen.pressByTestIdAsync('hosted-terms-continue');
+                    await vi.waitFor(() => expect(automations.rows.get(automationId)?.triggers).toMatchObject([
+                        { id: identity.triggerId, schedule: editedSchedule, nextRunAt: startsAt },
+                    ]));
+                    await vi.waitFor(() => expect(editorScreen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull());
+                } finally {
+                    await editorScreen.unmount();
+                    startsAt = originalStart;
+                }
+                expect(await withdrawn(renewed.brokerDelivery.permission)).toBe(true);
+                await expect(renewHostedDataViewAutomation(
+                    { automationId, artifactId, triggerId: identity.triggerId },
+                    newHostedDataViewAutomationDraft(artifactId, review.delivery),
+                    { accountLifetime, signal: new AbortController().signal }, false,
+                    { expectedRevision: beforeEdit.templateVersion, schedule: editedSchedule },
+                )).rejects.toMatchObject({ rawCode: 'currentness_conflict' });
+
                 interruptedPredecessor = undefined;
                 const saved = automations.rows.get(automationId)!;
+                const editedPermission = saved.observationOnly?.brokerDelivery?.permission;
+                if (!editedPermission) throw new Error('Expected the edited schedule approval');
                 const { disarmHostedDataViewTriggers } = await import('./hostedDataViewBroker');
                 await connection.dispose();
                 expect(accountLifetime.isCurrent()).toBe(false);
@@ -540,6 +609,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 await disarmHostedDataViewTriggers(saved, id => id === identity.triggerId,
                     { accountLifetime: newLifetime, signal: new AbortController().signal });
                 expect(await withdrawn(renewed.brokerDelivery.permission)).toBe(true);
+                expect(await withdrawn(editedPermission)).toBe(true);
                 expect(await withdrawn(afterRestart)).toBe(true);
                 const due = await runDue(reviews.get(seed.permissionId)!.brokerDelivery, startsAt + 3 * schedule.everyMs);
                 expect(due.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });

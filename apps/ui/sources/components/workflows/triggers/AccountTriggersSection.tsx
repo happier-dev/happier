@@ -63,7 +63,7 @@ import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { accountTriggerRemoval, projectAccountTriggerRows, readAccountCloudDataViewSchedule, type AccountTriggerRow } from './accountTriggerRows';
+import { accountTriggerRemoval, projectAccountTriggerRows, readAccountCloudDataViewSchedule, readRecurringDataViewDelivery, type AccountTriggerRow } from './accountTriggerRows';
 import { isWorkflowTriggerSourceGone, readRepositoryTriggerFile } from './sessionTriggerGroups';
 import { FieldSelect, TriggerPopover } from './TriggerPopover';
 import { TriggerRow } from './TriggerRow';
@@ -71,8 +71,9 @@ import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from '.
 import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
+import { HostedDataViewScheduleEditor } from './HostedDataViewScheduleEditor';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
-import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
+import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, readHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readTriggerThen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
@@ -203,6 +204,24 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     // History reads the current list's occurrence, not the revision kept open for editing.
     const liveSet = open.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
     const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open.triggerId);
+    const hosted = !open.refusal && openTrigger && readRecurringDataViewDelivery(open.set)?.id === openTrigger.id;
+    const history = openTrigger && open.history ? { title: t('workflows.destination.history.title'),
+        onBack: () => setOpen({ ...open, history: false }),
+        content: <WorkflowTriggerRunHistory automationId={open.set.automationId} triggerId={openTrigger.id}
+            triggerName={formatTriggerSummary(openTrigger)} {...actionOptions} trigger={liveTrigger ?? openTrigger}
+            nextRunAt={liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
+            hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined} /> } : undefined;
+    const onToggleEnabled = openSpent || (open.refusal !== undefined && !open.sourceUnavailable) || open.set.legacy?.lockedReason === 'review_required'
+        ? undefined : { enabled: openEnabled, onPress: () => {
+            setOpen(null);
+            void toggle({ automationId: open.set.automationId, triggerId: open.triggerId }, !openEnabled);
+        } };
+    if (hosted && openTrigger && open.set.hostedDataViewArtifactId) return <HostedDataViewScheduleEditor
+        key={`${open.set.automationId}:${openTrigger.id}`}
+        set={open.set} triggerId={openTrigger.id} artifactId={open.set.hostedDataViewArtifactId}
+        anchorRef={open.anchor} {...actionOptions} onRequestClose={() => setOpen(null)}
+        onHistory={() => setOpen({ ...open, history: true })} pushedPage={history} onToggleEnabled={onToggleEnabled}
+        onWritten={refresh} />;
     return (
         <AccountTriggerPopover
             key={`${open.set.automationId}:${open.triggerId ?? 'manual'}`}
@@ -215,18 +234,10 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             {...actionOptions}
             onRequestClose={() => setOpen(null)}
             {...(openTrigger ? { onHistory: () => setOpen({ ...open, history: true }) } : {})}
-            {...(openTrigger && open.history ? { pushedPage: { title: t('workflows.destination.history.title'),
-                onBack: () => setOpen({ ...open, history: false }),
-                content: <WorkflowTriggerRunHistory automationId={open.set.automationId} triggerId={openTrigger.id}
-                    triggerName={formatTriggerSummary(openTrigger)} {...actionOptions} trigger={liveTrigger ?? openTrigger}
-                    nextRunAt={liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
-                    hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined} /> } } : {})}
+            pushedPage={history}
             onWritten={refresh}
             {...(openSpent ? { subtitle: joinHappierFacts(openSpent.line, t('workflows.triggers.once.runAgain')) } : {})}
-            {...(openSpent || (open.refusal !== undefined && !open.sourceUnavailable) || open.set.legacy?.lockedReason === 'review_required' ? {} : { onToggleEnabled: { enabled: openEnabled, onPress: () => {
-                setOpen(null);
-                void toggle({ automationId: open.set.automationId, triggerId: open.triggerId }, !openEnabled);
-            } } })}
+            onToggleEnabled={onToggleEnabled}
             onSaveAsWorkflow={(target) => openTriggerAsWorkflow(target, {
                 scope: 'account', automationId: open.set.automationId,
                 ...(open.triggerId === null ? {} : { triggerId: open.triggerId }), expectedRevision: open.set.revision,
@@ -667,6 +678,7 @@ type NewAccountTriggerPopoverProps = Readonly<{
     scheduleOnly?: true;
     /** The saved Data View New schedule was opened for: chosen for a cloud read, named in the prompt anywhere else. */
     initialDataView?: HostedDataViewSelection;
+    savedSchedules?: React.ReactNode;
     /** A Machine schedule opened inside a Workflow is added to that Workflow's unsaved draft. */
     onAddWorkflowSchedule?: (when: Extract<TriggerWhenValue, { kind: 'schedule' }>, project: WorkflowRunsOnTargetV1 | null) => void;
 }>;
@@ -830,6 +842,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             } : undefined}
             setRows={(when) => committed ? <Item testID="workflows-column-new-trigger-committed-view" mode="info"
                 title={t('workflows.triggers.hosted.view')} detail={view?.title} showChevron={false} /> : <>
+                {props.savedSchedules}
                 {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
                     environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
@@ -876,13 +889,9 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     if (write.trigger?.kind !== 'schedule' || view === null) return false;
                     const lifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
                     if (!lifetime?.isCurrent()) return false;
-                    if (!cloudDraft.current && delivery.outcome !== 'read') {
-                        const { destination, credential, condition, outcome } = delivery;
-                        if (!destination || !credential || (outcome === 'alert' && !condition)) return false;
-                        cloudDraft.current = newHostedDataViewAutomationDraft(view.artifactId, condition && outcome === 'alert'
-                            ? { kind: 'alert', condition, destination, credential } : { kind: 'digest', destination, credential });
-                    }
-                    const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId);
+                    const selectedDelivery = readHostedScheduleDelivery(delivery);
+                    if (delivery.outcome !== 'read' && !selectedDelivery) return false;
+                    const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId, selectedDelivery);
                     let created = false;
                     try {
                         created = await saveHostedDataViewAutomation(draft, write.trigger, lifetime);

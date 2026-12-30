@@ -142,7 +142,7 @@ type TriggerPopoverBaseProps = Readonly<{
     scope?: 'session' | 'account';
     pullRequestLinks?: readonly Readonly<{ repository: string; number: number }>[];
     /** `null` adds a new trigger. */
-    initial: TriggerFormValue | null;
+    initial: TriggerFormValue | Readonly<{ when: Extract<TriggerWhenValue, { kind: 'schedule' }>; enabled: boolean; then?: never }> | null;
     workflowOptions: readonly TriggerWorkflowOption[];
     /** The Workflow already committed by this open Activity form. */
     fixedWorkflow?: Pick<TriggerWorkflowOption, 'ref' | 'title'>;
@@ -160,6 +160,7 @@ type TriggerPopoverBaseProps = Readonly<{
     }>;
     /** A placement with a fixed zone for recurring schedules shows the same zone it submits. */
     recurringScheduleTimezone?: string;
+    recurringOnly?: boolean;
     /** The title of a new trigger's popover; defaults to "New trigger". */
     newTitle?: string;
     /** The line under the title (a saved trigger's next occurrence), when its owner knows it. */
@@ -881,7 +882,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 showChevron={false} /> : null}
                             {!props.manual && displayedWhen.kind === 'schedule' ? <ScheduleRows testID={props.testID}
                                 currentUiContextCommandScope={commandScope} when={displayedWhen} cronError={cronError} preview={preview}
-                                recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined}
+                                recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined} recurringOnly={props.recurringOnly}
                                 onChange={next => setWhen(next.kind === 'schedule' && next.once === undefined && when.kind === 'schedule'
                                     && props.recurringScheduleTimezone ? { ...next, timezone: when.timezone } : next)} /> : null}
                             {!props.manual && isSessionLifecycleWhen(when) ? <Item

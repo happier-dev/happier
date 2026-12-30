@@ -6521,13 +6521,15 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 const savedGsc = retainedGsc ? AutomationCloudGscTargetSchema.safeParse(existing.cloudGrowthTarget).data : undefined;
                 const reviewedGsc = retainedGsc && savedGsc !== undefined && savedGsc.gscProperty === cloudGrowth.gscProperty
                     && cloudGrowth.secret === undefined;
-                const pausedDataView = cloudDataView && (!existing.enabled || !trigger.enabled);
-                if ((!reviewedGsc && !pausedDataView) || !params.input.enabled || !(item.enabled ?? trigger.enabled)
+                const reviewedDataView = cloudDataView && (!existing.enabled || !trigger.enabled
+                    || (params.input.observationOnly?.brokerDelivery !== undefined
+                        && params.input.observationOnly.brokerDeliveryReview !== undefined));
+                if ((!reviewedGsc && !reviewedDataView) || !params.input.enabled || !(item.enabled ?? trigger.enabled)
                     || trigger.kind !== 'schedule' || item.trigger?.kind !== 'schedule'
                     || (reviewedGsc && item.trigger.schedule.kind !== 'interval') || !item.trigger.advanceRevision) {
                     throw new AutomationValidationError('A reviewed start requires an enabled hosted schedule');
                 }
-                if (pausedDataView) assertReviewedHostedDataViewStart(item.trigger.schedule, item.intervalStartsAt, new Date());
+                if (reviewedDataView) assertReviewedHostedDataViewStart(item.trigger.schedule, item.intervalStartsAt, new Date());
             }
             const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
             if (!unchanged) changedTriggerIds.add(item.triggerId);
