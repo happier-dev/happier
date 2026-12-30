@@ -1,6 +1,6 @@
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DiscussionPostInputV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionTextMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
     readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type SessionQuestionHandlerV1, type SessionQuestionHandoverMessageV1, type SessionQuestionHandoverRecipientV1,
@@ -31,7 +31,7 @@ export type GivenQuestion = Readonly<{
     /** The message to the holder: the question, its choices and the giver's note. Never anything else of the asking Session. */
     text: string;
     /** For a person, in place of `text`: the parts after their name. Every message ends with the link that carries their answer. */
-    personParts?: (link: string) => DiscussionPostInputV1['content']['parts'];
+    personParts?: (link: string) => DiscussionTextMessageContentV1['parts'];
     /** What an agent copies into its answer. */
     questions: readonly Readonly<{ answerKey: string; question: string; options: readonly Readonly<{ answerValue: string; label: string }>[] }>[];
 }>;
@@ -103,7 +103,7 @@ async function readQuestionHolder(input: AskingQuestion): Promise<SessionQuestio
         }, async authority => {
             const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: input.sessionId,
                 includeTurns: false, includeMetadataTupleMutationSnapshot: false });
-            if (session.share || session.access?.role === 'recipient') return null;
+            if (session.access?.role === 'recipient') return null;
             if (!session.agentState) return undefined;
             return readAskingRequest(input, session)?.currentHandler ?? null;
         });
@@ -174,7 +174,7 @@ async function postToHolder(input: GivenQuestion, message: SessionQuestionHandov
             turnId: input.turnId, requestCreatedAt: input.requestCreatedAt, handoverLocalId: message.localId,
         });
         const link = `${resolveAppUrlProtocol()}//${href}`;
-        const content: DiscussionPostInputV1['content'] = { v: 1, parts: [{ t: 'mention', participant }, ...(input.personParts?.(link)
+        const content: DiscussionTextMessageContentV1 = { v: 1, parts: [{ t: 'mention', participant }, ...(input.personParts?.(link)
             ?? [{ t: 'text' as const, text: ` ${input.text}\n\n[Answer in the asking Session’s form](${link}).`.normalize('NFC') }])] };
         return readPosted(await client.post({ discussionId: message.discussionId, localId: message.localId, content }));
     }
@@ -235,7 +235,7 @@ export async function giveQuestion(input: GivenQuestion & Readonly<{
     if (input.to.kind === 'person' && !message.discussionId) {
         const { accountId } = input.to;
         try {
-            const { candidates } = await inspectSessionAccessCandidates({ scope: input.scope, availability: 'available',
+            const { candidates } = await inspectSessionAccessCandidates({ scope: input.scope,
                 sessionId: input.sessionId, subjects: [{ kind: 'account', accountId }], includeRecipientReadAccess: true,
             });
             const candidate = candidates.find(row => row.subject.kind === 'account' && row.subject.accountId === accountId);

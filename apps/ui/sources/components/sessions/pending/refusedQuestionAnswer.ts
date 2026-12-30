@@ -22,7 +22,7 @@ export function readRefusedQuestionAnswer(
     if (!request || (answer.turnId && request.turnId && answer.turnId !== request.turnId)) return null;
     const input = normalizeAskUserQuestionInput(request.arguments);
     if (!input) return null;
-    const answers = describeRecordedAnswers(input.questions, answer);
+    const answers = describeRecordedAnswers(input.questions, 'answers' in answer ? answer : null);
     if (!answers) return null;
     return {
         lines: input.questions.map((question) => ({

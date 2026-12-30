@@ -68,8 +68,8 @@ export function useQuestionHolder(input: Readonly<{
     const messages = useDiscussionThread(scope, discussionId)?.messages;
     const said = React.useMemo(() => {
         const asked = messages?.find(message => message.localId === localId);
-        const reply = asked && messages?.findLast(message => message.authorAccountId === accountId && !message.producerV1 && message.seq > asked.seq
-            && (!message.replyTarget || message.replyTarget.kind === 'message' && message.replyTarget.messageId === asked.id));
+        const reply = asked && messages?.filter(message => message.authorAccountId === accountId && !message.producerV1 && message.seq > asked.seq
+            && (!message.replyTarget || message.replyTarget.kind === 'message' && message.replyTarget.messageId === asked.id)).at(-1);
         return reply?.content ? readDiscussionMessagePartsV1(reply.content).flatMap(part => part.t === 'text' ? [part.text] : []).join('').trim() : '';
     }, [accountId, localId, messages]);
 

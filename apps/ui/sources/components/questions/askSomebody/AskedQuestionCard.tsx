@@ -33,7 +33,7 @@ export function AskedQuestionCard(props: React.PropsWithChildren<Readonly<{
             {props.description ? <Text variant="body" style={styles.quiet}>{props.description}</Text> : null}
         </View>
         {choices.length > 0 ? <AskUserQuestionChoices paired questionIndex={props.index} questionLabel={question} choices={choices} multiSelect={props.multiSelect}
-            selected={props.selected} recommendedIndex={null} canInteract={!closed} inTray={false} messageId={props.messageId}
+            selected={props.selected} recommendedIndex={null} canInteract={!closed} messageId={props.messageId}
             onToggle={props.onToggle} onSubmitKey={props.onSubmit} /> : null}
         {words ? <HappierFieldBoxHeightScope heightPx={42}><FieldTextInput testID={`${testID}.words`} value={words.value} editable={!closed} accessibilityLabel={words.label}
             placeholder={words.placeholder} onChangeText={words.onChange} onSubmitEditing={() => { props.onSubmit(); }} /></HappierFieldBoxHeightScope> : null}
