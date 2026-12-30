@@ -3242,7 +3242,7 @@ class AuthModule {
         await retireSignInBoundStateInTx(tx, userId, "all");
         // The new epoch already refuses arms sealed for this Home. A private Broker arm has no epoch check, so deleting the
         // Home's record is what stops it; the Broker keeps its own copy.
-        await withdrawHostedEscrowArmsInTx(tx, userId, new Date());
+        await withdrawHostedEscrowArmsInTx(tx, userId, new Date(), 'account_change');
         // Every reader is withdrawn here, so the pending PQ upgrade may complete (as revoke-one and legacy sign-out do).
         await completeAccountContentRootUpgradeInTx(tx, userId);
         return account.tokenEpoch;

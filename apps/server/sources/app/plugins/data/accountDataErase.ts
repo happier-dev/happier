@@ -1083,7 +1083,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         await retireTeamArtifactsForAccountErasureInTx(tx, input.accountId, precondition.teamArtifactsLosingCustody);
         // Retirement can commit even when external cleanup leaves the Account in place.
         await clearManagedServerEnrollmentsInTx(tx, input.accountId);
-        await withdrawHostedEscrowArmsInTx(tx, input.accountId, input.now ?? new Date());
+        await withdrawHostedEscrowArmsInTx(tx, input.accountId, input.now ?? new Date(), 'hosted_escrow');
         for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
         }

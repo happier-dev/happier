@@ -1180,8 +1180,10 @@ encrypted Account, the person's own Channel daemon
 opens the saved installation recipient with the Account content root and seals
 the message for that installation. It verifies the returned Run key against the
 key derived from the current root and the saved placement before sending a reply.
-After replacing the recovery key, save the Workflow again before using that
-trigger. A reply host without the content root reports `waiting_for_keys`.
+Switching Account encryption mode, signing out everywhere or replacing the
+recovery key clears the kept start and its conversation recipient. Save the
+Workflow again before using that trigger. The hosted escrow setting applies
+to starts held by Happier. A reply host without the content root reports `waiting_for_keys`.
 In 0.3 development, the App also converts a retained Workflow Run's ordered
 step destination rows with their root invocation. The Home writes both in the
 Account conversion transaction. The digest stays valid because it covers the

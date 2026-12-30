@@ -75,7 +75,7 @@ export async function setAutomationHostedEscrowSetting(accountId: string, enable
             data: { automationHostedEscrowEnabled: enabled },
         });
         if (!enabled) {
-            await withdrawHostedEscrowArmsInTx(tx, accountId, new Date());
+            await withdrawHostedEscrowArmsInTx(tx, accountId, new Date(), 'hosted_escrow');
             return true;
         }
         if (updated.count === 1) return true;

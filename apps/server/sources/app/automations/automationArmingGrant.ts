@@ -850,11 +850,19 @@ export async function endUnbegunArmedWorkflowRunInTx(
 }
 
 /** Arms held by Happier: sealed for this Home or for the person's private Broker. One opt-in admits and withdraws both. */
-function heldByHappierArmsWhere(accountId: string): Prisma.AutomationWhereInput {
-    return { accountId, OR: [
-        { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'hosted_escrow') },
-        { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'private_provision_broker') },
-    ] };
+const heldStartWithdrawal = {
+    hosted_escrow: 'hosted_escrow',
+    private_provision_broker: 'hosted_escrow',
+    kept_start: 'account_change',
+} satisfies Record<NonNullable<AutomationArmingGrantV1['issuerMode']>, 'hosted_escrow' | 'account_change'>;
+
+function heldStartArmsWhere(
+    accountId: string, scope: 'hosted_escrow' | 'account_change' = 'hosted_escrow',
+): Prisma.AutomationWhereInput {
+    return { accountId, OR: Object.entries(heldStartWithdrawal)
+        .filter(([, withdrawal]) => scope === 'account_change' || withdrawal === scope)
+        .map(([issuerMode]) => ({ armedWorkflowGrant: jsonPathEquals(['issuerMode'], issuerMode) })),
+    };
 }
 
 /**
@@ -880,7 +888,7 @@ export async function loadAutomationArmingReadbacks(
     if (armed.length === 0) return undefined;
     const ids = { in: armed.map(row => row.id) };
     const [hosted, team] = await Promise.all([
-        db.automation.findMany({ where: { ...heldByHappierArmsWhere(accountId), id: ids }, select: { id: true } }),
+        db.automation.findMany({ where: { ...heldStartArmsWhere(accountId), id: ids }, select: { id: true } }),
         db.automation.findMany({ where: { accountId, id: ids, AND: [
             { armedWorkflowGrant: jsonPathEquals(['armingDelegation', 'delegate', 'kind'], 'teamController') },
             { NOT: { armedWorkflowGrant: jsonPathEquals(['armingDelegation', 'delegate', 'accountId'], accountId) } },
@@ -894,8 +902,10 @@ export async function loadAutomationArmingReadbacks(
 }
 
 /** The caller holds the exclusive Account fence used by arming and erasure. */
-export async function withdrawHostedEscrowArmsInTx(tx: Tx, accountId: string, now: Date): Promise<void> {
-    const where = heldByHappierArmsWhere(accountId);
+export async function withdrawHostedEscrowArmsInTx(
+    tx: Tx, accountId: string, now: Date, scope: 'hosted_escrow' | 'account_change',
+): Promise<void> {
+    const where = heldStartArmsWhere(accountId, scope);
     const arms = await tx.automation.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } });
     if (arms.length === 0) return;
     await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {

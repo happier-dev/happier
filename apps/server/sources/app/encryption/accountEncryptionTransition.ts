@@ -293,7 +293,7 @@ export async function applyAccountEncryptionTransitionInTx(
             data: { missedIssueEvidenceEnvelope: null },
         });
         await cancelAccountPendingDeploymentsInTx(tx, params.accountId);
-        await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date());
+        await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date(), 'account_change');
     }
     const updated = await tx.account.findUniqueOrThrow({
         where: { id: params.accountId },

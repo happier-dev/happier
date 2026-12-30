@@ -31,6 +31,10 @@ import { setTeamPolicyInTx } from '@/app/teams/policy';
 import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { db } from "@/storage/db";
+import { auth } from "@/app/auth/auth";
+import { applyAccountEncryptionTransitionInTx } from "@/app/encryption/accountEncryptionTransition";
+import { verifyAccountContentKeyBindingForAccountPublicKey } from "@/app/encryption/accountContentKeyAdmission";
+import { setAutomationHostedEscrowSetting } from "./automationSettingsService";
 import { inTx } from "@/storage/inTx";
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { cancelWorkflowRunTx, failUninitializedWorkflowRunForPrivateRefusal } from '@/app/workflows/workflowRunService';
@@ -337,8 +341,10 @@ describe("automationClaimService (integration)", () => {
     });
 
     it.each([
-        ["plain", false], ["e2ee", false], ["plain", true], ["e2ee", true],
-    ] as const)("opens saved and renewed %s Workflows across claim and reclaim (guest removed: %s)", async (mode, removeGuest) => {
+        ["plain", false, "claim and reclaim"], ["e2ee", false, "claim and reclaim"],
+        ["plain", true, "claim and reclaim"], ["e2ee", true, "claim and reclaim"],
+        ["plain", false, "enable encryption"], ["e2ee", false, "sign out everywhere"],
+    ] as const)("handles %s saved Workflows (guest removed: %s, %s)", async (mode, removeGuest, journey) => {
         const machineId = randomUUID();
         const { accountId: custodianAccountId } = await createAccountWithMachine(machineId, "plain");
         const encrypted = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
@@ -472,6 +478,61 @@ describe("automationClaimService (integration)", () => {
                 } });
 
                 const admitted = await queue(firstTrigger);
+                if (journey !== "claim and reclaim") {
+                    const readRecipient = () => app.inject({
+                        method: "GET", url: `/v3/automations/${automationId}/trigger-recipient-context`,
+                        headers: { "x-test-user-id": accountId },
+                    });
+                    if (mode === "e2ee") {
+                        expect(saved.conversationRecipient).toBeDefined();
+                        const before = await readRecipient();
+                        expect(before.statusCode, before.body).toBe(200);
+                        expect(before.json()).toMatchObject({ conversationRecipient: saved.conversationRecipient });
+                    }
+                    expect(await setAutomationHostedEscrowSetting(accountId, true)).toBe(true);
+                    expect(await setAutomationHostedEscrowSetting(accountId, false)).toBe(true);
+                    expect(await readSavedGrant()).toEqual(saved);
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.id } }))
+                        .toMatchObject({ state: "queued" });
+
+                    if (journey === "enable encryption") {
+                        const next = createSignedAccountContentBinding();
+                        const binding = verifyAccountContentKeyBindingForAccountPublicKey({
+                            accountPublicKeyHex: next.publicKey, contentPublicKey: next.contentPublicKey,
+                            contentPublicKeySignature: next.contentPublicKeySig,
+                        });
+                        if (!binding) throw new Error("Expected an Account content-key binding");
+                        await inTx(async tx => {
+                            const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
+                            await applyAccountEncryptionTransitionInTx(tx, {
+                                accountId, expectedVersion: account.seq, toMode: "e2ee", accountPublicKeyHex: next.publicKey,
+                                contentKey: { kind: "migration_replace", binding },
+                            });
+                        });
+                    } else {
+                        await auth.signOutEverywhere(accountId);
+                    }
+
+                    const afterWithdrawal = await db.automation.findUniqueOrThrow({ where: { id: automationId }, select: { armedWorkflowGrant: true } });
+                    expect(afterWithdrawal.armedWorkflowGrant === null).toBe(true);
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.id }, select: { state: true, errorCode: true } }))
+                        .toEqual({ state: "failed", errorCode: "automation_rearm_required" });
+                    const after = await readRecipient();
+                    expect(after.statusCode, after.body).toBe(404);
+                    expect(after.json()).toEqual({ error: "automation_trigger_recipient_unavailable" });
+
+                    if (journey === "sign out everywhere") {
+                        const fresh = await prepareSave(2, false, "New Workflow definition", "New saved start");
+                        await updateAutomation({ accountId, automationId, expectedTemplateVersion: 1,
+                            input: { restrictedArmingGrant: fresh.grant, executionRecipe: fresh.recipe } });
+                        expect(await readSavedGrant()).toMatchObject({ armingGrantId: fresh.grant.armingGrantId });
+                        const restored = await readRecipient();
+                        expect(restored.statusCode, restored.body).toBe(200);
+                        expect(restored.json()).toMatchObject({ armingGrantId: fresh.grant.armingGrantId });
+                        await queue(secondTrigger);
+                    }
+                    return;
+                }
                 const move = await app.inject({
                     method: "POST", url: `/v3/automations/runs/${admitted.id}/move`,
                     headers: { "x-test-user-id": accountId }, payload: { machineId: randomUUID(), expectedRevision: 0 },

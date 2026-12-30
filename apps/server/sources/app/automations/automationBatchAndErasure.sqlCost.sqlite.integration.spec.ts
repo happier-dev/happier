@@ -895,7 +895,7 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
             },
         });
         try {
-            await inTx((tx) => withdrawHostedEscrowArmsInTx(tx, account.id, now));
+            await inTx((tx) => withdrawHostedEscrowArmsInTx(tx, account.id, now, 'hosted_escrow'));
         } finally {
             stop();
         }
