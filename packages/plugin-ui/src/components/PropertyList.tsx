@@ -191,6 +191,8 @@ export type PropertyListProps = Readonly<{
   presentation?: 'rows' | 'pills';
   /** Pills only: the thing's own state control (a task's Status), first in the flow, before the properties. */
   leading?: ReactNode;
+  /** Pills only: the property `leading` stands after ("To do", then "Who does it"); first in the flow when omitted. */
+  leadingAfter?: string;
   /** A local action beside the pill row's extra properties. */
   moreAction?: Readonly<{ label: string; onPress(): Promise<void> }>;
   /**
@@ -267,16 +269,19 @@ export function PropertyList(props: PropertyListProps): ReactElement {
   }
   if (props.presentation === 'pills') {
     const waiting = props.items.filter(isWaitingBehindMore);
-    const pills: Array<readonly [string, ReactNode]> = [
-      ...(props.leading == null ? [] : [['\u0000leading', props.leading] as const]),
-      ...props.items.filter((item) => !isWaitingBehindMore(item)).map((item) => [item.id, (
+    const leading = props.leading == null ? [] : [['\u0000leading', props.leading] as const];
+    const shown = props.items.filter((item) => !isWaitingBehindMore(item));
+    const leadsAt = props.leadingAfter === undefined ? 0 : shown.findIndex(item => item.id === props.leadingAfter) + 1;
+    const pillOf = (item: PropertyListItem) => [item.id, (
         <PropertyValue
           item={item}
           pill
           disabled={props.disabled === true || item.busy === true}
           {...(props.testID === undefined ? {} : { testID: `${props.testID}.${item.id}.value` })}
         />
-      )] as const),
+      )] as const;
+    const pills: Array<readonly [string, ReactNode]> = [
+      ...shown.slice(0, leadsAt).map(pillOf), ...leading, ...shown.slice(leadsAt).map(pillOf),
       ...(waiting.length === 0 && props.moreAction === undefined ? [] : [['\u0000more', (
         <PropertyMoreMenu items={props.disabled && props.moreAction !== undefined ? [] : waiting}
           action={props.moreAction} disabled={props.disabled === true && props.moreAction === undefined}

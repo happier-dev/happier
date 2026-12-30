@@ -362,6 +362,8 @@ const TRIAGE_FILL_STYLE_V1 = Object.freeze({
   minHeight: 0,
   overflow: 'hidden' as const,
 });
+/** With the surface's own 8, the page's text column: where the band above and every pushed page start. */
+const DRAFT_PAGE_STYLE = Object.freeze({ flex: 1, minHeight: 0, paddingHorizontal: 12 });
 const TRIAGE_LIST_STYLE_V1 = Object.freeze({ flex: 1, minHeight: 0 });
 export type TriageListShellProps = Readonly<{
   tasksPage?: boolean;
@@ -3118,11 +3120,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               )}
         />
       )}
-      {props.draftPage === true ? <>
+      {props.draftPage === true ? <Stack gap="none" style={DRAFT_PAGE_STYLE}>
         <PageHeader title={text('plugins.triage.tasks.new', 'New task')} titlePresentation="crumb"
           leading={<TriageTaskDraftCrumb slot={draftCrumbSlot} />} />
         {renderDetail(TRIAGE_TASK_DRAFT_KEY_V1, { pushed: true, headerHosted: true })}
-      </> :
+      </Stack> :
       <TriageEntryPublicationContext.Provider value={entryPublication}>
       <TriageHeaderPublicationContext.Provider value={readPublishedHeader}>
       <TriageListRowEnvironmentContext.Provider value={rowEnvironment}>

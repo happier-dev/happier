@@ -15,8 +15,7 @@ export const PluginSideColumnPluginContext = createContext<string | null>(null);
  * Machine scope too, so the host owns the chip; a widget is a glance on its own and keeps its chip. A Details tab
  * or pane beside its own plugin's side-column surface leaves the chip to that surface, which draws it once
  * (dbRail/table lab); with the side column closed or folded, Details draws its own. A Details tab beside an App page
- * of ours (a task beside its Discussion) leaves the choice to the plugin's page too, unless it reads data on that
- * Machine. Every other placement draws the chip in its own band.
+ * of ours (a task beside its Discussion) leaves the choice to the plugin's page too. Every other placement draws the chip in its own band.
  */
 export function pluginSurfacePageOwnsMachineChip(
     descriptor: Readonly<{
@@ -27,7 +26,6 @@ export function pluginSurfacePageOwnsMachineChip(
     openedFromPage: boolean,
     inlineRole?: PluginUiInlineSurfaceRoleV1,
     sideColumnPluginId: string | null = null,
-    readsMachineData = true,
 ): boolean {
     if (descriptor?.contributionKind !== 'surfacePlacement') return false;
     if (descriptor.binding?.kind === 'inline') return inlineRole !== undefined && inlineRole !== 'widget';
@@ -35,6 +33,6 @@ export function pluginSurfacePageOwnsMachineChip(
     const container = descriptor.binding.container;
     const besideOwnSideColumn = (container === 'detailsTab' || container === 'detailsPane')
         && sideColumnPluginId !== null && sideColumnPluginId === descriptor.pluginId;
-    const besideAppPage = container === 'detailsTab' && descriptor.binding.targetKind === 'app' && !readsMachineData;
+    const besideAppPage = container === 'detailsTab' && descriptor.binding.targetKind === 'app';
     return container === 'appPage' || besideAppPage || openedFromPage || besideOwnSideColumn;
 }

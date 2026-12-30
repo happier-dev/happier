@@ -2334,7 +2334,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     // scope, and Details beside its own plugin's side column leaves the chip there; every other placement draws it here.
     const pageOwnsMachineChip = pluginSurfacePageOwnsMachineChip(props.descriptor,
         React.useContext(PluginCompanionOpenedFromContext) !== null, props.inlineMount?.role,
-        React.useContext(PluginSideColumnPluginContext), machineDemand === 'data');
+        React.useContext(PluginSideColumnPluginContext));
     const glanceNeedsMachineChoice = widgetGlance && machineDemand !== 'data';
     const mayShowExecutionOriginSelector = needsMachineExecution && props.descriptor?.contributionKind === 'surfacePlacement'
         && !pageOwnsMachineChip

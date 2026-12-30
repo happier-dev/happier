@@ -45,7 +45,7 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     escalating: 'pulse',
     'merge-ready': 'git-merge',
     mention: 'chat-circle',
-    assigned: 'crosshair',
+    assigned: 'user-circle',
     new: 'sparkle',
     waiting: 'clock',
     list: 'list',

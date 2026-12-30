@@ -948,7 +948,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   const participantPill = canPickParticipant ? <Button title={participantLabel ?? whoDoesIt}
     accessibilityLabel={participantLabel === null ? whoDoesIt : `${whoDoesIt}, ${participantLabel}`}
     icon={participant?.kind === 'person' || (participant === null && participantLabel !== null) ? <Avatar name={participantLabel ?? whoDoesIt} size="small" /> : <Icon name="assigned" />}
-    variant="secondary" size="small" opensChoice awaited={participantLabel === null} disabled={locked} busy={pickerPending}
+    variant="secondary" size="small" opensChoice awaited={participantLabel === null} disabled={locked} busy={pickerPending && pickerDirectory?.status === 'loading'}
     onPress={openParticipant} /> : null;
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in
   // place as the document they become, then the place's own properties. Create is pinned at the foot.
@@ -985,7 +985,7 @@ export function TriageCreateTaskFields(props: Readonly<{
             value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => setDraft(previous => ({ ...previous, body: value }))} />}
         </Stack>
         {pills.length === 0 && participantPill === null ? null : <PropertyList key={assigneeScope === undefined ? undefined : JSON.stringify([chosen?.source.sourceInstanceId, assigneeScope])} presentation="pills" items={pills} disabled={locked}
-          leading={participantPill}
+          leading={participantPill} {...(initialStatus.property === null ? {} : { leadingAfter: initialStatus.property.id })}
           accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />}
         {sessionTarget === undefined ? null : <Item title={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')}
           accessory={<Toggle label={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')} value={linkSession} onChange={setLinkSession}
@@ -1002,7 +1002,8 @@ export function TriageCreateTaskFields(props: Readonly<{
       {/* Where the notes' mode and the two actions do not fit one line (a phone in German), the actions take the next
           line whole: a squeezed button broke its label inside the word. */}
       <Row gap="small" align="center" wrap>
-        {fields.includes('body') ? <MarkdownEditorModeToggle control={notesMode} /> : null}
+        {/* A task from a Discussion starts with others' words; how its notes are written matters once there are some. */}
+        {fields.includes('body') && (originDiscussion === undefined || draft.body) ? <MarkdownEditorModeToggle control={notesMode} /> : null}
         <Row gap="small" align="center" style={TASK_DRAFT_ACTIONS_STYLE}>
           <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="plain" size="small" disabled={write.busy} onPress={props.onClose} />
           <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1}

@@ -553,6 +553,15 @@ describe('lazy property choices', () => {
       expect(listed.map(item => item.label)).toContain('Fix WebKit totals');
     } finally { mount.unmount(); }
   });
+  it('stands the thing\'s own control after the property it follows', () => {
+    const mount = mountWithPopoverHost(<PluginUi.PropertyList presentation="pills" testID="pills" leadingAfter="status"
+      leading={<PluginUi.Text value="Who does it" />} items={[
+        { id: 'status', label: 'Status', value: 'To do' }, { id: 'labels', label: 'Labels', value: 'Shop' },
+      ]} />);
+    try {
+      expect(mount.container.querySelector('[data-testid="pills"]')?.textContent).toMatch(/To do.*Who does it.*Shop/u);
+    } finally { mount.unmount(); }
+  });
   it('lists a set property\'s choices only when its pill picker opens', async () => {
     const { state, choices } = counted();
     const mount = mountWithPopoverHost(
