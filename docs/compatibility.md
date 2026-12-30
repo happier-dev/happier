@@ -21996,6 +21996,10 @@ closes the retired sign-in's sockets. If the retained binding has no sign-in
 row, the Home leaves it attached so Remove can still retire the legacy token,
 unless the Account has ended every such sign-in, for example with Sign out
 everywhere.
+When the Account retires its legacy sign-ins, the Home reports that an eligible
+Machine owned by that Account needs pairing again, including a 0.2 Machine whose
+row has no sign-in reference. A Machine with a current sign-in can go offline
+without needing to pair again.
 The CLI requires the Home's positive re-pair acknowledgement before publishing
 its new credential. Routine registration preserves the incumbent binding.
 

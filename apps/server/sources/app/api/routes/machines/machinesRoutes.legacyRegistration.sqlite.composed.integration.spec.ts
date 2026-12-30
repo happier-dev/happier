@@ -1,3 +1,6 @@
+import { ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
+import { MACHINE_PAIRING_STATUS_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
+import { MachineReadBatchResponseV1Schema } from "@happier-dev/protocol/machines/machineReadBatchV1";
 import { AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { AutomationOccurrenceKeyV1Schema, AutomationRunExecutionInputV1Schema, deriveAccountMachineKeyFromRecoverySecret, materializeWorkflowAcceptedSnapshotV1, openAutomationTemplateStoredV1 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
@@ -159,6 +162,43 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(removed.statusCode, removed.body).toBe(200);
         expect(await auth.verifyTokenForRoute(f.legacyBearer)).toBeNull();
         expect(await auth.verifyTokenForRoute(person)).not.toBeNull();
+    });
+
+    it("reports pairing required only for the offline computer whose legacy sign-in ended", async () => {
+        const f = await fixture();
+        const legacy = await f.storePredecessor();
+        const terminal = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+        const currentId = randomUUID();
+        const registration = await f.register(terminal, { id: currentId, metadata: "opaque-current-metadata" });
+        expect(registration.statusCode, registration.body).toBe(200);
+        await db.machine.update({ where: { id: currentId }, data: { active: false } });
+
+        const person = await auth.createToken(f.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${person}` };
+        async function readPairingStatus() {
+            const response = await app.inject({
+                method: "POST",
+                url: `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1`,
+                headers,
+                payload: { machineIds: [legacy.id, currentId] },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return MachineReadBatchResponseV1Schema.parse(response.json()).results.map(result => {
+                if (result.status !== "found") throw new Error(`Expected Machine ${result.machineId}`);
+                return { id: result.machineId, active: result.machine.active, pairingRequired: result.machine.pairingRequired };
+            });
+        }
+
+        expect(await readPairingStatus()).toEqual([
+            { id: legacy.id, active: false, pairingRequired: undefined },
+            { id: currentId, active: false, pairingRequired: undefined },
+        ]);
+        const signedOut = await app.inject({ method: "POST", url: ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, headers, payload: {} });
+        expect(signedOut.statusCode, signedOut.body).toBe(200);
+        expect(await readPairingStatus()).toEqual([
+            { id: legacy.id, active: false, pairingRequired: true },
+            { id: currentId, active: false, pairingRequired: undefined },
+        ]);
     });
 
     it("refuses an ordinary sign-in for an encrypted Account's Home-provided computer", async () => {

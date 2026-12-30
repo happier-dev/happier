@@ -82,14 +82,16 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
     return id;
 }
 
-/** Bulk sign-out retains each Machine's former sign-in reference. A missing record
- * can also be a legacy sign-in until the Account has retired those credentials. */
+/** Bulk sign-out retains each Machine's former sign-in reference. Legacy Machines
+ * can have no reference at all. Both count as ended once the Account retires
+ * legacy credentials, except for sign-ins the Account still records. */
 export async function readEndedMachineSignInIdsInTx(
-    tx: Tx, accountId: string, legacySignInsRevoked: boolean, signInIds: readonly string[],
-): Promise<ReadonlySet<string>> {
+    tx: Tx, accountId: string, legacySignInsRevoked: boolean, signInIds: readonly (string | null)[],
+): Promise<ReadonlySet<string | null>> {
     if (!legacySignInsRevoked) return new Set();
     const ended = new Set(signInIds);
-    for (const ids of portableQueryChunks({ values: [...ended], bindingsPerValue: 1, fixedBindings: 1 })) {
+    const recordedCandidates = [...ended].filter(id => id !== null);
+    for (const ids of portableQueryChunks({ values: recordedCandidates, bindingsPerValue: 1, fixedBindings: 1 })) {
         const recorded = await tx.accountSignIn.findMany({
             where: { accountId, id: { in: [...ids] } }, select: { id: true },
         });

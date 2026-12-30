@@ -220,13 +220,13 @@ async function readAccessibleMachineProjectionsInTx(
         && MACHINE_PAIRING_STATUS_QUERY_V1 in input.request.query
         && input.request.query[MACHINE_PAIRING_STATUS_QUERY_V1] === '1';
     const pairingCandidates = wantsPairingStatus ? [...openings.values()].filter(({ owned, machine }) =>
-        owned && machine.signInId && isPersistentMachine(machine)
+        owned && isPersistentMachine(machine)
         && !machine.managedResource && !machine.deploymentAppDeploymentId && machine.accessClass !== 'restricted'
         && classifyMachineAvailabilityState(machine) === 'available') : [];
     const endedSignIns = pairingCandidates.length ? await readEndedMachineSignInIdsInTx(tx, input.actorAccountId,
-        pairingCandidates[0]?.machine.account.legacySignInsRevoked === true, pairingCandidates.flatMap(({ machine }) => machine.signInId ? [machine.signInId] : [])) : null;
+        pairingCandidates[0]?.machine.account.legacySignInsRevoked === true, pairingCandidates.map(({ machine }) => machine.signInId)) : null;
     const pairingRequiredIds = new Set(pairingCandidates.flatMap(({ machine }) =>
-        machine.signInId && endedSignIns?.has(machine.signInId) ? [machine.id] : []));
+        endedSignIns?.has(machine.signInId) ? [machine.id] : []));
     const accessClasses = wantAccessClass
         ? input.admission
             ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
