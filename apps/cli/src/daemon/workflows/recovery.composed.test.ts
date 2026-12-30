@@ -37,6 +37,8 @@ import {
 
 import { stopsWorkflowOwnedWork } from './coordinator';
 import { createWorkflowRunRecoveryReader, createWorkflowInvocationRecoveryFactWriter } from './recovery';
+import { createWorkflowStepReportPreparation, createWorkflowStepReportPublication } from './workflowStepReports';
+import type { ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createWorkflowInvocationRecoveryObserver } from './daemonRuntime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
@@ -703,6 +705,216 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
   expect(operations.some((operation) => operation.operation === 'invocations.admit' || operation.operation === 'initialize')).toBe(false);
 });
 
+it.each(['undefined', 'unresolved'] as const)('holds an ordinary wait key during rejoin when its result is %s', async result => {
+  const rootId = '33333333-3333-4333-8333-333333333333';
+  const recordId = '44444444-4444-4444-8444-444444444444';
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, now, origin: { kind: 'direct' }, acceptedEnvelope: directAcceptedEnvelope() });
+  const seal = (id: string, root: boolean) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id,
+      sequence: root ? '0' : '1', parentRecordId: root ? null : rootId, memberOrdinal: '0', attempt: '0' },
+    progress: { kind: 'happier.workflow-progress.v1', blockKind: root ? 'root' : 'step',
+      invocationPath: { blockId: root ? '$root' : 'step', scope: [] }, attempt: '0', logicalInvocationRecordId: id,
+      ...(!root ? { execution: { kind: 'session' as const, sessionId: 's', localInputId: 'l' },
+        workspace: { descriptor: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } } : {}) },
+  }));
+  await kit.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: checkpointEnvelope(rootId),
+    rootInvocation: { id: rootId, contentEnvelope: seal(rootId, true) } });
+  await kit.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, checkpointEnvelope: checkpointEnvelope(rootId),
+    invocations: [{ id: recordId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', lifecycle: 'running', contentEnvelope: seal(recordId, false) }] });
+  let waits = 0;
+  const controller = new AbortController();
+  const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
+    storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+      ? { candidates: [{ run: kit.run(), parentAttempt: 0 }] } : await kit.execute(operation, options) },
+    resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    // As observeApproval ends when the change feed fails while the question is still open.
+    reconcileInvocation: async () => ({ kind: 'unresolved', code: 'approval_required', waitForCompletion: async () => {
+      waits += 1;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return result === 'unresolved' ? { kind: 'unresolved' as const } : undefined;
+    } }),
+  });
+  await recover('startup', controller.signal);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  controller.abort();
+  expect(waits).toBe(1);
+});
+
+it.each(['finished', 'ended', 'session-wait', 'project', 'review', 'retained', 'refused', 'unavailable', 'prose', 'requester', 'other-sign-in', 'other-session', 'revision', 'stop', 'independent-run', 'abort'] as const)(
+  'settles a recovered Session file report (%s)',
+  async scenario => {
+    const rootId = '33333333-3333-4333-8333-333333333333';
+    const recordId = '44444444-4444-4444-8444-444444444444';
+    const sessionId = 'session-1';
+    const eventId = JSON.stringify([runId, recordId]);
+    const step: WorkflowStep = { kind: 'step', id: 'step', ...(scenario === 'review' || scenario === 'independent-run' ? { pauseForReview: true } : {}),
+      document: { text: 'Write a report', references: [], attachments: [] }, input: [], result: { kind: 'text' } };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [step] };
+    const otherRunId = '55555555-5555-4555-8555-555555555555';
+    const guest = scenario === 'requester' ? { requestRef: 'request-1', requester: { serverId: 'home', accountId: 'guest' },
+      persona: { serverId: 'home', sessionId: 'session-origin' }, origin: null } : undefined;
+    const runKit = (ownerRunId: string) => createWorkflowRunStorageTestkit({ runId: ownerRunId, machineId, now, origin: { kind: 'direct' },
+      acceptedEnvelope: directAcceptedEnvelope({ definition, runId: ownerRunId, attribution: guest, projectOnly: scenario === 'project' }) });
+    const kit = runKit(runId);
+    const other = runKit(otherRunId);
+    const binding = (root: boolean, ownerRunId = runId) => ({ v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId: ownerRunId,
+      recordId: root ? rootId : recordId, sequence: root ? '0' : '1', parentRecordId: root ? null : rootId,
+      memberOrdinal: '0', attempt: '0' });
+    const seal = (root: boolean, update: Partial<WorkflowProgressEnvelopeV1> = {}, ownerRunId = runId) =>
+      serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: binding(root, ownerRunId), progress: { kind: 'happier.workflow-progress.v1',
+          blockKind: root ? 'root' : 'step', invocationPath: { blockId: root ? '$root' : 'step', scope: [] },
+          attempt: '0', logicalInvocationRecordId: root ? rootId : recordId,
+          ...(root ? {} : { execution: { kind: 'session' as const, sessionId, localInputId: 'input-1' },
+            workspace: { descriptor: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+          ...update },
+      }));
+    const initialize = async (target: typeof kit, ownerRunId: string) => {
+      const checkpoint = checkpointEnvelope(rootId, ownerRunId);
+      await target.execute({ operation: 'initialize', runId: ownerRunId, expectedRevision: 0, checkpointEnvelope: checkpoint,
+        rootInvocation: { id: rootId, contentEnvelope: seal(true, {}, ownerRunId) } });
+      await target.execute({ operation: 'invocations.admit', runId: ownerRunId, expectedRevision: target.run().revision,
+        checkpointEnvelope: checkpoint, invocations: [{ id: recordId, sequence: '1',
+          parentRecordId: rootId, memberOrdinal: '0', lifecycle: 'running', contentEnvelope: seal(false, {}, ownerRunId) }] });
+    };
+    await initialize(kit, runId);
+    if (scenario === 'ended') kit.requestControl('cancelled');
+
+    const prose = '  Finished writing.\n';
+    const answer = scenario === 'prose' ? prose : JSON.stringify({
+      summary: 'Ready', deliverables: [{ kind: 'workspace_file', sessionId: scenario === 'other-session' ? 'foreign-session' : sessionId, path: 'report.md', title: 'Report' }],
+    });
+    // Model the Artifact service's idempotent edition lookup at its transport boundary.
+    const editions = new Map<string, string>(scenario === 'retained' ? [[eventId, 'kept-before-restart']] : []);
+    const gated = scenario === 'revision' || scenario === 'stop' || scenario === 'independent-run' || scenario === 'abort';
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const publish = vi.fn(async (_file: { path: string; title?: string }, returned: ArtifactReturnPublicationV1) => {
+      if (gated) await gate;
+      if (scenario === 'refused') return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+      const artifactId = editions.get(returned.eventId) ?? `entry-${editions.size + 1}`;
+      editions.set(returned.eventId, artifactId);
+      return { artifactId, revision: { bodyVersion: 1 } };
+    });
+    const openForRequester = createWorkflowStepReportPublication({
+      credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: scenario === 'other-sign-in' ? 'another-sign-in' : accountId })).toString('base64url')}.signature`, encryption: null },
+      accountId, machineId, serverId: 'home', serverHttpBaseUrl: 'http://home.test',
+    });
+    const open = vi.fn(async (...args: Parameters<typeof openForRequester>) => {
+      if (scenario === 'requester' || scenario === 'other-sign-in') return openForRequester(...args);
+      if (scenario === 'unavailable') throw new Error('Artifact transport unavailable');
+      return { projectKey: 'project', publish, recordReturn: async () => ({ ok: true }) };
+    });
+    const prepareStepReport = createWorkflowStepReportPreparation(open);
+    let revisionMoved = false;
+    let sessionWaited = false;
+    const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
+      storage: { execute: async (operation, options) => {
+        if (operation.operation === 'recovery.list') return { candidates: [{
+          run: operation.runId === otherRunId ? other.run() : kit.run(), parentAttempt: 0,
+        }] };
+        if ('runId' in operation && operation.runId === otherRunId) return await other.execute(operation, options);
+        if (scenario === 'retained' && !revisionMoved && operation.operation === 'invocations.fact'
+          && operation.invocationId === recordId && operation.lifecycle === 'completed') {
+          revisionMoved = true;
+          await kit.execute({ ...operation, lifecycle: 'running', contentEnvelope: seal(false, { observationDeadline: { kind: 'at', expiresAt: now } }) });
+        }
+        return await kit.execute(operation, options);
+      } },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      reconcileInvocation: async ({ cancellationRequested, terminalParent, run }) => {
+        if (scenario === 'session-wait' && !sessionWaited) return { kind: 'unresolved', waitForCompletion: async () => {
+          sessionWaited = true;
+        } };
+        return (cancellationRequested || terminalParent) && scenario !== 'ended'
+          ? { kind: 'cancelled' } : { kind: 'completed', result: run.id === otherRunId ? prose : answer };
+      },
+      prepareStepReport,
+    });
+
+    const controller = new AbortController();
+    let indexedPassFinished = false;
+    const pass = recover('startup', controller.signal).then(result => {
+      indexedPassFinished = true;
+      return result;
+    });
+    let additionalPass: typeof pass | undefined;
+    try {
+      if (gated) {
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+        if (scenario === 'revision') {
+          await vi.waitFor(() => expect(indexedPassFinished).toBe(true));
+          const row = kit.rowById(recordId);
+          if (!row) throw new Error('Expected the recovering step');
+          const { index } = row;
+          await kit.execute({ operation: 'invocations.fact', runId, invocationId: recordId, parentAttempt: 0,
+            invocationAttempt: index.attempt, expectedContentRevision: index.contentRevision,
+            expectedLifecycle: 'running', lifecycle: 'running',
+            contentEnvelope: seal(false, { observationDeadline: { kind: 'at', expiresAt: now } }) });
+        } else if (scenario === 'stop') {
+          kit.requestControl('cancelled');
+          additionalPass = recover('startup', controller.signal, runId);
+          await vi.waitFor(() => expect(kit.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' }));
+          const stopped = kit.rowById(recordId);
+          release();
+          await Promise.all([pass, additionalPass]);
+          expect(kit.rowById(recordId)).toEqual(stopped);
+          return;
+        } else if (scenario === 'independent-run') {
+          await initialize(other, otherRunId);
+          // B reaches its own review hold and then accepts Stop while A's Artifact response is pending.
+          additionalPass = recover('startup', controller.signal, otherRunId);
+          await vi.waitFor(() => expect(other.rowById(recordId)?.index.lifecycle).toBe('waiting_for_review'));
+          await other.execute({ operation: 'cancel', runId: otherRunId, expectedRevision: other.run().revision });
+          await recover('startup', controller.signal, otherRunId);
+          expect(other.run()).toMatchObject({ state: 'cancelled' });
+          expect(kit.rowById(recordId)?.index.lifecycle).toBe('running');
+        } else {
+          controller.abort();
+        }
+        release();
+      }
+      await pass;
+      if (scenario === 'abort') {
+        expect(kit.rowById(recordId)?.index.lifecycle).toBe('running');
+        return;
+      }
+      await vi.waitFor(() => expect(kit.rowById(recordId)?.index.lifecycle)
+        .toBe(scenario === 'review' || scenario === 'independent-run' ? 'waiting_for_review' : 'completed'));
+    } finally {
+      release();
+      await pass.catch(() => {});
+      await additionalPass?.catch(() => {});
+    }
+    const row = kit.rowById(recordId);
+    expect(row?.index.lifecycle).toBe(scenario === 'review' || scenario === 'independent-run' ? 'waiting_for_review' : 'completed');
+    const reopened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(false),
+      envelope: parseWorkflowStoredContentEnvelopeV1(row?.contentEnvelope) });
+    const unavailable = ['ended', 'unavailable', 'refused', 'other-sign-in', 'other-session'].some(value => value === scenario);
+    const result = scenario === 'prose' ? prose : scenario === 'requester'
+      ? 'Ready\nreport.md: Not kept. Somebody else asked for this.'
+      : unavailable ? 'Ready\nreport.md: Not kept. It is still on that computer.'
+      : `Ready\nReport, version 1 (Artifact ${scenario === 'retained' ? 'kept-before-restart' : 'entry-1'})`;
+    expect(reopened).toMatchObject({ kind: 'available', content: { result } });
+    if (scenario === 'requester') {
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({
+        origin: expect.objectContaining({ actionRequestAttributionV1: guest }),
+      }), expect.any(AbortSignal));
+    }
+    if (scenario === 'review') expect(reopened).toHaveProperty('content.review.resultSource.kind', 'execution_input');
+    expect(publish).toHaveBeenCalledTimes(scenario === 'revision' ? 2 : scenario === 'prose' || scenario === 'ended' || scenario === 'unavailable' || scenario === 'requester'
+      || scenario === 'other-sign-in' || scenario === 'other-session' ? 0 : 1);
+    for (const [file, returned] of publish.mock.calls) {
+      expect(file).toEqual({ path: 'report.md', title: 'Report' });
+      expect(returned).toMatchObject({ eventId, outputIndex: 0, projectKey: 'project',
+        returned: { by: { kind: 'workflow_run', id: runId, sessionId } } });
+      if (scenario === 'project') expect(returned.returned).not.toHaveProperty('forSessionId');
+      else expect(returned.returned.forSessionId).toBe('session-origin');
+    }
+    expect(editions.size).toBe(scenario === 'prose' || unavailable || scenario === 'requester' ? 0 : 1);
+  },
+);
+
 function isPlainAccountCurrentness(value: unknown): boolean {
   return value !== null && typeof value === 'object' && 'mode' in value && value.mode === 'plain';
 }
@@ -710,8 +922,10 @@ function isPlainAccountCurrentness(value: unknown): boolean {
 function directAcceptedEnvelope(params: Readonly<{
   runId?: string;
   definition?: WorkflowDefinitionV1;
+  attribution?: import('@happier-dev/protocol/actions').ActionExecutorContext['actionRequestAttributionV1'];
   materializedLeaves?: WorkflowMaterializedLeafV1[];
   reviewRound?: ReviewRoundBindingV1;
+  projectOnly?: boolean;
   discussion?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
   sealMode?: { mode: 'plain' } | Pick<Extract<Parameters<typeof sealWorkflowAcceptedSnapshotStoredEnvelopeV1>[0], { mode: 'e2ee' }>, 'mode' | 'runDataKey' | 'randomBytes'>;
 }> = {}) {
@@ -730,10 +944,11 @@ function directAcceptedEnvelope(params: Readonly<{
       source: { kind: 'inline' }, inputs: params.reviewRound ? { reviewRound: params.reviewRound } : {}, machineId,
       executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo', workspaceRefId: 'workspace-1' }, originalCommittedRevision: 'a'.repeat(40) },
-      origin: { kind: 'direct', originSessionId: 'session-origin', ...(params.discussion ? { discussion: params.discussion } : {}) },
+      origin: { kind: 'direct', ...(params.projectOnly ? {} : { originSessionId: 'session-origin' }), ...(params.attribution ? { actionRequestAttributionV1: params.attribution } : {}),
+        ...(params.discussion ? { discussion: params.discussion } : {}) },
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-      resultDelivery: params.discussion ? { kind: 'originating_discussion', ...params.discussion }
-        : { kind: 'originating_session', originSessionId: 'session-origin' },
+      ...(params.projectOnly ? {} : { resultDelivery: params.discussion ? { kind: 'originating_discussion', ...params.discussion }
+        : { kind: 'originating_session', originSessionId: 'session-origin' } }),
     },
   }));
 }

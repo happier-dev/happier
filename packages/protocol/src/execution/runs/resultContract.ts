@@ -119,6 +119,12 @@ export function decodeExecutionRunProfileResult(
   contract: ExecutionRunProfileResultContract | undefined,
 ): ExecutionRunResultDecodeResult {
   if (!contract || contract.kind === 'text') return { ok: true, value: rawText };
+  const decoded = decodeExecutionRunJsonText(rawText);
+  return decoded.ok ? validateExecutionRunProfileResult(decoded.value, contract) : decoded;
+}
+
+/** Reads one exact JSON answer, with or without a whole-answer code fence. */
+export function decodeExecutionRunJsonText(rawText: string): ExecutionRunResultDecodeResult {
   const exactText = rawText.trim();
   // Models may wrap an otherwise exact structured answer in one JSON code
   // block. Only unwrap a whole-answer fence; prose and multiple values still
@@ -133,5 +139,5 @@ export function decodeExecutionRunProfileResult(
   }
   const strictJson = StrictJsonValueSchema.safeParse(parsedJson);
   if (!strictJson.success) return { ok: false, reason: 'not_strict_json' };
-  return validateExecutionRunProfileResult(strictJson.data, contract);
+  return { ok: true, value: strictJson.data };
 }

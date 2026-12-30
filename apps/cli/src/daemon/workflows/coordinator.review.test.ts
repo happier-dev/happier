@@ -9,10 +9,25 @@ import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.te
 import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
 import { createProductionWorkflowConversationOwner, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { logger } from '@/ui/logger';
+import { createWorkflowStepReportSettlement } from './workflowStepReports';
+import type { WorkflowCoordinatorDependencies } from './coordinator';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { SessionUpdatePostInputV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 
 const authorization = { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as const;
 const executionTarget = { kind: 'session' } as const;
+function createCoordinatorReportSettlement(
+  openPublication: Parameters<typeof createWorkflowStepReportSettlement>[0],
+): NonNullable<WorkflowCoordinatorDependencies['settleStepResult']> {
+  const settle = createWorkflowStepReportSettlement(openPublication);
+  return ({ step, result, invocation, execution, sessionId }) => settle({
+    step, result, runId: invocation.runId, recordId: invocation.recordId, sessionId,
+    directory: execution.workspace.directory, origin: execution.origin, signal: execution.signal,
+  });
+}
+
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } as const;
 const leaf = (id: string, pauseForReview = false) => ({ kind: 'step' as const, id, pauseForReview,
   document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
@@ -193,6 +208,164 @@ describe('workflow review pipeline', () => {
     expect(outcome.state).toBe('waiting_for_review');
     expect(executed).toEqual(['draft', 'later']);
     expect([...store.records.values()].find((row) => row.blockId === 'draft')).toMatchObject({ lifecycle: 'waiting_for_review', result: 'draft' });
+  });
+  it('settles the native Session result before showing Review and reuses the accepted answer', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const publish = vi.fn(async () => ({ artifactId: 'entry', revision: { bodyVersion: 1 } }));
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      settleStepResult: createCoordinatorReportSettlement(async () => ({
+        projectKey: 'project', publish, recordReturn: async () => ({ ok: true }),
+      })),
+      executeStep: async (params) => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'input' });
+        return { kind: 'completed', result: JSON.stringify({
+          summary: 'report', deliverables: [{ kind: 'workspace_file', sessionId: 'session', path: 'report.md', title: 'Report' }],
+        }) };
+      },
+    });
+    const run = () => coordinator.run({ runId: 'report-review', originSessionId: 'lead',
+      origin: { kind: 'direct', originSessionId: 'lead' },
+      definition: definition([leaf('report', true)]), inputs: {}, executionTarget, authorization });
+    await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const held = store.list().find(row => row.blockId === 'report');
+    expect(held).toMatchObject({ lifecycle: 'waiting_for_review', result: 'report\nReport, version 1 (Artifact entry)' });
+    if (!held) throw new Error('Expected the persisted review hold');
+    await store.commitFact({ key: held.key, lifecycle: 'completed',
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
+    await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
+    expect(publish).toHaveBeenCalledExactlyOnceWith({ path: 'report.md', title: 'Report' }, expect.objectContaining({
+      projectKey: 'project', eventId: JSON.stringify(['report-review', held.recordId]), outputIndex: 0,
+      returned: expect.objectContaining({ by: { kind: 'workflow_run', id: 'report-review', sessionId: 'session' }, forSessionId: 'lead' }),
+    }), expect.any(AbortSignal));
+  });
+  describe('Session report rendering', () => {
+    const file = { kind: 'workspace_file', sessionId: 'session', path: 'report.md' } as const;
+    const report = { summary: 'Ready', deliverables: [file] };
+    it.each([
+      { step: leaf('ordinary'), result: '  ordinary answer\n', expected: '  ordinary answer\n' },
+      { step: leaf('unlisted'), result: '{ "summary": "Ready" }', expected: '{ "summary": "Ready" }' },
+      { step: leaf('foreign'), result: JSON.stringify({ ...report, deliverables: [{ ...file, sessionId: 'another' }] }),
+        expected: 'Ready\nreport.md: Not kept. It is still on that computer.' },
+      { step: leaf('invalid'), result: JSON.stringify({ ...report, deliverables: [{ path: 'report.md' }] }),
+        expected: 'Ready\nreport.md: Not kept. The report wasn’t complete.' },
+      { step: { ...leaf('unrelated'), result: { kind: 'json' as const, schema: { type: 'object' } } },
+        result: report, expected: report },
+      { step: { ...leaf('report-json'), result: { kind: 'json' as const,
+        schema: zodSchemaToJsonSchemaObject(SessionUpdatePostInputV1Schema, { target: 'draft-7', unrepresentable: 'any' }) } },
+        result: report, expected: report },
+      { step: leaf('all-facts'), result: JSON.stringify({ summary: 'Ready', deliverables: [
+        { kind: 'artifact', artifactId: 'note', bodyVersion: 2, sourcePath: 'saved.md' },
+        { kind: 'screenshot', artifactId: 'image' },
+        { kind: 'workspace_file', sessionId: 'session', path: 'absent.md' },
+        { kind: 'check_outcome', name: 'lint', outcome: 'passed' },
+        { kind: 'preview_url', url: 'https://test.example/preview' },
+        { kind: 'pull_request', url: 'https://test.example/pr' },
+        { kind: 'check_outcome', name: 'build', outcome: 'failed' },
+        { kind: 'check_outcome', name: 'browser', outcome: 'skipped' },
+      ], deviations: 'Changed the name', nextStep: 'Open the preview' }), expected: [
+        'Ready', 'saved.md, version 2 (Artifact note)', 'Picture (Artifact image)',
+        'absent.md: Not kept. The file wasn’t there.', 'Pull request: https://test.example/pr',
+        'Preview: https://test.example/preview', 'Check passed: lint', 'Check failed: build', 'Check skipped: browser',
+        'Different from what was asked: Changed the name', 'Next step: Open the preview',
+      ].join('\n') },
+    ])('settles $step.id', async ({ step, result, expected }) => {
+      const publish = vi.fn(async () => ({ ok: false as const, errorCode: 'ENOENT', error: 'ENOENT' }));
+      const settle = createCoordinatorReportSettlement(async () => ({ publish, recordReturn: async () => ({ ok: true }) }));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createWorkflowCoordinator({
+        store, resolveWorkspace: async () => ({ ok: true, workspace }), settleStepResult: settle,
+        executeStep: async params => {
+          await params.beforeInputAdmission();
+          await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: step.id });
+          return { kind: 'completed', result, resultEncoding: 'typed' };
+        },
+      });
+      await expect(coordinator.run({ runId: step.id, definition: definition([step]), inputs: {}, executionTarget, authorization }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+      expect(store.list().find(row => row.blockId === step.id)?.result).toEqual(expected);
+      expect(publish).toHaveBeenCalledTimes(step.id === 'all-facts' ? 1 : 0);
+    });
+
+    it('logs only the code when opening report publication fails', async () => {
+      const log = vi.spyOn(logger, 'infoFile');
+      try {
+        const settle = createWorkflowStepReportSettlement(async () => {
+          throw Object.assign(new Error('private report contents and path'), { code: 'ENOENT' });
+        });
+        await settle({ step: leaf('unavailable'), result: JSON.stringify(report), runId: 'run', recordId: 'record', sessionId: 'session', directory: workspace.directory });
+        expect(log).toHaveBeenCalledExactlyOnceWith('[Artifacts] Could not open report publication', { code: 'ENOENT' });
+      } finally {
+        log.mockRestore();
+      }
+    });
+  });
+  it('uses the same publication identity on replay and a different one for another attempt', async () => {
+    const entries = new Map<string, string>();
+    const settle = createCoordinatorReportSettlement(async () => ({
+      publish: async (_file, { eventId }) => {
+        const artifactId = entries.get(eventId) ?? `entry-${entries.size + 1}`;
+        entries.set(eventId, artifactId);
+        return { artifactId, revision: { bodyVersion: 1 } };
+      },
+      recordReturn: async () => ({ ok: true }),
+    }));
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      settleStepResult: async input => {
+        const first = await settle(input);
+        expect(await settle(input)).toBe(first);
+        const next = await settle({ ...input, invocation: { ...input.invocation, recordId: 'next-attempt' } });
+        expect(next).toBe('Ready\nreport.md, version 1 (Artifact entry-2)');
+        return first;
+      },
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'input' });
+        return { kind: 'completed', result: JSON.stringify({
+          summary: 'Ready', deliverables: [{ kind: 'workspace_file', sessionId: 'session', path: 'report.md' }],
+        }) };
+      },
+    });
+    await expect(coordinator.run({ runId: 'retry-report', definition: definition([leaf('report')]), inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(store.list().find(row => row.blockId === 'report')?.result).toBe('Ready\nreport.md, version 1 (Artifact entry-1)');
+    expect(entries.size).toBe(2);
+  });
+  it('stops keeping on claim cancellation and retains the finished answer', async () => {
+    const claim = new AbortController();
+    const started = deferred<void>();
+    const settle = createCoordinatorReportSettlement(async () => ({
+      publish: async (_file, _returned, signal) => {
+        expect(signal).toBe(claim.signal);
+        const stopped = new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+        started.resolve();
+        return await stopped;
+      },
+      recordReturn: async () => ({ ok: true }),
+    }));
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      settleStepResult: input => settle({ ...input, execution: { ...input.execution, signal: claim.signal } }),
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'input' });
+        return { kind: 'completed', result: JSON.stringify({
+          summary: 'Ready', deliverables: [{ kind: 'workspace_file', sessionId: 'session', path: 'report.md' }],
+        }) };
+      },
+    });
+    const running = coordinator.run({ runId: 'stop-report', definition: definition([leaf('report')]), inputs: {}, executionTarget, authorization });
+    await started.promise;
+    claim.abort(new Error('private Stop details'));
+    await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+    expect(store.list().find(row => row.blockId === 'report')?.result)
+      .toBe('Ready\nreport.md: Not kept. It is still on that computer.');
   });
   it('supplies exact draft publication context without changing authored inputs', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();

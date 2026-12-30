@@ -1093,8 +1093,15 @@ export function createCliWorkflowFamily(
             });
             if (resolved.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
             const [{ createWorkflowInvocationRecoveryFactWriter }, { createWorkflowRunReviewEntryNotificationHandler }, { createWorkflowRunPushNotificationClient }, { createWorkflowInvocationRecoveryObserver }] = await Promise.all([import("@/daemon/workflows/recovery"), import("@/notifications/activity/dispatchWorkflowRunUpdateNotification"), import("@/daemon/workflows/production"), import("@/daemon/workflows/invocationRecoveryObserver")]);
+            const { createWorkflowStepReportPreparation, createWorkflowStepReportPublication } = await import("@/daemon/workflows/workflowStepReports");
+            const reportCredentials = heldCredentials ?? params.credentials;
             const writer = createWorkflowInvocationRecoveryFactWriter({ accountId: census.ownerAccountId, run, expectedRevision: run.revision,
               encryption: resolved.encryption,
+              ...(reportCredentials ? { prepareStepReport: createWorkflowStepReportPreparation(createWorkflowStepReportPublication({
+                accountId: census.ownerAccountId, credentials: reportCredentials, machineId,
+                serverId: params.serverId ?? projectHomeId, serverIdentityId: params.serverIdentityId,
+                serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+              })) } : {}),
               onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
                 operationContext: params.savedSecretOperationContext,
                 expoPushSender: createWorkflowRunPushNotificationClient({ token: params.token, encryption: params.credentials?.encryption ?? null }),

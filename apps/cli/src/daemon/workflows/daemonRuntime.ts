@@ -87,6 +87,7 @@ import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/au
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
+import { createWorkflowStepReportPreparation, createWorkflowStepReportPublication } from './workflowStepReports';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 
 import {
@@ -975,6 +976,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         requesterWorkAttributionV1,
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(runNotices(input.savedSecretOperationContext)),
         resolveAccountEncryption: async (signal) => await resolveAvailableEncryption(params.credentials, signal),
+        prepareStepReport: createWorkflowStepReportPreparation((publication, signal) =>
+          createWorkflowStepReportPublication({
+            accountId: params.accountId, credentials: params.credentials, machineId: input.machineId, serverId, serverIdentityId: input.serverIdentityId,
+            serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+          })(publication, signal)),
         onInvocationSettled: async ({ run, accepted, invocation, encryption, signal, retryFailedPublications }) => {
           if (accepted.resultDelivery?.kind !== 'originating_discussion') return;
           // Result delivery to the frozen origin Discussion is admitted work: keep the

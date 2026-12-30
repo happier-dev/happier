@@ -19,6 +19,7 @@ import { REVIEW_CURRENT_FINDINGS_GUIDANCE } from '@/agent/reviews/prompt/buildSt
 import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
 import { EXISTING_SESSION_FIELD_APPLICATIONS } from '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { parseSpecialCommand } from '@happier-dev/protocol/sessions/messages/special-commands';
 import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -1531,6 +1532,15 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
             target.profileId === undefined ? [] : [[target.viewId, target.profileId]])),
         },
       } : params.reviewVerification;
+    // Keep commands intact and add report instructions only to the provider input.
+    const reportInstruction = params.step.result?.kind === 'text' && params.step.decisionMode === undefined
+      && !review && !reviewVerification
+      && parseSpecialCommand(text).type === null && !text.trimStart().startsWith('/')
+      ? `When you made files for the person, answer only with ${JSON.stringify({
+        summary: '...', deliverables: [{ kind: 'workspace_file', sessionId: conversation.sessionId, path: 'relative/path', title: '...' }],
+      })}. Otherwise answer normally.`
+      : undefined;
+    const displayText = params.input.displayText ?? (reportInstruction ? text : undefined);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       ...(reviewVerification ? { reviewVerification } : {}),
@@ -1541,8 +1551,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       workflow: { purpose: 'invocation', runId: params.runId, invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
         ...(params.stepOrdinal === undefined ? {} : { stepOrdinal: params.stepOrdinal }) },
       ...(inputDepth === undefined ? {} : { workDepth: inputDepth }),
-      text,
-      ...(params.input.displayText === undefined ? {} : { displayText: params.input.displayText }),
+      text: reportInstruction ? `${text}\n\n${reportInstruction}` : text,
+      ...(displayText === undefined ? {} : { displayText }),
       ...sidecars,
       machineAdmissionTransport: conversation.machineAdmissionTransport,
       permissionMode,

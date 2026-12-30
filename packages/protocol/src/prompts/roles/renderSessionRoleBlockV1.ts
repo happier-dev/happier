@@ -116,12 +116,17 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
     'Autonomous conversation check-in is separate from structural work depth. Continue changes the exchange allowance, not spawn authority; returned answers add no autonomous-start count.',
   );
   if (context.worker) {
-    const publishAction = context.originKind === 'run_step' ? 'session.worker.publish_draft' : 'session.update.post';
     if (!voice) lines.push(`lead_session_id=${data(context.worker.leadSessionId)}`);
     lines.push(`Task boundary: ${escape(context.worker.taskBoundary)}`);
-    if (!voice) lines.push(`Publish through ${publishAction} when finished, when a blocker needs the lead, or on failure. Report success or failure explicitly with outcome and evidence, then go idle; do not poll the lead.`,
-      ...(context.originKind === 'run_step' ? [] : ['List finished files as deliverables there: they are kept and stay open to the lead after you leave. Give each one checks for what you really tested.']),
-      'Send lead-owned decisions to the lead and human decisions to the user. A direct user message is user-owned work.');
+    if (!voice) {
+      if (context.originKind === 'run_step') {
+        lines.push("Your final answer is this step's result. Say plainly whether it succeeded or failed, with outcome and evidence, then go idle; do not poll the lead.");
+      } else {
+        lines.push('Publish through session.update.post when finished, when a blocker needs the lead, or on failure. Report success or failure explicitly with outcome and evidence, then go idle; do not poll the lead.',
+          'List finished files as deliverables there: they are kept and stay open to the lead after you leave. Give each one checks for what you really tested.');
+      }
+      lines.push('Send lead-owned decisions to the lead and human decisions to the user. A direct user message is user-owned work.');
+    }
     if (!voice && context.originKind !== 'run_step' && context.source !== 'execution_run') {
       lines.push('At your next useful update, tell your lead about material changes of direction and include the input’s reportsOccurrence in session.update.post.');
     }

@@ -1432,6 +1432,7 @@ export type WorkflowCoordinatorDependencies = Readonly<{
     step: WorkflowStep;
     invocation: WorkflowCoordinatorInvocation;
     execution: Parameters<WorkflowStepExecutor>[0];
+    sessionId?: string;
     result: WorkflowJsonValue;
   }>) => Promise<WorkflowJsonValue>;
   action?: WorkflowActionExecutor;
@@ -6338,10 +6339,12 @@ async function executeStepBlock(
       const observedStepImageCount = workflowBlockResultValuePath(step).length > 0 ? execution.consumedImageCount : undefined;
       const refusalFact = projectWorkflowRefusedToolNotice(execution.refusalNotice);
       let result: WorkflowJsonValue;
+      let publishedResult: WorkflowJsonValue | undefined;
       try {
         const published = !isReviewGeneration && step.pauseForReview ? await context.deps.store.read(key) : undefined;
-        result = published?.review?.resultSource?.kind === 'published' && published.result !== undefined
-          ? validateStepResult(step, readWorkflowStepResult(step, published.result).value, 'typed')
+        publishedResult = published?.review?.resultSource?.kind === 'published' ? published.result : undefined;
+        result = publishedResult !== undefined
+          ? validateStepResult(step, readWorkflowStepResult(step, publishedResult).value, 'typed')
           : validateStepResult(step, execution.result, execution.resultEncoding ?? 'raw_text');
         result = storeWorkflowStepResult(step, result, observedStepImageCount);
       } catch (error) {
@@ -6375,6 +6378,14 @@ async function executeStepBlock(
         }
         throw error;
       }
+      const settleStepResult = context.deps.settleStepResult;
+      if (settleStepResult && !context.seed && !context.selectedTestScopes) {
+        const sessionId = publishedResult === undefined && durableExecution?.kind === 'session'
+          ? durableExecution.sessionId : undefined;
+        result = await context.holds.track(() => settleStepResult({
+          step, invocation: admitted, execution: stepExecution, sessionId, result,
+        }));
+      }
       if (classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: step.pauseForReview === true,
         isGeneration: isReviewGeneration, inputCompleted: true, observation: { kind: 'completed' } }) === 'waiting_for_review') {
         const row = await enterReview({ key, lifecycle: 'waiting_for_review', result,
@@ -6388,11 +6399,6 @@ async function executeStepBlock(
         });
         await awaitReviewedInvocation(row, context);
         return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
-      }
-      if (context.deps.settleStepResult && !context.seed && !context.selectedTestScopes) {
-        result = await context.holds.track(() => context.deps.settleStepResult!({
-          step, invocation: admitted, execution: stepExecution, result,
-        }));
       }
       const advances = !isReviewGeneration && canAdvanceCompletedFrontier(step, scope, context, parentKey, memberOrdinal);
       await context.deps.store.commitFact({

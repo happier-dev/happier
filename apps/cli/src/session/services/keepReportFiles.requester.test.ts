@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
@@ -6,7 +6,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -14,6 +14,9 @@ import { expect, it, vi } from 'vitest';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from '@/daemon/workflows/workflowStepReports';
+import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -30,12 +33,20 @@ it.each([
   { mode: 'plain', custody: 'signed', notKept: 'requester_account_context_unavailable' },
   { mode: 'plain', custody: 'retained' },
   { mode: 'e2ee', custody: 'retained' },
-] as const)('commits a $mode report with $custody requester authority', async ({ mode, custody, ...expected }) => {
+  { mode: 'plain', custody: 'workflow' },
+  { mode: 'e2ee', custody: 'workflow', notKept: 'requester_account_context_unavailable' },
+  { mode: 'plain', custody: 'workflow', remote: true, notKept: 'artifact_return_source_remote' },
+  { mode: 'plain', custody: 'workflow', wrongPerson: true, notKept: 'workflow_report_requester_account_mismatch' },
+  { mode: 'plain', custody: 'workflow', noRequester: true, notKept: 'workflow_report_requester_account_mismatch' },
+  { mode: 'plain', custody: 'workflow', repair: 'F1', outside: true, notKept: 'ENOENT' },
+  { mode: 'plain', custody: 'workflow', repair: 'F1', missing: true, notKept: 'requester_account_context_unavailable' },
+  { mode: 'plain', custody: 'workflow', repair: 'R2', notKept: 'requester_account_context_unavailable' },
+] as const)('commits a $mode report with $custody requester authority $repair', async ({ mode, custody, ...expected }) => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'report-requester-')));
   try {
     const machineId = 'installed-machine';
     const installationId = 'report-installation';
-    const sessionId = 'worker-session';
+    const sessionId = 'c111111111111111111111111';
     const custodian = 'installed-owner';
     const requester = custody === 'owner' ? custodian : 'other-person';
     const serverId = 'home';
@@ -46,9 +57,12 @@ it.each([
       encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(key) },
     });
     const ownerCredentials = credentialsFor(custodian, 17);
-    const requesterCredentials = custody === 'owner' ? ownerCredentials : credentialsFor(requester, 29);
-    const metadata = { machineId, path: workspace };
-    const worker = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify(metadata) });
+    const requesterCredentials = custody === 'owner' ? ownerCredentials : custody === 'workflow'
+      ? { token: credentialsFor(requester, 29).token, encryption: null }
+      : credentialsFor(requester, 29);
+    const metadata = { machineId: 'remote' in expected ? 'laptop' : machineId, path: workspace };
+    const worker = createSessionRecordFixture({ id: sessionId,
+      encryptionMode: custody === 'workflow' ? mode : 'plain', metadata: JSON.stringify(metadata) });
     await updateMachineRegistration(() => ({ machineId, accountId: custodian }));
     await writeFile(join(workspace, 'result.md'), '# Returned report\n');
 
@@ -65,7 +79,12 @@ it.each([
     };
     http.get.mockImplementation(async (url: string, config) => {
       const { pathname, searchParams } = new URL(url);
+      if (pathname === '/v1/features') return { status: 200, data: { features: {}, capabilities: {} } };
       if (pathname === `/v2/sessions/${sessionId}`) {
+        if (custody === 'workflow') {
+          expect(credentialsAt(config?.headers)).toBe(requesterCredentials);
+          return { status: 200, data: { session: worker } };
+        }
         if (custody === 'owner' || custody === 'attribution') expect(credentialsAt(config?.headers)).toBe(ownerCredentials);
         else expect(config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(root.token);
         return { status: 200, data: { session: worker } };
@@ -81,11 +100,69 @@ it.each([
       throw new Error(`Unexpected GET ${pathname}`);
     });
     const created = new Map<string, { token: string; dataEncryptionKey: string }>();
-    http.post.mockClear().mockImplementation(async (url: string, body: { id: string; dataEncryptionKey: string }, config) => {
+    let createdProvenance: string | undefined;
+    http.post.mockClear().mockImplementation(async (url: string, body: { id: string; dataEncryptionKey: string; provenance?: string }, config) => {
       expect(new URL(url).pathname).toBe('/v1/artifacts');
+      createdProvenance = body.provenance;
       created.set(body.id, { token: credentialsAt(config?.headers).token, dataEncryptionKey: body.dataEncryptionKey });
       return { status: 200, data: { success: true, id: body.id, headerVersion: 1, bodyVersion: 1 } };
     });
+
+    if (custody === 'workflow') {
+      const admittedDirectory = 'outside' in expected ? join(workspace, 'admitted') : workspace;
+      if ('outside' in expected) await mkdir(admittedDirectory);
+      const accountId = 'repair' in expected && expected.repair === 'R2' ? custodian : requester;
+      const checks = [{ name: 'Opened the report', outcome: 'passed' }] as const;
+      const file = { kind: 'workspace_file', sessionId, path: 'result.md', checks } as const;
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+        credentials: requesterCredentials, machineId, serverId, serverIdentityId, serverHttpBaseUrl, accountId,
+      }));
+      const coordinator = createTestWorkflowCoordinator({
+        store,
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: admittedDirectory, checkoutRootPath: admittedDirectory } }),
+        settleStepResult: ({ step, result, invocation, execution, sessionId }) => settleReport({
+          step, result, runId: invocation.runId, recordId: invocation.recordId, sessionId,
+          origin: execution.origin, signal: execution.signal, directory: 'missing' in expected ? undefined : execution.workspace.directory,
+        }),
+        executeStep: async params => {
+          await params.beforeInputAdmission();
+          await params.onInputAccepted({ kind: 'session', sessionId, localInputId: 'input' });
+          return { kind: 'completed', result: JSON.stringify({ summary: 'Returned a report', deliverables: [file] }) };
+        },
+      });
+      const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => coordinator.run({
+        runId: 'run', inputs: {}, executionTarget: { kind: 'session' },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        origin: { kind: 'direct', ...('repair' in expected && expected.repair === 'R2' ? {} : { actionRequestAttributionV1: {
+          requestRef: 'requester-input', requester: 'noRequester' in expected ? null : { serverId, accountId: 'wrongPerson' in expected ? custodian : requester },
+          persona: { serverId, sessionId: 'requesting-session' }, origin: null,
+        } }) },
+        definition: { version: 1, inputs: [], defaults: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+        }, blocks: [{ kind: 'step', id: 'report', name: 'Report',
+          document: { text: 'Write a report', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+      }));
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      const result = store.list().find(row => row.blockId === 'report')?.result;
+      if ('notKept' in expected) {
+        expect(http.post).not.toHaveBeenCalled();
+        const reason = expected.notKept === 'artifact_return_source_remote' ? 'It is still on the other computer.'
+          : expected.notKept === 'ENOENT' ? 'The file wasn’t there.'
+          : expected.notKept === 'workflow_report_requester_account_mismatch' ? 'Somebody else asked for this.'
+          : 'It is still on that computer.';
+        expect(result).toBe(`Returned a report\nresult.md: Not kept. ${reason}`);
+      } else {
+        expect([...created.values()]).toEqual([{ token: requesterCredentials.token, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }]);
+        const [artifactId] = created.keys();
+        expect(result).toBe(`Returned a report\nresult.md, version 1 (Artifact ${artifactId})`);
+        expect(createdProvenance).toEqual(expect.any(String));
+        expect(decodePlainArtifactStoredContent(String(createdProvenance))).toMatchObject({
+          artifactId, bodyVersion: 1, provenance: { checks: { items: checks } },
+        });
+      }
+      return;
+    }
 
     const authorization = custody === 'retained' ? await projectRequesterAccountActionAuthorization({
       authorization: root, serverIdentityId, bootstrap: {

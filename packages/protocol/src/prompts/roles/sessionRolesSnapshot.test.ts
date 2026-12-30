@@ -154,10 +154,15 @@ describe('session role instruction blocks', () => {
 describe('session role spawn snapshot', () => {
   const roles: ResolvedRolesSnapshotV1 = { builder: { roleId: 'builder', name: 'Lead Builder', instructions: roleInstructionsFromTextV1('Lead private role instructions'), engine: { agentTargetKey: 'agent:codex', modelId: 'lead-model', effort: 'high' }, runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'encouraged', enabled: true } };
 
-  it('uses the draft worker publication Action for a frozen workflow step', () => {
-    expect(renderSessionRoleBlockV1({ source: 'workflow_step', originKind: 'run_step',
-      worker: { leadSessionId: 'lead', taskBoundary: 'Frozen step brief' } }))
-      .toContain('session.worker.publish_draft');
+  it('uses the final answer as the result of a frozen workflow step', () => {
+    const rendered = renderSessionRoleBlockV1({ source: 'workflow_step', originKind: 'run_step',
+      worker: { leadSessionId: 'lead', taskBoundary: 'Frozen step brief' } });
+    expect(rendered.split('\n').filter(line => line.includes('step') && line.includes('evidence')))
+      .toMatchInlineSnapshot(`[
+  "Your final answer is this step's result. Say plainly whether it succeeded or failed, with outcome and evidence, then go idle; do not poll the lead.",
+]`);
+    expect(rendered).not.toContain('session.worker.publish_draft');
+    expect(rendered).not.toContain('session.update.post');
   });
 
   it('copies complete roles to a cross-owner child that has no source settings or grants', () => {

@@ -2027,6 +2027,20 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    if (submittedPrompt.includes('AUTOMATION_V3_STOCK_LIST')) {
+      const path = 'stock-list.html';
+      const reportForm = submittedPrompt.match(/When you made files for the person, answer only with (.+)\. Otherwise answer normally\./);
+      const sessionId = reportForm ? JSON.parse(reportForm[1]).deliverables[0].sessionId : undefined;
+      if (!sessionId) throw new Error('Missing Workflow report Session address');
+      fs.writeFileSync(path, '<!doctype html><h1>Stock list</h1>');
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
+        summary: 'Stock list ready',
+        deliverables: [{ kind: 'workspace_file', sessionId, path, title: 'Stock list' }],
+      }) }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
     if (scenario === 'echo-user-text' || echoesAndDrivesSessionMcp) {
       // An Agent that says what it was started with, for tests that this never reaches a transcript.
       const said = /say environment (\w+)/u.exec(promptText);

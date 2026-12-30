@@ -7,6 +7,8 @@ import { refuseStartToolServers } from '@/daemon/agentRuntime/prepareAdmittedSes
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { readBroughtPromptSources } from '@/daemon/agentRuntime/readAdmittedSessionPromptSources';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { beforeEach, afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { z } from 'zod';
@@ -20,7 +22,8 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
+import { deriveWorkflowSessionInputLocalIdV2, readSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import * as daemonControl from '@/daemon/controlClient';
@@ -58,7 +61,11 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { createArtifactOwnerRecipientFixture, createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
+import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createArtifactOwnerRecipientFixture, createKeepingArtifactHome, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
@@ -69,8 +76,9 @@ import { getResolvedContributionRegistry } from '@/plugins/projection/registry/b
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
@@ -97,6 +105,7 @@ import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
 import { readAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
+import { createWorkflowStepReportPublication } from './workflowStepReports';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import { bindPressedRestrictedStartToCredentials, bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import { runRetainedArmedWorkflow } from './retainedArmedWorkflow';
@@ -279,7 +288,8 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
     creationKey: `workflow:${runId}:step`, onObservation: async () => {},
     request: { credentials, directory: process.cwd(), machineId, accountEncryptionCurrentness: null, workDepth: 1,
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } },
-  nativeRefusal?: Readonly<{ type: 'error'; errorCode: 'INVALID_REQUEST'; errorMessage: string }>) {
+  nativeRefusal?: Readonly<{ type: 'error'; errorCode: 'INVALID_REQUEST'; errorMessage: string }>,
+  onNativeStart?: (sessionId: string, start: typeof started.authorization) => Promise<void>) {
   const operations = createHostActionOperationRuntime({ serverId: configuration.activeServerId, machineId,
     resolveAccountId: async () => 'alice', generateOperationId: () => 'held-step-operation',
     custodyBinding: { serverId: configuration.activeServerId, installationId: f.installation.installationId } });
@@ -324,6 +334,7 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
         // The Session runs now, and the Home serves the guest's own sign-in its key.
         Object.assign([...f.rows.values()].find(({ id }) => id === committed.session.sessionId)!, { active: true });
         f.home.servesKeyCopy = true;
+        await onNativeStart?.(committed.session.sessionId, started.authorization);
         return { type: 'success', sessionId: committed.session.sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
       },
       resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
@@ -419,10 +430,11 @@ async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>,
 
 /** This computer's own coordinator for a Run with the guest's credentials, over the Home's Run storage. */
 async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixture>>, credentials: StoredCredentials,
-  storage: ReturnType<typeof createWorkflowRunStorageTestkit>, onMessage: (sessionId: string, input: SessionPendingEnqueueByMachineRequestV1) => void,
+  storage: ReturnType<typeof createWorkflowRunStorageTestkit>, onMessage: (sessionId: string, input: SessionPendingEnqueueByMachineRequestV1) => void | Promise<void>,
   /** What this computer answers about its Agents. */
   answers: Readonly<Record<string, unknown>> = {},
-  nativeRefusal?: Parameters<typeof runStartup>[4]) {
+  nativeRefusal?: Parameters<typeof runStartup>[4],
+  onNativeStart?: Parameters<typeof runStartup>[5]) {
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, sent, config) => new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
     ? { status: 200, data: await storage.execute(sent as WorkflowRunStorageTestkitOperation) } : post(url, sent, config));
@@ -439,7 +451,7 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
       savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, settingsWithheld: true, machineAdmission: f.admission,
         snapshot: createWithheldRequesterAccountSettings(credentials, 0), serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true }),
       resolveActionRequesterContext: async () => ({ machineAdmission: f.admission, verifyMachineAdmissionCurrent: async () => true }),
-      machineAdmissionTransport: async request => { onMessage(request.sessionId, SessionPendingEnqueueByMachineRequestV1Schema.parse(request)); return { status: 'accepted', localId: request.localId }; },
+      machineAdmissionTransport: async request => { await onMessage(request.sessionId, SessionPendingEnqueueByMachineRequestV1Schema.parse(request)); return { status: 'accepted', localId: request.localId }; },
       machineActionDirectTargetTransport: { machineId, invoke: async method => {
         if (method in answers) return answers[method];
         throw new Error(`Unexpected Machine boundary: ${method}`);
@@ -448,7 +460,7 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
         const started = await prepareHeldWorkflowSessionStart({ credentials, runId, creationKey: request.creationKey, workDepth: request.request.workDepth ?? 0,
           admission: request.actionAdmission!, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
           installation: f.installation, isCurrent: async () => true, isAcceptedStep: request.isAcceptedStep ?? (() => false) });
-        return await runStartup(f, started, credentials, request, nativeRefusal);
+        return await runStartup(f, started, credentials, request, nativeRefusal, onNativeStart);
       },
     });
   return (claim: Parameters<typeof coordinate>[0]) => runWithServerHttpBaseUrl('http://home.test', () => coordinate(claim));
@@ -461,6 +473,48 @@ let sentVersion = 0;
 /** The guest's App keeps this computer up to date about what the guest switched off. */
 const sentChoices = (createSession: 'allowed' | 'off') => rememberRequesterActionChoices('bob', { settingsVersion: ++sentVersion, settings: normalizeActionsSettingsV1({ v: 1,
   actions: createSession === 'off' ? { 'session.spawn_new': { disabledSurfaces: ['agent'] } } : {} }) });
+
+/** What the vendor Session sent to the Home after reading its real queued input. */
+async function serveCompletedGuestTurn(f: Awaited<ReturnType<typeof createFixture>>, input: SessionPendingEnqueueByMachineRequestV1,
+  answer: string, explicitReply = false) {
+  const { sessionId, localId, content } = input;
+  const dataKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+    dataEncryptionKey: f.births[0]!.dataEncryptionKey, purpose: 'session' });
+  if (!dataKey) throw new Error('The guest cannot open its Session');
+  const cipher = createSessionDataKeyCipher(dataKey);
+  const opened = content.t === 'encrypted' ? await cipher.open(content.c) : null;
+  const meta = opened?.status === 'authenticated' && typeof opened.value === 'object' && opened.value !== null
+    ? Reflect.get(opened.value, 'meta') : undefined;
+  const request = readSessionInputRequest(meta, 'stored');
+  if (request?.producer !== 'workflow') throw new Error('The vendor did not receive workflow input');
+  const { runId, invocationRecordId } = request.workflow;
+  const now = Date.now();
+  const user = { id: 'guest-input', seq: 1, localId, sidechainId: null, createdAt: now, updatedAt: now, content };
+  const response = { id: 'guest-answer', seq: 2, localId: null, sidechainId: null, createdAt: now, updatedAt: now,
+    content: { t: 'encrypted', c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answer },
+      meta: { runtimeTurnId: 'guest-turn', [WORKFLOW_ANSWER_META_KEY_V1]: { runId, invocationRecordId } } }) } };
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    const parsed = new URL(String(url));
+    const base = `/v1/sessions/${sessionId}`;
+    const request = `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}`;
+    if (!parsed.pathname.startsWith(base) && !parsed.pathname.startsWith(request)) return get(url, config);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${token('bob')}`);
+    if (parsed.pathname === `${base}/turns`) return { status: 200, data: buildSessionTurnsProjectionV1({
+      sessionId, updatedAt: now, turns: [{ turnId: 'guest-turn', status: 'completed', startedAt: now, updatedAt: now,
+        terminalAt: now, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1], finalAssistantMessageSeq: 2, endSeqInclusive: 2 } }],
+    }) };
+    if (parsed.pathname === `${request}/reply`) return { status: 200, data: explicitReply
+      ? { v: 1, status: 'available', progress: { v: 1, mode: 'wait', acceptedTurnId: 'guest-turn', disposition: 'observing',
+        outcome: { kind: 'answer', result: { sessionId, messageId: response.id } } } }
+      : { v: 1, status: 'none' } };
+    if (parsed.pathname === request) return { status: 200, data: { message: user } };
+    if (parsed.pathname === `${base}/messages`) return { status: 200, data: { hasMore: false, messages: [user, response]
+      .filter(row => parsed.searchParams.has('messageId') ? row.id === parsed.searchParams.get('messageId')
+        : row.seq > Number(parsed.searchParams.get('afterSeq') ?? 0)) } };
+    return get(url, config);
+  });
+}
 
 describe('prepareHeldWorkflowSessionStart', () => {
   it('creates a plain step Session as the requester with only the installed Restricted credential', async () => {
@@ -936,6 +990,14 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(await readKeptScopedSession(sessionId)).toMatchObject({ respawn: { directory: '/repo' } });
       expect(await resolve()).toBeNull();
       expect(await resolve(creationKey)).toMatchObject({ machineId, metadata: { path: '/repo' } });
+      const publication = await runWithServerHttpBaseUrl('http://home.test', () => createWorkflowStepReportPublication({
+        credentials: f.held, machineId: 'report-computer', serverId: homeId, serverHttpBaseUrl: 'http://home.test',
+        accountId: 'bob',
+      })({ sessionId, runId, recordId: 'step', directory: '/repo' }));
+      expect(await publication.publish({ path: 'report.md' }, {
+        eventId: 'stopped-guest-report', outputIndex: 0,
+        returned: { by: { kind: 'workflow_run', id: runId, sessionId } },
+      })).toMatchObject({ ok: false, errorCode: 'artifact_return_source_remote' });
       const otherRunId = '22222222-2222-4222-8222-222222222222';
       const otherRun = bindHeldWorkflowRun({ ...f.guest }, { runId: otherRunId,
         birth: { ...f.held.heldWorkflowRun!.birth, runDataKey: encodeBase64(randomBytes(32)) } });
@@ -1151,7 +1213,13 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
-  it.each([{ refused: false }, { refused: true }, { refused: false, restart: true }])('starts a due schedule with the Agent selected by the guest\'s saved Role (native refusal: $refused, restart after the first input: $restart)', async ({ refused, restart }) => {
+  it.each([
+    { scenario: 'starts a due schedule with the Agent selected by the guest’s saved Role', refused: false },
+    { scenario: 'records the selected Agent’s native launch refusal', refused: true },
+    { scenario: 'resumes a due schedule after admitting the first input', refused: false, restart: true },
+    { scenario: 'keeps one encrypted guest file after the step Session finishes and the daemon restarts', refused: false, restart: true, report: true },
+    { scenario: 'reattaches a finished Session through the Run resume Action and keeps its report', refused: false, restart: true, report: true, reattach: true },
+  ])('$scenario', async ({ refused, restart, report, reattach }) => {
     await withGuestRun('guest', async f => {
       const { installationId } = f.installation;
       const seed = await readOrCreateInstallationXWingSeed(f.installation);
@@ -1163,9 +1231,42 @@ describe('prepareHeldWorkflowSessionStart', () => {
         overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', runsAs: { kind: 'session' },
           engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) } } } },
         inventory: { status: 'ready', diagnostics: [], entries: [] } });
+      const directory = report ? join(configuration.happyHomeDir, 'guest-workspace') : process.cwd();
+      const path = 'guest-report.bin';
+      const checks = [{ name: 'Opened the report', outcome: 'passed' }] as const;
+      const fileBytes = Uint8Array.of(0x00, 0xff, 0x61, 0x0a);
+      const trackingKey = mintSessionTrackingKey();
+      const ownerSecret = new Uint8Array(32).fill(17);
+      const artifacts = report ? createKeepingArtifactHome('bob', {}) : undefined;
+      if (artifacts) {
+        await mkdir(directory);
+        const get = vi.mocked(axios.get).getMockImplementation()!;
+        const post = vi.mocked(axios.post).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url, config) => {
+          const pathname = new URL(String(url)).pathname;
+          if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+          const blob = /^\/v1\/artifacts\/([^/]+)\/blobs\/([^/]+)$/u.exec(pathname);
+          if (blob) {
+            expect(config?.headers?.Authorization).toBe(`Bearer ${token('bob')}`);
+            return { status: 200, data: ArtifactBlobReadResponseV1Schema.parse(artifacts.rows.get(blob[1])?.blob) };
+          }
+          return pathname.startsWith('/v1/artifacts/') ? artifacts.handle('GET', pathname, undefined, config) : get(url, config);
+        });
+        vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+          const pathname = new URL(String(url)).pathname;
+          if (!pathname.startsWith('/v1/artifacts')) return post(url, body, config);
+          if (pathname === ARTIFACT_UPLOAD_PATH_V1) {
+            expect(config?.headers?.Authorization).toBe(`Bearer ${token('bob')}`);
+            const { id } = readCarrierMutation(body);
+            expect(artifacts.rows.has(String(id))).toBe(false);
+            return artifacts.handle('POST', '/v1/artifacts', body, config);
+          }
+          return artifacts.handle('POST', pathname, body, config);
+        });
+      }
       const { armedWorkflow, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed,
         { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [{ definition, secretEnvironment: { MINE_KEY: 'fixture-mine-key' } }] }, undefined,
-        { roleId: 'reviewer', roles, directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey });
+        { roleId: 'reviewer', roles, directory, accountXWingPublicKey: f.held.accountXWingPublicKey });
       const received: string[] = [];
       const ended = new AbortController();
       const result = await runRetainedArmedWorkflow<unknown, WorkflowClaimForCoordination>({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,
@@ -1177,61 +1278,130 @@ describe('prepareHeldWorkflowSessionStart', () => {
           const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, state: 'claimed',
             origin: { kind: 'automation', automationId: holder.automationId, cause: claim.automationCause! } });
           let admitted: SessionPendingEnqueueByMachineRequestV1 | undefined;
-          const outcome = await (await installGuestCoordinator(f, credentials, storage, (id, input) => {
+          const outcome = await (await installGuestCoordinator(f, credentials, storage, async (id, input) => {
             received.push(id);
             admitted = input;
+            if (report) {
+              await writeFile(join(directory, path), fileBytes);
+              await serveCompletedGuestTurn(f, input, JSON.stringify({
+                summary: 'Guest work is ready',
+                deliverables: [{ kind: 'workspace_file', sessionId: id, path, checks }],
+              }), true);
+              Object.assign([...f.rows.values()].find(row => row.id === id)!, { active: false });
+              await removeSessionMarker(trackingKey);
+            }
             ended.abort();
           }, {
             [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { 'custom-acp': {
               id: 'custom-acp', identity: agentTarget.identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
-          }, refused ? { type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'INVALID_REQUEST' } : undefined))(
+          }, refused ? { type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'INVALID_REQUEST' } : undefined,
+          report ? async (sessionId, start) => {
+            await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
+              metadata: { machineId, path: directory }, respawn: { version: 1, directory },
+              scopedSessionRequester: { homeServerIdentityId: homeId, start,
+                attribution: { serverId: homeId, accountId: 'bob', machineId, installationId } } });
+          } : undefined))(
             { ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision, signal: ended.signal })
             .catch((error: unknown) => { if (!restart || !ended.signal.aborted) throw error; });
           if (restart) {
             const start = claim.restrictedFirstStart;
             if (!start || !('runDataKey' in start)) throw new Error('Expected the encrypted first start');
             if (!admitted || admitted.content.t !== 'encrypted') throw new Error('The guest did not admit its first input');
-            const { sessionId, localId, content } = admitted;
-            expect(storage.rows().map(({ index, contentEnvelope }) => openWorkflowProgressStoredEnvelopeV1({
+            const { sessionId, localId } = admitted;
+            const readSteps = () => storage.rows().map(({ index, contentEnvelope }) => openWorkflowProgressStoredEnvelopeV1({
               mode: 'e2ee', runDataKey: start.runDataKey,
               binding: { v: 1, purpose: 'invocation_progress', accountId: 'bob', runId, recordId: index.id, sequence: index.sequence,
                 parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
               envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
-            }))).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
+            }));
+            expect(readSteps()).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
               execution: { kind: 'session', sessionId, localInputId: localId },
             }) }));
-            const dataKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
-              dataEncryptionKey: f.births[0]!.dataEncryptionKey, purpose: 'session' });
-            if (!dataKey) throw new Error('The guest cannot open its Session');
-            const now = Date.now();
-            const user = { id: 'guest-input', seq: 1, localId, sidechainId: null, createdAt: now, updatedAt: now, content };
-            const response = { id: 'guest-answer', seq: 2, localId: null, sidechainId: null, createdAt: now, updatedAt: now,
-              content: { t: 'encrypted', c: await createSessionDataKeyCipher(dataKey).seal({ role: 'agent', content: { type: 'output', data: {
-                type: 'assistant', message: { content: [{ type: 'text', text: 'Guest answer' }], stop_reason: 'end_turn' },
-              } } }) } };
-            const get = vi.mocked(axios.get).getMockImplementation()!;
-            vi.mocked(axios.get).mockImplementation(async (url, config) => {
-              const parsed = new URL(String(url));
-              const base = `/v1/sessions/${sessionId}`;
-              if (!parsed.pathname.startsWith(base)) return get(url, config);
-              expect(config?.headers?.Authorization).toBe(`Bearer ${token('bob')}`);
-              if (parsed.pathname === `${base}/turns`) return { status: 200, data: buildSessionTurnsProjectionV1({
-                sessionId, updatedAt: now, turns: [{ turnId: 'guest-turn', status: 'completed', startedAt: now, updatedAt: now,
-                  terminalAt: now, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1], finalAssistantMessageSeq: 2, endSeqInclusive: 2 } }],
-              }) };
-              if (parsed.pathname === `${base}/messages/by-local-id/${encodeURIComponent(localId)}/reply`) return { status: 200, data: { v: 1, status: 'none' } };
-              if (parsed.pathname === `${base}/messages/by-local-id/${encodeURIComponent(localId)}`) return { status: 200, data: { message: user } };
-              if (parsed.pathname === `${base}/messages`) return { status: 200, data: { hasMore: false, messages: [user, response]
-                .filter(row => row.seq > Number(parsed.searchParams.get('afterSeq') ?? 0)) } };
-              return get(url, config);
-            });
-            const replacement = await installGuestCoordinator(f, credentials, storage, () => { throw new Error('Recovery cannot admit a second input'); });
             const acceptedEnvelope = storage.acceptedEnvelope();
             if (!acceptedEnvelope) throw new Error('The original Run did not keep its accepted snapshot');
-            const resumed = await replacement({ runId, automationId: holder.automationId, automationCause,
-              attempt: claim.attempt, accountCurrentness, expectedRevision: storage.run().revision, acceptedEnvelope });
-            expect(resumed).toMatchObject({ state: 'succeeded' });
-            return resumed;
+            if (!artifacts) {
+              await serveCompletedGuestTurn(f, admitted, 'Guest answer');
+              const replacement = await installGuestCoordinator(f, credentials, storage, () => {
+                throw new Error('Recovery cannot admit a second input');
+              });
+              return await replacement({ runId, automationId: holder.automationId, automationCause,
+                attempt: claim.attempt, accountCurrentness, expectedRevision: storage.run().revision, acceptedEnvelope });
+            }
+
+            const post = vi.mocked(axios.post).getMockImplementation()!;
+            vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+              if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
+                && body?.operation === 'recovery.list') {
+                expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+                return { status: 200, data: { candidates: [{ run: storage.run(), parentAttempt: claim.attempt }] } };
+              }
+              return post(url, body, config);
+            });
+            const recover = () => runWithServerHttpBaseUrl('http://home.test', async () => {
+              const recovery = createProductionDaemonWorkflowRuntime({ credentials, accountId: 'bob',
+                serverId: configuration.activeServerId }).createRecoveryForMachine({
+                machineId, serverIdentityId: homeId, installationIdentity: f.installation,
+                requesterWorkAttributionV1: { serverId: homeId, accountId: 'bob', machineId, installationId },
+                machineAdmissionTransport: async () => { throw new Error('Recovery cannot admit another input'); },
+                machineActionDirectTargetTransport: { machineId, invoke: async method => {
+                  throw new Error(`Unexpected recovery request to the vendor: ${method}`);
+                } },
+              });
+              await recovery('startup', undefined, runId);
+            });
+            expect(await readKeptScopedSession(sessionId)).toMatchObject({ respawn: { directory } });
+            expect(artifacts.rows.size).toBe(0);
+            if (reattach) {
+              await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision,
+                state: 'interrupted', checkpointEnvelope: storage.checkpointEnvelope() });
+              const step = storage.rows().find(({ index }) => index.parentRecordId !== null);
+              if (!step) throw new Error('Expected the interrupted Session step');
+              const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain', ctx: null,
+                serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
+                resolveServerFeaturesSnapshot: () => ({ status: 'ready',
+                  features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } } }) }) });
+              const result = await runWithServerHttpBaseUrl('http://home.test', () => deps.workflowAction!({
+                actionId: WORKFLOW_RUN_RESUME_ACTION_ID_V1,
+                input: { mode: 'recover', runId, expectedRevision: storage.run().revision,
+                  invocations: [{ kind: 'reattach', invocation: { recordId: step.index.id } }] },
+                context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
+              }));
+              expect(result, JSON.stringify(result)).toMatchObject({ intent: 'recovery_required' });
+              expect(storage.rowById(step.index.id)?.index.lifecycle).toBe('completed');
+            } else {
+              await recover();
+            }
+            await vi.waitFor(() => {
+              const step = storage.rows().find(({ index }) => index.parentRecordId !== null);
+              expect(step?.index.lifecycle, JSON.stringify({
+                operationsSinceRestart: storage.calls.slice(-10).map(operation => operation.operation),
+              })).toBe('completed');
+            });
+            expect(artifacts.rows.size, JSON.stringify(readSteps().at(-1))).toBe(1);
+            const [[artifactId, stored]] = [...artifacts.rows.entries()];
+            expect(stored.ownerAccountId).toBe('bob');
+            expect(stored.encryptionMode).toBe('e2ee');
+            const blob = ArtifactBlobReadResponseV1Schema.parse(stored.blob);
+            expect(blob.content.t).toBe('encrypted');
+            if (blob.content.t !== 'encrypted') throw new Error('Artifact blob was plaintext');
+            expect(decodeBase64(blob.content.c)).not.toEqual(fileBytes);
+            const read = (accountId: string, secret: Uint8Array) => runWithServerHttpBaseUrl('http://home.test', () =>
+              createCredentialedAccountArtifactStore({ token: token(accountId), encryption: { type: 'legacy', secret } },
+                { serverIdentityId: homeId }).readRevisionContent(artifactId, {}));
+            const opened = await read('bob', secrets.guest);
+            expect(opened?.bytes).toEqual(fileBytes);
+            expect(opened?.artifact.provenance?.checks?.items).toEqual(checks);
+            expect(opened && readArtifactReturnedV1(opened.artifact.header)).toMatchObject({ by: { kind: 'workflow_run', id: runId, sessionId } });
+            expect(readSteps()).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
+              execution: { kind: 'session', sessionId, localInputId: localId },
+              result: reattach ? `Guest work is ready\n${path}, version 1 (Artifact ${artifactId})` : expect.stringContaining(artifactId),
+            }) }));
+            await expect(read('alice', ownerSecret)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+            await expect(read('bob', secrets.later)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+            await recover();
+            expect([...artifacts.rows.keys()]).toEqual([artifactId]);
+            expect(artifacts.writes.filter(path => path === 'POST /v1/artifacts')).toHaveLength(1);
+            return;
           }
           if (refused) {
             const start = claim.restrictedFirstStart;
@@ -1247,7 +1417,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
             }) }));
           }
           return outcome;
-        } }).catch((error: unknown) => { if (!ended.signal.aborted) throw error; });
+        } }).catch((error: unknown) => { if (!ended.signal.aborted || report) throw error; });
       if (refused) {
         expect(result).toMatchObject({ state: 'failed' });
         expect(f.births).toEqual([]);

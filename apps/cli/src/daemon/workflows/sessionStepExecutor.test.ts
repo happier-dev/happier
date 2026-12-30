@@ -2803,7 +2803,10 @@ describe('workflow Session step executor', () => {
       beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
     });
     expect(outcome).toEqual({ kind: 'completed', result: 'done' });
-    expect(admitted).toEqual([expect.objectContaining({ permissionMode: incomingAt === null ? null : 'default',
+    expect(admitted).toEqual([expect.objectContaining({
+      text: expect.stringContaining('"sessionId":"retained"'),
+      displayText: 'work',
+      permissionMode: incomingAt === null ? null : 'default',
       modelSelectionInput: expect.objectContaining({ modelId: incomingAt === null || (savedClear && retained)
         ? null : retained ? 'saved-model' : 'incoming-model' }),
       ...(incomingAt === null ? {} : { modelSelectionUpdatedAt: retained ? 200 : incomingAt }),
@@ -3230,6 +3233,42 @@ describe('workflow Session step executor', () => {
     })).resolves.toMatchObject({ kind: 'needs_attention', code: 'held_by_person', message: expect.any(String) });
     expect(onOriginInputOffered).not.toHaveBeenCalled();
     expect(machineAdmissionTransport).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { inputText: '/clear' },
+    { inputText: '/compact keep the decision' },
+    { inputText: '/model sonnet' },
+    { inputText: 'work', roleInstructions: 'Frozen workflow role' },
+  ])('queues Workflow chat input for $inputText', async ({ inputText, roleInstructions }) => {
+    const sent: { text: string; displayText?: string }[] = [];
+    const execute = createWorkflowSessionStepExecutor({
+      credentials: { token: 'token', encryption: null },
+      resolveRoleInstructions: () => roleInstructions,
+      prepareConversation: async () => ({ kind: 'workflow_session_conversation', existing: null }),
+      materializeConversation: async () => ({ sessionId: 'session-1', machineAdmissionTransport: vi.fn() }),
+      sessionInput: {
+        enqueue: async (input) => { sent.push(input); return { status: 'accepted', localId: 'exact' }; },
+        observe: async () => ({ ok: true, sessionId: 'session-1', localId: 'exact', result: { kind: 'final_text', text: 'done' } }),
+      },
+    });
+    await expect(execute({
+      runId: 'run-1', step: { kind: 'step', id: 'a', document: { text: inputText, references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+      invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'a', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
+      input: { text: inputText, references: [], attachments: [], values: [] }, execution: {}, executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
+    })).resolves.toEqual({ kind: 'completed', result: 'done' });
+
+    if (roleInstructions) {
+      expect(sent).toMatchObject([{
+        text: expect.stringContaining('"sessionId":"session-1"'),
+        displayText: `${roleInstructions}\n\n${inputText}`,
+      }]);
+    } else {
+      expect(sent.map(({ text }) => text)).toEqual([inputText]);
+    }
   });
 
   it('fences Session enqueue after asynchronous conversation preparation', async () => {
