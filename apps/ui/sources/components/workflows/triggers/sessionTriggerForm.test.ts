@@ -474,6 +474,8 @@ describe('session trigger form', () => {
         expect(buildTriggerTarget({ kind: 'runWorkflow', ref: 'builtin:review-and-converge', inputs: {} }))
             .toEqual({ kind: 'workflow', ref: 'builtin:review-and-converge' });
         expect(buildTriggerTarget({ kind: 'runWorkflow', ref: null, inputs: {} })).toBeNull();
+        expect(buildTriggerExecutionTarget({ kind: 'runWorkflow', ref: 'builtin:review-and-converge', inputs: {} }))
+            .toEqual({ kind: 'session' });
     });
 
     it('keeps the trigger context inputs when a workflow reference is reopened for editing', () => {

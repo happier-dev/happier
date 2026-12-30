@@ -882,6 +882,115 @@ describe('Account Workflow Library and settings', () => {
         await screen.unmount();
     });
 
+    it('keeps both starts in a saved Workflow running in the background after editing only Needs you', async () => {
+        const { SubjectTriggersSection } = await import('./SubjectTriggersSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { createWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { admitAgentStartV1 } = await import('@happier-dev/protocol/account/settings/admitAgentStartV1');
+        const { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } = await import('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationRunCause');
+        const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const definitionId = '00000000-0000-4000-8000-000000000176';
+        const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const inheritedStep = { kind: 'step' as const, id: 'inherited',
+            document: { text: 'Follow up on the request', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
+        await createWorkflowDefinition({ definitionId, definition: { version: 1, inputs: [], defaults: { agentTarget },
+            blocks: [inheritedStep, { ...inheritedStep, id: 'explicit', execution: { executionTarget: { kind: 'session' } } }] },
+        metadata: { title: 'Attention follow-up' } });
+        const automationId = 'attention-follow-up';
+        const subject = { kind: 'machine' as const, serverId, machineId: project.machineId };
+        const editedId = 'edit-needs-you';
+        const siblingId = 'keep-needs-you';
+        serve(WorkflowTriggerSetV1Schema.parse({ ...fixture(), automationId,
+            target: { kind: 'workflow', ref: definitionId }, context: { executionTarget: { kind: 'detached_run' } },
+            triggers: [editedId, siblingId].map(id => storedTrigger(automationId, id, 1, {
+                kind: 'sessionLifecycle', enabled: true, subject, events: ['userActionRequired'], policy: { kind: 'everyMatch' },
+                ...(id === siblingId ? { filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }] } } : {}),
+            })),
+        }));
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body:
+            input !== null && typeof input === 'object' && 'subject' in input
+                ? AutomationDefinitionListResponseSchema.parse({ automations: [], nextCursor: null, skippedNotSharedCount: 0,
+                    attached: rows.flatMap(row => row.triggers.flatMap(trigger => trigger.kind !== 'sessionLifecycle' ? [] : [{
+                        automationId, triggerId: trigger.id, workflowDefinitionId: definitionId, relation: 'direct',
+                        enabled: row.enabled && trigger.enabled, revision: trigger.revision,
+                        summary: { kind: trigger.kind, events: trigger.events, filter: trigger.filter },
+                        setUpBy: { accountId: 'account-a', displayName: 'Owner' },
+                    }])) })
+                : input !== null && typeof input === 'object' && 'details' in input && input.details === true
+                    ? selectWorkflowAutomationDetailsFixture(rows, input) : selectWorkflowAutomationListFixture(rows, input),
+        }) });
+        const mount = () => renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <SubjectTriggersSection subject={subject} serverId={serverId} subjectName="Selected Machine" />
+        </PluginSurfaceFocusEligibilityProvider>);
+        const editRow = `subject-triggers:${automationId}:${editedId}`;
+        const approvalFilter = 'session-lifecycle-attention-kind-approval';
+        const open = async (screen: Awaited<ReturnType<typeof mount>>) => {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(editRow)).not.toBeNull());
+            await screen.pressByTestIdAsync(editRow);
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(approvalFilter)).not.toBeNull());
+        };
+        const screen = await mount();
+        await open(screen);
+        expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(true);
+        await screen.pressByTestIdAsync(approvalFilter);
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => {
+            expect(writes(), screen.getTextContent()).toHaveLength(1);
+            expect(screen.findByTestId('workflows-column-trigger-popover')).toBeNull();
+        });
+        await screen.unmount();
+        const reopened = await mount();
+        await open(reopened);
+        expect(reopened.findHostByTestId(approvalFilter)?.props['aria-pressed']).toBe(true);
+        await reopened.unmount();
+
+        const [saved] = await listWorkflowTriggerSets({ automationId });
+        if (!saved?.project || !saved.context?.executionTarget || saved.target?.kind !== 'workflow') {
+            throw new Error('Expected the saved trigger set to reference its Workflow and run target');
+        }
+        const artifact = await getWorkflowDefinition({ definitionId: saved.target.ref });
+        const destinations = [];
+        for (const [triggerId, attentionKind] of [[editedId, 'approval'], [siblingId, 'blocked']] as const) {
+            const trigger = saved.triggers.find(item => item.id === triggerId);
+            if (trigger?.kind !== 'sessionLifecycle') throw new Error(`Missing saved Needs you trigger ${triggerId}`);
+            expect(trigger.filter).toEqual({ v: 1, all: [{ field: '/attentionKind', op: 'eq', value: attentionKind }] });
+            const evidence = { v: 1 as const, kind: 'sessionLifecycle' as const, event: 'userActionRequired' as const,
+                sourceSessionId: 'source-session', sourceTurnId: 'source-turn', requestId: triggerId,
+                requestKind: attentionKind === 'approval' ? 'permission' as const : 'user_action' as const, occurredAt: 1 };
+            const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'sessionLifecycle',
+                triggerId, triggerRevision: trigger.revision, occurredAt: evidence.occurredAt,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+                evidence: { event: evidence.event, sourceSessionId: evidence.sourceSessionId, sourceTurnId: evidence.sourceTurnId,
+                    requestId: evidence.requestId, requestKind: evidence.requestKind, attentionKind, policy: trigger.policy } });
+            const runId = `run-${triggerId}`;
+            const run = await materializeWorkflowAcceptedSnapshotV1({
+                definition: artifact.definition,
+                context: { source: { kind: 'automation', automationId, definitionId: artifact.definitionId,
+                    revision: artifact.revision, savedBy: artifact.savedBy ?? null },
+                actionCaller: { kind: 'automationRun', runId, automationId, cause },
+                inputs: saved.context.inputs ?? {}, machineId: saved.project.machineId, executionTarget: saved.context.executionTarget,
+                workspaceTarget: { project: { ...saved.project, checkoutRootPath: saved.project.directory } },
+                origin: { kind: 'direct', originSessionId: evidence.sourceSessionId }, authorization: { principal: { kind: 'host' } } },
+                effects: { resolveTargetAvailability: async () => true },
+                admission: { kind: 'trigger', workDepth: 0, admitLeaf: async (leaf, { permissionCeiling }) => admitAgentStartV1(
+                    DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, {
+                        caller: { kind: 'originless', runId, runDepth: 0, runOriginSessionId: evidence.sourceSessionId },
+                        baseline: { ...project, configuration: { agentTarget, permissionMode: 'default' } },
+                        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: permissionCeiling,
+                    }) },
+            });
+            expect(run).toMatchObject({ ok: true });
+            if (!run.ok) throw new Error(`Failed to materialize trigger ${triggerId}`);
+            destinations.push({ triggerId, steps: run.snapshot.materializedLeaves.map(leaf => [leaf.blockId, leaf.executionTarget.kind]) });
+        }
+        expect(destinations).toEqual([editedId, siblingId].map(triggerId => ({ triggerId,
+            steps: [['inherited', 'detached_run'], ['explicit', 'session']],
+        })));
+    });
+
     it.each([false, true])('names a selected saved Workflow without hydrating its trigger set or opening the picker (addressed=%s)', async (addressed) => {
         const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
