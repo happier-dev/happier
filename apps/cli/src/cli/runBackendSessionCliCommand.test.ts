@@ -376,7 +376,7 @@ describe('runBackendSessionCliCommand', () => {
     }));
   });
 
-  it('passes Cursor provider runtime settings through direct CLI session starts', async () => {
+  it.each([true, false])('passes Cursor fallback setting %s through direct CLI session starts', async (enabled) => {
     const credentials = { token: 'x' } as any;
 
     vi.spyOn(persistenceModule, 'readCredentials').mockResolvedValue(credentials);
@@ -385,19 +385,13 @@ describe('runBackendSessionCliCommand', () => {
       source: 'network',
       settings: {
         cursorBinaryPath: '/opt/cursor/cursor-agent',
-        cursorAgentFallbackEnabled: false,
+        cursorAgentFallbackEnabled: enabled,
         cursorApiEndpoint: 'https://cursor.example.test',
       } as any,
       settingsVersion: 1,
       loadedAtMs: Date.now(),
       whenRefreshed: null,
     } as any);
-    vi.spyOn(providerSettingsModule, 'resolveProviderSpawnExtrasForRuntime').mockReturnValue({
-      cursorBinaryPath: '/opt/cursor/cursor-agent',
-      cursorAgentFallbackEnabled: false,
-      cursorApiEndpoint: 'https://cursor.example.test',
-    });
-
     const run = vi.fn().mockResolvedValue(undefined);
     const loadRun = vi.fn().mockResolvedValue(run);
 
@@ -409,7 +403,7 @@ describe('runBackendSessionCliCommand', () => {
 
     expect(run).toHaveBeenCalledWith(expect.objectContaining({
       cursorBinaryPath: '/opt/cursor/cursor-agent',
-      cursorAgentFallbackEnabled: false,
+      cursorAgentFallbackEnabled: enabled,
       cursorApiEndpoint: 'https://cursor.example.test',
     }));
   });

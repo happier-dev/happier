@@ -1704,6 +1704,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         const opts = serverId ? { serverId } : undefined;
 
         const reviewInput = parsed.data as ReviewStartInput;
+        const { notifyParentOnCompletion, ...reviewIntentInput } = reviewInput;
         const engineIds = reviewInput.engineIds;
         const instructions = reviewInput.instructions.trim();
         const permissionDecision = resolveSessionAgentPermission(
@@ -1717,7 +1718,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         const permissionMode = permissionDecision?.ok === true
           ? permissionDecision.requestedMode
           : reviewInput.permissionMode;
-        const intentInputBase = { ...reviewInput, permissionMode };
+        const intentInputBase = { ...reviewIntentInput, permissionMode };
         const runLocation = reviewInput.runLocation;
 
         if (runLocation === 'current_session') {
@@ -1765,6 +1766,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
                 // Reviews should stream sidechain progress (and tool traffic) into the parent session.
                 ioMode: 'streaming',
                 launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
+                ...(typeof notifyParentOnCompletion === 'boolean' ? { notifyParentOnCompletion } : {}),
                 intentInput: { ...intentInputBase, engineId },
               },
               opts,
@@ -1838,6 +1840,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
         const {
           waitForCompletion: _waitForCompletion,
           waitTimeoutSeconds: _waitTimeoutSeconds,
+          notifyParentOnCompletion,
           ...intentInput
         } = parsed.data as any;
 
@@ -1869,6 +1872,7 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
                 ...(runOptions.sessionConfigOptionOverrides
                   ? { sessionConfigOptionOverrides: runOptions.sessionConfigOptionOverrides }
                   : {}),
+                ...(typeof notifyParentOnCompletion === 'boolean' ? { notifyParentOnCompletion } : {}),
                 intentInput: { ...intentInput, backendTargetKey },
               },
               opts,
@@ -2010,8 +2014,12 @@ export function createActionExecutor(deps: ActionExecutorDeps): Readonly<{
             sessionId: _ignored,
             waitForCompletion,
             waitTimeoutSeconds,
+            notifyParentOnCompletion,
             ...request
           } = parsed.data as any;
+          if (typeof notifyParentOnCompletion === 'boolean') {
+            request.notifyParentOnCompletion = notifyParentOnCompletion;
+          }
           request.launchOrigin = resolveExecutionRunLaunchOrigin(ctx);
           // Model + config-option (reasoning effort) selection: merge the `configOptions` shorthand
           // into the canonical `sessionConfigOptionOverrides` using the SAME owner as session spawn.
