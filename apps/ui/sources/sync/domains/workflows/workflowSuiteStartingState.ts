@@ -27,8 +27,6 @@ import { workflowDefinitionInvocationBlocksV1, type WorkflowActionLeafV1, type W
 
 import type { WorkflowAnswerRecordingV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { buildWorkflowDefinitionCandidate } from './workflowAuthoring';
-import { updateWorkflowDefinition } from './workflowDefinitionActions';
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import {
     insertSuiteTestStep,
@@ -420,16 +418,6 @@ export function applySuiteRecordedAnswers(draft: WorkflowEditorDraft, outcome: W
     return setSuiteOutsideServices(draft, services.map(item => item === service
         ? { ...saved, mode: 'answers', recordingFile: outcome.file }
         : item));
-}
-
-export async function saveSuiteRecordedAnswers(
-    draft: WorkflowEditorDraft,
-    outcome: WorkflowAnswerRecordingV1,
-    save: Omit<Parameters<typeof updateWorkflowDefinition>[0], 'definition'>,
-) {
-    const next = applySuiteRecordedAnswers(draft, outcome);
-    if (next === draft) return;
-    return await updateWorkflowDefinition({ ...save, definition: buildWorkflowDefinitionCandidate(next) });
 }
 
 export function setSuiteSignIn(draft: WorkflowEditorDraft, profile: SuiteSignIn): WorkflowEditorDraft {
