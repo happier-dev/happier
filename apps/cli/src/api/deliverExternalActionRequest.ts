@@ -5,6 +5,7 @@ import { configuration } from '@/configuration';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionHttpErrorSchema, isExternalActionSubmittedUnknownHttpResponse,
   parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1,
@@ -53,9 +54,13 @@ export async function deliverExternalActionRequest(input: Readonly<{
       if (refusal.success) {
         const failure = projectRelayedHomeAuthorizationFailure(projectExternalActionHttpFailureV1(refusal.data));
         const diagnostic = 'diagnostic' in refusal.data ? refusal.data.diagnostic : undefined;
-        if (input.describeOfflineReceiver && failure.errorCode === 'target_unavailable'
+        if (failure.errorCode === 'target_unavailable'
           && diagnostic && 'reason' in diagnostic && diagnostic.reason === 'machine_offline') {
-          return { ...failure, error: await input.describeOfflineReceiver() };
+          const error = input.describeOfflineReceiver ? await input.describeOfflineReceiver() : undefined;
+          if (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            return { ...failure, errorCode: 'machine_offline', error: error ?? 'machine_offline', effectAttempted: false };
+          }
+          if (error !== undefined) return { ...failure, error };
         }
         return failure;
       }

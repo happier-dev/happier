@@ -3,7 +3,7 @@ import { RECIPIENT_KEY_PENDING_MESSAGE } from '@happier-dev/protocol/sessions/cr
 import { resolveOriginalAccountMachineTarget } from './originalAccountTarget';
 
 it("tells a member what to do when another person's Machine doesn't have their key yet, keeping the typed code", async () => {
-  const result = await resolveOriginalAccountMachineTarget({ actionId: 'session.spawn_new',
+  const result = await resolveOriginalAccountMachineTarget({
     machineId: 'teammate-machine', machines: [{ id: 'teammate-machine', label: 'Teammate', kind: 'persistent',
       managedMachineRef: null, installationId: 'installation', active: true, revokedAt: null, replacedByMachineId: null,
       access: { custodian: { accountId: 'teammate', displayName: 'Teammate' }, role: 'use',
@@ -16,7 +16,7 @@ it("tells a member what to do when another person's Machine doesn't have their k
 });
 
 it('tells a person without access to a computer what to do, without saying whether it exists', async () => {
-  const result = await resolveOriginalAccountMachineTarget({ actionId: 'session.spawn_new', machineId: 'somebody-elses-machine',
+  const result = await resolveOriginalAccountMachineTarget({ machineId: 'somebody-elses-machine',
     machines: [], accountId: 'stranger', accountMode: 'plain', authenticationKind: 'account',
     credentialProvenance: 'stored_session', managedAdmission: false, isCurrent: async () => true });
   expect(result).toMatchObject({ kind: 'refused', execution: { errorCode: 'access_denied', effectAttempted: false,

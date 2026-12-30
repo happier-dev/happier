@@ -2257,7 +2257,7 @@ async function prepareOriginalAccountAction(
   let foreign = scopedController ? scopedController.custodian.accountId !== accountId : false;
   let linkCarrierDispatch = false;
   if (receiverMachineId && !input.executeOnRequester && !workflow && !scopedController && !telemetryRead) {
-    const selected = await resolveOriginalAccountMachineTarget({ actionId: input.actionId,
+    const selected = await resolveOriginalAccountMachineTarget({
       machineId: receiverMachineId, machines, accountId, accountMode: mode.mode,
       authenticationKind: kind, credentialProvenance: input.credentials.credentialProvenance,
       managedAdmission: Boolean(managedAdmission), isCurrent });
