@@ -833,7 +833,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const draftAddress = React.useMemo(() => discussionId === null
         ? { kind: 'newDiscussion' as const, ...(draftId ? { draftId } : {}) }
         : { kind: 'discussion' as const, discussionId }, [discussionId, draftId]);
-    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress, accountLifetime: props.accountLifetime, composer: accessRevoked });
+    // Only a reader who can no longer post sees the kept words on the page itself; otherwise the composer holds them.
+    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress, accountLifetime: props.accountLifetime,
+        composer: accessRevoked || discussion?.capabilities.postMessages === false });
     // A discussion opened from a link, an Activity item or a mention carries no title yet, so
     // its Details tab shows the generic label. Report the opened summary through the same
     // channel creation uses; the tab owner replaces the tab under its existing key.

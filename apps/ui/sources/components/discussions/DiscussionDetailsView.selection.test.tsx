@@ -488,7 +488,10 @@ vi.mock('@/components/discussions/DiscussionComposer', () => ({
   },
 }));
 vi.mock('@/components/discussions/useDiscussionDraft', () => ({
-  useDiscussionDraft: () => draftState,
+  // As the owner: a page that leaves the text to its composer reads none here.
+  useDiscussionDraft: ({ composer }: { composer?: boolean }) => composer === false
+    ? Object.create(draftState, { text: { value: '' }, mentions: { value: [] } })
+    : draftState,
   useDiscussionDraftComposerValue: () => draftState,
 }));
 vi.mock('@/components/sessions/shell/sessionViewStableSession', () => ({
