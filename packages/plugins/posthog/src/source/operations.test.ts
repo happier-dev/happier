@@ -2250,6 +2250,18 @@ describe('connected releases through the PostHog Account Actions', () => {
         });
     });
 
+    it.each([
+        [400, 'refused'], [404, 'refused'], [409, 'refused'], [429, 'refused'],
+        // Written by something between us and PostHog: the flag may have changed.
+        [408, 'notKnown'], [499, 'notKnown'], [504, 'notKnown'],
+    ] as const)('reports a toggle answered with %i as %s', async (status, kind) => {
+        const host = context([{ detail: 'Synthetic answer' }], [status]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: false }, access)).toMatchObject({ kind });
+            expect(host.request).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it('confirms only the returned flag identity and state, and never replays an unknown write', async () => {
         const host = context([{ ...flag, active: false }, { ...flag, id: 54 }]);
         await withActions(host, async (kit) => {

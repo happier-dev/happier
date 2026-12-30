@@ -51,7 +51,8 @@ export async function setPosthogConnectedFlagEnabled(value: unknown, context: Po
     if (result.ok) return result.value;
     const failure = toTriageSourceFailure(result.failure);
     const status = 'status' in result.failure ? result.failure.status : undefined;
+    // 408 and 499 say that somebody stopped waiting, not that PostHog refused: the flag may have changed.
     const rejected = failure.class === 'authentication' || failure.class === 'permission'
-        || (status !== undefined && status >= 400 && status < 500);
+        || (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 499);
     return { kind: rejected ? 'refused' : 'notKnown', failure };
 }
