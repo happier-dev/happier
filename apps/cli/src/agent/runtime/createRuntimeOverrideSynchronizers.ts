@@ -4,13 +4,13 @@ import { randomUUID } from 'node:crypto';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './session/transcripts/projectRuntimeTranscriptEvent';
 import type { ProviderBoundModelRef, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
-import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
 import {
-  getAgentSessionModeDescriptor,
-  normalizeBundledAgentRoutingId,
-  resolveAgentIdFromSessionMetadata,
+  isRuntimeConfigUpdateOutcomeApplied,
   type RuntimeConfigUpdateOutcomeV1,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
