@@ -81,7 +81,7 @@ import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
 import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isHomeKeptRunStartV1, isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isHomeKeptRunStartV1, isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1, readProtectedForeignApiTokenSessionStatusTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -560,6 +560,8 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         managedCreationAdmission?: ManagedCreationChildAdmission;
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         ownSessionReviewCountInstallationId?: string;
+        /** The token-recipient route resolved this exact Session's committed installation. */
+        exactTokenSessionStatusPlacement?: true;
         requesterOperationRead?: true;
         telemetryCollectorCodec?: true;
         /** The select route verified the fresh start. A replay takes the signed result from its execution binding. */
@@ -998,7 +1000,9 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         ...(input.actionId === 'approval.request.decide'
             ? { rpcMethod: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED }
             : contributedMachineRole ? { requiredRole: contributedMachineRole, operationRpcMethod: input.actionId }
-                : accountPlaced || clientCarrier || accountRefreshCarrier ? {} : { actionId: input.actionId }) });
+                : accountPlaced || clientCarrier || accountRefreshCarrier || input.exactTokenSessionStatusPlacement
+                    || native && readProtectedForeignApiTokenSessionStatusTargetV1(native)
+                    ? {} : { actionId: input.actionId }) });
     if (ordinary.kind === 'denied' && ordinary.code === 'machine_reach_denied') return ordinary;
     if (sessionSpawnAdmission?.managedPresetAcquisition) {
         if (sessionSpawnAdmission.executionTarget.serverId !== sessionSpawnAdmission.managedPresetAcquisition.selection.homeId
@@ -7199,6 +7203,20 @@ export async function verifyExternalActionDomainExecutionRequest(
         && sameManagedInput(relay.data.executionAuthorization.binding, verified.binding)
         && isExternalActionAuthorizationBoundToEnvelope(verified.binding, { actionId: verified.effectActionId,
             machineId: relay.data.machineId, envelope: relay.data.envelope });
+    const statusTarget = readProtectedForeignApiTokenSessionStatusTargetV1(verified.binding);
+    if (statusTarget && !isAdmittedRootRelay) {
+        const method = proof.method.toUpperCase();
+        const exactSession = proof.sessionRouteTarget?.sessionId === statusTarget.sessionId;
+        const path = new URL(proof.path, 'http://home.invalid');
+        const turns = exactSession && path.pathname === `/v1/sessions/${encodeURIComponent(statusTarget.sessionId)}/turns`
+            && [...path.searchParams.keys()].every(key => key === 'turnIds') && path.searchParams.has('turnIds');
+        const transportRead = isAccountEncryptionCurrentnessHttpRead(proof) || proof.path === '/v1/features/authenticated';
+        // The signed Status opens only its stored Session projection and the exact older turns needed for pending questions.
+        if (verified.effectActionId !== verified.binding.actionId || method !== 'GET' || proof.body !== undefined
+            || !transportRead && !(exactSession && isExactSessionDetailHttpRead(proof, statusTarget.sessionId)) && !turns) {
+            return refuse('verification_purpose');
+        }
+    }
     const root = SignedRootActionIdSchema.safeParse(verified.binding.actionId);
     const rootSpec = root.success ? getActionSpec(root.data) : null;
     const templateHttpPurpose = await readBotTemplateHttpPurpose(verified, proof);

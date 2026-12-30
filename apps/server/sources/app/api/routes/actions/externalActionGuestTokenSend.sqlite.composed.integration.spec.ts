@@ -3,7 +3,8 @@ import { fetchOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit'
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { expect, it, beforeEach, vi } from 'vitest';
-import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
+    SESSION_STATUS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -29,6 +30,8 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { buildLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linkedSessionMetadata';
 
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { auth } from '@/app/auth/auth';
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
@@ -560,6 +563,41 @@ it.each([
                         } finally {
                             await sdk.close();
                         }
+                        await withCliApiToken(await protectedCredential(), async () => {
+                            const credentials = await readStoredCredentials();
+                            if (!credentials) throw new Error('The CLI did not read its API token');
+                            const tokenCli = createCliActionExecutorFromCredentials({ credentials,
+                                serverId: server.homeId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl });
+                            const status = await tokenCli.execute(SESSION_STATUS_GET_ACTION_ID_V1, {
+                                sessionId: sharedSession, includeAcceptedWorkspace: true,
+                            }, { surface: 'cli' });
+                            expect.soft(status).toMatchObject({ ok: true, result: { ok: true,
+                                session: { id: sharedSession }, projectContextSource: { kind: 'unavailable' },
+                            } });
+                        });
+                        const statusTokenId = randomUUID();
+                        const statusToken = await auth.createApiToken({ accountId: guest.id, tokenId: statusTokenId,
+                            label: await prepareCurrentE2eeAccountApiTokenLabel(guest.id, statusTokenId, 'Status proof fixture') });
+                        const statusRead = await prepare(SESSION_STATUS_GET_ACTION_ID_V1, statusToken, { sessionId: sharedSession }, 'none');
+                        expect.soft(await execute(statusRead)).toMatchObject({ ok: false, errorCode: 'client_required' });
+                        const signedStatusRead = (method: 'GET' | 'POST', path: string, body?: unknown) => {
+                            const authorization = statusRead.body.executionAuthorization;
+                            const headers = createExternalActionAuthorizedRequestHeaders({
+                                authorization, effectActionId: SESSION_STATUS_GET_ACTION_ID_V1, target: statusRead.binding.target,
+                                method, path, body, installationId: shared.installationId, privateKey: shared.keys.secretKey,
+                            });
+                            const requestHeaders = new Headers(Object.entries({ ...currentAccountStoredContentCompatibilityHeaders, ...headers }));
+                            if (body !== undefined) requestHeaders.set('content-type', 'application/json');
+                            return fetch(server.baseUrl + path, { method, headers: requestHeaders,
+                                ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+                        };
+                        const sessionDetailPath = (sessionId: string) => `/v2/sessions/${sessionId}?accessProjectionVersion=1`;
+                        expect.soft((await signedStatusRead('GET', sessionDetailPath(sharedSession))).status).toBe(200);
+                        expect.soft((await signedStatusRead('GET', sessionDetailPath(wrongSession))).status).toBeGreaterThanOrEqual(400);
+                        const projectPath = PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list';
+                        const projectList = { kinds: ['workspace-ref'], serverId: server.homeId };
+                        expect.soft((await post(projectPath, credentials.token, projectList)).status).toBe(200);
+                        expect.soft((await signedStatusRead('POST', projectPath, projectList)).status).toBeGreaterThanOrEqual(400);
                         expect(await execute(await prepare(replyAction, replyToken, input, 'wrong')))
                             .toMatchObject({ ok: false, errorCode: 'client_required' });
                         expect(await execute(await prepare(replyAction, replyToken, input, 'none')))

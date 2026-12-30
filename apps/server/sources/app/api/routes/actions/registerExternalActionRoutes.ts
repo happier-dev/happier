@@ -50,6 +50,7 @@ import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemet
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { ExternalActionTokenSessionInvocationRecipientV1Schema, ExternalActionTokenSessionInvocationSelectionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isApiTokenSessionInputTargetV1, isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isExternalActionInvocationTransportFrameV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { createSessionDataKeyEnvelopeViewerSelect, projectViewerSessionDataKey } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
@@ -990,7 +991,7 @@ export function registerExternalActionRoutes(
                 }
                 if (!isExternalActionRequestWithinLimit(envelope)) return sendExternalActionHttpError(reply, 'request_too_large');
                 const address = { accountId: direct.accountId, sessionId: target.sessionId };
-                // Send and its discovery place on the committed input Machine; the result read needs the live one.
+                // The exact Session places on its committed Machine. The input result read needs the live publisher.
                 const machineId = actionId.data !== SESSION_INPUT_RESULT_GET_ACTION_ID_V1
                     ? await resolveCommittedExternalActionInputMachine(address)
                     : await app.resolveCurrentSessionMachine?.(address);
@@ -1385,6 +1386,8 @@ export function registerExternalActionRoutes(
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}) })
                 : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: principal.accountId,
                     machineId: receivingMachineId, actionId: actionId.data, envelope: body.data.envelope, carrier: 'select',
+                    ...(selection.success && actionId.data === SESSION_STATUS_GET_ACTION_ID_V1
+                        ? { exactTokenSessionStatusPlacement: true as const } : {}),
                     ...(reviewCountTarget && ownSessionPlacement ? { ownSessionReviewCountInstallationId: ownSessionPlacement.installationId } : {}),
                     ...(requesterStart ? { requesterStart } : {}),
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}),

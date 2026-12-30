@@ -45,11 +45,9 @@ export function createCliSessionStatusActionDeps(
     readHomeDomainAction: () => ActionExecutorDeps['homeDomainAction'];
   }>,
 ): FamilyActionDeps {
-  // A limited token's call opens its one Session with the key it proved, as its history read does.
+  // The admitted token can open only the Session for which it proved the key.
   const provenSessionKey = (context: ActionExecutorContext | undefined, sessionId: string) => {
-    const authorization = context?.externalActionExecutionAuthorization;
-    const exactSessionMaterial = readProvenLimitedApiToken(authorization)
-      ? readRequesterApiTokenExactSessionMaterial(authorization, sessionId) : undefined;
+    const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId);
     return exactSessionMaterial ? { exactSessionMaterial } : {};
   };
   return {
@@ -79,7 +77,7 @@ export function createCliSessionStatusActionDeps(
       const { exactSessionMaterial } = provenSessionKey(context, sessionId);
       const openRequesterSessionHere = (context as RpcActionExecutorContext | undefined)?.openRequesterSessionHere;
       const readProjectFromSessionStart = includeAcceptedWorkspace === true && !live && !readiness;
-      const scopedSession = (readProjectFromSessionStart || !credentials.encryption)
+      const scopedSession = !exactSessionMaterial && (readProjectFromSessionStart || !credentials.encryption)
         && !readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
         ? await openRequesterSessionHere?.(sessionId, operationSignal)
         : undefined;
