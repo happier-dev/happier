@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { applyTranscriptObservationMetadata, readTranscriptAccountActorMetadata } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import {
     buildSessionAgentTransitionDividerLocalId, readSessionTransitionDivider, SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
@@ -44,6 +45,96 @@ function readTranscript(messages: readonly ReturnType<typeof eventMessage>[]) {
 
 /** The computer's answer, Home's projection and the frame's own decision, each one real. */
 describe("what the frame knows from a visitor's reduced answer", () => {
+    it('keeps a visitor’s sent text, waiting input, refusal, tool and event', async () => {
+        const { getPendingMessageVisualState, presentNotDeliveredMessage } = await import(
+            '../../../../../ui/sources/components/sessions/pending/pendingMessageVisualState');
+        const { resolveTranscriptMessageDisplayText } = await import(
+            '../../../../../ui/sources/components/sessions/transcript/messageDisplayText');
+        const accountId = 'sample-owner';
+        const rawActor = { v: 1, accountId, profile: null };
+        const receipt = { v: 1, issuer: 'authenticatedAccount' as const, actorAccountId: accountId, sessionRelationship: 'owner' as const };
+        const wireMessage = (seq: number, localId: string, value: unknown) => ({
+            id: 'm' + seq, localId, createdAt: seq, seq, content: { t: 'plain', v: value },
+        });
+        const user = (seq: number, localId: string, text: string) => ({
+            ...wireMessage(seq, localId, { role: 'user', content: { type: 'text', text } }),
+            inputAdmissionReceipt: { ...receipt, sentByEmbedVisitor: true }, accountActor: null,
+        });
+        const agent = (seq: number, data: unknown) => wireMessage(seq, 'sample-agent-' + seq, {
+            role: 'agent', content: { type: 'acp', provider: 'codex', data },
+        });
+        const answer = {
+            messages: [
+                agent(1, { type: 'message', message: 'A visible answer' }),
+                user(2, 'sent-message', 'I sent this'),
+                { ...user(3, 'refused-message', 'Try this too'), notDelivered: { reason: 'provider_rejected_before_acceptance' as const } },
+                agent(4, { type: 'tool-call', callId: 'call-1', name: 'Bash', input: { command: 'pwd' } }),
+                eventMessage({ type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' }, 5),
+            ],
+            pending: [{ ...wireMessage(6, 'waiting-message', { role: 'user', content: { type: 'text', text: 'Keep this queued' } }),
+                status: 'queued', deliveryStatus: { status: 'queued' }, authorAccountId: accountId, accountActor: rawActor,
+                sentWithLimitedAccess: true as const }],
+        };
+        function present(payload: typeof answer) {
+            const messages = reducer(createReducer(), payload.messages.map(row => {
+                const normalized = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v, {
+                    seq: row.seq,
+                });
+                if (!normalized) throw new Error('Expected a transcript message');
+                if ('notDelivered' in row) applyTranscriptObservationMetadata(normalized, { notDelivered: row.notDelivered });
+                return normalized;
+            })).messages.map(row => {
+                if (row.kind === 'agent-event') return { kind: row.kind, event: row.event };
+                if (row.kind === 'tool-call') return { kind: row.kind, name: row.tool.name };
+                if (row.kind !== 'user-text' && row.kind !== 'agent-text') return { kind: row.kind };
+                return { kind: row.kind, text: resolveTranscriptMessageDisplayText(row, {}).text,
+                    refusal: row.kind === 'user-text' ? presentNotDeliveredMessage(row) : null };
+            });
+            const [pending] = payload.pending;
+            const raw = normalizeRawMessage(pending.id, pending.localId, pending.createdAt, pending.content.v);
+            if (raw?.role !== 'user' || raw.content.type !== 'text') throw new Error('Expected queued user text');
+            const waiting = getPendingMessageVisualState({
+                id: pending.id, localId: pending.localId, createdAt: pending.createdAt, updatedAt: pending.createdAt,
+                text: raw.content.text, source: 'server_pending', pendingDeliveryStatus: pending.deliveryStatus.status === 'queued' ? 'server_queued' : 'blocked',
+                pendingSentWithLimitedAccess: pending.sentWithLimitedAccess,
+            });
+            return { messages, pending: { text: raw.content.text, state: waiting.kind } };
+        }
+        const original = present(answer);
+        expect(original.messages).toEqual([
+            { kind: 'agent-text', text: 'A visible answer', refusal: null },
+            { kind: 'user-text', text: 'I sent this', refusal: null },
+            { kind: 'user-text', text: 'Try this too', refusal: expect.any(String) },
+            { kind: 'tool-call', name: 'Bash' },
+            { kind: 'agent-event', event: { type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' } },
+        ]);
+        expect(original.pending).toEqual({ text: 'Keep this queued', state: 'queued' });
+        const visitor = projectHttpAnswerForRequester(request, answer);
+        expect(present(visitor)).toEqual(original);
+        expect.soft(JSON.stringify(visitor)).not.toContain(accountId);
+    });
+
+    it('keeps the owner’s byline in a Session with a named collaborator', async () => {
+        const { resolveVisibleAccountActorPresentation } = await import(
+            '../../../../../ui/sources/sync/domains/account/accountActorPresentation');
+        const serverId = 'sample-home';
+        const viewerScope = { serverId, accountId: 'sample-owner' };
+        const actorMessage = (seq: number, accountId: string, name: string, sessionRelationship: 'owner' | 'sharedEditor') => ({
+            id: 'm' + seq, localId: 'input-' + seq, createdAt: seq, seq,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'A sent message' } } },
+            accountActor: { v: 1, accountId, profile: { name, firstName: null, lastName: null, username: null, avatarUrl: null } },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship },
+        });
+        const messages = [actorMessage(1, 'sample-owner', 'Morgan', 'owner'), actorMessage(2, 'sample-collaborator', 'Riley', 'sharedEditor')];
+        const shown = projectHttpAnswerForRequester(request, { messages });
+        const bylines = shown.messages.map(row => resolveVisibleAccountActorPresentation({
+            actor: readTranscriptAccountActorMetadata(row.accountActor, serverId).accountActor,
+            viewerScope,
+            hasOtherNamedCollaborator: true,
+        })?.name);
+        expect(bylines).toEqual(['You', 'Riley']);
+    });
+
     it('keeps the stopped turn in the visitor transcript', () => {
         const data = TranscriptRawAgentEventV1Schema.parse({ type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' });
         const messages = [eventMessage(data)];

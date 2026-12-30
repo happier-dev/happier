@@ -4,7 +4,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { buildSessionStopTranscriptEventV1, readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { buildMessageUpdatedUpdate } from '@/app/events/eventRouter';
+import { buildMessageUpdatedUpdate, buildNewMessageUpdate } from '@/app/events/eventRouter';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
@@ -17,6 +17,7 @@ import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from "@happier-dev/proto
 import { SESSION_OWNER_DISPLAY_PURPOSE_V1, SESSION_SHARED_DISPLAY_PURPOSE_V1 } from "@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1";
 import type { SessionRuntimeIssueV1 } from "@happier-dev/protocol/sessions/control/runtimeIssueV1";
 import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams/credentials/sessionBindingIntentV1";
+import { SessionInputAuthorityV1Schema, SessionInputAdmissionReceiptV1Schema } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 import { readSharedMetadataActionConfirmationState } from "@happier-dev/session-core/pending";
 
 import { auth } from "@/app/auth/auth";
@@ -132,7 +133,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             const chooserUpdates = await listen({ token: chooser.token, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
             const ownerUpdates = await listen({ token: signed, clientType: "session-scoped", sessionId, clientPurpose: "sync" });
 
-            const content = (value: unknown) => ({ t: "plain", v: value });
+            const content = <T>(value: T) => ({ t: "plain" as const, v: value });
             const asOwner = headers(signed);
             const row = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/messages`, headers: asOwner, payload: {
                 localId: "failure-row", messageRole: "agent", content: content({ role: "agent",
@@ -233,9 +234,56 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             const pending = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending`, headers: headers(visitor.token), payload: {
                 localId: "visitor-input", messageRole: "user", content: content({ role: "user", content: { type: "text", text: "hello" } }) } });
             expect(pending.statusCode, pending.body).toBe(200);
+            expect(pending.json().pending).toMatchObject({
+                localId: "visitor-input", sentWithLimitedAccess: true, deliveryStatus: { status: "queued" },
+            });
+            expect.soft(pending.json().pending.authorAccountId).toBeNull();
             const blocked = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending/visitor-input/delivery/block`, headers: asOwner,
                 payload: { reason: "provider_rejected_before_acceptance", runtimeIssueV1: issue } });
             expect(blocked.statusCode, blocked.body).toBe(200);
+
+            // Retained plaintext admissions may carry both the original actor and a different Action requester.
+            const originAccountId = "sample-origin-account";
+            const authority = SessionInputAuthorityV1Schema.parse({
+                v: 1, producer: "sessionAction", caller: { kind: "host" },
+                permission: { admittedPermissionCeiling: "default" },
+                actionRequestAttributionV1: {
+                    requestRef: "sample-action", requester: { serverId: "sample-home", accountId: originAccountId },
+                    persona: { serverId: "sample-home", sessionId }, origin: null,
+                },
+            });
+            const provenance = { v: 1, kind: "happierApp", actor: { kind: "person", accountId: originAccountId } };
+            const inputReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+                v: 1, issuer: "authenticatedAccount", actorAccountId: owner.id, sessionRelationship: "owner",
+                admittedTarget: { homeId: "sample-home", accountId: owner.id, sessionId, machineId: machine.id, installationId: machine.installationId },
+            });
+            const body = content({ role: "user", content: { type: "text", text: "A sent message" },
+                meta: { sentFrom: "web", happierInputAuthorityV1: authority, happierProvenanceV1: provenance } });
+            const { seq } = await db.session.update({ where: { id: sessionId }, data: { seq: { increment: 1 } }, select: { seq: true } });
+            const sent = await db.sessionMessage.create({ data: {
+                sessionId, seq, localId: "sample-sent", messageRole: "user", authorAccountId: owner.id,
+                inputAdmissionReceipt: inputReceipt, content: body,
+            } });
+            const ownedSent = (await page(`messageSeq=${sent.seq}`, signed)).messages[0];
+            const ownerFacts = { accountActor: { accountId: owner.id }, inputAdmissionReceipt: inputReceipt, content: body };
+            expect(ownedSent).toMatchObject(ownerFacts);
+            await eventRouter.emitUpdate({ userId: owner.id, recipientFilter: { type: "all-interested-in-session", sessionId },
+                payload: buildNewMessageUpdate({ ...sent, messageRole: "user", accountActor: ownedSent.accountActor }, sessionId, 21, randomUUID()) });
+            const visitorSent = (await page(`messageSeq=${sent.seq}`)).messages[0];
+            const sentByLocal = await app.inject({ method: "GET", url: `/v2/sessions/${sessionId}/messages/by-local-id/sample-sent`,
+                headers: headers(visitor.token) });
+            expect(sentByLocal.statusCode).toBe(200);
+            await vi.waitFor(() => {
+                expect(liveMessage(visitorUpdates, sent.id)).toBeDefined();
+                expect(liveMessage(ownerUpdates, sent.id)).toMatchObject(ownerFacts);
+            });
+            for (const shown of [visitorSent, sentByLocal.json().message, liveMessage(visitorUpdates, sent.id)]) {
+                expect(shown).toMatchObject({ localId: "sample-sent", content: { v: { content: { type: "text", text: "A sent message" } } } });
+                expect.soft(shown).toHaveProperty("accountActor", ownedSent.accountActor);
+                expect.soft(shown).not.toHaveProperty("inputAdmissionReceipt");
+                expect.soft(shown).not.toHaveProperty("content.v.meta.happierProvenanceV1");
+                expect.soft(shown).not.toHaveProperty("content.v.meta.happierInputAuthorityV1.actionRequestAttributionV1");
+            }
             const authentication = createPresentUserSessionAccessAuthentication();
             const turnId = randomUUID();
             const requestId = "action:embed-approval";
@@ -317,8 +365,10 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             expect((await asVisitor(urls.session)).session.lastRuntimeIssue).toEqual(reduced);
             expect((await asVisitor(urls.turns)).turns[0].lastRuntimeIssue).toEqual(reduced);
             const { agentTurnId: _notStoredWithPending, ...reducedPending } = reduced;
-            expect((await asVisitor(urls.pending)).pending[0].deliveryStatus)
-                .toEqual({ status: "blocked", reason: "provider_rejected_before_acceptance", runtimeIssueV1: reducedPending });
+            const refused = (await asVisitor(urls.pending)).pending.find((row: { localId: string }) => row.localId === "visitor-input");
+            expect(refused).toMatchObject({ sentWithLimitedAccess: true, content: content({ role: "user", content: { type: "text", text: "hello" } }),
+                deliveryStatus: { status: "blocked", reason: "provider_rejected_before_acceptance", runtimeIssueV1: reducedPending } });
+            expect.soft(refused.authorAccountId).toBeNull();
             for (const message of [(await asVisitor(urls.messages)).messages.find((entry: { localId: string }) => entry.localId === "failure-row"),
                 (await asVisitor(urls.messageByLocalId)).message]) {
                 expect(message.content.v.content.data.message).toBe("The answer failed.");

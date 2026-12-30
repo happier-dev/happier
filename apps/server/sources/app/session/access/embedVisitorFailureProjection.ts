@@ -5,6 +5,10 @@ import { isApiTokenGrantActionAllowedV1, type ApiTokenGrantV1 } from '@happier-d
 import { ComposerOptionsInputV1Schema, projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { SESSION_INPUT_AUTHORITY_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+import { isSessionReactionWakeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import {
     classifyVisitorTranscriptEvent, isRawTranscriptEventRecord, readStoredRawTranscriptEvent, type AgentEvent,
 } from '@happier-dev/session-core/raw';
@@ -23,6 +27,7 @@ import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/cont
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/spawnSession';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readStoredSessionInputAdmissionReceipt } from '../messages/storedSessionInputAdmissionReceipt';
 import { readEmbedVisitorSender } from './sessionAccessAuthentication';
 
 /**
@@ -249,24 +254,71 @@ function readPlainTranscriptEvent(message: Row) {
         ? { raw: null, localId } : null;
 }
 
+function projectVisitorRawMessage(message: Row): Row {
+    return at(projectFailureRow(message), 'meta', within(meta => {
+        const authority = meta[SESSION_INPUT_AUTHORITY_META_KEY];
+        const provenance = meta[SESSION_MESSAGE_PROVENANCE_META_KEY];
+        if (isRow(authority) && 'actionRequestAttributionV1' in authority) {
+            // The frame shows protected presentation, such as a returned answer, without the Action requester.
+            const { actionRequestAttributionV1: _requester, ...presentation } = authority;
+            meta = { ...meta, [SESSION_INPUT_AUTHORITY_META_KEY]: presentation };
+        }
+        if (isRow(provenance) && provenance.kind === 'happierApp' && isRow(provenance.actor) && provenance.actor.kind === 'person') {
+            const { [SESSION_MESSAGE_PROVENANCE_META_KEY]: _person, ...presentation } = meta;
+            return presentation;
+        }
+        return meta;
+    }));
+}
+
+function projectOrdinaryVisitorMessage(message: Row): Row {
+    const projected = projectMessage(message, projectVisitorRawMessage);
+    if (!('inputAdmissionReceipt' in projected)) return projected;
+    const { inputAdmissionReceipt, ...shown } = projected;
+    const receipt = readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt);
+    if (isSessionReactionWakeAdmissionV1(receipt)) {
+        const { v, issuer, actorAccountId, sessionRelationship, eventKind } = receipt;
+        return { ...shown, inputAdmissionReceipt: { v, issuer, actorAccountId, sessionRelationship, eventKind } };
+    }
+    const content = shown.content;
+    const raw = isRow(content) && content.t === 'plain' && isRow(content.v) ? content.v : null;
+    // A picture retry checks the admitted sender and exact uploads on the visitor's earlier input.
+    if (receipt?.issuer === 'authenticatedAccount' && receipt.sentByEmbedVisitor
+        && isRow(raw?.meta) && HOME_PICTURE_UPLOAD_IDS_META_KEY in raw.meta) {
+        const { v, issuer, actorAccountId, sessionRelationship } = receipt;
+        return { ...shown, inputAdmissionReceipt: { v, issuer, actorAccountId, sessionRelationship } };
+    }
+    return shown;
+}
+
 function projectVisitorMessage(message: Row): Row {
     const event = readPlainTranscriptEvent(message);
-    return event ? projectTranscriptEvent(message, event) : projectMessage(message);
+    return event ? projectTranscriptEvent(message, event) : projectOrdinaryVisitorMessage(message);
 }
 
 export function needsFullVisitorTranscriptMessage(message: unknown): boolean {
     return isRow(message) && readPlainTranscriptEvent(message) !== null;
 }
 
-function projectMessage(message: Row): Row {
+function projectPlainMessageContent(row: Row, projectRaw: (record: Row) => Row): Row {
+    return at(row, 'content', within(content => content.t === 'plain' ? at(content, 'v', within(projectRaw)) : content));
+}
+
+function projectMessage(message: Row, projectRaw = projectFailureRow): Row {
     const row = at(at(at(message, 'turn', within(projectTurn)), 'inputDeliveryIssue', projectIssue),
         'notDelivered', within(facts => at(facts, 'runtimeIssueV1', projectIssue)));
-    return at(row, 'content', within(content => content.t === 'plain' ? at(content, 'v', within(projectFailureRow)) : content));
+    return projectPlainMessageContent(row, projectRaw);
 }
 
 function projectPending(row: Row): Row {
     return at(at(row, 'deliveryStatus', within(status => at(status, 'runtimeIssueV1', projectIssue))),
         'failure', within(({ code }) => ({ code })));
+}
+
+function projectVisitorPending(row: Row): Row {
+    const projected = projectPlainMessageContent(projectPending(row), projectVisitorRawMessage);
+    // Limited input has its own queue and refusal state. The owner cannot be shown as its author.
+    return projected.sentWithLimitedAccess === true ? { ...projected, authorAccountId: null, accountActor: null } : projected;
 }
 
 /** A Home answer for this request. Everybody but an Embed's visitor gets it as it is. */
@@ -275,14 +327,16 @@ export function projectHttpAnswerForRequester<T>(
     if (!request.apiTokenPrincipal || !readEmbedVisitorSender(request.apiTokenPrincipal) || !isRow(answer)) return answer;
     let projected: Row = answer;
     // Only the owner's computer signs a request; the visitor gets the result of its Action.
-    projected = at(projected, 'session', within(projectSession(request.apiTokenPrincipal.grant, request.externalActionExecutionAuthorized === true)));
+    const forWriter = request.externalActionExecutionAuthorized === true;
+    projected = at(projected, 'session', within(projectSession(request.apiTokenPrincipal.grant, forWriter)));
     projected = at(projected, 'sessions', each(projectSession(request.apiTokenPrincipal.grant)));
     projected = at(projected, 'turns', each(projectTurn));
     projected = at(projected, 'externalShareableSnapshot', within(snapshot => at(snapshot, 'turns', each(projectTurn))));
-    const projectTranscriptMessage = request.externalActionExecutionAuthorized === true ? projectMessage : projectVisitorMessage;
+    const projectTranscriptMessage = forWriter ? projectMessage : projectVisitorMessage;
+    const projectPendingMessage = forWriter ? projectPending : projectVisitorPending;
     projected = at(projected, 'message', within(projectTranscriptMessage));
     projected = at(projected, 'messages', each(projectTranscriptMessage));
-    projected = at(projected, 'pending', value => Array.isArray(value) ? each(projectPending)(value) : within(projectPending)(value));
+    projected = at(projected, 'pending', value => Array.isArray(value) ? each(projectPendingMessage)(value) : within(projectPendingMessage)(value));
     // A reply read, alone or as the end of a wait, and the list of open ones.
     projected = at(projected, 'progress', within(projectReplyProgress));
     projected = at(projected, 'reply', within(reply => at(reply, 'progress', within(projectReplyProgress))));
@@ -355,7 +409,7 @@ function projectTranscriptReadItems(items: unknown): unknown {
                 raw: projected.raw }];
         }
         // A compact read has discarded the event subtype and may have copied the event's prose.
-        return item.kind === 'event' ? [] : [item];
+        return item.kind === 'event' ? [] : [projectOrdinaryVisitorMessage(at(item, 'raw', within(projectVisitorRawMessage)))];
     });
 }
 
