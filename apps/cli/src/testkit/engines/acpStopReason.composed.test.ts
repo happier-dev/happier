@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry.testkit';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
-import { withCustomAcpEngine, withRecordedCopilotEngine, withRecordedKimiEngine, withRecordedQwenEngine } from './acp';
+import { withCodeBuddyEngine, withCustomAcpEngine, withQwenEngine, withRecordedCopilotEngine, withRecordedKimiEngine, withRecordedQwenEngine } from './acp';
 import deniedTurns from './recordings/acp-denied-turns.json';
 import { createRunParentSession, openSession, startRun } from './host';
 
@@ -97,6 +97,70 @@ describe.each([
         runId: saved.runId, localInputId: saved.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
       });
       expect(observation).toMatchObject({ kind: 'completed', result: answer });
+    } finally { await run.dispose(); }
+  }));
+});
+
+// Session wire from Qwen Code 0.33.1 and CodeBuddy Code 2.192.0 after a dropped model stream.
+describe.each([
+  {
+    agent: 'Qwen', withEngine: withQwenEngine, messageIds: [undefined, undefined, undefined],
+    tool: { title: 'ReadFile', _meta: { toolName: 'read_file', provenance: 'builtin' } },
+    interruption: { modelChannel: { channelKey: 'channel', executionId: 'attempt', at: 3, success: false } },
+  },
+  {
+    agent: 'CodeBuddy', withEngine: withCodeBuddyEngine, messageIds: ['before', 'draft', 'answer'],
+    tool: { title: 'Read', _meta: { 'codebuddy.ai/toolName': 'Read' } },
+    interruption: { 'codebuddy.ai/agentPhase': { phase: 'retrying', startedAt: 3, retry: { reason: 'network' } } },
+  },
+])('$agent replaces an interrupted answer after a tool call', ({ withEngine, messageIds, tool, interruption }) => {
+  const before = 'SAYBEFORE the step.';
+  const draft = 'SAYHALF of the answer';
+  const answer = 'SAYWHOLE.';
+  const update = (value: object) => ({
+    method: 'session/update', params: { sessionId: '$conversation', update: value },
+  });
+  const chunk = (text: string, messageId: string | undefined) => update({
+    sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+    ...(messageId === undefined ? {} : { messageId }),
+  });
+  const recover = async (engine: Parameters<Parameters<typeof withQwenEngine>[0]>[0]) => {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([
+      chunk(before, messageIds[0]),
+      update({ sessionUpdate: 'tool_call', toolCallId: 'read', kind: 'read', status: 'pending', rawInput: {}, ...tool }),
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'sample content' } }] }),
+      chunk(draft, messageIds[1]),
+      update({ sessionUpdate: 'session_info_update', _meta: interruption }),
+      chunk(answer, messageIds[2]),
+      { id: '$prompt', result: { stopReason: 'end_turn' } },
+    ]);
+  };
+
+  it('keeps the earlier text and the replacement in the Session', () => withEngine(async engine => {
+    const session = await openSession(engine, 'Report what happened.');
+    try {
+      await recover(engine);
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      const texts = session.readAppTranscriptSources().rows.flatMap(row =>
+        row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+      expect(texts.join('')).toBe(before + answer);
+    } finally { await session.dispose(); }
+  }));
+
+  it('returns the earlier text and the replacement to a Workflow', () => withEngine(async engine => {
+    const run = await startRun(engine, 'Report what happened.', {
+      bounded: true, workflowRunId: 'workflow-recovered-tool-answer',
+    });
+    try {
+      await recover(engine);
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      const saved = run.readRun()!;
+      const observation = await observeWorkflowDetachedExecutionRunInput({
+        runId: saved.runId, localInputId: saved.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
+      });
+      expect(observation).toMatchObject({ kind: 'completed', result: before + '\n\n' + answer });
     } finally { await run.dispose(); }
   }));
 });

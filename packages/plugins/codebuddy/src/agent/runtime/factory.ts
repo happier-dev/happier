@@ -62,6 +62,11 @@ async function prepare(request: AgentSessionOpenRequest | AgentExecutionRunOpenR
         },
       } } : {}),
       sessionUpdates: { project: () => null,
+        isInterruptedOutputNotice(_text, update) {
+          // CodeBuddy Code 2.192 reports interrupted streams as network retries.
+          const phase = isRecord(update) && isRecord(update._meta) ? update._meta['codebuddy.ai/agentPhase'] : undefined;
+          return isRecord(phase) && phase.phase === 'retrying' && isRecord(phase.retry) && phase.retry.reason === 'network';
+        },
         isInternalAssistantUpdate: (update) => isRecord(update) && isRecord(update._meta)
           && update._meta['codebuddy.ai/isCompactInternal'] === true,
         projectTerminalEvidence: (evidence) => projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: Boolean(account) }) },

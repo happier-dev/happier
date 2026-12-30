@@ -289,6 +289,7 @@ export type PublicAcpHostLaunchResolver = (
 ) => PublicAcpHostLaunch | Promise<PublicAcpHostLaunch>;
 type ProjectedBackendMessage = AgentMessage & Readonly<{
   sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
+  outputInterrupted?: boolean;
 }>;
 type SteerPermissionInput = Readonly<Pick<AgentSessionSendRequest, 'causalPermissionAuthority' | 'verifiedPresentOwner'>>;
 const ACP_EMPTY_ANSWER_PREVIEW = 'The agent finished without returning an answer.';
@@ -1192,9 +1193,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
 
   const sessionUpdates = options.definition?.sessionUpdates;
   const outputFailureCodec = sessionUpdates?.projectOutputFailureNotice ? sessionUpdates : undefined;
-  const canInterruptOutput = sessionUpdates?.isInterruptedOutputNotice;
+  const isInterruptedOutputNotice = sessionUpdates?.isInterruptedOutputNotice;
+  const tracksTaggedAssistantMessages = Boolean(sessionUpdates?.isOutputNotice && isInterruptedOutputNotice);
   const publishAssistantDelta = (turn: ActiveTurn, text: string, message: ProjectedBackendMessage) => {
-    const nativeMessageId = canInterruptOutput && message.type === 'model-output' ? message.messageId : undefined;
+    const nativeMessageId = tracksTaggedAssistantMessages && message.type === 'model-output' ? message.messageId : undefined;
     const messageId = turn.assistantMessageId = nativeMessageId ?? turn.assistantMessageId ?? randomUUID();
     publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text, messageId }, message);
   };
@@ -1588,7 +1590,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
         if (!message.messageId && sessionUpdates?.isOutputNotice?.(text)) {
-          if (canInterruptOutput?.(text)) markAssistantSegmentInterrupted(turn);
+          if (isInterruptedOutputNotice?.(text)) markAssistantSegmentInterrupted(turn);
           if (!isRunInteraction) {
             await dependencies.transcripts?.publishSessionEvent({ type: 'message', message: redactBugReportSensitiveText(text.trim()) });
           }
@@ -1600,9 +1602,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             providerSessionId, hasNativeMessageId: Boolean(message.messageId),
             startsAssistantSegment: !turn.assistantSegment.text,
           }) : null;
-        const startsNativeMessage = canInterruptOutput && text && message.messageId
+        const startsNativeMessage = tracksTaggedAssistantMessages && text && message.messageId
           && message.messageId !== turn.assistantSegment.nativeMessageId;
-        if (text && !notice && turn.assistantSegment.interrupted && (!canInterruptOutput || startsNativeMessage)) {
+        if (text && !notice && turn.assistantSegment.interrupted && (!tracksTaggedAssistantMessages || startsNativeMessage)) {
           if (turn.assistantMessageId) {
             publish({ kind: 'transcript-message-retracted', turnId, messageIds: [turn.assistantMessageId] }, message);
             turn.assistantTurnText = turn.assistantTurnText.slice(0, turn.assistantTurnText.length - turn.assistantSegment.text.length);
@@ -1613,7 +1615,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (startsNativeMessage) {
           turn.assistantSegment = { text: '', nativeMessageId: message.messageId };
         }
-        if (canInterruptOutput || outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
+        if (isInterruptedOutputNotice || outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
           turn.assistantSegment.text += text;
           if (message.messageId) turn.assistantSegment.nativeMessageId = message.messageId;
           turn.assistantTurnText += text;
@@ -1660,10 +1662,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         return;
       case 'event': {
         const retry = message.sessionUpdateProjection?.retry;
-        if (retry !== undefined && activeTurn === turn && !disposed && !runtimeEnded
+        if ((retry !== undefined || message.outputInterrupted) && activeTurn === turn && !disposed && !runtimeEnded
           && !dependencies.signal.aborted && dependencies.isCurrent()) {
-          if (retry !== null) markAssistantSegmentInterrupted(turn);
-          publish({ kind: 'turn-progress', turnId, ...(retry === null ? {} : { retry }) });
+          if (retry || message.outputInterrupted) markAssistantSegmentInterrupted(turn);
+          if (retry !== undefined) publish({ kind: 'turn-progress', turnId, ...(retry === null ? {} : { retry }) });
         }
         if (message.name === 'thinking') {
           const payload = isRecord(message.payload) ? message.payload : null;
@@ -2684,6 +2686,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   backend.onMessage((message, liveSessionInfo) => {
     catalogs.observe(message);
     let sessionUpdateProjection: ReturnType<typeof projectAcpSessionUpdate> = null;
+    let outputInterrupted = false;
     if (message.type === 'event' && message.name === 'current_mode_update' && isRecord(message.payload)
       && typeof message.payload.completedModeId === 'string') {
       completeWorkflowMode(message.payload.completedModeId);
@@ -2714,6 +2717,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       const projection = projectAcpSessionUpdate(options.definition?.sessionUpdates, message.payload);
       sessionUpdateProjection = projection;
+      outputInterrupted = liveSessionInfo !== undefined && isInterruptedOutputNotice?.('', message.payload) === true;
       if (projection?.diagnostic) {
         backendMessageProjectionTail = backendMessageProjectionTail.then(async () => {
           if (!disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent()) {
@@ -2722,8 +2726,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         });
       }
     }
-    const projectedMessage: ProjectedBackendMessage = sessionUpdateProjection
-      ? carryHolderReplayRange(message, { ...message, sessionUpdateProjection }) : message;
+    const projectedMessage: ProjectedBackendMessage = sessionUpdateProjection || outputInterrupted
+      ? carryHolderReplayRange(message, { ...message, sessionUpdateProjection, outputInterrupted }) : message;
     dispatchBackendMessage(projectedMessage, liveSessionInfo !== undefined);
   });
 

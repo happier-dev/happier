@@ -48,6 +48,11 @@ export const QWEN_ACP_RUNTIME_DEFINITION: AcpDefinition & {
   planModeEntry: { modeId: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT.plan, restoreFallbackModeId: 'default' },
   mcp: { policy: 'pass_through' },
   sessionUpdates: {
+    isInterruptedOutputNotice(_text, update) {
+      // Qwen Code 0.33.1 reports the foreground model request's result before any retry output.
+      const sample = readQwenUpdateMetadata(update)?.modelChannel;
+      return isRecord(sample) && sample.success === false;
+    },
     nativeChildStop: {
       // Qwen Code 0.21.0 added the launch tool-use ID to the ACP task snapshot.
       minimumAgentVersion: '0.21.0',

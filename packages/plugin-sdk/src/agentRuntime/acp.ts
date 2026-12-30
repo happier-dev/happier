@@ -479,10 +479,11 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     /** Recognize a native assistant update that belongs to the program's private bookkeeping. */
     isInternalAssistantUpdate?(update: unknown): boolean;
     /**
-     * Recognize an output notice that interrupts the current tagged assistant message.
-     * The host withdraws that draft only when a different tagged message begins in the same segment.
+     * Recognize an interruption of the current assistant draft. The host passes either an untagged output notice
+     * or an empty string with a live session_info_update. The next answer replaces the draft in the same segment.
+     * For tagged answers with text notices, replacement starts with a different native message ID.
      */
-    isInterruptedOutputNotice?(text: string): boolean;
+    isInterruptedOutputNotice?(text: string, sessionUpdate?: unknown): boolean;
     /** Recognize one native error chunk that the host consumes as a failure when it is the final chunk of an end_turn answer. */
     projectOutputFailureNotice?(text: string, chunk?: Readonly<{
       providerSessionId: string | null;
