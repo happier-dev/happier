@@ -236,6 +236,9 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       },
     },
   });
+  const accountPlacement = account.executionTarget && { kind: 'machine' as const, target: account.executionTarget };
+  const placement = managed.placement.value === undefined && accountPlacement
+    ? { ...managed.placement, value: accountPlacement } : managed.placement;
   const targetSource = managed.agentTarget.source;
   const declaredRouting = targetSource === 'request' ? composer.target
     : targetSource === 'parent' ? parent?.target : undefined;
@@ -307,7 +310,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     });
     const setupBindings = (source: 'request' | 'preset' | 'crew-row') =>
       setupConnectedServices.bindings.filter(binding => setupConnectedServices.sourceFor(binding) === source);
-    const active = managed.complete({
+    const decisions = managed.complete({
       accountTargetKey: key,
       member: facts.member,
       admittedQuietReport: facts.admittedQuietReport,
@@ -321,16 +324,21 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
         parent: sameParentTarget ? keyedChoices(parent?.modelSelection, parent?.permissionMode, undefined, parent?.connectedServices) : undefined,
       },
     });
+    const active = { ...decisions, placement };
     const connected = setupConnectedServices.complete(active.connectedServices,
       new Set(composer.connectedServices?.map(binding => qualifiedPurposeKey(binding.purpose))));
     if (!connected.ok) return connected;
     // The parent's folder exists only on the parent's own Machine.
     const startsOnParentMachine = active.placement.value?.kind === 'machine'
       && active.placement.value.target.machineId === parent?.executionTarget?.machineId;
+    // A managed folder exists on every computer, a path only on its own.
+    const accountFolderFits = account.directory?.kind === 'managed' || !account.executionTarget || (placement.value?.kind === 'machine'
+      && placement.value.target.machineId === account.executionTarget.machineId
+      && placement.value.target.serverId === account.executionTarget.serverId);
     const directory = choice(['composer', composer.directory],
       ['preset', resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)],
       ['row', resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement)],
-      ['parent', startsOnParentMachine ? parent?.directory : undefined], ['account', account.directory]);
+      ['parent', startsOnParentMachine ? parent?.directory : undefined], ['account', accountFolderFits ? account.directory : undefined]);
     // Only what the start itself asks for: its Machine refuses that when it can't, and follows a saved choice when it can.
     const { transcriptStorage } = composer;
     const configuration = choice<AgentSessionConfigurationSnapshotV1 | null>(
@@ -350,7 +358,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
         ? 'account' : startSource(active.permissionMode.source)),
       approval: active.approvalProfileId.value === undefined && account.approvalProfileId !== undefined
         ? 'account' : startSource(active.approvalProfileId.source),
-      placement: startSource(active.placement.source),
+      placement: placement.value === accountPlacement && accountPlacement ? 'account' : startSource(placement.source),
       ...(directory ? { directory: submittedSource('directory', startSource(directory.source)) } : {}),
       ...(configuration ? { configuration: startSource(configuration.source) } : {}),
     };
@@ -384,7 +392,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       secretReferenceOverlay: input.secretReferences,
     } };
   };
-  return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement: managed.placement,
+  return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement,
     readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), workspaceWrites, complete };
 }
 

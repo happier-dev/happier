@@ -54,6 +54,7 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_access_forbidden':
         case 'discussion_manage_denied': return t('errors.permissionDenied');
         case 'discussion_invalid_mention': return t('session.collaboration.discussion.invalidMention');
+        case 'discussion_participant_start_requires_inviter': return t('session.collaboration.discussion.controls.crewInviterFirst');
         case 'discussion_invalid_content': return t('session.collaboration.discussion.invalidContent');
         case 'public_share_unavailable': return t('session.collaboration.discussion.guestReplyClosed');
         case 'discussion_audience_changed': return t('session.collaboration.discussion.reviewedAudience.changed');

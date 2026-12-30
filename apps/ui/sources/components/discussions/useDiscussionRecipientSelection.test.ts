@@ -11,6 +11,48 @@ import { readDiscussionAddressing, useDiscussionRecipientSelection, type Discuss
 afterEach(() => { standardCleanup(); resetSessionDraftRepositoryForTests(); });
 
 describe('Discussion recipient chip model', () => {
+    it('keeps a selected Crew slot in the draft and addresses its Session when sent', async () => {
+        const scope = { serverId: 'crew-home', accountId: 'owner' };
+        const address = { kind: 'discussion' as const, discussionId: 'crew-discussion' };
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: address.discussionId, ownerAccountId: 'owner', access: 'owner', grants: [],
+            participants: [{
+                participant: { kind: 'model', participantSlotId: 'crew-slot' },
+                launch: { kind: 'crew_member', crewId: 'crew', crewRowId: 'row',
+                    display: { name: 'Designer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+                sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+            }],
+        });
+        const label = () => 'Owner';
+        const requests: string[][] = [];
+        const resolveSlots = async (ids: readonly string[]) => {
+            requests.push([...ids]);
+            return new Map([['crew-slot', 'started-session']]);
+        };
+        const answerChoice: DiscussionAnswerChoice = {
+            defaultResponder: { kind: 'session', sessionId: 'crew-slot' },
+            askNobody: false,
+            setAskNobody: () => undefined,
+        };
+        const hook = await renderHook(() => {
+            const draft = useDiscussionDraft({ scope, address });
+            return { draft, selection: useDiscussionRecipientSelection({ draft, roster, label, resolveSlots, answerChoice }) };
+        });
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Question' }] };
+        expect(hook.getCurrent().selection.selectedIds).toEqual([]);
+        expect(hook.getCurrent().selection.prepareContent(content)).toEqual(content);
+        expect(requests).toEqual([]);
+        act(() => hook.getCurrent().selection.toggle('model:crew-slot'));
+        expect(hook.getCurrent().selection.summaryNames).toContain('Designer');
+        expect(hook.getCurrent().draft.recipients).toEqual([{ kind: 'model', participantSlotId: 'crew-slot' }]);
+        expect(requests).toEqual([]);
+        expect(await hook.getCurrent().selection.prepareContent(content)).toEqual({ v: 1, parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId: 'started-session' } },
+            { t: 'text', text: ' ' }, ...content.parts,
+        ] });
+        expect(requests).toEqual([['crew-slot']]);
+        await hook.unmount();
+    });
     it('drops removed recipients before addressing and reports them without erasing persisted intent while the roster loads', async () => {
         const scope = { serverId: 'recipient-home', accountId: 'owner' };
         const address = { kind: 'discussion' as const, discussionId: 'discussion' };

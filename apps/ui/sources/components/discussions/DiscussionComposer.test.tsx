@@ -139,6 +139,7 @@ function Harness(props: Readonly<{
     onRefreshParticipants?: () => Promise<ParticipantRoster | null>;
     externalComment?: React.ComponentProps<typeof DiscussionComposer>['externalComment'];
     recipients?: React.ComponentProps<typeof DiscussionComposer>['recipients'];
+    prepareParticipantMentions?: React.ComponentProps<typeof DiscussionComposer>['prepareParticipantMentions'];
 }>): React.ReactElement {
     const [value, setValue] = React.useState<DiscussionComposerValue>(props.initial ?? { text: '', mentions: [] });
     const [refreshed, setRefreshed] = React.useState<ParticipantRoster | null | undefined>();
@@ -164,6 +165,7 @@ function Harness(props: Readonly<{
             onSend={(content) => props.onSend?.(content)}
             externalComment={props.externalComment}
             recipients={props.recipients}
+            prepareParticipantMentions={props.prepareParticipantMentions}
         />
     );
 }
@@ -635,6 +637,73 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 { t: 'text', text: ' can you look?' },
             ],
         });
+    });
+
+    it('sends an @ selection for an unstarted Crew member to its newly bound Session', async () => {
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = ALICE.accountId;
+        const serverId = await homes.addHome({
+            name: 'Crew Home', serverUrl: 'https://crew-mentions.test', accountId,
+            currentAccount: true, conversationsEnabled: true,
+        });
+        const scope = { serverId, accountId };
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
+        const { prepareDiscussionParticipantMentions } = await import('./prepareDiscussionParticipantMentions');
+        const repository = createDiscussionRepository({ scope, address: { serverId },
+            client: createDiscussionClient({ scope, availability: 'available' }) });
+        const slot = {
+            participant: { kind: 'model', participantSlotId: 'crew-slot' },
+            launch: { kind: 'crew_member', crewId: 'crew', crewRowId: 'reviewer',
+                display: { name: 'Crew Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+            sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+        } as const;
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({ ...defaultRoster(), participants: [slot] });
+        homes.answer(serverId, 'GET /v1/discussions/discussion-1/participants', { body: roster });
+        const { participants: _participants, ...grants } = roster;
+        const inviteExecutable: Parameters<typeof prepareDiscussionParticipantMentions>[0]['inviteExecutable'] = async (selection, options) => {
+            // Simulate the external Session start and its binding when the App dispatches the eager start.
+            if (selection?.kind !== 'model' || options?.participantSlotId !== slot.participant.participantSlotId || !options.startNow) {
+                return { kind: 'failed', errorCode: 'discussion_invalid_mention' };
+            }
+            return { kind: 'succeeded', value: { ...grants, changed: false,
+                modelParticipant: { ...slot, sessionId: 'crew-review-session' } } };
+        };
+        const onSend = vi.fn();
+        const screen = await render(<Harness roster={roster} onSend={onSend} lifetime={{ ...accountLifetime, scope }}
+            prepareParticipantMentions={async (document, isCurrent) => {
+                const outcome = await prepareDiscussionParticipantMentions({
+                    document, isCurrent, discussionId: roster.discussionId, repository, inviteExecutable,
+                });
+                return outcome.kind === 'ready' ? outcome.content : null;
+            }} />);
+        try {
+            await act(async () => { composerInput(screen).props.onComposerFocus?.(); });
+            await act(async () => { changeTextTestInstance(composerInput(screen), '@Crew'); });
+            await settle();
+            expect(screen.getTextContent()).toContain('Crew Reviewer');
+            await act(async () => {
+                composerInput(screen).props.onComposerKeyPress?.({ nativeEvent: { key: 'Enter' }, preventDefault: () => undefined });
+            });
+            await settle();
+            const input = composerInput(screen);
+            const text = input.props.value + 'can you review this?';
+            await act(async () => {
+                if (typeof input.props.onChangeText === 'function') changeTextTestInstance(input, text);
+                else input.props.onComposerChange({ nativeEvent: { text, selection: { start: text.length, end: text.length },
+                    eventCount: 1, references: input.props.references } });
+            });
+            await act(async () => {
+                await screen.root.findAll(node => node.props.testID === 'new-session-composer-send'
+                    && typeof node.props.onPress === 'function')[0]!.props.onPress();
+            });
+            expect(onSend.mock.calls[0]?.[0]).toMatchObject({ v: 1, parts: [
+                { t: 'mention', participant: { kind: 'session', sessionId: 'crew-review-session' } },
+                { t: 'text', text: ' can you review this?' },
+            ] });
+        } finally { await screen.unmount(); await homes.reset(); }
     });
 
     it.each(['Home directory', 'Discussion roster'] as const)('posts an account mention found by username in the %s', async (source) => {

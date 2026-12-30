@@ -4,18 +4,18 @@ export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasur
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { projectDiscussionAudiencePreviewInTx } from './reviewedAudience';
 import { isDeepStrictEqual } from "node:util";
-import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1 } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
+import { DiscussionReservedParticipantLaunchV1Schema, modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1,
+    type DiscussionReservedParticipantLaunchV1 } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PrincipalRefV1 } from "@happier-dev/protocol/teams/principal";
 import type { ResourceRecipientKeyEnvelopeInputV1 } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol/discussions/api";
 import { DiscussionInviteRequestV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionSessionParticipantV1Schema,
-    DiscussionModelParticipantV1Schema, DiscussionModelParticipantLaunchV1Schema,
+    DiscussionModelParticipantV1Schema,
     DiscussionParticipantPolicySetRequestV1Schema, type DiscussionParticipantPolicySetRequestV1,
     type DiscussionAnswerPolicyV1, type DiscussionInviteRequestV1, type DiscussionOwnerTransferRequestV1, type DiscussionRemoveParticipantRequestV1,
     type DiscussionInviteResponseV1, type DiscussionRemoveParticipantResponseV1, type DiscussionModelParticipantV1,
-    type DiscussionModelParticipantLaunchV1,
     type DiscussionParticipantsListResponseV1 } from "@happier-dev/protocol/discussions/participants";
 import type { DiscussionAccessGrantSetRequestV1, DiscussionAccessGrantRemoveRequestV1,
     DiscussionAccessGrantsListResponseV1, DiscussionAccessGrantMutationResponseV1, DiscussionLeaveResponseV1,
@@ -368,7 +368,7 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
     if (participant.kind === "model") {
         const where = { discussionId_participantSlotId: { discussionId: input.discussionId, participantSlotId: participant.participantSlotId } };
         const existing = await tx.discussionParticipant.findUnique({ where });
-        const launch = DiscussionModelParticipantLaunchV1Schema.parse(JSON.parse(JSON.stringify(participant.launch)));
+        const launch = DiscussionReservedParticipantLaunchV1Schema.parse(JSON.parse(JSON.stringify(participant.launch)));
         if (existing && (existing.removedAt || existing.createdByAccountId !== input.actorAccountId
             || !modelParticipantLaunchesEqual(existing.modelLaunch, launch))) return discussionFailure("discussion_idempotency_conflict");
         const answerPolicy = requestedAnswerPolicy ?? existing?.answerPolicy ?? "when_addressed";
@@ -550,13 +550,13 @@ function projectModelParticipant(row: Readonly<{ participantSlotId: string; mode
 interface DiscussionParticipantBirthInput {
     accountId: string;
     discussionParticipant: Readonly<{ discussionId: string; participantSlotId: string }>;
-    launch: DiscussionModelParticipantLaunchV1;
+    launch: DiscussionReservedParticipantLaunchV1;
     authentication?: SessionAccessAuthentication;
 }
 export interface ValidatedDiscussionParticipantBirth {
     discussionId: string;
     participantSlotId: string;
-    launch: DiscussionModelParticipantLaunchV1;
+    launch: DiscussionReservedParticipantLaunchV1;
     sessionId: string | null;
 }
 
@@ -580,10 +580,10 @@ export async function readDiscussionParticipantBirthAdmissionInTx(tx: Tx, input:
     if (!row || row.removedAt || row.modelLaunch == null || row.createdByAccountId !== input.accountId) {
         return discussionFailure("discussion_subject_ineligible");
     }
-    const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(JSON.parse(JSON.stringify(input.launch)));
+    const parsed = DiscussionReservedParticipantLaunchV1Schema.safeParse(JSON.parse(JSON.stringify(input.launch)));
     if (!parsed.success || !modelParticipantLaunchesEqual(row.modelLaunch, parsed.data)) return discussionFailure("discussion_idempotency_conflict");
     return discussionSuccess({ discussionId, participantSlotId,
-        launch: DiscussionModelParticipantLaunchV1Schema.parse(row.modelLaunch), sessionId: row.sessionId });
+        launch: DiscussionReservedParticipantLaunchV1Schema.parse(row.modelLaunch), sessionId: row.sessionId });
 }
 
 /** Bind inside the creator's transaction, after live runtime/disclosure admission and before commit. */

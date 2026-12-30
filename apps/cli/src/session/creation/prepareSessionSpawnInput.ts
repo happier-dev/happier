@@ -187,6 +187,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         ? { serverId: placement.homeId, machineId: bound.input.controller.machineId } : undefined;
     }
     if (!executionTarget) {
+      if (!managedPresetAcquisition && input.discussionParticipant && input.crewId && input.crewRowId) return unavailable('machine_target_unavailable');
       let machineId = params.explicitMachineId ?? params.sessionSpawnDirectTargetTransport?.machineId
         ?? await readRegisteredMachineId(params.serverId ?? configuration.activeServerId,
           readAccountIdFromToken(custody.credentials.token)) ?? await readActiveMachineId();

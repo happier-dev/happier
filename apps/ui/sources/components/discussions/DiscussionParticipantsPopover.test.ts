@@ -1,16 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { storage } from '@/sync/domains/state/storageStore';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { SelectionList, type SelectionListProps } from '@/components/ui/selectionList';
+import { discussionTestAgentIdentity, discussionTestCrewId, serveDiscussionCrewHome } from '@/dev/testkit/harness/discussionCrewHomeFixture';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-
-// The App's sync runtime is the boundary; these rows only ask it for their Sessions.
-vi.mock('@/sync/sync', () => ({ sync: { hydrateSessionListRows: async () => {} } }));
 
 import {
   DiscussionAgentsPanel,
@@ -20,6 +20,8 @@ import {
   resolveDiscussionOwnerTransferAvatar,
   summarizeDiscussionRoster,
 } from './DiscussionParticipantsPopover';
+
+beforeAll(loadSyncSingletonForTests);
 
 describe('resolveDiscussionOwnerTransferAvatar', () => {
   it('does not retain the Account-specific face for a former transfer candidate', () => {
@@ -157,4 +159,48 @@ it('keeps the People panel idle on agent title and Machine updates while the hea
     await screen.unmount();
     storage.setState(previous);
   }
+});
+
+it.each([
+  { viewer: 'inviter', shared: false, sections: [[`crew:${discussionTestCrewId}`, ['model:build-slot', 'model:assist-slot']], ['started', ['model:other-slot']]] },
+  { viewer: 'peer', shared: true, sections: [['started', ['model:build-slot', 'model:assist-slot', 'model:other-slot']]] },
+])('places Crew members in the correct roster section for the $viewer', async ({ viewer, shared, sections }) => {
+  const { accountLifetime } = await serveDiscussionCrewHome(viewer);
+  const scope = accountLifetime.scope;
+  const roster = DiscussionParticipantsListResponseV1Schema.parse({
+    discussionId: 'crew-discussion', ownerAccountId: 'inviter', access: shared ? 'view' : 'owner', grants: [],
+    participants: [
+      ...[{ rowId: 'build', name: 'Builder' }, { rowId: 'assist', name: 'Assistant' }].map(({ rowId, name }) => {
+        const display = { name, agentIdentity: discussionTestAgentIdentity };
+        return {
+          participant: { kind: 'model', participantSlotId: `${rowId}-slot` }, sessionId: null,
+          answerPolicy: 'when_addressed', createdAt: 1,
+          ...(shared ? { display } : { launch: { kind: 'crew_member', crewId: discussionTestCrewId, crewRowId: rowId, display } }),
+        };
+      }),
+      { participant: { kind: 'model', participantSlotId: 'other-slot' }, sessionId: null,
+        answerPolicy: 'when_addressed', createdAt: 2, display: { name: 'Other agent', agentIdentity: discussionTestAgentIdentity } },
+    ],
+  });
+  const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: null,
+    children: React.createElement(DiscussionParticipantsPopover, {
+      scope, accountLifetime, discussionId: roster.discussionId, discussionTitle: 'Crew review',
+      serverId: scope.serverId, viewerAccountId: scope.accountId, roster, accountActors: new Map(),
+      presentAccountIds: new Set<string>(), resolveAccountLabel: () => null,
+    }),
+  }));
+  try {
+    await screen.pressByTestIdAsync('discussion-participants-toggle');
+    await vi.waitFor(() => {
+      const modelSections = screen.findAllByType(SelectionList).flatMap(node => {
+        const { rootStep } = node.props as SelectionListProps;
+        return rootStep.sections.flatMap(section => {
+          if (section.kind !== 'static') return [];
+          const modelIds = section.options.filter(option => option.id.startsWith('model:')).map(option => option.id);
+          return modelIds.length > 0 ? [[section.id, modelIds]] : [];
+        });
+      });
+      expect(modelSections).toEqual(sections);
+    });
+  } finally { await screen.unmount(); }
 });

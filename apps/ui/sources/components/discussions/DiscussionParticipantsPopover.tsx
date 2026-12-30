@@ -38,6 +38,8 @@ import { t } from '@/text';
 import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import type { useInviteDraftDiscussionAgents } from './draftDiscussionAgents';
+import { useDiscussionCrewGroups } from './useDiscussionCrewGroups';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
@@ -309,7 +311,10 @@ export function answerPolicyDescription(policy: DiscussionAnswerPolicyV1): strin
 
 export type DiscussionParticipantManagement = ReturnType<
   typeof useDiscussionParticipantManagement
->;
+> & Readonly<{
+  /** Inviting a Crew's members, one after the other; absent where nothing invites them. */
+  crews?: Pick<ReturnType<typeof useInviteDraftDiscussionAgents>, 'inviteCrew' | 'queuedAgents'>;
+}>;
 type RosterParticipant =
   DiscussionParticipantRoster['participants'][number];
 
@@ -635,6 +640,7 @@ function useDiscussionRosterAgentSections(
   const agentTitles = useSessionDisplayTitles(agentSessions);
   const agentIds = useSessionDisplayNameProjections(agentSessions, useDiscussionSessionAgentIdProjection());
   const isSessionVisible = useSessionRecordingVisibility();
+  const crewGroups = useDiscussionCrewGroups(roster, props.accountLifetime?.scope);
   const namesMachine = roster.participants.some(participant => 'launch' in participant);
   const machines = useMachineListForServer(props.serverId, namesMachine) ?? NO_MACHINES;
   const modelViews = management?.modelParticipants;
@@ -644,6 +650,7 @@ function useDiscussionRosterAgentSections(
   const afterAccess = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
     const agents: SelectionListOption[] = [];
     const started: SelectionListOption[] = [];
+    const byCrew = new Map<string, SelectionListOption[]>();
     const modelViewBySlotId = modelViews && modelViews.length > 0
       ? new Map(modelViews.map((row) => [row.participantSlotId, row]))
       : null;
@@ -660,7 +667,7 @@ function useDiscussionRosterAgentSections(
       if ('sessionId' in participant) {
         const slotId = participant.participant.participantSlotId;
         const view = modelViewBySlotId?.get(slotId) ?? null;
-        const launch = 'launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch) ? participant.launch : null;
+        const launch = 'launch' in participant ? participant.launch : null;
         const machineId = presentation.machineId;
         // Said inside a sentence: a machine still loading reads "this machine", never "Loading…".
         const shownMachine = view?.display.machineLabel;
@@ -669,7 +676,9 @@ function useDiscussionRosterAgentSections(
           : machineId ? getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' }) : null;
         const birth = sessionId ? 'started' : view?.birth.kind ?? 'unknown';
         const state =
-          machine === null ? null : birth === 'started'
+          machine === null ? birth === 'reserved' || (birth === 'unknown' && !sessionId)
+            ? t('session.collaboration.discussion.controls.crewNotStarted') : null
+            : birth === 'started'
             ? t('session.collaboration.discussion.manage.modelSessionOn', { machine })
             : birth === 'starting'
               ? t('session.collaboration.discussion.manage.modelStartingOn', { machine })
@@ -688,10 +697,14 @@ function useDiscussionRosterAgentSections(
           if (!launch) return;
           void manager?.inviteExecutable(
             { kind: 'model', launch },
-            { participantSlotId: slotId, answerPolicy: participant.answerPolicy },
+            { participantSlotId: slotId, answerPolicy: participant.answerPolicy, startNow: true },
           );
         };
-        started.push({
+        // Only the person who invited a Crew's member knows its Crew; anybody else reads it with the other agents.
+        const crewId = 'launch' in participant && isDiscussionCrewParticipantLaunch(participant.launch) ? participant.launch.crewId : null;
+        const group = crewId !== null && crewGroups.has(crewId) ? byCrew.get(crewId) ?? [] : started;
+        if (crewId !== null && group !== started) byCrew.set(crewId, group);
+        group.push({
           id: `model:${slotId}`,
           testID,
           label,
@@ -754,7 +767,7 @@ function useDiscussionRosterAgentSections(
       });
     });
     const sections: SelectionListSectionDescriptor[] = [];
-    if (agents.length > 0 || started.length === 0)
+    if (agents.length > 0 || (started.length === 0 && byCrew.size === 0))
       sections.push({
         kind: 'static',
         id: 'agents',
@@ -766,6 +779,17 @@ function useDiscussionRosterAgentSections(
         options: agents,
         ...(agents.length === 0 ? { resultHint: t('session.collaboration.discussion.participants.noAgents') } : {}),
       });
+    for (const [crewId, options] of byCrew) {
+      const crew = crewGroups.get(crewId)!;
+      sections.push({
+        kind: 'static',
+        id: `crew:${crewId}`,
+        title: t('session.collaboration.discussion.controls.crewAgentsGroup', { name: crew.name }),
+        titleLeading: crew.mark,
+        note: t('session.collaboration.discussion.controls.crewKeeps'),
+        options,
+      });
+    }
     if (started.length > 0)
       sections.push({
         kind: 'static',
@@ -774,7 +798,7 @@ function useDiscussionRosterAgentSections(
         options: started,
       });
     return sections;
-  }, [accountLifetime, agentIds, agentSessions, agentTitles, isSessionVisible, machines, manager, modelViews, mutedScopes, phone, props.serverId, roster.participants, theme]);
+  }, [accountLifetime, agentIds, agentSessions, agentTitles, crewGroups, isSessionVisible, machines, manager, modelViews, mutedScopes, phone, props.serverId, roster.participants, theme]);
   return afterAccess;
 }
 
@@ -938,12 +962,15 @@ function DiscussionAgentMenu(
             category,
           }]
         : []),
-      ...(management && unstarted && 'launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch)
+      ...(management && unstarted && 'launch' in participant
         ? [{
             id: RESTART_ID,
             testID: `${props.testID}:restart`,
-            title: t('session.collaboration.discussion.manage.startAgain'),
-            subtitle: t('session.collaboration.discussion.manage.startAgainBody'),
+            // A Crew's member may never have started: it waits for its first question.
+            ...(isDiscussionCrewParticipantLaunch(participant.launch)
+              ? { title: t('session.collaboration.discussion.controls.crewStartNow') }
+              : { title: t('session.collaboration.discussion.manage.startAgain'),
+                  subtitle: t('session.collaboration.discussion.manage.startAgainBody') }),
             icon: <Icon name="arrow-clockwise" size={ICON_SIZE.sm} color={iconColor} />,
             category,
           }]
@@ -1004,10 +1031,10 @@ function DiscussionAgentMenu(
           return;
         }
         if (id === RESTART_ID) {
-          if ('launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch))
+          if ('launch' in participant)
             void management.inviteExecutable(
               { kind: 'model', launch: participant.launch },
-              { participantSlotId: participant.participant.participantSlotId, answerPolicy: participant.answerPolicy },
+              { participantSlotId: participant.participant.participantSlotId, answerPolicy: participant.answerPolicy, startNow: true },
             );
           return;
         }

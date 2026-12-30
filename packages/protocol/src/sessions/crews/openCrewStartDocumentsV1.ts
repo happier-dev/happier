@@ -67,6 +67,11 @@ export function isCrewRowPresetEligibleV1(preset: AiLaunchProfile, roleId: strin
   return preset.startsAs === undefined || (preset.startsAs.kind === 'role' && preset.startsAs.roleId === roleId);
 }
 
+/** The start fields contributed by the row's own Setup. A saved Preset must already be opened and eligible. */
+export function readCrewRowStartSetupV1(setup: CrewRowV1['setup'], preset: LaunchProfileV2 | undefined): SessionStartRowV1 | undefined {
+  return setup?.kind === 'custom' ? setup.setup : setup?.kind === 'preset' ? preset : undefined;
+}
+
 /** Opens requester-scoped inputs for the existing Session/Run start decision. */
 export async function openCrewStartDocumentsV1(
   input: Readonly<{
@@ -86,21 +91,22 @@ export async function openCrewStartDocumentsV1(
     readRetainedCrewRunStarts?: () => Promise<import('./crewRowStartAvailabilityV1.js').RetainedCrewRunStartsV1 | undefined>;
     /** The Session's own engine, which its Roles snapshot gives to a Role that names no Agent. */
     isSessionEngine?: (engine: RoleEngineV1) => boolean;
-    openRole?: (roleId: string) => Promise<Readonly<{ ok: true; role: ResolvedRoleV1 }> | ActionExecuteFailure>;
+    openRole?: (roleId: string) => Promise<Readonly<{ ok: true; role?: ResolvedRoleV1 }> | ActionExecuteFailure>;
     openCrew: (crewId: string) => Promise<OpenedCrewV1 | ActionExecuteFailure>;
     readRecipientChoices?: (crewId: string) => Promise<CrewRecipientChoicesV1 | undefined>;
     openPreset: (presetId: string) => Promise<OpenedPresetV1 | ActionExecuteFailure>;
   }>,
 ): Promise<CrewStartDocumentsV1 | ActionExecuteFailure> {
   const { crewId: directCrewId, crewRowId, roleId, parent } = input;
-  if (directCrewId && (crewRowId || input.kind !== 'session')) return refuse('invalid_parameters');
+  if (directCrewId && input.kind !== 'session') return refuse('invalid_parameters');
+  const startsSavedRow = directCrewId !== undefined && crewRowId !== undefined;
 
   const visible = !directCrewId && (crewRowId || roleId) ? selectSessionCrewRowsV1(parent) : [];
   const matches = crewRowId ? visible.filter(row => row.rowId === crewRowId)
     : roleId ? visible.filter(row => row.roleId === roleId) : [];
   if (matches.length > 1) return refuse('crew_row_ambiguous', { rowIds: matches.map(row => row.rowId) });
   const assignment = matches[0];
-  if (crewRowId && !assignment) return refuse('crew_row_unavailable', { crewRowId });
+  if (crewRowId && !directCrewId && !assignment) return refuse('crew_row_unavailable', { crewRowId });
   if (assignment && resolveSessionCrewRowStartKindV1(assignment, crewRowId ? input.retainedSessionOnly : undefined) !== input.kind) {
     return refuse('crew_row_wrong_run_kind', { crewRowId: assignment.rowId });
   }
@@ -116,7 +122,7 @@ export async function openCrewStartDocumentsV1(
     return acceptCrewStartRoleV1(target, opened.role, ports.rolesLeftOut);
   };
 
-  let crew = parent ? inheritSessionCrewV1(parent, { fromSessionId: parent.sessionId,
+  let crew = parent && !startsSavedRow ? inheritSessionCrewV1(parent, { fromSessionId: parent.sessionId,
     rowId: assignment?.rowId, inheritDefaultList: input.inheritDefaultList }) : undefined;
   const selectedCrew = assignment?.setup?.kind === 'crew' ? assignment.setup : undefined;
   const launchCrewId = directCrewId ?? selectedCrew?.crewId;
@@ -137,27 +143,34 @@ export async function openCrewStartDocumentsV1(
         ? { details: { ...readRecord(opened.details), crewName: selectedCrew.crewName } } : {}) };
   }
 
-  const lead = launchCrewId && opened ? opened.crew.lead : undefined;
-  if (launchCrewId && !lead) return refuse('crew_lead_unavailable', { crewId: launchCrewId });
-  const launchRow = lead ?? assignment;
+  const savedCrew = startsSavedRow ? opened?.crew : undefined;
+  const savedRow = savedCrew?.lead?.rowId === crewRowId ? savedCrew?.lead
+    : savedCrew?.members.find(row => row.rowId === crewRowId);
+  if (startsSavedRow && !savedRow) return refuse('crew_row_unavailable', { crewRowId });
+  if (savedRow && (savedRow.as !== input.kind || savedRow.setup?.kind === 'crew')) {
+    return refuse('crew_row_wrong_run_kind', { crewRowId: savedRow.rowId });
+  }
+  const lead = !startsSavedRow && launchCrewId && opened ? opened.crew.lead : undefined;
+  if (launchCrewId && !startsSavedRow && !lead) return refuse('crew_lead_unavailable', { crewId: launchCrewId });
+  const launchRow = savedRow ?? lead ?? assignment;
   const setup = launchRow?.setup;
   const needs = launchCrewId ? opened?.crew.needs?.mcpServers : undefined;
-  const [leadRole, recipientChoices, presetRead] = await Promise.allSettled([
-    lead ? openRole(lead.roleId) : assignmentRole.value,
+  const [rowRole, recipientChoices, presetRead] = await Promise.allSettled([
+    lead || savedRow ? openRole(launchRow?.roleId) : assignmentRole.value,
     launchCrewId && needs?.length ? ports.readRecipientChoices?.(launchCrewId) : undefined,
     retainedAssignment?.preset ? { ok: true as const, preset: retainedAssignment.preset.environment.launchProfile }
       : setup?.kind === 'preset' ? ports.openPreset(setup.presetId) : undefined,
   ]);
-  if (leadRole.status === 'rejected') throw leadRole.reason;
-  if (!leadRole.value.ok) {
+  if (rowRole.status === 'rejected') throw rowRole.reason;
+  if (!rowRole.value.ok) {
     // The crew's own lead lost its Role: naming the crew says where to repair it.
-    const { details } = leadRole.value;
-    return lead && leadRole.value.errorCode === 'role_target_unavailable'
-      ? { ...leadRole.value, details: { ...readRecord(details), roleId: lead.roleId,
+    const { details } = rowRole.value;
+    return lead && rowRole.value.errorCode === 'role_target_unavailable'
+      ? { ...rowRole.value, details: { ...readRecord(details), roleId: lead.roleId,
         crewId: launchCrewId, crewName: opened?.crew.name } }
-      : leadRole.value;
+      : rowRole.value;
   }
-  const openedRole = leadRole.value.role;
+  const openedRole = rowRole.value.role;
   // The row says how its member runs (checked above); the Role only suggested it. A Role made for a Session names no kind
   // of Run, so it does delegated work and keeps every limit of its own.
   const launchRole: ResolvedRoleV1 | undefined = input.kind === 'subagent' && openedRole?.runsAs.kind === 'session'
@@ -174,18 +187,12 @@ export async function openCrewStartDocumentsV1(
     return { ...preset, effectAttempted: false };
   }
 
-  let row: SessionStartRowV1 | undefined;
-  let rowPreset: LaunchProfileV2 | undefined;
-  if (setup?.kind === 'custom') row = setup.setup;
-  if (setup?.kind === 'preset' && preset) {
-    if (!isCrewRowPresetEligibleV1(preset.preset, launchRow?.roleId)) {
-      return presetUnavailable(setup);
-    }
-    row = preset.preset;
-    rowPreset = preset.preset;
-  }
+  const rowPreset = setup?.kind === 'preset' && preset && isCrewRowPresetEligibleV1(preset.preset, launchRow?.roleId)
+    ? preset.preset : undefined;
+  if (setup?.kind === 'preset' && preset && !rowPreset) return presetUnavailable(setup);
+  let row = readCrewRowStartSetupV1(setup, rowPreset);
 
-  if (crewId && opened) {
+  if (crewId && opened && !savedRow) {
     const { members, name } = opened.crew;
     // The lead and the Agents panel name a member by its Role. A Role this start hasn't opened yet is read once for
     // its name; one that can't be opened refuses when that member starts, not here.
@@ -222,6 +229,7 @@ export async function openCrewStartDocumentsV1(
     rowId: startedFrom.rowId,
     title: readSessionCrewRowTitleV1(assignment ?? { ...startedFrom, title: launchRole?.name }),
     job: startedFrom.job,
+    ...(savedCrew ? { crewName: savedCrew.name } : {}),
     ...(startedFrom.instructions === undefined ? {} : { instructions: startedFrom.instructions }),
   } : undefined;
   const takesSessionAgent = assignment && (!launchRole?.engine || ports.isSessionEngine?.(launchRole.engine)) && !(row && getProfileDefaultBackendTarget(row));

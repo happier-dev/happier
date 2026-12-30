@@ -1,3 +1,4 @@
+import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { describe, expect, it } from 'vitest';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -8,6 +9,9 @@ import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
+import { buildCrewArtifactHeaderV1 } from '../sessions/crews/crewArtifactV1.js';
+import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { projectSessionSpawnStartV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
 import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -293,6 +297,109 @@ describe('Discussion model participant Action composition', () => {
   });
 });
 
+describe('Crew participant reservation', () => {
+  const crewLaunch = { kind: 'crew_member', crewId: 'c0d044df-63f7-453d-9337-a2899949eddb', crewRowId: 'reviewer',
+    display: { name: 'Release reviewer', agentIdentity: launch.agentTarget.identity } } as const;
+  const crewInvite = { discussionId: 'discussion',
+    participant: { kind: 'model', participantSlotId: 'crew-slot', launch: crewLaunch } } as const;
+  const modelParticipant = { participant: { kind: 'model', participantSlotId: 'crew-slot' },
+    launch: crewLaunch, sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 } as const;
+
+  it('passes the intact Crew launch to the Home and reserves without starting', async () => {
+    const homeInputs: unknown[] = [];
+    const births: unknown[] = [];
+    const executor = createActionExecutor({
+      discussionAction: async ({ input }) => { homeInputs.push(input); return { ...grantResult, modelParticipant }; },
+      sessionSpawnNew: async input => { births.push(input); return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }; },
+    });
+    const result = await executor.execute('discussion.invite', crewInvite, context);
+    expect(result, JSON.stringify(result)).toEqual({ ok: true, result: { ...grantResult, modelParticipant } });
+    expect(homeInputs).toEqual([crewInvite]);
+    expect(births).toEqual([]);
+  });
+
+  it('starts a Crew member read-only in the existing folder from an edit-capable Preset and retains the slot identity on retry', async () => {
+    const targetKey = buildBackendTargetKeyV2(launch.agentTarget);
+    const record = ProfileRecordV1Schema.parse({
+      v: 1, id: 'release-preset', enabled: true, secretBindings: {},
+      definition: { kind: 'inline', profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: 'release-preset', name: 'Release Preset', createdAt: 1, updatedAt: 1,
+        preferredAgentTargetKey: targetKey, defaultPermissionModeByTargetKey: { [targetKey]: 'yolo' },
+        placement: { fixed: launch.executionTarget, directory: launch.directory.path }, checkout: 'create_worktree',
+      } },
+    });
+    const lead = { rowId: 'lead', label: 'Lead', as: 'session', job: 'Lead' } as const;
+    const crew = { name: 'Release Crew', lead, members: [{
+      rowId: crewLaunch.crewRowId, label: crewLaunch.display.name, as: 'session' as const, job: 'Review',
+      setup: { kind: 'preset' as const, presetId: 'release-preset', presetName: 'Release Preset' },
+    }] };
+    const routingFor: NonNullable<ActionExecutorDeps['readSessionStartAgentRouting']> = key =>
+      key === targetKey ? { key: targetKey, target: launch.agentTarget } : undefined;
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const executor = createActionExecutor({
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', control: null, controlRevision: 'absent',
+          referenceGuardRevision: 1, diagnostics: [], records: [{ record, revision: 1 }] }),
+        writeRecord: async () => { throw new Error('Unexpected Profile write'); },
+        deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
+      }) }),
+      artifactAction: async ({ input }) => {
+        expect(input).toEqual({ artifactId: crewLaunch.crewId });
+        return { artifact: { artifactId: crewLaunch.crewId, ownerAccountId: 'owner', access: 'view', publicAudience: 'none',
+          header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew),
+          revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
+      },
+      discussionAction: async () => ({ ...grantResult, modelParticipant }),
+      readSessionStartAgentRouting: routingFor,
+      prepareSessionSpawnNewInput: async (input, _context, documents) => {
+        const managed = buildManagedSessionDefaultsContext({});
+        const projected = projectSessionSpawnStartV1(input, { documents, managed, routingFor,
+          accountTarget: { key: targetKey, target: launch.agentTarget } });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        return { input: projected.input, defaults: { context: managed, authoredChoices: {} } };
+      },
+      sessionSpawnNew: async input => {
+        births.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' };
+      },
+    });
+    for (const actionRequestId of ['first', 'retry']) {
+      const result = await executor.execute('discussion.invite', { ...crewInvite, startNow: true },
+        { ...context, runtimeAccountId: 'owner', actionRequestId, actionCaller: { kind: 'host' } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionStart: { type: 'pending' } } });
+    }
+    expect(births).toHaveLength(2);
+    for (const birth of births) {
+      expect(birth).toMatchObject({ permissionMode: 'read-only',
+        discussionParticipant: { discussionId: 'discussion', participantSlotId: 'crew-slot' },
+        initialSessionRolesV1: { startedCrewRow: { rowId: crewLaunch.crewRowId } } });
+      expect(birth.admittedInput).not.toHaveProperty('creationKey');
+      expect(birth.checkoutCreationDraft ?? null).toBeNull();
+    }
+    expect(births[0]?.sessionCreationTag).toBe(births[1]?.sessionCreationTag);
+  });
+
+  it('captures that same Crew reservation in explicit approval before any Home write or start', async () => {
+    const approvals: unknown[] = [];
+    const effects: unknown[] = [];
+    const executor = createActionExecutor({
+      approvalsCreate: async ({ request }) => {
+        approvals.push(ApprovalRequestV2Schema.parse(request));
+        return { artifactId: 'crew-invite-approval' };
+      },
+      discussionAction: async input => { effects.push(input); return { ...grantResult, modelParticipant }; },
+      sessionSpawnNew: async input => { effects.push(input); return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }; },
+    });
+    const result = await executor.execute('approval.request.create', {
+      actionId: 'discussion.invite', actionArgs: crewInvite, createdBy: { surface: 'cli' }, summary: 'Invite Crew reviewer',
+    }, { ...context, runtimeAccountId: 'owner', actionRequestId: 'crew-invite-review',
+      defaultSessionId: 'review-origin', defaultSessionMachineId: 'machine', actionCaller: { kind: 'host' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(approvals).toMatchObject([{ actionId: 'discussion.invite', actionArgs: crewInvite, status: 'open' }]);
+    expect(effects).toEqual([]);
+  });
+});
+
 describe('Crew participant roster', () => {
   const display = { name: 'Crew Reviewer', agentIdentity: launch.agentTarget.identity };
   const crewLaunch = { kind: 'crew_member', crewId: 'crew', crewRowId: 'row', display } as const;
@@ -307,17 +414,5 @@ describe('Crew participant roster', () => {
     } as ActionExecutorDeps);
     expect(await executor.execute('discussion.participants.list', { discussionId: 'discussion' }, context))
       .toEqual({ ok: true, result: roster });
-  });
-
-  it('refuses to write a Crew slot through the Action before calling Home', async () => {
-    let calls = 0;
-    const executor = createActionExecutor({
-      discussionAction: async () => { calls++; return grantResult; },
-    } as ActionExecutorDeps);
-    const result = await executor.execute('discussion.invite', {
-      discussionId: 'discussion', participant: { ...participant, launch: crewLaunch },
-    }, context);
-    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-    expect(calls).toBe(0);
   });
 });

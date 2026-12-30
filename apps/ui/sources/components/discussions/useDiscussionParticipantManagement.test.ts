@@ -14,6 +14,7 @@ import { DiscussionErrorResponseV1Schema } from '@happier-dev/protocol/discussio
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import type { DiscussionCrewPickerMember } from './useDiscussionCrewPicker';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -28,6 +29,8 @@ const { createDiscussionClient } = await import('@/sync/api/discussions/discussi
 const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { reconcileDiscussionParticipantRoster, useDiscussionParticipantManagement } = await import('./useDiscussionParticipantManagement');
+const { carryDraftDiscussionAgents, useDraftDiscussionAgents, useInviteDraftDiscussionAgents } = await import('./draftDiscussionAgents');
+const { useNewDiscussionCreate } = await import('./useNewDiscussionCreate');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { Modal } = await import('@/modal');
 const initial = getStorage().getState();
@@ -49,7 +52,7 @@ it('publishes an Account accessibility change when the participant and grant row
         .toBe('former');
 });
 
-async function fixture(watch = true) {
+async function fixture(watch = true, crewQueue = false) {
     const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://management.test', accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
     homes.answer(serverId, '/v1/features', { body: features });
@@ -74,21 +77,27 @@ async function fixture(watch = true) {
     const repository = createDiscussionRepository({ scope, address: { serverId }, client });
     await repository.refreshDiscussion(discussionId);
     let enabled = true;
-    const hook = await renderHook((selectedDiscussionId: string) => {
-        const bindings = useServerCredentialAccountScopeBindings([serverId]);
-        const accountLifetime = bindings.get(serverId) ?? null;
-        const management = useDiscussionParticipantManagement({ accountLifetime, discussionId: selectedDiscussionId, repository, enabled,
-            summary: repository.getSnapshot().threads[selectedDiscussionId]?.summary ?? null });
-        const { watchRoster } = management;
-        useEffect(() => enabled && watch ? watchRoster() : undefined, [enabled, watchRoster]);
-        return management;
-    }, { initialProps: discussionId });
+    const mount = async (initialDiscussionId = discussionId) => {
+        await repository.refreshDiscussion(initialDiscussionId);
+        return renderHook((selectedDiscussionId: string) => {
+            const bindings = useServerCredentialAccountScopeBindings([serverId]);
+            const accountLifetime = bindings.get(serverId) ?? null;
+            const summary = repository.getSnapshot().threads[selectedDiscussionId]?.summary ?? null;
+            const management = useDiscussionParticipantManagement({ accountLifetime, discussionId: selectedDiscussionId, repository, enabled, summary });
+            const { watchRoster } = management;
+            useEffect(() => enabled && watch ? watchRoster() : undefined, [enabled, watchRoster]);
+            const queue = useInviteDraftDiscussionAgents(scope, crewQueue ? selectedDiscussionId : null, management,
+                enabled && summary?.capabilities.manageAccess === true);
+            return { ...(crewQueue ? queue.management : management), queue };
+        }, { initialProps: initialDiscussionId });
+    };
+    const hook = await mount();
     if (watch) await vi.waitFor(() => expect(hook.getCurrent().roster?.discussionId).toBe(discussionId));
     const mutation = (changed = true) => {
         const { participants: _participants, ...grants } = roster();
         return DiscussionAccessGrantMutationResponseV1Schema.parse({ ...grants, changed });
     };
-    return { serverId, path, hook, roster, mutation, thread, setOwner: (value: string) => { ownerAccountId = value; },
+    return { serverId, path, scope, hook, mount, roster, mutation, thread, setOwner: (value: string) => { ownerAccountId = value; },
         setParticipants: (value: typeof participants) => { participants = value; }, setEnabled: (value: boolean) => { enabled = value; } };
 }
 
@@ -664,4 +673,124 @@ it('keeps one model slot across an uncertain reservation retry and does not ackn
     expect(requests[0]!.input).toMatchObject({ participant: { kind: 'model', participantSlotId: expect.any(String),
         launch: JSON.parse(JSON.stringify(selection.launch)) } });
     await f.hook.unmount();
+});
+
+function crewMembers() {
+    return ['first', 'second', 'third'].map(crewRowId => {
+        const name = `Member ${crewRowId}`;
+        return { crewRowId, name, job: 'Review', agentId: 'codex', machineId: null, state: 'ready',
+            launch: { kind: 'crew_member', crewId: 'review-crew', crewRowId,
+                display: { name, agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        } satisfies DiscussionCrewPickerMember;
+    });
+}
+
+function answerCrewInvites(f: Awaited<ReturnType<typeof fixture>>, discussionId: string,
+    respond: (rowId: string) => { status: 403; body: { error: 'discussion_manage_denied' } } | { respondAfter: Promise<void> } | undefined = () => undefined) {
+    const path = `/v1/discussions/${discussionId}/participants`;
+    let participants: ReturnType<typeof f.roster>['participants'] = [];
+    const attempts: Array<{ rowId: string; slotId: string }> = [];
+    const roster = () => ({ ...f.roster(), discussionId, participants });
+    homes.answer(f.serverId, path, { select: () => ({ body: roster() }) });
+    homes.answer(f.serverId, `POST ${path}/invite`, { select: async input => {
+        const { participant } = DiscussionInviteRequestV1Schema.parse(input);
+        if (participant.kind !== 'model' || !('kind' in participant.launch) || participant.launch.kind !== 'crew_member') {
+            throw new Error('Expected a Crew member reservation');
+        }
+        attempts.push({ rowId: participant.launch.crewRowId, slotId: participant.participantSlotId });
+        const response = respond(participant.launch.crewRowId);
+        if (response && 'status' in response) return response;
+        if (response) await response.respondAfter;
+        const { launch, ...ref } = participant;
+        const modelParticipant = { participant: ref, launch, sessionId: null, answerPolicy: 'when_addressed' as const, createdAt: 1 };
+        participants = [...participants, modelParticipant];
+        const { participants: _participants, ...grants } = roster();
+        return { body: { ...grants, changed: true, modelParticipant } };
+    } });
+    return { attempts };
+}
+
+it('keeps the failed Crew invite at the head across reopening and reuses its slot on Try again', async () => {
+    const f = await fixture(true, true);
+    const members = crewMembers();
+    const held = createDeferred<void>();
+    let acceptSecond = false;
+    const { attempts } = answerCrewInvites(f, f.roster().discussionId, rowId => rowId === 'first'
+        ? { respondAfter: held.promise }
+        : rowId === 'second' && !acceptSecond
+            ? { status: 403, body: { error: 'discussion_manage_denied' } } : undefined);
+    const input = { crewId: 'review-crew', crewRowIds: members.map(member => member.crewRowId), startNow: false };
+    const failure = { kind: 'failed', action: 'invite', errorCode: 'discussion_manage_denied' };
+    let opened = f.hook;
+    try {
+        await act(async () => { opened.getCurrent().queue.inviteCrew(input, members); });
+        await vi.waitFor(() => expect({
+            attempted: attempts.map(attempt => attempt.rowId),
+            requested: homes.requestsFor(`${f.path}/participants/invite`).length,
+        }, JSON.stringify(opened.getCurrent().operation)).toEqual({ attempted: ['first'], requested: 1 }));
+        await act(async () => { held.resolve(); });
+        await vi.waitFor(() => expect(f.hook.getCurrent().operation).toMatchObject(failure));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second']);
+
+        await opened.unmount();
+        opened = await f.mount();
+        await vi.waitFor(() => expect(opened.getCurrent().status).toBe('ready'));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second']);
+        expect(opened.getCurrent().operation).toMatchObject(failure);
+        expect(opened.getCurrent().queue.queuedAgents[0]?.participantSlotId).toBe(attempts[1]?.slotId);
+
+        acceptSecond = true;
+        await act(async () => { await opened.getCurrent().retry(); });
+        await vi.waitFor(() => expect(opened.getCurrent().queue.queuedAgents).toEqual([]));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second', 'second', 'third']);
+        expect(attempts[2]).toEqual(attempts[1]);
+        await opened.unmount();
+        opened = await f.mount();
+        await vi.waitFor(() => expect(opened.getCurrent().roster?.participants).toHaveLength(3));
+        expect(attempts.map(attempt => attempt.rowId)).toEqual(['first', 'second', 'second', 'third']);
+    } finally { held.resolve(); await opened.unmount(); }
+});
+
+it('carries edited Crew choices through New Discussion creation and does not invite them again on reopening', async () => {
+    const f = await fixture(true, true);
+    await f.hook.unmount();
+    const discussionId = 'created-with-crew';
+    const draftId = 'crew-draft';
+    answerDiscussionThreadForTests(homes, f.serverId, { discussionId, loseCreate: false, loseFirstRejoin: false });
+    const { attempts } = answerCrewInvites(f, discussionId);
+    const bindings = await renderHook(() => useServerCredentialAccountScopeBindings([f.serverId]), { initialProps: undefined });
+    const accountLifetime = bindings.getCurrent().get(f.serverId);
+    if (!accountLifetime) throw new Error('Expected an active Account');
+    const onCreated = vi.fn((discussion: { id: string }) => carryDraftDiscussionAgents(f.scope, draftId, discussion.id));
+    const draft = await renderHook(() => ({
+        agents: useDraftDiscussionAgents(f.scope, draftId),
+        create: useNewDiscussionCreate({ scope: f.scope, address: { serverId: f.serverId }, accountLifetime, draftId, onCreated }),
+    }), { initialProps: undefined });
+    const members = crewMembers();
+    let retainedSlots: string[] = [];
+    try {
+        await act(async () => { draft.getCurrent().agents.setCrewMembers({
+            crewId: 'review-crew', crewRowIds: ['first', 'second', 'third'], startNow: true,
+        }, members); });
+        retainedSlots = draft.getCurrent().agents.queuedAgents.filter((_, index) => index !== 1).map(agent => agent.participantSlotId);
+        await act(async () => { draft.getCurrent().agents.setCrewMembers({
+            crewId: 'review-crew', crewRowIds: ['first', 'third'], startNow: false,
+        }, members); });
+        expect(attempts).toEqual([]);
+        await act(async () => { await draft.getCurrent().create.submit({ v: 1, parts: [{ t: 'text', text: 'Review this' }] }); });
+        await vi.waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: discussionId }), undefined));
+        expect(draft.getCurrent().agents.queuedAgents).toEqual([]);
+    } finally { await draft.unmount(); await bindings.unmount(); }
+    const expected = [{ rowId: 'first', slotId: retainedSlots[0] }, { rowId: 'third', slotId: retainedSlots[1] }];
+    const opened = await f.mount(discussionId);
+    try {
+        await vi.waitFor(() => expect(opened.getCurrent().queue.queuedAgents).toEqual([]));
+        expect(attempts).toEqual(expected);
+        expect(opened.getCurrent().roster?.participants).toHaveLength(2);
+    } finally { await opened.unmount(); }
+    const reopened = await f.mount(discussionId);
+    try {
+        await vi.waitFor(() => expect(reopened.getCurrent().roster?.participants).toHaveLength(2));
+        expect(attempts).toEqual(expected);
+    } finally { await reopened.unmount(); }
 });

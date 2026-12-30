@@ -9,7 +9,7 @@ export { DiscussionAccountParticipantRefV1Schema, DiscussionSessionParticipantRe
 export type { DiscussionAccountParticipantRefV1, DiscussionSessionParticipantRefV1, DiscussionParticipantRefV1,
   DiscussionAddressingV1, DiscussionMessageAddressingV1 } from './references.js';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema } from './access.js';
-import { DiscussionModelParticipantDisplayV1Schema, DiscussionModelParticipantLaunchV1Schema, DiscussionReservedParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
+import { DiscussionModelParticipantDisplayV1Schema, DiscussionReservedParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
 import { AuthoredAgentParticipantSelectionV1Schema } from './executableParticipants.js';
 export { DiscussionModelParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 
@@ -115,7 +115,7 @@ export const DiscussionInitialAccountParticipantsV1Schema = lazyZodSchema(() => 
 export const DiscussionInviteRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ participant: DiscussionAccountParticipantRefV1Schema }),
   z.strictObject({ participant: DiscussionSessionParticipantRefV1Schema, answerPolicy: z.optional(DiscussionAnswerPolicyV1Schema) }),
-  z.strictObject({ participant: z.extend(DiscussionModelParticipantRefV1Schema, { launch: DiscussionModelParticipantLaunchV1Schema }),
+  z.strictObject({ participant: z.extend(DiscussionModelParticipantRefV1Schema, { launch: DiscussionReservedParticipantLaunchV1Schema }),
     answerPolicy: z.optional(DiscussionAnswerPolicyV1Schema) }),
 ]));
 export type DiscussionInviteRequestV1 = z.infer<typeof DiscussionInviteRequestV1Schema>;

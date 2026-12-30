@@ -24,18 +24,15 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { getStorage, useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { useDiscussionInviteCandidates } from './useDiscussionInviteCandidates';
 import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
+import { resolveNewParticipantLaunchMachines, resolveNewParticipantPlace, type NewParticipantPlace } from '@/sync/domains/discussions/resolveNewParticipantPlace';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { describeMachineStartUnavailable } from '@/components/machines/page/machineStartAvailability';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -84,41 +81,6 @@ export function executableParticipantOptionId(
   return selection.kind === 'session'
     ? `session:${selection.session.sessionId}`
     : selection.kind === 'agent' ? participantStartAsKey(selection.choice) : null;
-}
-
-/** `ready`: the Machine can start one now, as far as is known. */
-export type NewParticipantPlace = Readonly<{ machineId: string; directory?: string; ready: boolean; unavailableReason?: string }>;
-
-/**
- * Where a new participant starts: the Machine the caller names, else New Session's own order for a start whose
- * Machine nobody chose (online before offline), led by the consumer Session's Machine with its folder. Read once
- * when asked; nothing here subscribes to the Session.
- */
-export function resolveNewParticipantPlace(input: Readonly<{
-  scope: ServerAccountScopeLifetime['scope'];
-  launchMachines: readonly Machine[];
-  consumerSessionId?: string | null;
-  preferredMachineId?: string | null;
-  preferredDirectory?: string;
-}>): NewParticipantPlace | null {
-  const { scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory } = input;
-  const { serverId } = scope;
-  const session = consumerSessionId
-    ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
-  const metadata = session ? readSessionOwnerMetadataView(session) : null;
-  const machineId = launchMachines.find(machine => machine.id === preferredMachineId)?.id
-    ?? resolvePreferredLaunchMachineId({ scope, machines: launchMachines, preferredMachineId: metadata?.machineId,
-      recentMachinePaths: getStorage().getState().authoringMemory.recentMachinePaths })
-    ?? launchMachines[0]?.id;
-  const machine = launchMachines.find(candidate => candidate.id === machineId);
-  if (!machineId || !machine) return null;
-  const readiness = resolveMachineSpawnReadiness({ machine, selectedMachineId: machineId, scope });
-  const directory = (machineId === preferredMachineId ? preferredDirectory : undefined)
-    ?? (metadata?.machineId === machineId ? metadata.path : undefined);
-  return { machineId, ready: readiness.status === 'ready' || readiness.status === 'unknown',
-    ...(readiness.status === 'roleInactive'
-      ? { unavailableReason: describeMachineStartUnavailable(readiness, getMachineSentenceName(machine)) } : {}),
-    ...(directory ? { directory } : {}) };
 }
 
 /** The Agent the consumer Session already runs on this Machine; the person can still pick another. */
@@ -205,11 +167,7 @@ export function useExecutableParticipantDiscovery(input: Pick<ExecutableParticip
   );
   const presence = useMachinePresenceSummaries(serverId, machineIds, input.accountLifetime);
   // Setup remains selectable offline. Start re-admits through the ordinary authoring owner.
-  const launchMachines = React.useMemo(() => input.enabled ? resolveMachineActionCandidates(
-    input.accountLifetime.scope,
-    (machines ?? []).filter(isMachineVisibleForLaunchSelection),
-    { onlineOnly: false },
-  ) : [], [input.accountLifetime.scope, input.enabled, machines]);
+  const launchMachines = React.useMemo(() => input.enabled ? resolveNewParticipantLaunchMachines(input.accountLifetime.scope, machines) : [], [input.accountLifetime.scope, input.enabled, machines]);
   // The viewer has no Machine and nothing else can join (no Session, Bot or model): agents can't be offered
   // here at all. Decided once: the list says so and how to add a Machine, and the search stops promising them.
   // A Machine list or Session read that has not landed is unknown, not empty.

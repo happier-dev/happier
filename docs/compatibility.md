@@ -1599,6 +1599,21 @@ still open and cannot spend the selected-row proof. Use matching unpublished
 0.3 SDK, Home and daemon builds for this placement. The inspected `../0.2`
 frontier at `925f6a19372` has no corresponding producer or reader.
 
+## Starting a row from a saved Crew (unreleased 0.3)
+
+Send `crewId` and `crewRowId` to `session.spawn_new` to start that row as a
+standalone Session. The requester opens the Crew and the selected row's Setup
+through the existing Crew start owner. A missing row returns
+`crew_row_unavailable`; a background or nested Crew row returns
+`crew_row_wrong_run_kind`. A standalone row that leaves its Agent unset uses the
+ordinary Project or Account default.
+
+The admitted Session Role snapshot optionally carries `startedCrewRow.crewName`
+with the existing row title. An approval uses the captured names and replays the
+admitted row. Matching 0.3 development hosts are required on the strict approval
+and Machine transport boundaries. Existing snapshots without the field still
+load. No database migration.
+
 ## Signed first input of an Account Session Start (unreleased 0.3)
 
 Home includes the opaque Session creation tag in the signed authorization for

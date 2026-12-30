@@ -165,7 +165,7 @@ import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
 import { isMachineSetupPlanOrApplyActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { continueManagedAgentAcquireApproval } from './executor/managedAgentAcquireApprovalContinuation.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
-import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1, readLaunchProfileRevisionV1, readNestedSessionStartKindV1, readSessionStartOperandV1, readStartLaunchProfileIdV1, type ApprovedLaunchProfileV1 } from '../profiles/launchProfileRevisionV1.js';
+import { applyDiscussionProfileSelectionV1, DISCUSSION_INVITED_SESSION_PERMISSION_MODE_V1, projectDiscussionProfileSelectionV1, readLaunchProfileRevisionV1, readNestedSessionStartKindV1, readSessionStartOperandV1, readStartLaunchProfileIdV1, type ApprovedLaunchProfileV1 } from '../profiles/launchProfileRevisionV1.js';
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority, withoutStandingAnswersV1 } from './invocationAuthority.js';
@@ -577,7 +577,7 @@ import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionInviteInputV1Schema, Disc
   DiscussionParticipantRemoveInputV1Schema, DiscussionDetailsResultV1Schema } from '../discussions/actions.js';
 import { DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionParticipantsListResponseV1Schema,
   type DiscussionOwnedSessionV1 } from '../discussions/participants.js';
-import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { executeDiscussionSecondOpinionV1 } from './executor/discussionSecondOpinion.js';
 import {
   SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1,
@@ -717,7 +717,7 @@ import {
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
-  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
+  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, openStartRoleV1, hasConflictingCrewSessionStartV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1, isTeamPresetStartDecidedByRequesterV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
@@ -3875,7 +3875,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (!opened.ok) return opened;
       const { preset, roleId, presetCrewId, admittedPresetSecretBindingsV1 } = opened;
       const crewId = input.crewId ?? presetCrewId;
-      if (input.crewId && (input.roleId || input.profileId) || input.keepRunningAsBot && !crewId) {
+      if (hasConflictingCrewSessionStartV1(input, presetCrewId) || input.keepRunningAsBot && !crewId) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
       if (admittedPresetSecretBindingsV1) ctx = { ...ctx, admittedPresetSecretBindingsV1 };
@@ -3899,11 +3899,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const { baseline } = start;
         const parentRoster = start.caller.kind === 'session' && start.crew
           ? { sessionId: start.caller.sessionId, crew: start.crew } : undefined;
+        const roles = start.roles;
         const crewStart = parentRoster || crewId || input.crewRowId
           ? await openCrewStartDocumentsV1({ kind: 'session', crewId,
             crewRowId: input.crewRowId, roleId, parent: parentRoster,
             inheritDefaultList: !selectsNewSessionProject(input) }, {
-            roles: start.roles, rolesLeftOut: start.rolesLeftOut, isSessionEngine: engine => isCallerEngineV1(engine, baseline),
+            roles, rolesLeftOut: start.rolesLeftOut, isSessionEngine: engine => isCallerEngineV1(engine, baseline),
+            // The caller's Role snapshot can supply its own engine to Roles whose authored Agent is unset.
+            ...(input.crewId && input.crewRowId && deps.roleActionExecute ? {
+              openRole: async (id: string) => roles[id]?.enabled
+                ? openStartRoleV1(id, deps, ctx) : { ok: true as const, role: roles[id] },
+            } : {}),
             ...createCrewStartDocumentPortsV1(deps, ctx),
           }) : undefined;
         if (crewStart && !crewStart.ok) return crewStart;
@@ -3913,20 +3919,24 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (roleLeftOut) return createRoleLeftOutFailureV1(roleLeftOut);
           return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
         }
+        const startsSavedRow = crewStart?.startedCrewRow?.crewName !== undefined;
+        if (startsSavedRow && role) start = { ...start, roles: { ...roles, [role.roleId]: role } };
         if (crewStart) {
           const captured = captureRowPresetSecretBindingsV1(preset, crewStart.rowPreset, input.secretReferenceOverlay, ctx, crewStart.row);
           if (!captured.ok) return captured;
           ctx = { ...captured.context, admittedSessionRolesV1: snapshotSessionRolesAtSpawnV1({
-            leadSessionId: start.caller.kind === 'session' ? start.caller.sessionId : undefined,
-            roles: start.roles, roleId: role?.roleId, notes: ctx.sessionRoleConfiguration?.notes,
+            leadSessionId: !startsSavedRow && start.caller.kind === 'session' ? start.caller.sessionId : undefined,
+            roles: startsSavedRow ? role ? { [role.roleId]: role } : {} : start.roles, roleId: role?.roleId,
+            notes: startsSavedRow ? undefined : ctx.sessionRoleConfiguration?.notes,
             crew: crewStart.crew, startedCrewRow: crewStart.startedCrewRow,
           }) };
         }
         if (crewStart?.startedCrewRow && role?.roleId !== input.roleId) openedRoleOverride = { roleId: role?.roleId };
         if (crewStart?.takesSessionAgent && !preset) start = { ...start, crewRowTakesSessionAgent: true };
         preparedSessionStart = start;
-        startDocuments = { preset, row: crewStart?.row, role, crewId, parent: parent && start.crewRowTakesSessionAgent
-          ? { ...parent, modelSelection: readCapturedSessionModel(start) } : parent };
+        const retainedParent = startsSavedRow ? undefined : parent;
+        startDocuments = { preset, row: crewStart?.row, role, crewId, parent: retainedParent && start.crewRowTakesSessionAgent
+          ? { ...retainedParent, modelSelection: readCapturedSessionModel(start) } : retainedParent };
         ctx = { ...ctx, agentStartContext: start };
       } else if (preset) startDocuments = { preset };
     }
@@ -5212,8 +5222,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 : nestedStartField ? readRecord(request[nestedStartField]) : request;
             // Fan-out inherits only after each concrete child target and route
             // are known. Role projection still precedes downstream admission.
-            // A Prepare start is exactly its reviewed recipe: nothing of the asking Session is copied into it.
-            const selectedInput = start.kind === 'spawn_new' && startsReviewedPreparation(ctx, actionId, request) ? startInput
+            // A reviewed recipe or a saved Crew row already has its launch choices.
+            const usesPreparedLaunch = start.kind === 'spawn_new' && (startsReviewedPreparation(ctx, actionId, request)
+              || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && ctx.admittedSessionRolesV1?.startedCrewRow?.crewName !== undefined);
+            const selectedInput = usesPreparedLaunch ? startInput
               : start.kind === 'spawn_new' ? stampAgentStartSelectionV1(startInput, admission.stamped, start.kind, startContext!)
               : !ctx.startedCrewRunRow && admission.stamped.roleId && admission.stamped.engine
                 ? projectAgentStartSelectionV1(startInput, { ...admission.stamped, engine: admission.stamped.engine }, start.kind,
@@ -8483,16 +8495,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
           if (invite.participant.kind === 'model'
-            && (!ctx.serverId || !isSameHome(invite.participant.launch.executionTarget.serverId, ctx.serverId, ctx))) {
+            && (!ctx.serverId || (!isDiscussionCrewParticipantLaunch(invite.participant.launch)
+              && !isSameHome(invite.participant.launch.executionTarget.serverId, ctx.serverId, ctx)))) {
             return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
           }
         }
         const discussionAction = deps.discussionAction;
+        const homeInput = discussionActionId === 'discussion.invite'
+          ? stripDiscussionInviteStartChoice(parsed.data as z.infer<typeof DiscussionInviteInputV1Schema>)
+          : parsed.data;
         const result = await executeItemShareActionV1({ actionId, input: parsed.data,
           openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
           callHome: shares => discussionAction({
             actionId: discussionActionId,
-            input: (parsed.data as z.infer<(typeof DISCUSSION_ACTION_INPUT_SCHEMAS_V1)[typeof discussionActionId]>),
+            input: (homeInput as z.infer<(typeof DISCUSSION_ACTION_INPUT_SCHEMAS_V1)[typeof discussionActionId]>),
             context: ctx,
             ...(ctx.signal ? { signal: ctx.signal } : {}), ...(shares ? { shares } : {}),
           }) });
@@ -8511,28 +8527,47 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
             const modelParticipant = reservation.data.modelParticipant;
             if (reservation.data.discussionId !== invite.discussionId || !modelParticipant
-              || isDiscussionCrewParticipantLaunch(modelParticipant.launch)
-              || modelParticipant.participant.participantSlotId !== invite.participant.participantSlotId) {
+              || modelParticipant.participant.participantSlotId !== invite.participant.participantSlotId
+              || (isDiscussionCrewParticipantLaunch(invite.participant.launch)
+                && !modelParticipantLaunchesEqual(modelParticipant.launch, invite.participant.launch))) {
               return invalidActionOutputFailure();
             }
-            const nestedProfileStart = ctx.approvedLaunchProfile?.nested;
-            const selection = nestedProfileStart?.kind === 'discussion' ? nestedProfileStart.selection : undefined;
-            const selectedLaunch = selection
-              ? applyDiscussionProfileSelectionV1(modelParticipant.launch, selection)
-              : modelParticipant.launch;
-            const placement = selection?.start.sessionPlacement;
-            const started = await executeHostChild('session.spawn_new', projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
-              ...selectedLaunch,
-              // Materialize the reviewed Machine on this caller's proven Home alias.
-              executionTarget: { ...modelParticipant.launch.executionTarget, serverId: ctx.serverId },
-              ...(placement?.kind === 'machine' ? {
-                sessionPlacement: { ...placement, target: { ...placement.target, serverId: ctx.serverId } },
-              } : {}),
-              creationKey: modelParticipant.participant.participantSlotId,
-              discussionParticipant: { discussionId: invite.discussionId,
-                participantSlotId: modelParticipant.participant.participantSlotId },
-              initialTriggers: [],
-            })), { ...ctx, reservedDiscussionParticipantLaunch: modelParticipant.launch });
+            const discussionParticipant = { discussionId: invite.discussionId,
+              participantSlotId: modelParticipant.participant.participantSlotId };
+            const launch = modelParticipant.launch;
+            let startInput: z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
+            if (isDiscussionCrewParticipantLaunch(launch)) {
+              if (!isDiscussionCrewParticipantLaunch(invite.participant.launch)) return invalidActionOutputFailure();
+              if (!('startNow' in invite) || invite.startNow !== true || modelParticipant.sessionId !== null) {
+                return { ok: true, result: reservation.data };
+              }
+              startInput = SessionSpawnNewMachineActionInputV2Schema.parse({
+                crewId: launch.crewId, crewRowId: launch.crewRowId,
+                ...(invite.placementFallback ? { discussionPlacementFallback: { ...invite.placementFallback, serverId: ctx.serverId } } : {}),
+                permissionMode: DISCUSSION_INVITED_SESSION_PERMISSION_MODE_V1,
+                discussionParticipant, initialTriggers: [],
+              });
+            } else {
+              const nestedProfileStart = ctx.approvedLaunchProfile?.nested;
+              const selection = nestedProfileStart?.kind === 'discussion' ? nestedProfileStart.selection : undefined;
+              const selectedLaunch = selection
+                ? applyDiscussionProfileSelectionV1(launch, selection)
+                : launch;
+              const placement = selection?.start.sessionPlacement;
+              startInput = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                ...selectedLaunch,
+                // Materialize the reviewed Machine on this caller's proven Home alias.
+                executionTarget: { ...launch.executionTarget, serverId: ctx.serverId },
+                ...(placement?.kind === 'machine' ? {
+                  sessionPlacement: { ...placement, target: { ...placement.target, serverId: ctx.serverId } },
+                } : {}),
+                creationKey: modelParticipant.participant.participantSlotId,
+                discussionParticipant,
+                initialTriggers: [],
+              }));
+            }
+            const started = await executeHostChild('session.spawn_new', startInput,
+              { ...ctx, reservedDiscussionParticipantLaunch: launch });
             if (!started.ok || isDeferredApprovalResult(started)) return started;
             const sessionStart = SessionSpawnNewMachineActionResultV1Schema.safeParse(started.result);
             if (!sessionStart.success || (sessionStart.data.type === 'success' && modelParticipant.sessionId !== null
@@ -11915,4 +11950,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     continueConfidentialApprovalRequest,
     replayApprovedApprovalRequest,
   };
+}
+
+/** Home owns reservation; eager start is an Action-only choice. */
+function stripDiscussionInviteStartChoice(input: z.infer<typeof DiscussionInviteInputV1Schema>) {
+  if (!('startNow' in input) && !('placementFallback' in input)) return input;
+  const { startNow: _startNow, placementFallback: _placementFallback, ...reservation } = input;
+  return reservation;
 }

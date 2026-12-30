@@ -24,17 +24,19 @@ const NO_PRESETS: readonly AiLaunchProfile[] = [];
  * crew is not open here has no words. In a list without a lead, a row that names no Agent runs on the one of the
  * Session that uses the list (`startedBySession`).
  */
-export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRESETS }: Readonly<{
+export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRESETS, enabled = true }: Readonly<{
     scope: ServerAccountScope | null;
     roleEntries: readonly RoleCatalogEntry[];
     /** The presets a copied crew brings, until they are saved with it. */
     unsavedPresets?: readonly AiLaunchProfile[];
+    /** Off while the rows are not on screen: reads nothing. A missing `scope` still names the active Home's Agents. */
+    enabled?: boolean;
 }>) {
-    const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(scope);
-    const presentEngine = useRoleEnginePresentation(scope?.serverId);
-    const catalog = useRoleEngineCatalog(scope?.serverId);
+    const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(enabled ? scope : null);
+    const presentEngine = useRoleEnginePresentation(enabled ? scope?.serverId : null);
+    const catalog = useRoleEngineCatalog(enabled ? scope?.serverId : null);
     const { entries } = catalog;
-    const defaultEntry = useDefaultRoleEngineEntry(catalog);
+    const defaultEntry = useDefaultRoleEngineEntry({ ...catalog, enabled });
     const presets = React.useMemo(() => [...profiles, ...unsavedPresets], [profiles, unsavedPresets]);
     const roles = React.useMemo(() => new Map(roleEntries.map(entry => [entry.roleId, entry.role])), [roleEntries]);
     const markId = useCrewMarkIds(roleEntries, presets);
@@ -55,6 +57,13 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) =>
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
+        presetForRow: React.useCallback((row: CrewRowV1) => findCrewRowPreset(row, presets), [presets]),
+        startIdentityForRow: React.useCallback((row: CrewRowV1) => {
+            const engine = startEngineForRow(row);
+            const entry = engine === undefined ? defaultEntry : engine === null ? null
+                : entries.find(candidate => candidate.backendTargetKey === resolveRoleEngineTargetKey(engine.agentTargetKey));
+            return entry?.agentCatalogEntry.identity ?? null;
+        }, [defaultEntry, entries, startEngineForRow]),
         automationsForRow: React.useCallback((row: CrewRowV1) =>
             readCrewRowStartAutomations(row, row.roleId ? roles.get(row.roleId) : undefined, presets), [presets, roles]),
         /** Reports withdrawn setups once the Home has answered, and Agent limits when the Agent declares them. */

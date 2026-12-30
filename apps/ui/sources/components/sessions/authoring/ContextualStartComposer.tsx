@@ -5,7 +5,8 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { AuthoredExecutableParticipantSelectionV1, ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { useExecutableParticipantSections, useExecutableParticipantDiscovery, useExecutableParticipantSectionsFromDiscovery,
-    executableParticipantOptionId, resolveNewParticipantPlace, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
+    executableParticipantOptionId, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
+import { projectNewParticipantPlace, resolveNewParticipantPlace } from '@/sync/domains/discussions/resolveNewParticipantPlace';
 import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { SelectionList, type SelectionListFilter, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
@@ -65,8 +66,9 @@ export function useContextualStartParticipantSource(input: ContextualStartCompos
     const { scope } = accountLifetime;
     const placement = React.useCallback(() => {
         const place = resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory });
-        return place && { executionTarget: { serverId: scope.serverId, machineId: place.machineId }, directory: place.directory
-            ? { kind: 'path' as const, path: place.directory } : { kind: 'managed' as const } };
+        if (!place) return null;
+        const { machineId, directory } = projectNewParticipantPlace(place);
+        return { executionTarget: { serverId: scope.serverId, machineId }, directory };
     }, [consumerSessionId, launchMachines, preferredDirectory, preferredMachineId, scope]);
     const place = input.enabled ? resolveNewParticipantPlace({ scope, launchMachines, consumerSessionId, preferredMachineId, preferredDirectory }) : null;
     const sources = useParticipantStartAsSources(accountLifetime, place?.machineId ?? null,

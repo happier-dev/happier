@@ -12,6 +12,7 @@ import type { ResolvedRolesSnapshotV1 } from '../prompts/roles/rolesV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { ActionDefinitionV1Schema } from './actionDefinitionV1.js';
 import { compileActionInputJsonSchema } from './actionInputJsonSchemaValidation.js';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
@@ -256,6 +257,139 @@ describe('session.spawn_new canonical execution', () => {
       initialSessionRolesV1: { crew: { rows: [{ rowId: 'check' }, { rowId: 'review' }] } } });
     // The person's own Role runs as a review, not as a Session; the crew still names it.
     expect(opened.context.admittedSessionRolesV1?.crew?.rows.map(row => row.title)).toEqual([undefined, 'Change checker']);
+  });
+
+  describe('starting one saved Crew row as a person', () => {
+    const crewId = 'c0d044df-63f7-453d-9337-a2899949eddb';
+    const roleId = 'cdace5c4-5e48-41c5-b0e3-1a45bc9a2110';
+    const role = { ...BUILT_IN_ROLES_V1.orchestrator, name: 'Release Coordinator' };
+    const presetId = 'release-preset';
+    const presetName = 'Release Preset';
+    const presetTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const presetTargetKey = buildBackendTargetKeyV2(presetTarget);
+    const personTarget = canonicalInput.agentTarget;
+    const personTargetKey = buildBackendTargetKeyV2(personTarget);
+    const fixedTarget = { serverId: 'server-1', machineId: 'release-machine' };
+    const fixedFolder = '/workspace/release';
+    const service = { pluginId: 'test.accounts', localId: 'auth' };
+    const purpose = { consumer: presetTarget.identity, purpose: 'auth' };
+    const account = (accountId: string) => ({ kind: 'account' as const, account: { service, accountId } });
+    const lead = { rowId: 'lead', label: 'Release Lead', as: 'session', job: 'Lead the release' } as const;
+    const plain = { rowId: 'plain', label: 'Release Notes', as: 'session', job: 'Write the release notes' } as const;
+    const withPreset = {
+      rowId: 'coordinator',
+      roleId,
+      as: 'session',
+      job: 'Coordinate the release',
+      instructions: 'Work from the release checklist',
+      setup: { kind: 'preset', presetId, presetName },
+    } as const;
+    const nested = {
+      rowId: 'branch', label: 'Release Branch', as: 'session', job: 'Run the branch Crew',
+      setup: { kind: 'crew', crewId: 'branch-crew', crewName: 'Branch Crew' },
+    } as const;
+
+    function startFixture() {
+      const crew: CrewArtifactV1 = { name: 'Release Crew', lead, members: [plain, withPreset, nested] };
+      const record = ProfileRecordV1Schema.parse({
+        v: 1, id: presetId, enabled: true, secretBindings: {},
+        definition: { kind: 'inline', profile: {
+          v: SESSION_PRESET_BODY_VERSION, id: presetId, name: presetName, createdAt: 1, updatedAt: 1,
+          startsAs: { kind: 'role', roleId },
+          preferredAgentTargetKey: presetTargetKey,
+          preferredModelSelection: { v: 2, updatedAt: 1,
+            ref: { source: 'native', agentTargetKey: presetTargetKey, modelId: 'release-model' } },
+          placement: { fixed: fixedTarget, directory: fixedFolder },
+          connectedAccounts: [{ purpose, choice: { account: 'personal', target: account('release-account') } }],
+        } },
+      });
+      const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', control: null, controlRevision: 'absent',
+          referenceGuardRevision: 1, diagnostics: [], records: [{ record, revision: 1 }] }),
+        writeRecord: async () => { throw new Error('Unexpected Profile write'); },
+        deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
+      }) });
+      const routingFor: NonNullable<ActionExecutorDeps['readSessionStartAgentRouting']> = key =>
+        key === presetTargetKey ? { key: presetTargetKey, target: presetTarget } : readSessionStartAgentRouting(key);
+      const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+      const provenance: Extract<ReturnType<typeof projectSessionSpawnStartV1>, { ok: true }>['provenance'][] = [];
+      const executor = createActionExecutor({
+        profileActionExecute,
+        artifactAction: async ({ actionId, input }) => {
+          expect({ actionId, input }).toEqual({ actionId: 'artifact.get', input: { artifactId: crewId } });
+          return { artifact: { artifactId: crewId, ownerAccountId: 'account', access: 'view', publicAudience: 'none',
+            header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew),
+            revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
+        },
+        roleActionExecute: async ({ actionId, input }) => {
+          expect({ actionId, input }).toEqual({ actionId: 'roles.get', input: { roleId } });
+          return { roleId, role, shared: false, viewOnly: false, migratedFromV0_2: false };
+        },
+        readSessionStartAgentRouting: routingFor,
+        prepareSessionSpawnNewInput: async (input, _context, documents) => {
+          const managed = buildManagedSessionDefaultsContext({});
+          const projected = projectSessionSpawnStartV1(input, { documents, managed, routingFor,
+            accountTarget: { key: personTargetKey, target: personTarget },
+            setupConnectedServiceFacts: { purposes: [{ purpose, service, target: account('personal-default'), teamResource: null }] },
+          });
+          if (!projected.ok) throw new Error(projected.refusal.code);
+          provenance.push(projected.provenance);
+          return { input: projected.input, defaults: { context: managed, authoredChoices: {} } };
+        },
+        sessionSpawnNew: async input => {
+          births.push(input);
+          return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+        },
+      });
+      return { births, provenance, start: (crewRowId: string, place?: Pick<typeof canonicalInput, 'executionTarget' | 'directory'>) =>
+        executor.execute('session.spawn_new', { creationKey: `start-${crewRowId}`, crewId, crewRowId, ...place }, {
+          surface: 'cli', authority: 'present_user', serverId: 'server-1', runtimeAccountId: 'account', actionCaller: { kind: 'host' },
+        }) };
+    }
+
+    it('uses the selected member’s Role and Preset in its standalone Session', async () => {
+      const { start, births, provenance } = startFixture();
+      const result = await start(withPreset.rowId);
+
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+      expect(births).toMatchObject([{
+        agentTarget: presetTarget,
+        executionTarget: fixedTarget,
+        directory: { kind: 'path', path: fixedFolder },
+        modelSelection: { ref: { modelId: 'release-model' } },
+        connectedServices: { v: 2, bindingsByServiceId: {
+          [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: 'release-account' },
+        } },
+        initialSessionRolesV1: {
+          roleId,
+          startedCrewRow: { rowId: withPreset.rowId, title: role.name, job: withPreset.job, instructions: withPreset.instructions },
+        },
+      }]);
+      expect(births[0]?.initialSessionRolesV1?.crew).toBeUndefined();
+      expect(births[0]?.manager).toBeUndefined();
+      expect(provenance).toMatchObject([{ target: 'row', model: 'row', placement: 'row', directory: 'row' }]);
+    });
+
+    it.each([plain, lead])('starts only the selected $label with the person’s default Agent', async row => {
+      const { start, births } = startFixture();
+      const place = { executionTarget: canonicalInput.executionTarget, directory: canonicalInput.directory };
+      const result = await start(row.rowId, place);
+
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+      expect(births).toMatchObject([{ ...place, agentTarget: personTarget,
+        initialSessionRolesV1: { startedCrewRow: { rowId: row.rowId, title: row.label, job: row.job } },
+      }]);
+      expect(births[0]?.initialSessionRolesV1?.crew).toBeUndefined();
+      expect(births[0]?.manager).toBeUndefined();
+    });
+
+    it('refuses a member whose Setup starts a nested Crew', async () => {
+      const { start, births } = startFixture();
+      const result = await start(nested.rowId);
+
+      expect(result).toMatchObject({ ok: false, errorCode: 'crew_row_wrong_run_kind', details: { crewRowId: nested.rowId } });
+      expect(births).toHaveLength(0);
+    });
   });
 
   it.each([

@@ -186,7 +186,8 @@ import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtif
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { discussionParticipantSessionId, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
+import type { DiscussionDraftRecipientV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
 import { DiscussionComposer } from '@/components/discussions/DiscussionComposer';
@@ -212,7 +213,7 @@ import { discussionAllowsDefaultResponderV1 } from '@happier-dev/protocol/discus
 import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DiscussionInviteButton, DiscussionParticipantOperationLine } from '@/components/discussions/DiscussionInviteSheet';
-import { carryDraftDiscussionAgents, useDraftDiscussionAgents, useInviteDraftDiscussionAgents } from './draftDiscussionAgents';
+import { carryDraftDiscussionAgents, readCrewDraftLaunch, useDraftDiscussionAgents, useInviteDraftDiscussionAgents } from './draftDiscussionAgents';
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
@@ -284,6 +285,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 const VIEWABILITY = Object.freeze({ itemVisiblePercentThreshold: 1 });
 const NO_MESSAGE_IDS: readonly string[] = Object.freeze([]);
+const NO_DOCUMENT: DiscussionComposerValue = { text: '', mentions: [] };
 const NO_CONTEXT_ITEMS: readonly ReturnType<typeof createDiscussionPassageBadge>[] = Object.freeze([]);
 const DiscussionReactorResolverContext = React.createContext<((accountId: string) => MessageReactorPresentation) | null>(null);
 const NO_VIEWERS: readonly SessionHumanPresenceViewer[] = Object.freeze([]);
@@ -537,13 +539,14 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
     const invited = draft.participants;
     const agents = useDraftDiscussionAgents(props.scope, props.target.draftId);
     const newAgents = React.useMemo(() => agents.agents.map(({ selection }) => selection), [agents.agents]);
-    const newAgentLabels = useExecutableParticipantLabels(newAgents, props.scope.serverId);
+    const ownAgentLabels = useExecutableParticipantLabels(newAgents, props.scope.serverId);
+    const newAgentLabels = [...ownAgentLabels, ...agents.queuedAgents.flatMap(agent => readCrewDraftLaunch(agent)?.display.name ?? [])];
     const roomBot = invited.find(participant => participant.kind === 'session' && participant.answerPolicy !== undefined);
     const roomPolicy = roomBot?.kind === 'session' ? roomBot.answerPolicy : undefined;
     const invitedFaces = React.useMemo(() => ({
         accountIds: [props.scope.accountId, ...invited.flatMap((participant) => participant.kind === 'account' ? [participant.accountId] : [])],
-        agents: [...invited.flatMap((participant) => participant.kind === 'session' ? ['session' as const] : []), ...newAgents.map(() => 'model' as const)],
-    }), [invited, newAgents, props.scope.accountId]);
+        agents: [...invited.flatMap((participant) => participant.kind === 'session' ? ['session' as const] : []), ...agents.queuedAgents.map(() => 'model' as const)],
+    }), [agents.queuedAgents, invited, props.scope.accountId]);
     const invitedSessionAddresses = React.useMemo(() => invited.flatMap((participant) => participant.kind === 'session'
         ? [{ serverId: props.scope.serverId, sessionId: participant.sessionId }] : []), [invited, props.scope.serverId]);
     const invitedSessionTitles = useSessionDisplayNameProjections(invitedSessionAddresses, useDiscussionSessionLabelProjection());
@@ -882,8 +885,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const discussionManagement = useDiscussionParticipantManagement({ accountLifetime: props.accountLifetime,
         discussionId, repository, summary: discussion,
         enabled: participantsReadable });
-    const { management: participantManagement, inviting: invitingDraftAgents } = useInviteDraftDiscussionAgents(props.scope, discussionId,
+    const { management: invitingManagement, inviting: invitingDraftAgents, inviteCrew, queuedAgents } = useInviteDraftDiscussionAgents(props.scope, discussionId,
         discussionManagement, participantsReadable && discussion?.capabilities.manageAccess === true);
+    const participantManagement = { ...invitingManagement, crews: { inviteCrew, queuedAgents } };
     const refreshRoster = participantManagement.refresh;
     // Somebody who reads this Discussion through a Team is in no roster, but a mention still needs their name.
     const mentionedAccountIdsKey = React.useMemo(() => JSON.stringify([...new Set([
@@ -1151,6 +1155,16 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         if (props.accountLifetime.isCurrent() && isCurrent()) setLifecycleFailure({ operation: 'invite', outcome: result.outcome });
         return null;
     }, [inviteExecutable, props.accountLifetime, discussionId, repository]);
+    // To can name an agent that hasn't started: Send starts it first, as a mention does, or keeps the draft and says why.
+    const resolveRecipientSlots = React.useCallback(async (recipientSlotIds: readonly string[]) => {
+        if (!discussionId) return null;
+        setLifecycleFailure(null);
+        const isCurrent = () => props.accountLifetime.isCurrent();
+        const result = await prepareDiscussionParticipantMentions({ document: NO_DOCUMENT, discussionId, repository, inviteExecutable, isCurrent, recipientSlotIds });
+        if (result.kind === 'ready') return result.sessions;
+        if (isCurrent()) setLifecycleFailure({ operation: 'invite', outcome: result.outcome });
+        return null;
+    }, [inviteExecutable, props.accountLifetime, discussionId, repository]);
     const inviteMissing = React.useCallback(async (localId: string) => {
         setLifecycleFailure(null);
         const result = await repository.inviteMissingAndRetry(localId);
@@ -1169,7 +1183,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return resolveAccountLabel(participant.accountId) ?? grant?.display.name ?? grant?.display.username ?? t('session.collaboration.unnamed');
     }, [isSessionVisible, props.scope.serverId, resolveAccountLabel, resolveSessionLabel, roster?.grants]);
     const participantAccounts = participantProfiles.accounts;
-    const recipientIcon = React.useCallback((participant: DiscussionParticipantRefV1): React.ReactNode => {
+    const recipientIcon = React.useCallback((participant: DiscussionDraftRecipientV2): React.ReactNode => {
+        if (participant.kind === 'model') {
+            const slot = roster?.participants.find(row => 'sessionId' in row && row.participant.participantSlotId === participant.participantSlotId);
+            const presentation = slot && resolveDiscussionParticipantPresentation(slot, props.scope.serverId, null, isSessionVisible);
+            return <ParticipantAgentMark agentId={presentation?.agentId} machineId={null} serverId={props.scope.serverId} size={ICON_SIZE.md} />;
+        }
         if (participant.kind === 'session') {
             const presentation = rosterPresentations.get(participant.sessionId);
             return <ParticipantAgentMark agentId={presentation?.agentId} machineId={presentation?.machineId ?? null}
@@ -1178,7 +1197,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const avatar = resolveAccountActorAvatar({ serverId: props.scope.serverId, accountId: participant.accountId },
             participantAccounts.get(participant.accountId), props.scope);
         return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={ICON_SIZE.md} />;
-    }, [participantAccounts, props.scope, rosterPresentations]);
+    }, [isSessionVisible, participantAccounts, props.scope, roster?.participants, rosterPresentations]);
     const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false);
     const { accountLifetime } = props;
     const hasAgentParticipants = Boolean(discussion?.participantSessionIds?.length);
@@ -1215,8 +1234,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         defaultResponder: selectableDefault, unresolved, askNobody, setAskNobody: (value) => setNobodyFor(value ? discussionId : null),
     }, [askNobody, selectableDefault, discussionId, hasAgentParticipants, unresolved]);
     const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster,
-        label: recipientLabel, icon: recipientIcon, answerChoice, replyingTo: draft.replyTarget ? repliedSessionId : undefined,
+        label: recipientLabel, icon: recipientIcon, resolveSlots: resolveRecipientSlots, answerChoice, replyingTo: draft.replyTarget ? repliedSessionId : undefined,
         rosterFailed: rosterStatus === 'error', archivedSessionIds, viewerAccountId: props.scope.accountId });
+    const removedRecipients = [...recipientSelection.removedRecipients, ...recipientSelection.removedRecipientSlots];
     const initialSummaryRef = React.useRef(props.initialSummary);
     initialSummaryRef.current = props.initialSummary;
     React.useEffect(() => {
@@ -2210,14 +2230,14 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 accountLifetime={props.accountLifetime} enabled={props.active && !accessRevoked}
                 label={resolveSessionLabel(address.sessionId) ?? t('session.collaboration.discussion.participants.session')} />) : null}
             {/* Send to drops anyone who left; say so once, and OK keeps only who is still here. */}
-            {recipientSelection.removedRecipients.length > 0 && discussion.archivedAt === null && discussion.capabilities.postMessages
+            {removedRecipients.length > 0 && discussion.archivedAt === null && discussion.capabilities.postMessages
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
                     testID="session-discussion-recipients-removed"
                     size="line"
                     kind="warning"
                     accessibilitySemantics="status"
                     title={t('session.collaboration.discussion.replyDraft.removedTitle', {
-                        names: recipientSelection.removedRecipients.map(recipientLabel).join(', '),
+                        names: removedRecipients.map(recipientSelection.labelRecipient).join(', '),
                     })}
                     reason={t('session.collaboration.discussion.replyDraft.removedBody')}
                     action={{ testID: 'session-discussion-recipients-removed-ok', label: t('common.ok'),

@@ -1,3 +1,4 @@
+import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -98,6 +99,9 @@ import { publishRecipientKeyEnvelopes } from '@/sync/api/recipientKeyEnvelopePub
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
+import { projectNewParticipantPlace, resolveNewParticipantLaunchMachines, resolveNewParticipantPlace } from '@/sync/domains/discussions/resolveNewParticipantPlace';
+import { getStorage } from '@/sync/domains/state/storage';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 type DiscussionAction = NonNullable<ActionExecutorDeps['discussionAction']>;
@@ -1271,11 +1275,24 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         return parsed.success ? { kind: 'succeeded', value: parsed.data as ClientActionResult<T> } : { kind: 'failed', errorCode: 'outcome_unknown' };
     };
     const invite = async (input: DiscussionActionInputV1ById['discussion.invite'], signal?: AbortSignal): Promise<DiscussionExecutableParticipantInviteOutcome> => {
+        const { scope } = options;
+        if ('startNow' in input && input.startNow === true && !input.placementFallback && input.participant.kind === 'model'
+            && isDiscussionCrewParticipantLaunch(input.participant.launch)) {
+            const storage = getStorage();
+            const machines = machineInventoryPresentation(storage).home(storage.getState(), scope.serverId, 'launch');
+            const place = resolveNewParticipantPlace({ scope, launchMachines: resolveNewParticipantLaunchMachines(scope, machines) });
+            if (place) input = { ...input, placementFallback: projectNewParticipantPlace(place) };
+        }
         const outcome = await run('discussion.invite', input, signal);
         if (input.participant.kind !== 'model') return outcome;
         if (outcome.kind === 'failed' && outcome.errorCode === 'outcome_unknown') return { kind: 'checking' };
         if (outcome.kind !== 'succeeded') return outcome;
         const start = outcome.value.sessionStart;
+        const model = outcome.value.modelParticipant;
+        if (!start && isDiscussionCrewParticipantLaunch(input.participant.launch)
+            && model?.participant.participantSlotId === input.participant.participantSlotId
+            && modelParticipantLaunchesEqual(model.launch, input.participant.launch)
+            && (!('startNow' in input) || input.startNow !== true || model.sessionId !== null)) return outcome;
         if (start?.type !== 'success' || outcome.value.modelParticipant?.sessionId !== start.sessionId) {
             return { kind: 'checking', value: outcome.value };
         }

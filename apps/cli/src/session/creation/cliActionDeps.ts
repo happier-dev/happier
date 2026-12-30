@@ -41,7 +41,7 @@ import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/pr
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import { readAdmittedHelperQuietInterval } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
-import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { projectSessionAuthoringTerminalForSpawn, projectSessionAuthoringWindowsForSpawn } from '@/terminal/runtime/terminalConfig';
@@ -637,8 +637,18 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         && startAuthorization?.binding.machineId === executionTarget.machineId ? startAuthorization : undefined;
       let initialSessionRolesV1 = birthContext?.initialSessionRolesV1 ?? requestedInitialSessionRolesV1;
       let configurationSnapshot = requestedConfigurationSnapshot;
+      // A forwarded Start carries the admitted row and its authored IDs. Home
+      // matches those IDs to the slot and keeps the slot's original display.
+      const startedCrewRow = requestedInitialSessionRolesV1?.startedCrewRow;
+      const crewLaunch: DiscussionReservedParticipantLaunchV1 | undefined =
+        discussionParticipant && input.crewId && input.crewRowId && startedCrewRow?.crewName !== undefined
+          && startedCrewRow.rowId === input.crewRowId
+          ? { kind: 'crew_member', crewId: input.crewId, crewRowId: input.crewRowId,
+              display: { name: startedCrewRow.title, agentIdentity: originalAgentTarget.identity } }
+          : undefined;
       const discussionParticipantLaunch = discussionParticipant
-        ? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
+        ? isDiscussionCrewParticipantLaunch(admittedDiscussionLaunch) ? admittedDiscussionLaunch
+          : crewLaunch ?? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
         : undefined;
       const sessionAllowedTools = allowedTools ?? configurationSnapshot?.allowedTools;
       const sessionUnlistedTools = unlistedTools ?? configurationSnapshot?.unlistedTools;

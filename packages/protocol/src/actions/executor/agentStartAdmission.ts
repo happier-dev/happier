@@ -245,7 +245,7 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
     return { ok: true as const, preset, roleId, presetCrewId, admittedPresetSecretBindingsV1: captured.admitted };
 }
 
-async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'roleActionExecute'>,
+export async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'roleActionExecute'>,
     context: ActionExecutorContext) {
     try {
         const result = await deps.roleActionExecute?.({ actionId: 'roles.get', input: { roleId }, context });
@@ -371,7 +371,8 @@ export async function prepareSessionStartActionInvocationV1(
         openedDocuments = { ...opened.documents, presetSource: source === 'personal-project' ? source : 'project' };
         return { input: projectInput, documents: openedDocuments };
     }, readList => {
-        if (openedContext.admittedSessionRolesV1?.crew) return;
+        const roles = openedContext.admittedSessionRolesV1;
+        if (roles?.crew || roles?.startedCrewRow?.crewName !== undefined) return;
         pendingRoster = beginRoster(readList);
     });
     const roster = await pendingRoster;
@@ -571,6 +572,14 @@ export function captureRowPresetSecretBindingsV1(preset: AiLaunchProfile | undef
         admittedPresetSecretBindingsV1: preset || !source ? captured.admitted : { ...captured.admitted, presetId: source.id } } };
 }
 
+export function hasConflictingCrewSessionStartV1(
+    input: Pick<SessionSpawnNewActionAuthoringInputV2, 'crewId' | 'crewRowId' | 'roleId' | 'profileId' | 'manager' | 'keepRunningAsBot'>,
+    presetCrewId?: string,
+): boolean {
+    if (input.crewId) return Boolean(input.roleId || input.profileId || input.crewRowId && (input.manager || input.keepRunningAsBot));
+    return presetCrewId !== undefined && input.crewRowId !== undefined;
+}
+
 /** Direct roots prepare under the originating Account before sealing a Machine request. */
 export function openPersonSessionStartV1(input: Parameters<typeof openPersonAgentStartV1>[0],
     deps: Parameters<typeof openPersonAgentStartV1>[1], context: ActionExecutorContext) {
@@ -595,7 +604,7 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
         const opened = await openSessionStartPresetV1(input, deps, context);
         if (!opened.ok) return opened;
         const { preset, roleId, presetCrewId, admittedPresetSecretBindingsV1 } = opened;
-        if (input.crewId && (input.roleId || input.profileId)) {
+        if (hasConflictingCrewSessionStartV1(input, presetCrewId)) {
             return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
         const crewId = input.crewId ?? presetCrewId;

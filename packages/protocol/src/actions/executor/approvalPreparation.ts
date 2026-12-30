@@ -924,6 +924,10 @@ export async function prepareApprovalRequest(params: Readonly<{
     params.actionId === 'teams.members.add' ? prepareTeamMemberApprovalPresentation(params) : null,
     prepareTeamMemberSeatApproval(params),
   ]);
+  const startingRow = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    ? params.context.admittedSessionRolesV1?.startedCrewRow : undefined;
+  const crewMemberStart = startingRow?.crewName === undefined
+    ? undefined : { crewName: startingRow.crewName, memberName: startingRow.title };
   const crewUpdate = params.actionId === CREW_UPDATE_ACTION_ID_V1
     ? await prepareCrewUpdateApprovalFacts(params.input, params.context, params.deps.artifactAction) : undefined;
   const maintenanceDomains = params.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1
@@ -937,6 +941,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
       ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
       ...(scmRepository ? { scmRepository } : {}), ...(crewUpdate ? { crewUpdate } : {}),
+      ...(crewMemberStart ? { crewMemberStart } : {}),
       ...(maintenanceDomains ? { maintenanceDomains } : {}), teamCredentialSources }),
     ...(maintenanceDomains ? { maintenanceDomains } : {}),
     ...(crewUpdate ? { crewUpdate } : {}),

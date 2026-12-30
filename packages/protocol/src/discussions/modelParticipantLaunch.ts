@@ -50,12 +50,18 @@ export function projectDiscussionModelParticipantDisplayV1(launch: DiscussionRes
 }
 
 /** The current Home scopes identity. Local Home aliases and display titles can vary at birth. */
-export function modelParticipantLaunchesEqual(stored: unknown, launch: DiscussionModelParticipantLaunchV1): boolean {
-  const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(stored);
+export function modelParticipantLaunchesEqual(stored: unknown, launch: DiscussionReservedParticipantLaunchV1): boolean {
+  const parsed = DiscussionReservedParticipantLaunchV1Schema.safeParse(stored);
+  if (!parsed.success) return false;
+  if (isDiscussionCrewParticipantLaunch(launch)) {
+    return isDiscussionCrewParticipantLaunch(parsed.data)
+      && parsed.data.crewId === launch.crewId && parsed.data.crewRowId === launch.crewRowId;
+  }
+  if (isDiscussionCrewParticipantLaunch(parsed.data)) return false;
   const identity = ({ title: _displayTitle, ...value }: DiscussionModelParticipantLaunchV1) => createCanonicalJsonSigningInput({ ...value,
     executionTarget: { ...value.executionTarget, serverId: null },
     ...normalizeSessionCreationLaunchIdentityV1(value) });
-  return parsed.success && identity(parsed.data) === identity(launch);
+  return identity(parsed.data) === identity(launch);
 }
 
 /** Project the actual admitted ordinary input; no consumer copies selection keys. */

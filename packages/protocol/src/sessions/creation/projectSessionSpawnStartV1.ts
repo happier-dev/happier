@@ -96,6 +96,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
   }
   const preset = opened && projectSessionStartPresetV1(opened);
+  const place = input.discussionPlacementFallback;
   const prepared = prepareSessionStartV1({
     composer: {
       target: authoredTarget,
@@ -119,7 +120,10 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     role: role && { ok: true, selection: role },
     parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },
     managed: facts.managed,
-    account: { target: facts.accountTarget },
+    account: {
+      target: facts.accountTarget,
+      ...(place ? { executionTarget: { serverId: place.serverId, machineId: place.machineId }, directory: place.directory } : {}),
+    },
     routingFor: facts.routingFor,
     deferredRouting: facts.deferredRouting,
     initialTriggers: input.initialTriggers,
@@ -142,7 +146,8 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       : {}) });
     if (!decision.ok) return decision;
     const { fields, connected } = decision;
-    const { modelSelectionInput: _modelSelectionInput, useOwnAccountForPurpose: _ownAccount, ...authored } = input;
+    const { modelSelectionInput: _modelSelectionInput, useOwnAccountForPurpose: _ownAccount,
+      discussionPlacementFallback: _discussionPlacementFallback, ...authored } = input;
     const automatic = model && modelSelectionRef === null && fields.modelSelection === null;
     const configuration = automatic ? {
       ...fields.configuration,

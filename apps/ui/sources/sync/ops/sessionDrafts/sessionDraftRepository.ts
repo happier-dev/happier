@@ -3,7 +3,7 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from 'zod/mini';
 import { DiscussionCommentItemModeV1Schema, type DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
-import type { DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { DiscussionDraftRecipientsV2Schema, type DiscussionDraftRecipientV2, type DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { omit } from 'zod/mini';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { parseCanonicalSessionDraftAddressV2, SESSION_DRAFT_LIST_MAX_COUNT_V2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -112,7 +112,7 @@ const heldDiscussionComposerSchema = z.strictObject({
     text: discussionDraftComposer.text.shape.value,
     mentions: discussionDraftComposer.mentions.shape.value,
     attachments: z.optional(discussionDraftComposer.attachments.shape.value),
-    recipients: DiscussionInitialParticipantsV1Schema,
+    recipients: DiscussionDraftRecipientsV2Schema,
     passage: z.optional(DiscussionDraftPassageV2Schema),
 });
 export const DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS = ['composer.text', 'composer.mentions'] as const;
@@ -436,7 +436,7 @@ export type DiscussionSessionDraftPatch = Readonly<{
     attachments?: readonly StrictJsonValue[];
     passage?: (DocPassageRefV1 & Readonly<{ itemEncryptionMode?: DiscussionCommentItemModeV1 }>) | null;
     submission?: DiscussionDraftSubmittedContentV2 | null;
-    recipients?: readonly DiscussionInitialParticipantV1[];
+    recipients?: readonly DiscussionDraftRecipientV2[];
     replyTarget?: DiscussionReplyTargetV1 | null;
     /** New-discussion only: who is invited at create. */
     participants?: readonly DiscussionInitialParticipantV1[];
@@ -2214,7 +2214,7 @@ export class SessionDraftRepository {
     }>): boolean {
         const writes: Array<{ path: DraftFieldPathV1; value: StrictJsonValue }> = [];
         if (params.patch.replyTarget !== undefined) writes.push({ path: { kind: 'replyTarget' }, value: params.patch.replyTarget === null ? null : DiscussionReplyTargetV1Schema.parse(params.patch.replyTarget) });
-        if (params.patch.recipients !== undefined) writes.push({ path: { kind: 'recipients' }, value: DiscussionInitialParticipantsV1Schema.parse(params.patch.recipients) });
+        if (params.patch.recipients !== undefined) writes.push({ path: { kind: 'recipients' }, value: DiscussionDraftRecipientsV2Schema.parse(params.patch.recipients) });
         if (params.patch.participants !== undefined) {
             if (params.address.kind !== 'newDiscussion') throw new Error('Only a new Discussion draft carries initial participants');
             writes.push({ path: { kind: 'participants' }, value: DiscussionInitialParticipantsV1Schema.parse(params.patch.participants) });

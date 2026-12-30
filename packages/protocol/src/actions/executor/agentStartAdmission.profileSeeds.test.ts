@@ -483,9 +483,12 @@ describe('Preset capabilities at new Session admission', () => {
     expect(births).toMatchObject([{ admittedInput: { modelSelection: { ref: { modelId: 'preset-model' } } } }]);
   });
 
-  /** One waiting approval for an Agent's start; the Profile row can change before the person decides. */
-  function pendingStartFixture(actionId: 'session.spawn_new' | 'discussion.invite', options?: Readonly<{ secretRef?: string; initialCrew?: CrewArtifactV1 }>) {
-    const { initialCrew, secretRef } = options ?? {};
+  /** The saved launch inputs can change while an Agent's start awaits approval. */
+  function pendingStartFixture(
+    actionId: 'session.spawn_new' | 'discussion.invite',
+    options?: Readonly<{ secretRef?: string; initialCrew?: CrewArtifactV1; selectedCrewRowId?: string }>,
+  ) {
+    const { initialCrew, secretRef, selectedCrewRowId } = options ?? {};
     const crewId = 'delivery-crew';
     let crew = initialCrew;
     let crewBodyVersion = 1;
@@ -582,9 +585,15 @@ describe('Preset capabilities at new Session admission', () => {
         actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
         ...(actionId === 'discussion.invite' ? { approvalWaivedSurfaces: { 'session.spawn_new': ['agent', 'ui'] } } : {}) }),
     });
+    const selectedMemberLaunch = selectedCrewRowId ? {
+      executionTarget: launch.executionTarget,
+      directory: launch.directory,
+      crewId,
+      crewRowId: selectedCrewRowId,
+    } : undefined;
     const ask = (explicit = false) => {
       const actionArgs = actionId === 'session.spawn_new'
-        ? { ...launch, creationKey: 'profile-approval-session' }
+        ? { ...(selectedMemberLaunch ?? launch), creationKey: 'profile-approval-session' }
         : { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: 'reviewer-slot', launch } };
       return executor.execute(explicit ? 'approval.request.create' : actionId,
         explicit ? { actionId, actionArgs, createdBy: { surface: 'agent' }, summary: 'Start with the selected Profile' } : actionArgs,
@@ -703,6 +712,44 @@ describe('Preset capabilities at new Session admission', () => {
     expect((await fixture.observe()).request).toMatchObject({ status: 'executed', actionId });
     expect(JSON.stringify(fixture.approval.stored)).not.toContain('Private lead instruction');
     expect(JSON.stringify(fixture.approval.stored)).not.toContain('Private review instruction');
+  });
+
+  it('names the saved Crew and member in an Agent Ask and replays the admitted member', async () => {
+    const targetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+    const member = {
+      rowId: 'release-reviewer',
+      label: 'Release Reviewer',
+      as: 'session',
+      job: 'Private review job',
+      instructions: 'Private review instructions',
+      setup: { kind: 'custom', setup: { preferredAgentTargetKey: targetKey } },
+    } as const;
+    const sibling = { rowId: 'release-builder', label: 'Release Builder', as: 'session', job: 'Build the release' } as const;
+    const crew: CrewArtifactV1 = { name: 'Release Crew', members: [sibling, member] };
+    const fixture = pendingStartFixture('session.spawn_new', { initialCrew: crew, selectedCrewRowId: member.rowId });
+
+    const proposed = await fixture.ask();
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(fixture.starts).toHaveLength(0);
+    const { request } = await fixture.observe();
+    expect(request).toMatchObject({ status: 'open', summary: expect.stringContaining(crew.name) });
+    expect(request.summary).toContain(member.label);
+    expect(JSON.stringify(request)).not.toContain(member.job);
+    expect(JSON.stringify(request)).not.toContain(member.instructions);
+
+    fixture.replaceCrew({ ...crew, members: [sibling, { ...member, label: 'Edited Reviewer', job: 'Edited job' }] });
+    const decision = await fixture.approve();
+
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+    expect((await fixture.observe()).request).toMatchObject({ status: 'executed' });
+    expect(fixture.starts).toHaveLength(1);
+    expect(fixture.starts[0]?.initialSessionRolesV1?.startedCrewRow).toEqual({
+      rowId: member.rowId, title: member.label, job: member.job, instructions: member.instructions, crewName: crew.name,
+    });
+    expect(fixture.starts[0]?.manager).toBeUndefined();
+    expect(fixture.starts[0]?.initialSessionRolesV1?.inheritedFrom).toBeUndefined();
+    expect(fixture.starts[0]?.initialSessionRolesV1?.crew).toBeUndefined();
+    expect(fixture.crewReads()).toBe(1);
   });
 
   it.each(['recorded', 'before recording'] as const)('starts only the Profile version a person approved when the Profile changes while the request is pending (%s)', async written => {

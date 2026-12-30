@@ -4,6 +4,7 @@ import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.js';
 import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
+import { phrase } from '../approvalPhrase.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, isSessionStartOutcomeUnknownV1, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
@@ -234,7 +235,7 @@ export const SessionSpawnNewInputHints = {
         + ' For Cloud, use no Project file transfer and supply a first text message. For a fresh Session set configuration.providerEnvironment and pass the selection declared by the Agent. For Agents that accept a saved environment ID, put it in configuration.providerEnvironment.selection.savedEnvironmentId. To continue a known conversation set configuration.providerSessionResume with kind "provider_session.v1", source "cloud" and the exact providerSessionId. Use a managed directory for explicit environments and continuation. Use an empty providerEnvironment only when the Agent declares a default and follow its checkout requirements.',
     },
     { path: 'profileId', title: 'Profile id', widget: 'text', optionsSourceId: 'sessions.spawn.profiles.available' },
-    { path: 'crewRowId', title: 'Crew row id', description: 'Start a row from the managed Session’s current Crew roster. A person also supplies manager.sessionId.', widget: 'text' },
+    { path: 'crewRowId', title: 'Crew row id', description: 'With crewId, start one row of that saved Crew as a standalone Session. With a lead Session, start from its current roster. A person supplies manager.sessionId for the roster path.', widget: 'text' },
     { path: 'connectedServices', title: 'Connected services', description: 'From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; {v:2,bindingsByServiceId:{}} requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.', widget: 'json', optionsSourceId: 'sessions.spawn.connected_services.available' },
     { path: 'useOwnAccountForPurpose', title: 'Use my own account for this start', widget: 'json',
       description: 'Pass the qualified purpose from a saved Team account refusal. This start uses the requester’s personal Connected Account for that purpose without editing the saved choice.' },
@@ -778,7 +779,10 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       return parsed.useOwnAccountForPurpose || hasSessionSpawnFirstInputV1(parsed) ? 'own-account' : false;
     },
     projectObservationInput: projectSessionSpawnNewObservationInput,
-    approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,
+    approvalPresentation: {
+      summary: (_input, context) => context?.crewMemberStart
+        ? phrase(context, 'Start {memberName} from {crewName}', context.crewMemberStart) : null,
+      teamCredentialSources: selectTeamCredentialSourcesForApproval,
       projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema,
       leadInputPaths: ['title', 'initialInput.text'],
       // A Machine placement already names its exact destination in the Machine row.

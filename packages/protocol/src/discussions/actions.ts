@@ -54,6 +54,8 @@ import {
   DiscussionRemoveParticipantResponseV1Schema,
   DiscussionReviewedAudienceV1Schema,
 } from './participants.js';
+import { isDiscussionCrewParticipantLaunch } from './modelParticipantLaunch.js';
+import { DiscussionParticipantPlaceV1Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewResultV1Schema } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionMessageReplyMutationResultV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
@@ -245,7 +247,14 @@ export const DiscussionInviteInputV1Schema = lazyZodSchema(() => z.union([
   z.extend(DiscussionInviteRequestV1Schema.def.options[1], {
     ...DiscussionGetInputV1Schema.shape, participant: DiscussionSessionParticipantTargetV1Schema,
   }),
-  z.safeExtend(DiscussionInviteRequestV1Schema.def.options[2], DiscussionGetInputV1Schema.shape),
+  z.safeExtend(DiscussionInviteRequestV1Schema.def.options[2], {
+    ...DiscussionGetInputV1Schema.shape, startNow: z.optional(z.boolean()),
+    placementFallback: z.optional(DiscussionParticipantPlaceV1Schema),
+  }).check(z.superRefine((invite, context) => {
+    if (invite.placementFallback && (invite.startNow !== true || !isDiscussionCrewParticipantLaunch(invite.participant.launch))) {
+      context.addIssue({ code: 'custom', path: ['placementFallback'], message: 'Fallback placement requires starting a Crew member.' });
+    }
+  })),
   z.strictObject({ ...DiscussionGetInputV1Schema.shape, participant: DiscussionAgentParticipantTargetV1Schema,
     answerPolicy: z.optional(DiscussionAnswerPolicyV1Schema) }),
 ]));

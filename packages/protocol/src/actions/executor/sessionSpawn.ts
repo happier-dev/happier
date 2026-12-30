@@ -5,7 +5,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
-import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
+import { projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import { SessionDiscussionParticipantV1Schema } from '../../sessions/creation/sessionDiscussionParticipantV1.js';
 import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js';
 import { normalizeId, assignIfDefined } from './inputReading.js';
@@ -119,6 +119,7 @@ function materializeSessionSpawnApprovalInput(
 ): unknown {
   const canonical = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
   if (!canonical.success) return input;
+  if (canonical.data.discussionParticipant) return canonical.data;
   const creationKey = resolveSessionSpawnCreationKeyV1(canonical.data.creationKey, ctx.actionRequestId);
   return creationKey
     ? { ...canonical.data, creationKey }
@@ -230,7 +231,7 @@ export function buildSessionSpawnNewArgs(
     'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
   ctx: ActionExecutorContext,
   legacyMetadataLabel?: string,
-  discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1,
+  discussionParticipantLaunch?: DiscussionReservedParticipantLaunchV1,
 ): Readonly<{ ok: true; args: SessionSpawnNewArgs }> | ActionExecuteFailure {
   const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
   const discussionParticipant = participant.success ? participant.data : null;
@@ -247,6 +248,7 @@ export function buildSessionSpawnNewArgs(
         ? undefined
         : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
     ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
+      && ctx.admittedSessionRolesV1?.startedCrewRow?.crewName === undefined
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),
     creationKey,
     sessionCreationTag,

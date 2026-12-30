@@ -67,6 +67,8 @@ export type ApprovalPresentationContext = Readonly<{
   settlement?: true;
   /** Localize a template while keeping its reviewed values intact. */
   phrase?: (template: string, values: import('./approvalPhrase.js').ApprovalPhraseValues) => string;
+  /** Names of the saved Crew and selected row at admission. */
+  crewMemberStart?: Readonly<{ crewName: string; memberName: string }>;
   /** Crew name and member changes captured against the admitted revision. */
   crewUpdate?: import('./crews.js').CrewUpdateApprovalFacts;
   /** The host's existing choice-label owner; never changes the reviewed input. */

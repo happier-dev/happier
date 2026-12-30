@@ -74,7 +74,9 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
 it.each([
   { managedBy: 'another computer', managing: { machineId: 'machine', installationId: 'installation' }, asks: 'machine' },
   { managedBy: 'no computer', managing: undefined, asks: 'own-machine' },
-] as const)('asks for the new computer in the name of the Machine Pool that chose the preset (managed by $managedBy)', async ({ managing: controller, asks }) => {
+  { managedBy: 'no computer, for a Crew member in a Discussion', managing: undefined, asks: 'own-machine', member: {
+    crewId: 'crew', crewRowId: 'reviewer', discussionParticipant: { discussionId: 'discussion', participantSlotId: 'slot' } } },
+] as const)('asks for the new computer in the name of the Machine Pool that chose the preset (managed by $managedBy)', async ({ managing: controller, asks, ...start }) => {
   const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
@@ -99,6 +101,7 @@ it.each([
   const prepared = await prepare({ creationKey: SessionCreationKeyV1Schema.parse('pool-start'), directory: { kind: 'path', path: '/repo' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
     sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset', poolId: 'pool', projectFiles: { kind: 'none' } },
+    ...('member' in start ? start.member : {}),
   }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
   // Without the Pool, the Home would start the computer and not count it toward the Pool's "At most".
   expect(prepared.defaults.managedPresetAcquisition?.selection)

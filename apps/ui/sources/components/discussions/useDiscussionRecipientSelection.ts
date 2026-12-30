@@ -1,5 +1,7 @@
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import * as React from 'react';
+import type { DiscussionDraftRecipientV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { readComposerReferenceChipLabelV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { buildRecipientMultiSelectModel, type RecipientMultiSelectModel } from '@/components/sessions/agentInput/routing/recipientMultiSelectModel';
@@ -10,11 +12,15 @@ import { discussionParticipantCanAnswerReplyV1, discussionParticipantCanAnswerV1
 import { RECIPIENT_NOBODY_ID } from '@/components/sessions/agentInput/definitions/createRecipientActionChip';
 import { joinRecipientNames, resolveRecipientNamesLabel } from '@/components/sessions/agentInput/routing/RecipientChip';
 import { t } from '@/text';
-import { prepareDiscussionContentForRecipients, readDiscussionMentionParticipant } from './discussionComposerDocument';
+import { readDiscussionMentionParticipant } from './discussionComposerDocument';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 
-export function discussionRecipientKey(participant: DiscussionParticipantRefV1): string {
-    return participant.kind === 'account' ? `account:${participant.accountId}` : `session:${participant.sessionId}`;
+export function discussionRecipientKey(participant: DiscussionDraftRecipientV2): string {
+    switch (participant.kind) {
+        case 'account': return `account:${participant.accountId}`;
+        case 'session': return `session:${participant.sessionId}`;
+        case 'model': return `model:${participant.participantSlotId}`;
+    }
 }
 
 /** What the empty field and the line beside Send say, read from the same resolved recipients as To. */
@@ -44,23 +50,38 @@ export function answeringSessionIds(roster: DiscussionParticipantRoster | null, 
     });
 }
 
-export type DiscussionRecipientSelection = RecipientMultiSelectModel<DiscussionParticipantRefV1> & Readonly<{
-    withMentions(mentions: readonly ComposerStructuredInputMention[]): RecipientMultiSelectModel<DiscussionParticipantRefV1>;
+export type DiscussionRecipientSelection = Omit<RecipientMultiSelectModel<DiscussionDraftRecipientV2>, 'removedRecipients'> & Readonly<{
+    withMentions(mentions: readonly ComposerStructuredInputMention[]): RecipientMultiSelectModel<DiscussionDraftRecipientV2>;
+    labelRecipient(recipient: DiscussionDraftRecipientV2): string;
+    removedRecipients: readonly DiscussionParticipantRefV1[];
+    removedRecipientSlots: readonly Extract<DiscussionDraftRecipientV2, { kind: 'model' }>[];
     /** Null retains the draft while the admitted roster needed by its defaults is unavailable. */
     prepareContent(content: DiscussionMessageContentV1, options?: DiscussionDraftContentOptions): DiscussionMessageContentV1 | null | Promise<DiscussionMessageContentV1 | null>;
 }>;
 
 /** A demanded, admitted roster supplies choices; display labels never admit a recipient. */
-function admittedRecipients(roster: DiscussionParticipantRoster): readonly DiscussionParticipantRefV1[] {
-    const participants = new Map<string, DiscussionParticipantRefV1>();
-    const add = (participant: DiscussionParticipantRefV1) => participants.set(discussionRecipientKey(participant), participant);
-    add({ kind: 'account', accountId: roster.ownerAccountId });
-    for (const grant of roster.grants) if (grant.principal.kind === 'account') add(grant.principal);
-    for (const row of roster.participants) {
-        if (row.participant.kind === 'session') add(row.participant);
-        else if ('sessionId' in row && row.sessionId) add({ kind: 'session', sessionId: row.sessionId });
+function readRecipientRoster(roster: DiscussionParticipantRoster | null) {
+    const participants = new Map<string, DiscussionDraftRecipientV2>();
+    const slotNames = new Map<string, string>();
+    const boundSlots = new Map<string, string>();
+    const add = (participant: DiscussionDraftRecipientV2) => participants.set(discussionRecipientKey(participant), participant);
+    if (roster) add({ kind: 'account', accountId: roster.ownerAccountId });
+    for (const grant of roster?.grants ?? []) if (grant.principal.kind === 'account') add(grant.principal);
+    for (const row of roster?.participants ?? []) {
+        if (!('sessionId' in row)) add(row.participant);
+        else if (row.sessionId) {
+            add({ kind: 'session', sessionId: row.sessionId });
+            boundSlots.set(row.participant.participantSlotId, row.sessionId);
+        } else if ('launch' in row && isDiscussionCrewParticipantLaunch(row.launch) && discussionParticipantCanAnswerV1(row.answerPolicy)) {
+            add(row.participant);
+            slotNames.set(row.participant.participantSlotId, row.launch.display.name);
+        }
     }
-    return [...participants.values()];
+    const promote = (recipient: DiscussionDraftRecipientV2): DiscussionDraftRecipientV2 => {
+        const sessionId = recipient.kind === 'model' ? boundSlots.get(recipient.participantSlotId) : undefined;
+        return sessionId ? { kind: 'session', sessionId } : recipient;
+    };
+    return { participants, slotNames, promote };
 }
 
 export function useDiscussionRecipientSelection(input: Readonly<{
@@ -68,8 +89,10 @@ export function useDiscussionRecipientSelection(input: Readonly<{
     roster: DiscussionParticipantRoster | null;
     ensureRoster?: () => Promise<DiscussionParticipantRoster | null>;
     label(participant: DiscussionParticipantRefV1): string;
+    /** Resolves To's inactive slots at explicit Send through the same admission as @. */
+    resolveSlots?(slotIds: readonly string[]): Promise<ReadonlyMap<string, string> | null>;
     /** The participant's mark in the To list's leading slot: an Agent's own mark or a person's face (lab §3b). */
-    icon?(participant: DiscussionParticipantRefV1): React.ReactNode;
+    icon?(participant: DiscussionDraftRecipientV2): React.ReactNode;
     /** A reply to a person names nobody. Absent outside a reply. */
     replyingTo?: string | null;
     /** The roster could not be read, so nobody knows yet whether the replied Agent is asked. */
@@ -82,14 +105,18 @@ export function useDiscussionRecipientSelection(input: Readonly<{
     answerChoice?: DiscussionAnswerChoice;
 }>): DiscussionRecipientSelection {
     return React.useMemo<DiscussionRecipientSelection>(() => {
-        const participants = input.roster ? admittedRecipients(input.roster) : [];
+        const { participants, slotNames, promote } = readRecipientRoster(input.roster);
+        const labelRecipient = (recipient: DiscussionDraftRecipientV2) => recipient.kind === 'model'
+            ? slotNames.get(recipient.participantSlotId) ?? t('session.collaboration.discussion.participants.session')
+            : input.label(recipient);
         const selection = buildRecipientMultiSelectModel({
-            targets: participants.map(recipient => ({ id: discussionRecipientKey(recipient), recipient, label: input.label(recipient),
+            targets: [...participants.values()].map(recipient => ({ id: discussionRecipientKey(recipient), recipient, label: labelRecipient(recipient),
                 ...(input.icon ? { icon: input.icon(recipient) } : {}),
-                ...(recipient.kind === 'session' ? { agent: true as const } : {}),
+                ...(recipient.kind === 'model' ? { subtitle: t('session.collaboration.discussion.controls.crewNotStarted') } : {}),
+                ...(recipient.kind !== 'account' ? { agent: true as const } : {}),
                 ...(recipient.kind === 'session' && recipient.sessionId === input.answerChoice?.defaultResponder?.sessionId
                     ? { subtitle: t('session.collaboration.discussion.controls.defaultResponder') } : {}) })),
-            recipients: input.draft.recipients, key: discussionRecipientKey, onChange: input.draft.setRecipients,
+            recipients: input.draft.recipients.map(promote), key: discussionRecipientKey, onChange: input.draft.setRecipients,
         });
         const choice = input.answerChoice;
         const askNobody = choice?.askNobody === true;
@@ -128,7 +155,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             if (replyingTo && !input.roster) return pending(input.rosterFailed ? 'unavailable' : 'loading');
             if (replyingTo !== undefined) return { ...nobody, summaryDetail: undefined };
             if (askNobody) return nobody;
-            if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), ...nameRecipients(saved.map(input.label)) };
+            if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), ...nameRecipients(saved.map(labelRecipient)) };
             if (choice?.unresolved) return pending(choice.unresolved);
             if (inherited && inheritedId) return { ...everyone, checkedIds: [inheritedId],
                 summaryDetail: t('session.collaboration.discussion.controls.asks', { name: input.label(inherited) }) };
@@ -137,6 +164,8 @@ export function useDiscussionRecipientSelection(input: Readonly<{
         const base = { ...model, ...ordinary };
         return {
             ...base,
+            labelRecipient,
+            removedRecipientSlots: input.roster ? selection.removedRecipients.filter(recipient => recipient.kind === 'model') : [],
             withMentions(mentions) {
                 const named = new Map<string, string>();
                 for (const mention of mentions) {
@@ -146,7 +175,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                         row.participant.kind === 'model' && row.participant.participantSlotId === participant.participantSlotId) : undefined;
                     const sessionId = bound && 'sessionId' in bound ? bound.sessionId : null;
                     const id = participant.kind !== 'model' ? discussionRecipientKey(participant)
-                        : sessionId ? discussionRecipientKey({ kind: 'session', sessionId }) : participant.participantSlotId;
+                        : sessionId ? discussionRecipientKey({ kind: 'session', sessionId }) : discussionRecipientKey(participant);
                     const label = readComposerReferenceChipLabelV1({ ref: mention.ref, token: mention.tokenText,
                         label: 'label' in mention ? mention.label : undefined })?.trim().replace(/^@/, '');
                     if (label) named.set(id, label);
@@ -156,20 +185,41 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                 return { ...model, toggle: toggleSaved, checkedIds: [...named.keys()], ...nameRecipients([...named.values()]) };
             },
             // An unavailable roster is not evidence that participants were removed.
-            removedRecipients: input.roster ? selection.removedRecipients : [],
+            removedRecipients: input.roster ? selection.removedRecipients.filter(recipient => recipient.kind !== 'model') : [],
             prepareContent(content, options) {
-                if (askNobody) return input.draft.prepareContent(content, { ...options, recipients: [] });
-                if (!input.roster && prepareDiscussionContentForRecipients({ content, recipients: input.draft.recipients,
-                    replyTarget: options?.replyTarget ?? input.draft.replyTarget ?? undefined }) !== content) {
+                const replyTarget = options?.replyTarget ?? input.draft.replyTarget ?? undefined;
+                const post = 'kind' in content ? content.kind === 'doc_passage_comment' ? content.content : null : content;
+                const prepare = (recipients: readonly DiscussionDraftRecipientV2[]) => {
+                    const slots = recipients.flatMap(recipient => recipient.kind === 'model' ? [recipient.participantSlotId] : []);
+                    if (slots.length === 0) return input.draft.prepareContent(content, {
+                        ...options, recipients: recipients.filter(recipient => recipient.kind !== 'model'),
+                    });
+                    return input.resolveSlots?.(slots).then(sessions => {
+                        if (!sessions) return null;
+                        const addressed = new Map<string, DiscussionParticipantRefV1>();
+                        for (const recipient of recipients) {
+                            if (recipient.kind !== 'model') {
+                                addressed.set(discussionRecipientKey(recipient), recipient);
+                                continue;
+                            }
+                            const sessionId = sessions.get(recipient.participantSlotId);
+                            if (!sessionId) return null;
+                            const session = { kind: 'session' as const, sessionId };
+                            addressed.set(discussionRecipientKey(session), session);
+                        }
+                        return input.draft.prepareContent(content, { ...options, recipients: [...addressed.values()] });
+                    }) ?? null;
+                };
+                if (askNobody || replyTarget || !post || post.parts.some(part => part.t === 'mention')) return prepare([]);
+                if (!input.roster && input.draft.recipients.length > 0) {
                     return input.ensureRoster?.().then(roster => {
                         if (!roster) return null;
-                        const keys = new Set(admittedRecipients(roster).map(discussionRecipientKey));
-                        return input.draft.prepareContent(content, { ...options,
-                            recipients: input.draft.recipients.filter(recipient => keys.has(discussionRecipientKey(recipient))) });
+                        const { participants, promote } = readRecipientRoster(roster);
+                        return prepare(input.draft.recipients.map(promote).filter(recipient => participants.has(discussionRecipientKey(recipient))));
                     }) ?? null;
                 }
-                return input.draft.prepareContent(content, { ...options, recipients: selection.selectedRecipients });
+                return prepare(selection.selectedRecipients);
             },
         };
-    }, [input.answerChoice, input.replyingTo, input.rosterFailed, input.archivedSessionIds, input.viewerAccountId, input.roster, input.ensureRoster, input.label, input.icon, input.draft.recipients, input.draft.setRecipients, input.draft.replyTarget, input.draft.prepareContent]);
+    }, [input.answerChoice, input.replyingTo, input.rosterFailed, input.archivedSessionIds, input.viewerAccountId, input.roster, input.ensureRoster, input.label, input.icon, input.resolveSlots, input.draft.recipients, input.draft.setRecipients, input.draft.replyTarget, input.draft.prepareContent]);
 }

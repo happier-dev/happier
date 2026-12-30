@@ -22,7 +22,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createDiscussion } from "@/app/discussions/mutations";
 import { auth } from "@/app/auth/auth";
-import { inviteDiscussionParticipant } from "@/app/discussions/accessService";
+import { inviteDiscussionParticipant, readDiscussionParticipantBirthAdmissionInTx } from "@/app/discussions/accessService";
 import { listDiscussions } from "@/app/discussions/queries";
 import { createMaterializedEphemeralRunnerFixture } from "@/app/ephemeralRunner/materializedRunner.testkit";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -780,26 +780,86 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         } finally { await app.close(); }
     });
 
-    it("refuses to write a Crew slot through the Home invite route", async () => {
-        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
-        const { app } = createApp(owner.id);
+    it.each(["plain", "e2ee"] as const)("reserves three Crew members without exposing custody on a %s Discussion", async encryptionMode => {
+        const createAccount = async () => encryptionMode === "e2ee"
+            ? (await createRotatedE2eeAccount()).accountId
+            : (await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode } })).id;
+        const ownerId = await createAccount();
+        const peerId = await createAccount();
+        await makeShareEligibleForTest(ownerId, [peerId]);
+        const { app, actor } = createApp(ownerId);
         try {
+            let envelopes = {};
+            if (encryptionMode === "e2ee") {
+                const kem = await loadXWingDraft11();
+                const dataKey = tweetnacl.randomBytes(32);
+                const seal = async (accountId: string) => {
+                    const recipient = await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, accountId));
+                    if (recipient.kind !== "other") throw new Error("Missing current recipient");
+                    return prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: recipient.recipient,
+                        purpose: "discussion", dataKey, kem, randomBytes: tweetnacl.randomBytes });
+                };
+                const ownerEnvelope = await seal(ownerId);
+                envelopes = {
+                    dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+                    recipientKeyEnvelopes: [await seal(peerId)],
+                    creationEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
+                };
+            }
             const created = await app.inject({ method: "POST", url: DISCUSSION_HTTP_PATHS_V1.collection, payload: {
-                creationLocalId: crypto.randomUUID(), titleContent: plainTitle("Crew"),
-                firstMessage: { localId: crypto.randomUUID(), content: plainBody("Hello"), mentionedAccountIds: [] },
+                ...envelopes, creationLocalId: crypto.randomUUID(),
+                titleContent: encryptionMode === "plain" ? plainTitle("Crew") : { t: "encrypted", c: "sealed-title" },
+                participants: [{ kind: "account", accountId: peerId }],
+                firstMessage: { localId: crypto.randomUUID(), mentionedAccountIds: [],
+                    ...(encryptionMode === "plain" ? { content: plainBody("Hello") } : {
+                        content: { t: "encrypted", c: "sealed-body" },
+                        requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) },
+                    }),
+                },
             } });
             expect(created.statusCode, created.body).toBe(200);
-            const url = (path: string) => path.replace(":discussionId", created.json().discussion.id);
-            const refused = await app.inject({ method: "POST", url: url(DISCUSSION_HTTP_PATHS_V1.invite), payload: {
-                participant: { kind: "model", participantSlotId: crypto.randomUUID(), launch: {
-                    kind: "crew_member", crewId: crypto.randomUUID(), crewRowId: crypto.randomUUID(),
-                    display: { name: "Reviewer", agentIdentity: { pluginId: "happier.agent.claude", localId: "claude" } },
-                } },
-            } });
-            expect(refused.statusCode, refused.body).toBe(400);
+            const discussionId = created.json().discussion.id;
+            const url = (path: string) => path.replace(":discussionId", discussionId);
+            const inviteUrl = url(DISCUSSION_HTTP_PATHS_V1.invite);
+            const crewId = crypto.randomUUID();
+            const members = await Promise.all(["Reviewer", "Editor", "Researcher"].map(async name => {
+                const participant = { kind: "model", participantSlotId: crypto.randomUUID(), launch: {
+                    kind: "crew_member", crewId, crewRowId: crypto.randomUUID(), display: {
+                        name, agentIdentity: { pluginId: "happier.agent.claude", localId: "claude" },
+                    },
+                } } as const;
+                const invite = (launch = participant.launch) => app.inject({
+                    method: "POST", url: inviteUrl, payload: { participant: { ...participant, launch } },
+                });
+                const reserved = await invite();
+                expect(reserved.statusCode, reserved.body).toBe(200);
+                expect(reserved.json().modelParticipant).toMatchObject({ launch: participant.launch, sessionId: null });
+                const repeated = await invite();
+                expect(repeated.statusCode, repeated.body).toBe(200);
+                expect(repeated.json()).toMatchObject({ changed: false, modelParticipant: reserved.json().modelParticipant });
+
+                const otherRow = { ...participant.launch, crewRowId: crypto.randomUUID() };
+                const conflict = await invite(otherRow);
+                expect(conflict.statusCode, conflict.body).toBe(409);
+                expect(conflict.json()).toMatchObject({ error: "discussion_idempotency_conflict" });
+
+                const discussionParticipant = { discussionId, participantSlotId: participant.participantSlotId };
+                const admitBirth = (launch: typeof participant.launch) => inReadSnapshot(tx =>
+                    readDiscussionParticipantBirthAdmissionInTx(tx, { accountId: ownerId, discussionParticipant, launch, authentication }));
+                expect(await admitBirth(participant.launch)).toEqual({ ok: true, value: {
+                    ...discussionParticipant, launch: participant.launch, sessionId: null,
+                } });
+                expect(await admitBirth(otherRow)).toEqual({ ok: false, error: "discussion_idempotency_conflict" });
+                const { launch, ...shared } = reserved.json().modelParticipant;
+                return { ...shared, display: participant.launch.display };
+            }));
+            expect(await db.session.count({ where: { accountId: ownerId } })).toBe(0);
+            actor.accountId = peerId;
             const roster = await app.inject({ method: "GET", url: url(DISCUSSION_HTTP_PATHS_V1.participants) });
             expect(roster.statusCode, roster.body).toBe(200);
-            expect(roster.json().participants).toEqual([]);
+            expect(roster.json().participants).toHaveLength(3);
+            expect(roster.json().participants).toEqual(expect.arrayContaining(members));
         } finally { await app.close(); }
     });
 

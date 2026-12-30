@@ -27,12 +27,13 @@ import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
 import { SessionManagerV1Schema } from '../follow/sessionManagerV1.js';
-import { refineSessionDirectoryIntentCheckoutV1, ManagedSessionDirectoryIntentV1Schema } from './sessionDirectoryIntentV1.js';
+import { refineSessionDirectoryIntentCheckoutV1, ManagedSessionDirectoryIntentV1Schema, SessionDirectoryIntentV1Schema } from './sessionDirectoryIntentV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { readFirstMessageTitle } from '../metadata/sessionTitle.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionManagedCreationV1Schema } from './sessionCreationCorrespondenceV1.js';
+import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionIdSchema } from '../idsV1.js';
@@ -93,7 +94,9 @@ export const SessionSpawnMachineSetupInputV1Schema = lazyZodSchema(() => {
  */
 export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
   ...SessionSpawnNewSelectionV2BaseSchema.shape,
+  /** Saved Crew to start. Supply crewRowId to start only that row. */
   crewId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** Row in the saved Crew or, without crewId, in the lead Session's current roster. */
   crewRowId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   keepRunningAsBot: z.optional(z.boolean()),
   /** Opaque native Agent argv for this launch; the host never reparses these as control flags. */
@@ -250,11 +253,21 @@ export type SessionSpawnNewTargetedAuthoringInputV2 = z.infer<typeof SessionSpaw
 
 export const SESSION_SPAWN_SPOKEN_AGENT_NAME_DESCRIPTION = 'The coding Agent name exactly as spoken. Omit if none was named. The host resolves the Agent.';
 
+/** Input-only fallback. The Discussion Action binds it to its own Home. */
+export const DiscussionParticipantPlaceV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: SessionExecutionTargetV1Schema.shape.machineId,
+  directory: SessionDirectoryIntentV1Schema,
+}));
+export type DiscussionParticipantPlaceV1 = z.infer<typeof DiscussionParticipantPlaceV1Schema>;
+
 /** Action admission translates product vocabulary once into the existing creation graph. */
 export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
   ...SessionSpawnNewInputV2BaseSchema.shape,
   executionTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.executionTarget),
   directory: z.optional(SessionSpawnNewInputV2BaseSchema.shape.directory),
+  discussionPlacementFallback: z.optional(z.safeExtend(DiscussionParticipantPlaceV1Schema, {
+    serverId: SessionExecutionTargetV1Schema.shape.serverId,
+  })),
   agentTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.agentTarget),
   /** Voice authoring resolves a spoken name before admitting an exact launch recipe. */
   spokenModelName: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -279,7 +292,12 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
 }));
 export const SessionSpawnNewMachineActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn),
-  z.superRefine((input, context) => refineCloudSessionSpawn(applyFirstMessageTitle(input), context)),
+  z.superRefine((input, context) => {
+    if (input.discussionPlacementFallback && (!input.discussionParticipant || !input.crewId || !input.crewRowId)) {
+      context.addIssue({ code: 'custom', path: ['discussionPlacementFallback'], message: 'Fallback placement requires a Discussion Crew member.' });
+    }
+    refineCloudSessionSpawn(applyFirstMessageTitle(input), context);
+  }),
 ));
 export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
 
@@ -437,7 +455,8 @@ export function hasSessionSpawnFirstInputV1(input: FirstMessageTitleInput): bool
 
 function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAuthoringInputV2) {
   const { organizationPlacement, modelSelectionInput: _modelSelectionInput,
-    connectedServicesAuthIntent: _connectedServicesAuthIntent, spokenModelName: _spokenModelName, ...selection } = applyFirstMessageTitle(input);
+    connectedServicesAuthIntent: _connectedServicesAuthIntent, spokenModelName: _spokenModelName,
+    discussionPlacementFallback: _discussionPlacementFallback, ...selection } = applyFirstMessageTitle(input);
   return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
     folderId: organizationPlacement.sectionId, tagIds: organizationPlacement.tagIds,
   } } : {}) };
@@ -489,7 +508,7 @@ export function projectPresentSessionSpawnFirstInputCreationTagV1(input: unknown
   return creationKey ? deriveSessionCreationTagV1({ callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey }) : undefined;
 }
 
-export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
+export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true, discussionPlacementFallback: true }), {
   executionTarget: true,
   agentTarget: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
