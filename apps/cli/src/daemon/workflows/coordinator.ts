@@ -1485,7 +1485,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
           frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
         const browserPreparations = createWorkflowBrowserPreparations({ definition, frozenChildren });
-        if (hasBrowserPreparation({ materializedLeaves }) && !turnObservation.fromStart) {
+        const hasBrowserSet = hasBrowserPreparation({ materializedLeaves });
+        if (hasBrowserSet && !turnObservation.fromStart) {
           await browserPreparations.restore({
             completed: () => trackedStore.listByLifecycle({ runId, lifecycles: ['completed'] }),
             parent: key => trackedStore.read(key),
@@ -1542,7 +1543,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             ...(deps.onReviewEntered ? { onReviewEntered: (input: Parameters<NonNullable<typeof deps.onReviewEntered>>[0]) => holds.track(() => deps.onReviewEntered!(input)) } : {}),
             allocateInvocationRecordId: deps.allocateInvocationRecordId ?? randomUUID },
           settlesCaughtFailures: false, admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation, browserRun, dispatchedBrowserSets,
-          browserPreparations, browserPreparationScope: browserPreparations.root,
+          hasBrowserSet, browserPreparations, browserPreparationScope: browserPreparations.root,
         } satisfies ExecutionContext, holds.controller.signal);
         // Failed/stopped containers may never revisit their children. Recover
         // those committed leaf publications before traversing the frontier.
@@ -1560,7 +1561,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           await Promise.all(retained.map((invocation) => settleRetainedActionObservation(context, invocation)));
         }
         if (definition.purpose) settlePurposeFailure = facts => readWorkflowPurposeFailure(context, root, facts);
-        else if (hasBrowserPreparation(context)) {
+        else if (hasBrowserSet) {
           settlePurposeFailure = async facts => facts.browserFailure ?? await readRecordedBrowserMiss(context, root);
         }
         if (cancelCleanup) {
@@ -1750,6 +1751,7 @@ type ExecutionContext = Readonly<{
   inWorkflowHandler?: boolean;
   settlesCaughtFailures: boolean;
   browserRun: ReturnType<typeof createWorkflowBrowserRun>;
+  hasBrowserSet: boolean;
   browserPreparations: ReturnType<typeof createWorkflowBrowserPreparations>;
   browserPreparationScope: ExecutionContext['browserPreparations']['root'];
   dispatchedBrowserSets: Map<string, Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>[3]>;
@@ -1923,7 +1925,7 @@ async function readWorkflowPurposeFailure(context: ExecutionContext, frame: Fram
   const { thrownCode, browserFailure, ownerKey = frame.structuralKey } = facts;
   const failed = { ...browserFailure, reason: WORKFLOW_TESTS_FAILED };
   const ownsBrowser = frame.scope.length === 0 || frame.conversationOwnerKey === context.browserRun.invocationId;
-  const recordedMiss = ownsBrowser && hasBrowserPreparation(context) ? await readRecordedBrowserMiss(context, frame) : undefined;
+  const recordedMiss = ownsBrowser && context.hasBrowserSet ? await readRecordedBrowserMiss(context, frame) : undefined;
   if (context.definition.purpose === 'test' && recordedMiss) return recordedMiss;
   if (thrownCode && !isWorkflowNotSetUpCodeV1(thrownCode)) return failed;
   const ownMiss = browserFailure ?? recordedMiss;
@@ -2276,40 +2278,40 @@ async function ensureAndCommitContainer(
   context: ExecutionContext,
   parentKey: string | undefined,
   memberOrdinal: string,
-  body: (key: string) => Promise<WorkflowContainerProgressV1 | void>,
+  body: (key: string, recordId: string) => Promise<WorkflowContainerProgressV1 | void>,
   initialContainer?: WorkflowContainerProgressV1,
   keepSkipInContainer = false,
 ): Promise<void> {
   const initialKey = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
-  const existing = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) });
-  const key = existing?.key ?? initialKey;
-  if (existing?.lifecycle === 'completed' && existing.containerResult !== undefined) return;
-  if (existing) {
-    if (existing.lifecycle !== 'cancel_requested') {
-      const failure = persistedFailure(existing, context.automationCause);
+  let row = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) });
+  const key = row?.key ?? initialKey;
+  if (row?.lifecycle === 'completed' && row.containerResult !== undefined) return;
+  if (row) {
+    if (row.lifecycle !== 'cancel_requested') {
+      const failure = persistedFailure(row, context.automationCause);
       if (failure) throw failure;
     }
-    if (existing.lifecycle === 'superseded') {
-      throw new WorkflowLeafFailure('interrupted', existing.reason ?? 'retry_not_current');
+    if (row.lifecycle === 'superseded') {
+      throw new WorkflowLeafFailure('interrupted', row.reason ?? 'retry_not_current');
     }
   }
   // An existing structural frame can contain owned input which an expired
   // pause claim must reconcile. Controls fence only allocation/new admission.
-  if (!existing || existing.lifecycle === 'pending' || existing.lifecycle === 'waiting_for_capacity') {
+  if (!row || row.lifecycle === 'pending' || row.lifecycle === 'waiting_for_capacity') {
     assertWorkflowAbortSignal(context);
   }
-  if (!existing) {
-    await context.deps.store.ensureIntent({
+  if (!row) {
+    row = await context.deps.store.ensureIntent({
       key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId, blockId: block.id, memberOrdinal, ...(parentKey ? { parentKey } : {}),
       path: { blockId: block.id, scope }, blockKind: block.kind, attempt: 0, lifecycle: 'running', ...(initialContainer ? { container: initialContainer } : {}),
     });
-  } else if (existing.lifecycle === 'waiting_for_capacity' || existing.lifecycle === 'pending') {
+  } else if (row.lifecycle === 'waiting_for_capacity' || row.lifecycle === 'pending') {
     await context.deps.store.commitFact({ key, lifecycle: 'running', ...(initialContainer ? { container: initialContainer } : {}) });
-  } else if (initialContainer && !existing.container) {
+  } else if (initialContainer && !row.container) {
     await context.deps.store.commitFact({ key, lifecycle: 'running', container: initialContainer });
   }
   try {
-    const finalContainer = await body(key);
+    const finalContainer = await body(key, row.recordId);
     const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey, memberOrdinal);
     await context.deps.store.commitContainerResult({
       key,
@@ -3109,7 +3111,7 @@ async function executeBlockBody(
     return;
   }
   if (block.kind === 'group') {
-    await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key) => {
+    await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key, recordId) => {
       const groupFrame: Frame = { ...childFrame(frame, Number(memberOrdinal)), structuralKey: key, scope, blocks: workflowGroupInvocationBlocksV1(block) };
       const wrapped = readWrappedSuiteTest(block, context.definition.purpose);
       const excludedTest = wrapped && isWorkflowTestExcluded(wrapped.test.id, scope, context);
@@ -3117,9 +3119,9 @@ async function executeBlockBody(
         await executeSequenceBlock(block.body, wrapped.index, scope, groupFrame, context, key, undefined, excludedTest);
         return;
       }
-      const wrappedRow = wrapped && hasBrowserPreparation(context) ? await context.deps.store.read(key) : undefined;
-      const groupContext = wrappedRow ? { ...context,
-        browserRun: createWorkflowBrowserRun(wrappedRow.recordId),
+      const ownsBrowserPreparation = wrapped !== undefined && context.hasBrowserSet;
+      const groupContext = ownsBrowserPreparation ? { ...context,
+        browserRun: createWorkflowBrowserRun(recordId),
         browserPreparationScope: context.browserPreparations.enter(key, context.browserPreparationScope),
       } : context;
       const isSetup = groupContext.definition.purpose !== undefined && block.purpose === 'setup';
@@ -3155,7 +3157,7 @@ async function executeBlockBody(
         ...(block.always?.length ? { always: (handlerContext) =>
           executeWorkflowHandlerBlocks(groupFrame.blocks, block.body.length, groupFrame.blocks.length, groupFrame, handlerContext, key) } : {}) });
       } finally {
-        if (wrappedRow) browserFailure = await settlePreparedBrowsers(groupContext.browserRun);
+        if (ownsBrowserPreparation) browserFailure = await settlePreparedBrowsers(groupContext.browserRun);
       }
       if (browserFailure) throw new WorkflowLeafFailure('failed', browserFailure.reason, true, undefined, browserFailure.reasonMessage);
       if (groupFrame.collectedFailures) frame.collectedFailures = true;
@@ -5132,7 +5134,7 @@ async function executeWorkflowBlock(
     const childContext: ExecutionContext = { ...context, definition: childPurpose === child.purpose ? child : { ...child, purpose: childPurpose }, authoredDefinition: child,
       inputs: childInputs, sourceKey: selected.childRef!, rootOwnerKey: row.recordId,
       ...(ownBrowser ? { browserRun: createWorkflowBrowserRun(row.recordId) } : {}),
-      ...(ownBrowser || child.purpose === 'suite'
+      ...(context.hasBrowserSet && (ownBrowser || child.purpose === 'suite')
         ? { browserPreparationScope: context.browserPreparations.enter(key, context.browserPreparationScope) } : {}),
       projectWorkspace: { descriptor: workspace,
         ...(frameProjectWorkspace.creationIntent ? { creationIntent: frameProjectWorkspace.creationIntent } : {}) } };
@@ -5165,7 +5167,7 @@ async function executeWorkflowBlock(
       }
       throw error;
     }
-    if (childPurpose && (browserFailure || childFrame.collectedFailures || nextBlockOrdinal > 0 || (ownBrowser && hasBrowserPreparation(childContext)))) {
+    if (childPurpose && (browserFailure || childFrame.collectedFailures || nextBlockOrdinal > 0 || (ownBrowser && context.hasBrowserSet))) {
       const failure = await readWorkflowPurposeFailure(childContext, childFrame, { browserFailure });
       if (failure) throw new WorkflowLeafFailure('failed', failure.reason, true, undefined, failure.reasonMessage);
     }

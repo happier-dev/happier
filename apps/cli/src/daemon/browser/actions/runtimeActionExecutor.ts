@@ -201,11 +201,6 @@ function isUserBrowserControlRequest(
   return false;
 }
 
-function preparedBrowserUnsupported() {
-  const errorCode = 'browser_request_rules_unsupported';
-  return { ok: false as const, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text, effectAttempted: false };
-}
-
 const inactiveBrowserRoleFailure = { ok: false, errorCode: MACHINE_ROLE_INACTIVE_ERROR_CODE,
   error: MACHINE_ROLE_INACTIVE_ERROR_CODE, details: { roleId: 'devices' } } as const;
 
@@ -466,7 +461,8 @@ export function createBrowserDaemonRuntimeActionExecutor(
 
     const preparedRules = args.context.preparedBrowserRules;
     if (preparedRules && (typeof browserSessionId !== 'string' || !control?.requestRules?.forBrowser(browserSessionId, preparedRules))) {
-      return preparedBrowserUnsupported();
+      const errorCode = 'browser_request_rules_unsupported';
+      return { ok: false, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text, effectAttempted: false };
     }
 
     if (BROWSER_AUTOMATION_ACTION_IDS.has(args.actionId)) {
