@@ -2064,32 +2064,34 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           />
         </div>
         {sheet === 'more' ? <DesignSheet label={say('plugins.design.ui.more', 'More')} detent="fit" onClose={() => setSheet(null)}>
-          {pageMachine ? <button type="button" className="dce-btn ghost dce-machine" onClick={() => { setSheet(null); pageMachine.open(); }}>
+          <div className="dce-worksheet">
+          {pageMachine ? <button type="button" className="dce-mi2 dce-machine" onClick={() => { setSheet(null); pageMachine.open(); }}>
             <DesignIcon name="laptop" />{say('plugins.design.ui.runsOn', 'Runs on {label}', { label: pageMachine.label })}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
           </button> : null}
-          {keepImproving ? <button type="button" className="dce-btn ghost" onClick={keepImproving}>{say('plugin.design.workflows.panelImprove.title', 'Keep improving')}</button> : null}
-          {props.onRefine ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
-          {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
-          {showComments ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('comments')}>{say('plugins.design.ui.comments', 'Comments')}</button> : null}
-          {props.onSelectParts ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onSelectParts?.(); }}>{say('plugins.design.ui.selectParts', 'Select parts')}</button> : null}
-          {duplicateButton('dce-btn ghost', () => setSheet(null))}
-          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
-          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
-          {props.checkout?.onOpenFile ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}>{say('plugins.design.ui.openFile', 'Open file')}</button> : null}
-          {checkoutRefreshButton(() => setSheet(null))}
+          {keepImproving ? <button type="button" className="dce-mi2" onClick={keepImproving}>{say('plugin.design.workflows.panelImprove.title', 'Keep improving')}</button> : null}
+          {props.onRefine ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); void props.onRefine?.(); }}>{say('plugins.design.ui.refine', 'Refine')}</button> : null}
+          {editWithAgent ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); editWithAgent(); }}>{say('plugins.design.ui.editWithAnAgent', 'Edit with an agent')}</button> : null}
+          {showComments ? <button type="button" className="dce-mi2" onClick={() => setSheet('comments')}>{say('plugins.design.ui.comments', 'Comments')}</button> : null}
+          {props.onSelectParts ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onSelectParts?.(); }}>{say('plugins.design.ui.selectParts', 'Select parts')}</button> : null}
+          {duplicateButton('dce-mi2', () => setSheet(null))}
+          {canExport ? <button type="button" className="dce-mi2" onClick={() => setSheet('export')}>{say('plugins.design.ui.exportCode', 'Export / Code')}</button> : null}
+          {props.onCommitCheckout && !props.checkout ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>{say('plugins.design.ui.commit', 'Commit…')}</button> : null}
+          {props.checkout?.onOpenFile ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.checkout?.onOpenFile?.(); }}>{say('plugins.design.ui.openFile', 'Open file')}</button> : null}
+          {checkoutRefreshButton(() => setSheet(null), 'dce-mi2')}
           {undo || redo ? <>
-            <button type="button" className="dce-btn ghost" disabled={!undo} onClick={() => { setSheet(null); void undo?.(); }}>{say('plugins.design.ui.undo', 'Undo')}</button>
-            <button type="button" className="dce-btn ghost" disabled={!redo} onClick={() => { setSheet(null); void redo?.(); }}>{say('plugins.design.ui.redo', 'Redo')}</button>
+            <button type="button" className="dce-mi2" disabled={!undo} onClick={() => { setSheet(null); void undo?.(); }}>{say('plugins.design.ui.undo', 'Undo')}</button>
+            <button type="button" className="dce-mi2" disabled={!redo} onClick={() => { setSheet(null); void redo?.(); }}>{say('plugins.design.ui.redo', 'Redo')}</button>
           </> : null}
-          {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>{say('plugins.design.ui.share', 'Share')}</button> : null}
-          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
-          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>{say('plugins.design.ui.history', 'History')}</button> : null}
-          {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>{say('plugins.design.ui.regenerate', 'Regenerate')}</button> : null}
+          {shareNow ? <button type="button" className="dce-mi2" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>{say('plugins.design.ui.share', 'Share')}</button> : null}
+          {figmaInput ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); importInput.current?.click(); }}>{say('plugins.design.ui.importFigma', 'Import Figma')}</button> : null}
+          {props.history ? <button type="button" className="dce-mi2" onClick={() => setSheet('history')}>{say('plugins.design.ui.history', 'History')}</button> : null}
+          {props.onRegenerate ? <button type="button" className="dce-mi2" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>{say('plugins.design.ui.regenerate', 'Regenerate')}</button> : null}
           {libraryBehind && props.library ? (
-            <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.library?.onUpdate(libraryBehind); }}>
+            <button type="button" className="dce-mi2" onClick={() => { setSheet(null); void props.library?.onUpdate(libraryBehind); }}>
               {sayCount(libraryBehind.length, ['plugins.design.ui.update1LibraryBlock', 'Update 1 library block'], ['plugins.design.ui.updateLibraryBlocks', 'Update {count} library blocks'])}
             </button>
           ) : null}
+          </div>
         </DesignSheet> : null}
         {sheet === 'export' ? <DesignSheet label={say('plugins.design.ui.export', 'Export')} title={say('plugins.design.ui.export', 'Export')} detent="large" onClose={() => setSheet(null)}>
           {exportBody(() => setSheet(null))}
