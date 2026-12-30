@@ -21,6 +21,7 @@ import {
 } from '@react-navigation/native';
 
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { FloatingChromeClearanceReservedContext } from '@/components/ui/layout/useFloatingChromeClearance';
 import { PhoneComposerDockContext } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 
 export const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
@@ -75,6 +76,7 @@ function SessionCockpitTabsNavigator({
     const raised = hostedKey !== undefined && !focused && !docked && raisedScene?.raised === true;
     const visible = focused || raised || docked;
     const [dockedHeight, setDockedHeight] = React.useState(0);
+    const chromeReserved = React.useContext(FloatingChromeClearanceReservedContext);
     // Lazy like the tab view's own scenes: mounted once first shown (or preloaded), then kept.
     const [hostedLoaded, setHostedLoaded] = React.useState(false);
     const hosted = hostedKey ? descriptors[hostedKey] : undefined;
@@ -90,7 +92,10 @@ function SessionCockpitTabsNavigator({
         <NavigationContent>
             <View style={styles.root}>
                 <View style={[styles.root, docked ? { marginBottom: dockedHeight } : null]}>
-                    <BottomTabView {...rest} state={state} navigation={navigation} descriptors={tabDescriptors} />
+                    {/* The docked composer stands on the tab bar, so a page that ends above it has already cleared both. */}
+                    <FloatingChromeClearanceReservedContext.Provider value={chromeReserved || (docked && dockedHeight > 0)}>
+                        <BottomTabView {...rest} state={state} navigation={navigation} descriptors={tabDescriptors} />
+                    </FloatingChromeClearanceReservedContext.Provider>
                 </View>
                 {hosted && Frame && hostedLoaded ? (
                     <View

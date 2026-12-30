@@ -35,7 +35,12 @@ vi.mock('@react-navigation/bottom-tabs', async () => ({
 
 const { BaseNavigationContainer, createNavigationContainerRef } = await import('@react-navigation/native');
 const { createSessionCockpitTabNavigator, SESSION_COCKPIT_TAB_SCREEN_OPTIONS } = await import('./sessionCockpitTabs');
+const { FloatingChromeClearanceReservedContext } = await import('@/components/ui/layout/useFloatingChromeClearance');
 const Tabs = createSessionCockpitTabNavigator();
+
+function FilePage() {
+    return <button type="button" data-bottom-cleared={React.useContext(FloatingChromeClearanceReservedContext)}>B6</button>;
+}
 
 function RaisedFrame(props: React.PropsWithChildren<Readonly<{ raised: boolean }>>) {
     return <div>{props.children}</div>;
@@ -58,7 +63,8 @@ describe('hosted frame lifetime in the real cockpit navigator', () => {
         const container = document.createElement('div');
         document.body.append(container);
         const root = createRoot(container);
-        function Frame(props: React.PropsWithChildren<{ raised: boolean; docked: boolean }>) {
+        function Frame(props: React.PropsWithChildren<{ raised: boolean; docked: boolean; onDockedHeightChange?: (height: number) => void }>) {
+            React.useEffect(() => { props.onDockedHeightChange?.(props.docked ? 330 : 0); }, [props.docked, props.onDockedHeightChange]);
             return <div data-docked={props.docked}>{props.children}</div>;
         }
         try {
@@ -68,13 +74,15 @@ describe('hosted frame lifetime in the real cockpit navigator', () => {
                     tabBar={() => null}
                     raisedScene={{ routeName: 'chat', raised: false, dockedUnder: 'tabs', Frame }}>
                     <Tabs.Screen name="chat">{() => <input aria-label="Message" />}</Tabs.Screen>
-                    <Tabs.Screen name="tabs">{() => <button type="button">B6</button>}</Tabs.Screen>
+                    <Tabs.Screen name="tabs">{() => <FilePage />}</Tabs.Screen>
                 </Tabs.Navigator>
             </BaseNavigationContainer>));
             const draft = container.querySelector('input')!;
             draft.value = 'Update Porcelain';
             await React.act(async () => { navigation.navigate('tabs'); });
             expect(draft.closest('[data-docked="true"]')).not.toBeNull();
+            // The file ends above the composer, which stands on the tab bar: its page leaves no second gap for that bar.
+            expect(container.querySelector('button')!.dataset.bottomCleared).toBe('true');
             container.querySelector('button')!.focus();
             expect(document.activeElement?.textContent).toBe('B6');
             await React.act(async () => { navigation.goBack(); });
