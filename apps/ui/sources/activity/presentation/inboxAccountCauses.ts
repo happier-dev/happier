@@ -4,6 +4,7 @@ import { isSessionRuntimeIssueSignInFailure } from '@happier-dev/protocol/sessio
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionListPresentationRuntime } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { isSessionStoppedOrArchived } from '@/sync/domains/session/control/sessionStopHold';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
@@ -58,7 +59,8 @@ export function projectInboxAccountCauses(
     for (const candidate of candidates) {
         const { address } = candidate;
         const scope = readOwnedSessionScope(candidate, audience);
-        if (!address || !scope) continue;
+        // A sign-in never starts again what a person stopped.
+        if (!address || !scope || isSessionStoppedOrArchived(candidate.session)) continue;
         const itemKey = sessionAddressKey(address);
         owned.set(itemKey, candidate);
         const failure = readSignInFailure(readTurn(candidate));

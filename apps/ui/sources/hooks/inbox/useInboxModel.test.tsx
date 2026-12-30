@@ -998,7 +998,12 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             // Signed in again, the row stays for the work that hasn't gone on.
             await accountStatus('connected');
             expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
-            await publish('signed-out-alone', 'renewed', 'in_progress', 16);
+            // What a person stopped isn't waiting for the sign-in, and nothing of it is left once the other has gone on.
+            const patchRow = (patch: Partial<ReturnType<typeof buildSessionListRenderableFromSession>>) => act(async () =>
+                storage.getState().applyServerScopedSessionListRowPatches(serverId, [{ sessionId: 'signed-out-alone', patch }]));
+            await patchRow({ active: false });
+            await patchRow({ workerQuestionHandling: { answersWorkerQuestions: false, explicitlyStopped: true } });
+            expect(standings()).toEqual([{ 'signed-out-pool': 'waiting' }]);
             await publish('signed-out-pool', 'pool-renewed', 'in_progress', 17);
             expect(model?.sharedCauses).toEqual([]);
         } finally { await screen.unmount(); }
