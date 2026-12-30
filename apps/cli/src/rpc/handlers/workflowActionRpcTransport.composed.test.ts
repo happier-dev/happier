@@ -7,6 +7,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, openW
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -28,6 +29,7 @@ import * as daemonControlClient from '@/daemon/controlClient';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
@@ -206,7 +208,9 @@ async function createBoundaryHarness(holdRetainedSource?: () => Promise<void>, s
         finally { boundaryTimings.push({ phase: `GET ${new URL(args[0]).pathname}`, durationMs: performance.now() - startedAt }); }
     });
     const writeHttp = async (url: string, operation: Readonly<Record<string, unknown>>, config: Readonly<{ headers: Record<string, string> }>) => {
-        expect(new URL(url).pathname).toBe('/v3/automations/runs/workflow-storage');
+        const path = new URL(url).pathname;
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return projectAccountRowsReadHttpResponse([], path, operation);
+        expect(path).toBe('/v3/automations/runs/workflow-storage');
         storageOperations.push(operation);
         boundaryObservations.push(`POST ${new URL(url).pathname} ${String(operation.operation)}`);
         if (operation.operation === 'get' && acceptedEnvelope === undefined) {
