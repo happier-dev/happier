@@ -1229,6 +1229,24 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         }
     });
 
+    it.each([
+        { helper: 'in a worktree of its own', rootPath: '/worktrees/calm-otter', shown: true },
+        { helper: 'in the folder of its lead', rootPath: '/repo/', shown: false },
+    ])('says where the edits of a helper land when it works $helper', async ({ rootPath, shown }) => {
+        runState = liveRun({ workspace: { serverId, workspaceId: 'helper-folder', machineId: 'm1', rootPath } });
+        await mount();
+        await loaded();
+        expect(screen.getTextContent().includes('calm-otter')).toBe(shown);
+        // Live updates leave the folder out: it stays on the page the person already reads.
+        const { workspace: _workspace, ...pushed } = liveRun({ turnInFlight: true });
+        await act(async () => notifyExecutionRunActivityFromUpdate(serverId, { type: 'execution-run-updated', sessionId: 's1', run: pushed }));
+        expect(info().run.turnInFlight).toBe(true);
+        expect(screen.getTextContent().includes('calm-otter')).toBe(shown);
+        await menu();
+        expect(screen.findAllByTestId('session-run-menu-fact-folder').length > 0).toBe(shown);
+        expect(screen.getTextContent().includes('/worktrees/calm-otter')).toBe(shown);
+    });
+
     it('shows the provider rate limit and scheduled retry in detached Run details', async () => {
         runState = liveRun({ usageLimitRecovery: {
             status: 'waiting', reason: 'rate_limit', resetAtMs: null, nextCheckAtMs: Date.now() + 60_000,

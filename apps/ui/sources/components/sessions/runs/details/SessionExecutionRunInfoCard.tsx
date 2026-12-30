@@ -18,6 +18,7 @@ import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExec
 import { readExecutionRunModelId, resolveExecutionRunSelectionParts, resolveRunAnsweringEngine, resolveRunNativeModelLabel, type RunNativeModelCatalog, type RunSessionModels } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
 import { useExecutionRunSourceLabel } from '@/components/sessions/runs/useExecutionRunSourceLabel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
+import type { ExecutionRunFolder } from '@/components/sessions/runs/details/useExecutionRunFolder';
 import { ExecutionRunActionsMenu, type ExecutionRunMenuFact } from '@/components/sessions/runs/details/ExecutionRunActionsMenu';
 import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -155,6 +156,8 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     /** The machine the Run works on, by name. A walkthrough conversation names it beside its model (lab WT3-D3). */
     machineName?: string | null;
     machineReachable?: boolean;
+    /** Where the Run's edits land, when that is not its lead's folder. */
+    folder?: ExecutionRunFolder | null;
     stopAction?: Readonly<{ stopping: boolean; onStop: () => void }> | null;
     deleteAction?: Readonly<{ pending: boolean; onDelete: () => void }> | null;
     cancelResponseAction?: Readonly<{ pending: boolean; onCancel: () => void }> | null;
@@ -201,6 +204,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     const facts = React.useMemo<readonly ExecutionRunMenuFact[]>(() => {
         const next: ExecutionRunMenuFact[] = [];
         if (agentAndModel) next.push({ id: 'agent', label: t('runPage.menu.agent'), value: agentAndModel });
+        if (props.folder) next.push({ id: 'folder', label: t('sessionPages.info.folder'), value: props.folder.path });
         if (permissionLabel) next.push({ id: 'permissions', label: t('runPage.menu.permissions'), value: permissionLabel });
         if (props.run.runClass === 'bounded' || props.run.runClass === 'long_lived') {
             next.push({
@@ -221,7 +225,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
         if (props.daemonProcessLine) next.push({ id: 'process', label: t('runPage.menu.process'), value: props.daemonProcessLine });
         next.push({ id: 'run', label: t('runPage.menu.run'), value: props.run.runId });
         return next;
-    }, [agentAndModel, permissionLabel, props.daemonProcessLine, props.run.runClass, props.run.runId, startedAtMs, tookSeconds]);
+    }, [agentAndModel, permissionLabel, props.daemonProcessLine, props.folder, props.run.runClass, props.run.runId, startedAtMs, tookSeconds]);
 
     // A walkthrough conversation is a talk with what wrote the walkthrough (lab WT3-D3): its own mark, then the
     // model and the machine. The route, permissions and origin stay in ⋯ with the Run's other facts.
@@ -233,6 +237,8 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
         if (modelLabel) meta.push({ key: 'model', text: modelLabel });
         if (props.machineName) meta.push({ key: 'machine', text: props.machineName, icon: 'desktop', shrink: true });
     } else {
+        // First on the line: facts that do not fit drop from the end, and this one says where the edits are.
+        if (props.folder) meta.push({ key: 'folder', text: props.folder.name, icon: 'folder' });
         // One fact each: the header separates and wraps them, so a line never ends on a lone separator.
         agentAndModelParts.forEach((text, index) => meta.push({ key: `agent:${index}`, text }));
         if (permissionLabel) meta.push({ key: 'permissions', text: permissionLabel });

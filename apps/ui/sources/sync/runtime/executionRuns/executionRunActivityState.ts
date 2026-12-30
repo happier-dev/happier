@@ -1,9 +1,11 @@
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExecutionRunActivityNotification } from './executionRunActivityBus';
 
-/** A live update carries no title or label: the row that is already known keeps its own. */
-export function keepKnownRunDisplay(next: ExecutionRunPublicState, known: ExecutionRunPublicState | undefined): ExecutionRunPublicState {
-    return next.display || !known?.display ? next : { ...next, display: known.display };
+/** A live update carries no title, label or folder: the Run that is already known keeps its own. */
+export function keepKnownRunDetails(next: ExecutionRunPublicState, known: ExecutionRunPublicState | undefined): ExecutionRunPublicState {
+    const display = next.display ? undefined : known?.display;
+    const workspace = next.workspace ? undefined : known?.workspace;
+    return display || workspace ? { ...next, ...(display ? { display } : {}), ...(workspace ? { workspace } : {}) } : next;
 }
 
 /** Apply the bus's validated projection while retaining fetched result fields.
@@ -14,5 +16,5 @@ export function applyExecutionRunActivityState<T extends Readonly<{ run?: Execut
     notification: ExecutionRunActivityNotification,
 ): T | null {
     if (!loaded.run || notification.runId !== loaded.run.runId || !notification.state || notification.terminal) return null;
-    return { ...loaded, run: keepKnownRunDisplay(notification.state, loaded.run) };
+    return { ...loaded, run: keepKnownRunDetails(notification.state, loaded.run) };
 }

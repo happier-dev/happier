@@ -8,7 +8,7 @@ import { ExecutionRunMachineActivityEphemeralV1Schema } from '@happier-dev/proto
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { keepKnownRunDisplay } from './executionRunActivityState';
+import { keepKnownRunDetails } from './executionRunActivityState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -108,7 +108,7 @@ function findKnownRun(roster: Roster, runId: string): ExecutionRunPublicState | 
 }
 
 function applyRunState(roster: Roster, update: ExecutionRunPublicState): void {
-    const state = keepKnownRunDisplay(update, findKnownRun(roster, update.runId));
+    const state = keepKnownRunDetails(update, findKnownRun(roster, update.runId));
     const previous = roster.snapshot.runs;
     const index = previous.findIndex(run => run.runId === state.runId);
     const runs = previous.slice();

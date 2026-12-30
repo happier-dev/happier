@@ -40,6 +40,7 @@ import { readExecutionRunRecoveryWaitTitle, resolveExecutionRunStatusPresentatio
 import { RunWorkNotifications, type RunWorkNotificationSource } from '@/components/sessions/work/RunWorkNotifications';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
+import { useExecutionRunFolder } from '@/components/sessions/runs/details/useExecutionRunFolder';
 import { SessionExecutionRunInfoCard } from '@/components/sessions/runs/details/SessionExecutionRunInfoCard';
 import { VoiceRunWatchControl } from '@/components/sessions/runs/details/VoiceRunWatchControl';
 import {
@@ -981,6 +982,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && !canSend && (interactionAffordances.canResume || resumeNeedsInput);
     // The conversation this Run was started from (Ask Agent), named in the header and shown as the
     // body's context chip. Its source is qualified by the captured Home.
+    const runFolder = useExecutionRunFolder(state.status === 'loaded' ? state.run.workspace : undefined, session, pendingScopeServerId);
     const discussionOrigin = state.status === 'loaded' ? readRunDiscussionOrigin(state.run.launchOrigin, explicitServerId ?? session?.serverId) : null;
     const discussionOriginAddress = React.useMemo(
         () => discussionOrigin ? { serverId: discussionOrigin.serverId } : null,
@@ -1554,6 +1556,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         originTitle={discussionOriginTitle}
                         machineName={machine.name}
                         machineReachable={machineReachable}
+                        folder={runFolder}
                         attention={attention}
                         setupWait={setupWait}
                         stopAction={canMutateRunViaSessionRpc && state.run.status === 'running'
