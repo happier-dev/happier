@@ -2189,8 +2189,9 @@ describe('startDaemonSessionControlRuntime', () => {
 
             signIns.length = 0;
             await expect.soft(switchAccount({ sessionId: 'parent', agentId: 'codex', bindings: named }, new AbortController().signal))
-                .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+                .resolves.toEqual({ ok: false, errorCode: 'profile_action_required' });
             expect.soft(signIns).toEqual([]);
+            expect.soft(guest.lentConnectedAccounts.size).toBe(0);
 
             // An account the guest lent to this Session keeps answering from what was lent, and nobody here renews or pauses it.
             const requestAuth = connectedAccountRequestAuthServiceDependenciesCapture.current;
