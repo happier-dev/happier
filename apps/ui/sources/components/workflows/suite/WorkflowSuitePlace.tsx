@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { setWorkflowDefaultField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -26,7 +28,12 @@ export function WorkflowSuitePlace(props: Readonly<{
     }), [draftStore, editable, onChange, value]);
     return (
         <WorkflowMachinePresetReviewProvider draftStore={draftStore}>
-            <WorkflowProjectTargetControl {...props.target} purpose="workflow" presentation="chip" ref={props.whereRef} workspace={workspace} testIDPrefix={props.testIDPrefix} />
+            <View style={styles.row}>
+                <WorkflowProjectTargetControl {...props.target} purpose="workflow" presentation="chip" ref={props.whereRef} workspace={workspace} testIDPrefix={props.testIDPrefix} />
+            </View>
         </WorkflowMachinePresetReviewProvider>
     );
 }
+
+// A place nobody can change here is one chip, which keeps its own width.
+const styles = StyleSheet.create({ row: { flexDirection: 'row' } });
