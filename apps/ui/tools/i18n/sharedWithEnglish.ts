@@ -49,6 +49,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'tint', 'token', 'tokens', 'totals', 'traces', 'transport', 'upstream', 'urgent', 'variable', 'variables',
         'variant', 'versions', 'via', 'webview', 'workers', 'zoom',
         'prefix', 'trivial',
+        'feature', 'flags',
     ]),
     de: new Set([
         'admin', 'admins', 'agent', 'agents', 'analytics', 'api', 'app', 'apps', 'args', 'argument', 'audio', 'aurora',
@@ -85,6 +86,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'builds', 'trivial',
         'tests',
         'tester',
+        'test',
     ]),
     es: new Set([
         'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'bio', 'bot', 'bots', 'bucket', 'bytes', 'chat',
@@ -98,6 +100,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'token', 'tokens', 'upstream', 'variable', 'variables', 'widget', 'widgets', 'workers', 'worktree',
         'worktrees', 'zoom',
         'trivial',
+        'feature', 'flags',
     ]),
     fr: new Set([
         'absent', 'accent', 'action', 'actions', 'active', 'admin', 'admins', 'agent', 'agents', 'animations', 'app',
@@ -135,6 +138,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'builds',
         'test',
         'tests',
+        'feature', 'flags',
     ]),
     it: new Set([
         'account', 'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'backup', 'badge', 'bio', 'bot', 'branch',
@@ -184,6 +188,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'issue',
         'upload',
         'builds', 'host', 'trivial',
+        'feature', 'flags',
     ]),
     ru: new Set([
         'auth', 'basic', 'pull', 'push', 'rebase', 'replay', 'request', 'steal', 'upstream',
