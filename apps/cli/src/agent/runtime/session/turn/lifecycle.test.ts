@@ -676,6 +676,99 @@ describe('createSessionTurnLifecycle', () => {
     });
 
     it.each([
+        { name: 'ordered joined tests: first conditional runner fails', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: second conditional runner fails', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: all conditional runners pass on retry', calls: [
+            ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: first launcher directory fails', calls: [
+            ['pnpm --dir x exec vitest run a.test.ts && pnpm --dir y exec vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: first runner fails after changing directory', calls: [
+            ['cd x && vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: second sequential runner fails', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: runner order lets a later standalone retry clear the second conditional failure', calls: [
+            ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+            ['vitest run b.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: a standalone retry clears the first runner in its launcher directory', calls: [
+            ['pnpm --dir x exec vitest run a.test.ts && pnpm --dir y exec vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+            ['pnpm --dir x exec vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: the first sequential failure survives the second runner passing', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
+            ['vitest run b.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'ordered joined tests: a partial report proves a failure that a standalone retry cannot clear', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)', 0],
+            ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'ordered joined tests: a complete passing retry clears the unattributed failure', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)', 0],
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'joined tests: conditional commit retains a failure', calls: [
+            ['pnpm test && git commit -m work', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'joined tests: sequential commit retains a failure despite exit zero', calls: [
+            ['pnpm test; git commit -m work', 'Tests  1 failed | 2 passed (3)\n[main abc1234] work', 0],
+        ], failed: true },
+        { name: 'joined tests: passing conditional retry clears a failure', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test && git commit -m work', 'Tests  3 passed (3)\n[main abc1234] work', 0],
+        ], failed: false },
+        { name: 'joined tests: passing sequential retry clears a failure', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test; git commit -m work', 'Tests  3 passed (3)\n[main abc1234] work', 0],
+        ], failed: false },
+        { name: 'joined tests: standalone retries clear a failing chain', calls: [
+            ['vitest run a.test.ts && pytest b_test.py', 'Tests  1 passed (1)\n1 failed in 0.02s', 1],
+            ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+            ['pytest b_test.py', '1 passed in 0.02s', 0],
+        ], failed: false },
+        { name: 'joined tests: standalone failure selects the trigger', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'joined tests: standalone passing retry clears the trigger', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test', 'Tests  3 passed (3)', 0],
+        ], failed: false },
+        { name: 'joined tests: sequential git status leaves an attributable failure', calls: [
+            ['pnpm test; git status', 'Tests  1 failed | 2 passed (3)\nOn branch main', 0],
+        ], failed: true },
+        { name: 'joined tests: conditional git status leaves an attributable failure', calls: [
+            ['pnpm test && git status', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'joined tests: replayed failure is neutral', calls: [
+            ['pnpm test; cat previous.log', 'Tests  1 failed | 2 passed (3)', 0],
+        ], failed: false },
+        { name: 'joined tests: replayed success is neutral', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test; cat previous.log', 'Tests  3 passed (3)', 0],
+        ], failed: true },
+        { name: 'joined tests: one of two distinct failures is still outstanding after a retry', calls: [
+            ['vitest run a.test.ts; pytest b_test.py', 'Tests  1 failed (1)\n1 failed in 0.02s', 1],
+            ['pytest b_test.py', '1 passed in 0.02s', 0],
+        ], failed: true },
+        { name: 'joined tests: independent passing retries clear both distinct failures', calls: [
+            ['vitest run a.test.ts; pytest b_test.py', 'Tests  1 failed (1)\n1 failed in 0.02s', 1],
+            ['pytest b_test.py', '1 passed in 0.02s', 0],
+            ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'joined tests: same-format output does not clear a prior failure', calls: [
+            ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
         { name: 'a Windows test executable', calls: [
             ['pytest.exe', '1 failed in 0.02s', 1],
         ], failed: true },
@@ -816,7 +909,7 @@ describe('createSessionTurnLifecycle', () => {
             ['cd tools && vitest run', 'Tests  1 passed (1)', 0],
         ], failed: true },
         { name: 'a broader Vitest run passes after a chained run in another directory failed', calls: [
-            ['vitest run a.test.ts && cd app && vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['pytest b_test.py && cd app && vitest run a.test.ts', '1 passed in 0.02s\nTests  1 failed (1)', 1],
             ['vitest run', 'Tests  1 passed (1)', 0],
         ], failed: true },
         { name: 'pnpm test passes after pnpm test a failed', calls: [

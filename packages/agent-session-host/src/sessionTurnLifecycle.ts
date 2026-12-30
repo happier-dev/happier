@@ -9,7 +9,7 @@ import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
     readTestRunCallEvidence, readToolCallPullRequestEvidence,
-    resolvePullRequestCallResult, resolveTestRunCallResult,
+    resolvePullRequestCallResult, resolveTestRunCallResults,
     projectPullRequestFacts, type PullRequestObservation,
 } from './turnToolFacts.js';
 
@@ -136,6 +136,13 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     const failedTestCommands = new Set<string>();
     const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
+    const readCoveredTestFailures = (invocationKey: string) => {
+        const goPackagePrefix = invocationKey.endsWith('\u0000go test ./...') ? invocationKey.slice(0, -3) : undefined;
+        return [...failedTestCommands].filter(key =>
+            key === invocationKey || key.startsWith(`${invocationKey} `)
+            || (goPackagePrefix !== undefined && key.startsWith(goPackagePrefix)
+                && /^[\w-]+(?:\/[\w-]+)*(?: |$)/.test(key.slice(goPackagePrefix.length))));
+    };
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
         const facts = {
@@ -514,16 +521,11 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 }
                 const testRun = pendingTestRunCalls.get(event.toolCallId);
                 if (testRun) {
-                    const { invocationKey } = testRun;
-                    const goPackagePrefix = invocationKey.endsWith('\u0000go test ./...') ? invocationKey.slice(0, -3) : undefined;
-                    const coveredFailures = [...failedTestCommands].filter(key =>
-                        key === invocationKey || key.startsWith(`${invocationKey} `)
-                        || (goPackagePrefix !== undefined && key.startsWith(goPackagePrefix)
-                            && /^[\w-]+(?:\/[\w-]+)*(?: |$)/.test(key.slice(goPackagePrefix.length))));
-                    const failed = resolveTestRunCallResult(testRun, event.output, event.isError === true, coveredFailures.length > 0);
-                    if (failed === true) failedTestCommands.add(invocationKey);
-                    if (failed === false) {
-                        for (const key of coveredFailures) failedTestCommands.delete(key);
+                    for (const { invocationKey, failed } of resolveTestRunCallResults(
+                        testRun, event.output, event.isError === true, key => readCoveredTestFailures(key).length > 0,
+                    )) {
+                        if (failed) failedTestCommands.add(invocationKey);
+                        else for (const key of readCoveredTestFailures(invocationKey)) failedTestCommands.delete(key);
                     }
                 }
             }

@@ -609,7 +609,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         const current = await createSourceSession();
         const trigger = await createLifecycleTrigger({
             ...current,
-            events: ["turnTestsFailed"],
+            events: ["parentTurnCompleted"],
             filter: { v: 1, all: [{ field: "/testsFailed", op: "eq", value: true }] },
         });
         const directory = await mkdtemp(join(tmpdir(), "happier-test-signal-"));
@@ -675,6 +675,16 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             await writeFile(join(directory, "package.json"), JSON.stringify({ scripts: { build: "node build.cjs" } }));
             await runTurn("turn-test-before-build", [[`${runner}; npm run build`, 0]]);
 
+            const gitSetup = spawnSync("git", ["-c", "init.templateDir=", "init", "--quiet"], {
+                cwd: directory, encoding: "utf8",
+            });
+            if (gitSetup.error) throw gitSetup.error;
+            expect(gitSetup.status, gitSetup.stderr).toBe(0);
+            const commit = "GIT_AUTHOR_NAME=Happier GIT_AUTHOR_EMAIL=happier@example.test "
+                + "GIT_COMMITTER_NAME=Happier GIT_COMMITTER_EMAIL=happier@example.test "
+                + "git commit --no-gpg-sign --allow-empty --quiet -m probe";
+            await runTurn("turn-test-before-commit", [[`${runner}; ${commit}`, 0]]);
+
             await writeFile(join(directory, "previous.txt"), "# pass 2\n# fail 1\n");
             await writeFile(join(directory, "build.cjs"), "process.exitCode = 1;\n");
             await runTurn("turn-skipped-after-replay", [[`cat previous.txt; npm run build && ${runner}`, 1]]);
@@ -713,7 +723,8 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 [unrelatedStatus, 0, writeFailingTest], [unrelatedStatus, 0, repairTest],
             ]);
             expect(await readFiredTurnIds(trigger.id)).toEqual([
-                failedTurnId, "turn-passing-other-tests", "turn-test-before-build", "turn-quiet-rerun-with-unrelated-status",
+                failedTurnId, "turn-passing-other-tests", "turn-test-before-build", "turn-test-before-commit",
+                "turn-quiet-rerun-with-unrelated-status",
             ]);
         } finally {
             lifecycle.dispose();

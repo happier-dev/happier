@@ -226,8 +226,8 @@ function afterOptions(
     return index;
 }
 
-function isTestRun(words: readonly string[]): boolean {
-    if (isHelp(words) || words.includes('--version')) return false;
+function readTestRunner(words: readonly string[]): string | undefined {
+    if (isHelp(words) || words.includes('--version')) return undefined;
     let index = 0;
     while (index < words.length) {
         const word = words[index]!;
@@ -257,7 +257,7 @@ function isTestRun(words: readonly string[]): boolean {
                 }
                 if (command === 'pnpm' && words[index] === 'recursive') index++;
                 const subcommand = words[index] ?? '';
-                if (dependencyCommands.has(subcommand)) return false;
+                if (dependencyCommands.has(subcommand)) return undefined;
                 if (subcommand === 'exec'
                     || (subcommand === 'x' && (command === 'npm' || command === 'bun'))
                     || (subcommand === 'dlx' && (command === 'pnpm' || command === 'yarn'))) {
@@ -267,8 +267,8 @@ function isTestRun(words: readonly string[]): boolean {
                 if (subcommand === 'run' || subcommand === 'run-script') {
                     index = afterOptions(words, index + 1, launcherOptionsWithValue);
                 }
-                if (/^test(?::\S+)?$/.test(words[index] ?? '')) return true;
-                if (command === 'npm' && subcommand !== 'run' && subcommand !== 'run-script') return false;
+                if (/^test(?::\S+)?$/.test(words[index] ?? '')) return command;
+                if (command === 'npm' && subcommand !== 'run' && subcommand !== 'run-script') return undefined;
                 continue;
             }
             case 'npx': case 'bunx':
@@ -277,40 +277,49 @@ function isTestRun(words: readonly string[]): boolean {
             case 'uv': case 'poetry': case 'bundle': {
                 index = afterOptions(words, index + 1, launcherOptionsWithValue);
                 if (command === 'uv' && words[index] === 'tool') index++;
-                if (words[index] !== (command === 'bundle' ? 'exec' : 'run')) return false;
+                if (words[index] !== (command === 'bundle' ? 'exec' : 'run')) return undefined;
                 index = afterOptions(words, index + 1, launcherOptionsWithValue);
                 continue;
             }
         }
 
-        switch (windowsLauncher ? command : executable) {
+        const runner = windowsLauncher ? command : executable;
+        switch (runner) {
             case 'node': {
                 const flag = afterOptions(words, index + 1, nodeOptionsWithValue, '--test');
-                return words[flag] === '--test' && words[flag - 1] !== '--';
+                return words[flag] === '--test' && words[flag - 1] !== '--' ? runner : undefined;
             }
             case 'playwright':
-                return words[index + 1] === 'test';
+                return words[index + 1] === 'test' ? runner : undefined;
             case 'pytest': case 'vitest': case 'jest': case 'mocha': case 'rspec': case 'phpunit':
-                return true;
+                return runner;
             // These take a list of targets, so a test target can follow others.
             case 'make': case 'rake': case 'mvn': case 'mvnw': case 'gradle': case 'gradlew':
-                return words.slice(index + 1).some(word => /^test(?::\S+)?$/.test(word));
+                return words.slice(index + 1).some(word => /^test(?::\S+)?$/.test(word)) ? runner : undefined;
             case 'deno': case 'go': case 'cargo': case 'dotnet': case 'swift': case 'mix':
             case 'rails': case 'composer':
-                return /^test(?::\S+)?$/.test(words[afterOptions(words, index + 1, launcherOptionsWithValue)] ?? '');
+                return /^test(?::\S+)?$/.test(words[afterOptions(words, index + 1, launcherOptionsWithValue)] ?? '') ? runner : undefined;
             default:
-                return false;
+                return undefined;
         }
     }
-    return false;
+    return undefined;
 }
+
+type TestRunnerEvidence = Readonly<{
+    invocationKey: string;
+    status: 'runner' | 'success-only' | 'unrelated';
+    reporter: 'js' | 'pytest' | 'node' | 'cargo' | 'go' | undefined;
+}>;
 
 type TestRunCallEvidence = Readonly<{
     command: string;
-    invocationKey: string;
-    status: 'runner' | 'success-only' | 'unrelated';
-    output: 'runner' | 'runner-summary';
+    runners: readonly TestRunnerEvidence[];
+    ownsOutput: boolean;
+    order?: 'conditional' | 'sequential';
 }>;
+
+type TestRunOutcome = Readonly<{ invocationKey: string; failed: boolean }>;
 
 function canShareTestOutput(line: string): boolean {
     // Limit mixed output to routine setup and follow-up. Arbitrary commands can replay old runner summaries.
@@ -332,56 +341,165 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const command = extractShellCommand(input);
     if (!command) return null;
     const parts = readShellCommandParts(command);
-    const runners = parts.map(({ source, words }) =>
-        // Go's verbose flag changes the output, while keeping the same set of tests.
-        isTestRun(words) ? source.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1') : undefined);
-    const runner = runners.reduce((last, key, index) => key === undefined ? last : index, -1);
-    if (runner < 0) return null;
     const firstWithSuccess = firstCommandWithOwnSuccess(parts);
-    const status = runner < firstWithSuccess ? 'unrelated'
-        : runner === parts.length - 1 ? 'runner' : 'success-only';
-    // In an all-test chain, even the runner that stopped the chain owns its output.
-    const runnerChain = firstWithSuccess === 0 && runners.every(Boolean);
-    const invocation = runners[runner]!;
-    const prelude = parts.slice(0, runner);
-    const directoryChanges = prelude.filter(({ words }) => words[0] === 'cd');
-    const mixedChain = prelude.some((_, index) =>
-        runners[index] !== undefined && (directoryChanges.length > 0 || runners[index] !== invocation));
-    // Match mixed chains exactly. For single-scope runs, put the directory identity before the invocation
-    // so comparing invocation prefixes cannot cross directories.
-    const invocationKey = mixedChain ? `${JSON.stringify(command)}\u0000`
-        : `${JSON.stringify(directoryChanges.map(({ source, followedBy }) => [source, followedBy]))}\u0000${invocation}`;
-    const ownsOutput = runnerChain || runner === readOutputOwner(parts, /^cd\s/);
-    // Other commands can share the runner's output on either side. Generic
-    // diagnostics could be theirs, so only a runner summary counts there.
-    const output = ownsOutput ? 'runner'
-        : prelude.every(({ words, followedBy }, index) =>
-            !followedBy?.startsWith('|') && (runners[index] === invocation || canShareTestOutput(words.join(' '))))
-            && readOutputOwner(parts.slice(runner), /^$/, canShareTestOutput) === 0
-            ? 'runner-summary' : undefined;
-    return output ? { command, invocationKey, status, output } : null;
+    const directoryChanges: [string, string | undefined][] = [];
+    const candidates = parts.map(({ source, words, followedBy }, index): TestRunnerEvidence | undefined => {
+        if (words[0] === 'cd') directoryChanges.push([source, followedBy]);
+        const runner = readTestRunner(words);
+        if (!runner) return undefined;
+        // Go's verbose flag changes the output, while keeping the same set of tests.
+        const invocation = source.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1');
+        return {
+            invocationKey: `${JSON.stringify(directoryChanges)}\u0000${invocation}`,
+            status: index < firstWithSuccess ? 'unrelated' : index === parts.length - 1 ? 'runner' : 'success-only',
+            reporter: readTestReporter(runner),
+        };
+    });
+    const firstRunner = candidates.findIndex(candidate => candidate !== undefined);
+    if (firstRunner < 0) return null;
+    const ownsOutput = (firstWithSuccess === 0 && candidates.every(Boolean))
+        || firstRunner === readOutputOwner(parts, /^cd\s/);
+    const sharesOutput = parts.every(({ words }, index) => {
+        if (parts[index - 1]?.followedBy?.startsWith('|')) {
+            return candidates[index - 1] !== undefined && /^tail(?: (?:-n )?-?\d+)?$/.test(words.join(' '));
+        }
+        return candidates[index] !== undefined || canShareTestOutput(words.join(' '))
+            || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
+    });
+    if (!ownsOutput && !sharesOutput) return null;
+    const order = firstWithSuccess === 0 && parts.every(({ words }, index) => candidates[index] || words[0] === 'cd')
+        ? 'conditional'
+        : candidates.every(Boolean) && parts.every(({ followedBy }) => followedBy === undefined || /^[;\n]+$/.test(followedBy))
+            ? 'sequential' : undefined;
+    return { command, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
 }
 
-/** Reports the runner's failure or success. An ambiguous result leaves the previous fact alone. */
-export function resolveTestRunCallResult(
-    { command, output: outputEvidence, status }: TestRunCallEvidence,
-    output: unknown,
-    isError: boolean,
-    retryingFailure: boolean,
-): boolean | undefined {
-    const exitCode = readToolExitCode(output);
-    const failed = isError || (exitCode !== undefined && exitCode !== 0);
-    // Not every Agent reports how a command ended.
-    const passed = !isError && exitCode === 0;
-    const text = (typeof output === 'string' ? output : (JSON.stringify(output) ?? '')
+function readTestReporter(runner: string): TestRunnerEvidence['reporter'] {
+    switch (runner) {
+        case 'vitest': case 'jest': return 'js';
+        case 'pytest': case 'node': case 'cargo': case 'go': return runner;
+        default: return undefined;
+    }
+}
+
+function readTestOutput(command: string, output: unknown): string {
+    return (typeof output === 'string' ? output : (JSON.stringify(output) ?? '')
         .replace(/\\[nr]|":"/g, '\n').replace(/\\t/g, '\t').replace(/\\u001b/gi, '\u001b'))
         .replace(/\u001b\[[\d;]*m/g, '')
         .replace(/[^\r\n]+/g, line => {
             const printed = line.replace(/^[\s"{}]+|[\s"{},]+$/g, '');
             return printed && command.includes(printed) ? '' : line;
         });
+}
+
+function readSummaryReporter(groups: RegExpMatchArray['groups']): TestRunnerEvidence['reporter'] {
+    if (groups?.js !== undefined) return 'js';
+    if (groups?.pytest !== undefined) return 'pytest';
+    if (groups?.nodeFailed !== undefined) return 'node';
+    if (groups?.cargo !== undefined) return 'cargo';
+    if (groups?.goTest !== undefined || groups?.goPackage !== undefined) return 'go';
+    return undefined;
+}
+
+/** Uses shell order when each summary identifies one invocation. */
+function readOrderedTestResults(
+    { runners, order }: TestRunCallEvidence,
+    summaries: readonly RegExpMatchArray[],
+    failed: boolean,
+): TestRunOutcome[] | undefined {
+    if (!order || summaries.length === 0 || summaries.length > runners.length) return undefined;
+    if (order === 'conditional' ? !failed : summaries.length !== runners.length) return undefined;
+
+    const results: TestRunOutcome[] = [];
+    for (const [index, summary] of summaries.entries()) {
+        const runner = runners[index]!;
+        const reporter = readSummaryReporter(summary.groups);
+        // Go and Cargo can emit several matching summaries from one invocation.
+        if (reporter !== runner.reporter || reporter === 'go' || reporter === 'cargo') return undefined;
+        const outcome = resolveTestRunnerResult('unrelated', [summary], false, false, false);
+        if (outcome === undefined || (order === 'conditional' && outcome !== (index === summaries.length - 1))) return undefined;
+        results.push({ invocationKey: runner.invocationKey, failed: outcome });
+    }
+    return results;
+}
+
+/** Reports attributable results and retains a proven failure whose invocation is unknown. */
+export function resolveTestRunCallResults(
+    evidence: TestRunCallEvidence,
+    output: unknown,
+    isError: boolean,
+    isRetry: (invocationKey: string) => boolean,
+): readonly TestRunOutcome[] {
+    const { command, runners, ownsOutput, order } = evidence;
+    const exitCode = readToolExitCode(output);
+    const failed = isError || (exitCode !== undefined && exitCode !== 0);
+    // Not every Agent reports how a command ended.
+    const passed = !isError && exitCode === 0;
+    const lastRunner = runners.at(-1)!;
+    const text = readTestOutput(command, output);
+    if (runners.every(runner => runner.invocationKey === lastRunner.invocationKey)) {
+        const outcome = resolveTestRunnerResult(lastRunner.status, text.matchAll(runnerSummary), failed, passed,
+            isRetry(lastRunner.invocationKey), ownsOutput ? text : undefined);
+        return outcome === undefined ? [] : [{ invocationKey: lastRunner.invocationKey, failed: outcome }];
+    }
+
+    // Reuse the opaque invocation key for a failure that can only be repaired by proving the whole command passed.
+    const joinedKey = `${JSON.stringify(command)}\u0000`;
+    if (order === 'conditional' && passed) {
+        return [...runners.map(({ invocationKey }) => ({ invocationKey, failed: false })), { invocationKey: joinedKey, failed: false }];
+    }
+    const summaries = [...text.matchAll(runnerSummary)];
+    const ordered = readOrderedTestResults(evidence, summaries, failed);
+    if (ordered) {
+        if (ordered.every(result => !result.failed)) ordered.push({ invocationKey: joinedKey, failed: false });
+        return ordered;
+    }
+
+    // Outside a complete ordered report, a format identifies a runner only when it has one possible source.
+    const byReporter = new Map<TestRunnerEvidence['reporter'], RegExpMatchArray[]>();
+    for (const summary of summaries) {
+        const reporter = readSummaryReporter(summary.groups);
+        const reports = byReporter.get(reporter);
+        if (reports) reports.push(summary);
+        else byReporter.set(reporter, [summary]);
+    }
+    const uniqueReporters = new Map<TestRunnerEvidence['reporter'], boolean>();
+    for (const { reporter } of runners) uniqueReporters.set(reporter, !uniqueReporters.has(reporter));
+    const hasOpaqueRunner = uniqueReporters.has(undefined);
+    const hasKnownReport = runners.some(({ reporter }) => byReporter.has(reporter));
+    const results: TestRunOutcome[] = [];
+    for (const runner of runners) {
+        const uniqueReporter = uniqueReporters.get(runner.reporter) === true
+            && (runner.reporter === undefined ? !hasKnownReport : !hasOpaqueRunner);
+        if (!uniqueReporter && summaries.length > 0) continue;
+        const reports = runner.reporter === undefined ? summaries : byReporter.get(runner.reporter) ?? [];
+        const outcome = resolveTestRunnerResult(runner.status, reports, failed, passed, isRetry(runner.invocationKey));
+        if (runner.reporter === undefined && uniqueReporter) byReporter.clear();
+        else if (uniqueReporter) byReporter.delete(runner.reporter);
+        if (outcome !== undefined) results.push({ invocationKey: runner.invocationKey, failed: outcome });
+    }
+    if (results.length === runners.length && results.every(result => !result.failed)) {
+        results.push({ invocationKey: joinedKey, failed: false });
+    } else if (!passed || runners.some(runner => runner.status === 'unrelated')) {
+        const unassigned = [...byReporter.values()].flat();
+        const reportedFailure = unassigned.some(summary =>
+            resolveTestRunnerResult('unrelated', [summary], false, false, false) === true);
+        const ownedFailure = summaries.length === 0 && ownsOutput
+            && resolveTestRunnerResult('unrelated', [], failed, passed, false, text) === true;
+        if (reportedFailure || ownedFailure) results.push({ invocationKey: joinedKey, failed: true });
+    }
+    return results;
+}
+
+function resolveTestRunnerResult(
+    status: TestRunnerEvidence['status'],
+    summaries: Iterable<RegExpMatchArray>,
+    failed: boolean,
+    passed: boolean,
+    retryingFailure: boolean,
+    text?: string,
+): boolean | undefined {
     // Prefer the last runner summary to failure-shaped text earlier in the output.
-    const summaries = text.matchAll(runnerSummary);
     let reportedFailure: boolean | 'empty' | undefined;
     for (const { groups } of summaries) {
         const counts = groups?.js ?? groups?.pytest ?? groups?.cargo;
@@ -407,13 +525,13 @@ export function resolveTestRunCallResult(
         return reportedFailure;
     }
     // Other runners word their summary differently. Their text only counts while the status doesn't say they passed.
-    if (outputEvidence === 'runner' && !(status !== 'unrelated' && passed)
+    if (text !== undefined && !(status !== 'unrelated' && passed)
         && (/\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?)\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
             || /\bfail(?:ed|ures):\s*[1-9]/i.test(text)
             || /^[^\w\n]*(?:fail [1-9]\d*|failing tests:)$/m.test(text))) return true;
     // A run covering a failed command can pass without reporting a summary.
     if (passed && status !== 'unrelated' && retryingFailure) return false;
-    if (failed || outputEvidence !== 'runner') return undefined;
+    if (failed || text === undefined) return undefined;
     return /\b[1-9]\d*\s+(?:tests?\s+)?passed\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)
         ? false : undefined;
 }
