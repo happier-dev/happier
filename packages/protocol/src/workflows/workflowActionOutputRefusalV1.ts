@@ -1,4 +1,4 @@
-import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, LOCAL_SERVICE_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
 import { ComputerActionResultV1Schema } from '../computer/v1.js';
@@ -7,6 +7,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymen
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { DaemonLocalServiceLauncherStartResponseV1Schema } from '../local/services/launcher/v1.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import {
   ReviewCommentPublicationPlanV1Schema,
@@ -94,6 +95,12 @@ export function readWorkflowActionOutputRefusalV1(
   purpose?: WorkflowDefinitionV1['purpose'],
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
+  if (actionId === LOCAL_SERVICE_START_ACTION_ID_V1) {
+    const result = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(output);
+    if (result.success && result.data.reasonCode) {
+      return { code: result.data.reasonCode, ...(result.data.failureCause ? { failureCause: result.data.failureCause } : {}) };
+    }
+  }
   if (ACTION_ID_FAMILIES_V1.browser_automation.some(id => id === actionId)) {
     const result = BrowserAutomationActionResultV1Schema.safeParse(output);
     if (result.success) {

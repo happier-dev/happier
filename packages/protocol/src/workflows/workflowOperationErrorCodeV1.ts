@@ -1,3 +1,4 @@
+import { PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE } from '../actions/projectSetupConsentFailure.js';
 import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/installationKeyRefusalCodesV1.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -21,7 +22,7 @@ const TEST_INBOX_NOT_SET_UP_CODES_V1 = [
 export function isWorkflowNotSetUpCodeV1(code: string | null | undefined): boolean {
   return code === WORKFLOW_NOT_SET_UP
     || code === 'browser_request_unanswered' || code === 'browser_request_rules_unsupported'
-    || code === 'profile_policy_denied' || code === 'approval_requester_unavailable'
+    || code === PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE || code === 'profile_policy_denied' || code === 'approval_requester_unavailable'
     || TEST_INBOX_NOT_SET_UP_CODES_V1.some(inboxCode => inboxCode === code)
     || SUITE_DATABASE_NOT_SET_UP_CODES_V1.some(databaseCode => databaseCode === code);
 }
@@ -36,6 +37,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   WORKFLOW_NOT_SET_UP,
   'browser_request_unanswered', 'browser_request_rules_unsupported',
   ...TEST_INBOX_NOT_SET_UP_CODES_V1,
+  PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE,
   WORKFLOW_TESTS_FAILED,
   WORKFLOW_BROWSER_CHECK_NOT_MET,
   WORKFLOW_PR_HEAD_UNAVAILABLE_V1,

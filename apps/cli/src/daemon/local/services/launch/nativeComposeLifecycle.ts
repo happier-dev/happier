@@ -1,3 +1,4 @@
+import { readDockerPortBindings } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 import { DeploymentCopiesPerComputerV1Schema, projectDeploymentRailpackComposeSelectionV1, resolveDeploymentCopiesPerComputerV1, type DeploymentCopiesPerComputerV1, type DeploymentServiceCopiesPerComputerV1, type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
@@ -23,7 +24,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { authorizePluginExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
-import type { ProjectBuiltinNativeLifecycle, ProjectNativeContainerObservation, ProjectNativeAccountingResult, ProjectNativeRuntimeFacts, ProjectNativeStageOutput } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
+import type { ProjectBuiltinNativeLifecycle, ProjectLoopbackAddress, ProjectNativeContainerObservation, ProjectNativeAccountingResult, ProjectNativeRuntimeFacts, ProjectNativeStageOutput } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { DeploymentImageV1, OwnServerDeploymentInputBasisV1, OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
@@ -430,24 +431,29 @@ function containers(stdout: string, project?: string): readonly Container[] | nu
     }
 }
 
-function endpoint(rows: readonly Container[]): string | null {
-    const ports = new Map<number, Set<string>>();
-    for (const row of rows) for (const [containerPort, publishers] of Object.entries(row.ports)) {
-        if (!containerPort.endsWith('/tcp') || !Array.isArray(publishers)) continue;
-        for (const publisher of publishers) {
-            if (!record(publisher) || !['0.0.0.0', '127.0.0.1', '::', '::1'].includes(String(publisher.HostIp))
-                || typeof publisher.HostPort !== 'string' || !/^\d+$/u.test(publisher.HostPort)) continue;
-            const port = Number(publisher.HostPort);
-            if (Number.isSafeInteger(port) && port >= 1 && port <= 65535) {
-                const hosts = ports.get(port) ?? new Set<string>();
-                hosts.add(String(publisher.HostIp).includes(':') ? '[::1]' : '127.0.0.1');
-                ports.set(port, hosts);
-            }
+function publishedLoopbackAddress(rows: readonly Container[], targetPort?: number): ProjectLoopbackAddress | null {
+    const ports = new Map<number, ProjectLoopbackAddress['host']>();
+    for (const row of rows) {
+        const bindings = readDockerPortBindings(row.ports);
+        if (!bindings) return null;
+        for (const binding of bindings) {
+            if (binding.protocol !== 'tcp' || !binding.host_ip || !binding.published
+                || !/^[0-9]+$/u.test(binding.published)) continue;
+            const port = Number(binding.published);
+            if (port < 1 || port > 65535) continue;
+            if (targetPort !== undefined && binding.target !== targetPort) continue;
+            if (binding.host_ip === '127.0.0.1' || binding.host_ip === '0.0.0.0') ports.set(port, '127.0.0.1');
+            else if (!ports.has(port) && (binding.host_ip === '::1' || binding.host_ip === '::')) ports.set(port, '::1');
         }
     }
-    if (ports.size !== 1) return null;
-    const [port, hosts] = [...ports][0];
-    return `http://${hosts.has('127.0.0.1') ? '127.0.0.1' : '[::1]'}:${port}`;
+    const [address] = ports;
+    return ports.size === 1 && address ? { port: address[0], host: address[1] } : null;
+}
+
+function endpoint(rows: readonly Container[]): string | null {
+    const address = publishedLoopbackAddress(rows);
+    if (!address) return null;
+    return `http://${address.host === '::1' ? '[::1]' : address.host}:${address.port}`;
 }
 
 /** Native process boundaries; tests replace events alongside their existing Docker run boundary. */
@@ -777,6 +783,13 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         readLogRedactionLease(containerIds) {
             return !cleared && launch?.secretRedactionLease?.isActive() && ids?.length === containerIds.length
                 && ids.every(id => containerIds.includes(id)) ? launch?.secretRedactionLease : undefined;
+        },
+        async readPublishedLoopbackAddress(targetPort, signal) {
+            if (cleared) return null;
+            const rows = engineSubscription ? engineRows : await read(signal);
+            signal.throwIfAborted();
+            if (cleared || !rows) return null;
+            return publishedLoopbackAddress(rows.filter(row => row.service === target && row.state === 'running'), targetPort);
         },
         nativeContainers: () => nativeContainers,
         async refreshNativeContainers(options) {

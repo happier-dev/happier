@@ -225,6 +225,7 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     endpointKind: NonNullable<LocalServiceLaunchTargetV1['endpointKind']>;
     retirementSignal: AbortSignal;
     isCurrent(): boolean;
+    readOwnedLoopbackListeners?: ManagedServiceProcessHandle['readOwnedLoopbackListeners'];
     inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>): Promise<ManagedServiceSnapshot>;
     isServing(): boolean;
     controlNative?(operation: 'start' | 'stop' | 'restart', options: Readonly<{ operation: MachineNativeEffectOperation;
@@ -5094,6 +5095,10 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 snapshot: () => withDependencyFailure(process.snapshot().state === 'stopped' && failedSnapshot ? failedSnapshot : wrapped.snapshot()),
                 readHealthSnapshot: () => process.snapshot(),
                 ...(process.expectNativeStop ? { expectNativeStop: process.expectNativeStop } : {}),
+                ...(process.readOwnedLoopbackListeners ? {
+                    readOwnedLoopbackListeners: (signal: AbortSignal, targetPort?: number) =>
+                        process.readOwnedLoopbackListeners!(AbortSignal.any([signal, lifetime.signal]), targetPort),
+                } : {}),
                 async inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>) {
                     if (!process.inspectCurrentOccurrence) throw new Error('preview_target_unresolved');
                     await process.inspectCurrentOccurrence(options);

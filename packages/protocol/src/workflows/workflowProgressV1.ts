@@ -1525,6 +1525,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   browser_check_not_met: { key: 'workflows.problem.browserCheckNotMet', text: 'The page did not match the browser check.' },
   browser_request_rules_unsupported: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
   browser_request_unanswered: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  project_environment_binding_unavailable: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
   test_inbox_service_missing: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
   test_inbox_service_unavailable: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
   test_inbox_invalid_pattern: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },

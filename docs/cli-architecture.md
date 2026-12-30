@@ -156,6 +156,21 @@ until its owned process settles. Missing activation or failed preparation leaves
 the service usable and reports capture unavailability; launch does not wait for
 plugin activation or upstream connectivity.
 
+A Project app launch can select the same Project mailbox used by the Test Inbox
+read. The workflow retains the Project service ID and app variable name. At
+launch, the requester's Project service scope identifies the mailbox. For
+command mailboxes, the launcher checks the managed process tree's loopback
+listeners for the Mailpit SMTP greeting. For Compose mailboxes, it checks the
+published loopback mapping of Mailpit's default SMTP container port (1025).
+Test Inbox reads use the published mapping of the default HTTP container port
+(8025). The launcher supplies the verified SMTP URL in the host app's private
+launch environment.
+
+Test mode supplies Saved Secret references by declared app secret variable name.
+The launcher combines them with Workflow branch bindings and refuses overlapping
+variables. The requester's existing Saved Secret owner resolves the combined
+reference overlay and materializes it for the private child environment.
+
 This development-source implementation has composed PostgreSQL,
 daemon and native-launch validation pending; it does not establish release
 availability.

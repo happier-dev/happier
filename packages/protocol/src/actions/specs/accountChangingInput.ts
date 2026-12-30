@@ -34,5 +34,5 @@ export function workflowChangesAccount(definition: unknown): boolean {
 function containsSavedSecret(value: unknown): boolean {
   if (typeof value === 'string') return value.includes(SHARED_SAVED_SECRET_REF_V1_PREFIX);
   if (Array.isArray(value)) return value.some(containsSavedSecret);
-  return isRecord(value) && (value.environmentBindings != null || Object.values(value).some(containsSavedSecret));
+  return isRecord(value) && (value.environmentBindings != null || value.testSecrets != null || Object.values(value).some(containsSavedSecret));
 }

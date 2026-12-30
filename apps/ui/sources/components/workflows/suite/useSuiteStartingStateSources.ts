@@ -19,6 +19,7 @@ import { writeNewSessionAuthoringDraftToRepository } from '@/components/sessions
 import { includeSkillInNewSessionDraft } from '@/components/sessions/new/newSessionDraftSkill';
 import { applyNewSessionDraftSeedV1 } from '@/components/sessions/new/newSessionDraftSeed';
 import { navigateToNewSessionSeedPage } from '@/components/sessions/new/newSessionSeedNavigation';
+import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch';
 import { getLocalServiceLauncherState, readLocalServiceLauncherStore, subscribeLocalServiceLauncherStore } from '@/sync/domains/local/services/launch/sharedStore';
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
@@ -28,6 +29,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { storage } from '@/sync/domains/state/storage';
 import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { SUITE_BRANCH_PLUGIN_ID } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { decodeWorkspaceFileText } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
@@ -139,6 +141,15 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             const id = resolveWorkflowProjectWorkspaceRefId({ machineId, directory, serverId: binding.scope.serverId, workspaceRefs: rows.workspaceRefs });
             return rows.workspaceRefs.find(ref => ref.id === id);
         };
+        const inspectProject = async (signal: AbortSignal) => {
+            const workspaceId = readWorkspaceRef()?.id;
+            if (workspaceId === undefined) return null;
+            const inspection = await createProjectManifestActionClient({ workspace: { serverId: binding.scope.serverId, workspaceId, machineId, rootPath: directory },
+                expectedAccountId: binding.scope.accountId, signal }).inspect({ kind: 'scripts' });
+            const definition = readProjectEffectiveDefinition(inspection);
+            if (definition.kind !== 'available') throw unavailable(definition.code);
+            return { inspection, manifest: definition.value.effectiveManifest };
+        };
         const readServiceTargets = async () => {
             const key = { machineId, serverId, scope: 'workspace', workspaceRoot: directory, accountId: binding.scope.accountId, credentialKey: binding.credentialKey } as const;
             // The shared launcher feed answers while somebody follows it.
@@ -158,15 +169,29 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             machineId, machineName,
             get directory() { return formatPathRelativeToHome(directory, storage.getState().machines[machineId]?.metadata?.homeDir ?? undefined); },
             accountLifetime,
+            readProjectVariables: async signal => {
+                const requirements = (await inspectProject(signal))?.manifest?.environmentVariables ?? [];
+                return {
+                    secrets: requirements.filter(requirement => requirement.kind === 'secret').map(requirement => requirement.name),
+                    config: requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name),
+                };
+            },
+            readSavedSecrets: async signal => {
+                const { readSavedSecretCatalogLabelsInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+                const account = await captureLazyActionAccountContext(serverId, signal, undefined, binding.scope);
+                try {
+                    const catalog = await readSavedSecretCatalogLabelsInContext(account, signal);
+                    if (!catalog.ok) throw unavailable(homeDomainFailureCode(catalog.failure));
+                    return catalog.resources.flatMap(entry => 'ref' in entry && entry.capabilities.use && entry.materialStatus === 'ready'
+                        ? [{ name: entry.name ?? t('secrets.catalog.unavailableName'), secret: { ref: entry.ref } }]
+                        : []);
+                } finally { account.dispose(); }
+            },
             readScripts: async signal => {
-                const workspaceId = readWorkspaceRef()?.id;
-                // A folder that is no project of the Home declares no scripts.
-                if (workspaceId === undefined) return [];
-                const inspection = await createProjectManifestActionClient({ workspace: { serverId: binding.scope.serverId, workspaceId, machineId, rootPath: directory },
-                    expectedAccountId: binding.scope.accountId, signal }).inspect({ kind: 'scripts' });
-                const definition = readProjectEffectiveDefinition(inspection);
-                if (definition.kind !== 'available') throw unavailable(definition.code);
-                return Object.entries(definition.value.effectiveManifest?.scripts ?? {}).map(([name, script]) => {
+                const project = await inspectProject(signal);
+                if (!project) return [];
+                const { inspection, manifest } = project;
+                return Object.entries(manifest?.scripts ?? {}).map(([name, script]) => {
                     const described = describeProjectCommandSource(script.source, findProjectInvocation(inspection, script.source));
                     return { name, command: described.command, source: described.badge };
                 });

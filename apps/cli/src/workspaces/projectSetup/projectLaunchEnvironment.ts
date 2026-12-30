@@ -103,10 +103,12 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
     runtimeEnvironment?: Environment; dotenvPreparation?: ProjectDotenvPreparation; service?: ProjectServiceLaunchEnvironmentInput;
     platform?: NodeJS.Platform;
     allowMissingRequiredConfig?: true;
+    suppliedConfigNames?: readonly string[];
 }>): Promise<ProjectLaunchEnvironmentPreparation> {
     const originalEnvironment = Object.freeze({ ...input.originalEnvironment });
     const layers = { ...input, originalEnvironment };
     const identity = (name: string) => (input.platform ?? process.platform) === 'win32' ? name.toUpperCase() : name;
+    const suppliedConfig = new Set(input.suppliedConfigNames?.map(identity));
     const dotenv = input.dotenvPreparation ?? createProjectDotenvPreparation(input.workspace.rootPath, originalEnvironment);
     const configNames = input.requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name);
     const privateInput = await dotenv.read(configNames);
@@ -188,7 +190,8 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
             else accepted[name] = values[0]!;
         }
         if (Object.keys({ ...defaults, ...accepted }).some(name => identity(name) === 'PORT')) portSource = 'fixed';
-        const merged = mergeProcessEnv({ baseEnv: original, explicitEnv: { ...defaults, ...accepted }, platform: input.platform });
+        const admittedSources = Object.fromEntries(Object.entries(input.invocationEnvironment ?? {}).filter(([name]) => suppliedConfig.has(identity(name))));
+        const merged = mergeProcessEnv({ baseEnv: original, explicitEnv: { ...defaults, ...accepted, ...admittedSources }, platform: input.platform });
         for (const name of Object.keys(environment)) delete environment[name];
         Object.assign(environment, merged);
         if (conflict) serviceDiagnostics.push({ code: 'replacement_key_conflict', severity: 'warning',
@@ -204,7 +207,7 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
             return { kind: 'refused',
                 code: 'project_environment_binding_unavailable', diagnostics: [{ name: requirement.name, file: 'environment', code: 'unreadable_definition' }] };
         }
-        if (requirement.required && (value === undefined || value === '')) {
+        if (requirement.required && !suppliedConfig.has(identity(requirement.name)) && (value === undefined || value === '')) {
             missingConfig.push({ name: requirement.name, file: 'environment', code: REQUIRED_CONFIG_MISSING });
         }
     }

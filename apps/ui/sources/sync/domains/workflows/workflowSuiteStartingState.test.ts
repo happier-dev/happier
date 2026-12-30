@@ -19,6 +19,7 @@ import {
     setSuiteSignIn,
     setSuiteTestData,
     trySetSuiteTestData,
+    trySetSuiteOutsideServices,
     type SuiteOutsideServices,
     type SuiteTestData,
 } from './workflowSuiteStartingState';
@@ -87,6 +88,79 @@ describe('suite Starting state after saving and reopening', () => {
         expect(readSuiteStartingState(await roundTrip(saved)).services).toEqual([
             { ...services[0], recordingFile: 'recorded.har' }, services[1],
         ]);
+    });
+
+    it('reopens outside-service launch choices after moving the app and clears only those bindings', async () => {
+        const draft = makeDraft('outside', [setup([launch]), test]);
+        const services = [
+            { id: 'payments', name: 'Payments', origins: ['https://payments.example'], mode: 'passThrough',
+                launch: { mode: 'test', variable: 'PAYMENTS_KEY', secret: { ref: 'payments-test' } } },
+            { id: 'rates', name: 'Rates', origins: ['https://rates.example'], mode: 'passThrough',
+                launch: { mode: 'test', variable: 'RATES_KEY', secret: { ref: 'rates-test' } } },
+            { id: 'mail', name: 'Mail', origins: ['https://mail.example'], mode: 'block',
+                launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: 'inbox' } },
+        ] satisfies SuiteOutsideServices;
+        expect(trySetSuiteOutsideServices(makeDraft('missing', [test]), services)).toMatchObject({
+            kind: 'unavailable', reason: 'missing_app_launch',
+        });
+        const saved = trySetSuiteOutsideServices(draft, services);
+        expect(saved.kind).toBe('updated');
+        expect(findWorkflowBlock(saved.draft, launch.id)).toMatchObject({
+            input: {
+                testSecrets: literal({ v: 1, bindings: { PAYMENTS_KEY: { ref: 'payments-test' }, RATES_KEY: { ref: 'rates-test' } } }),
+                testInbox: literal({ variable: 'SMTP_URL', serviceId: 'inbox' }),
+            },
+        });
+        const reopened = await roundTrip(moveSuiteMomentStep(saved.draft, launch.id, 'afterAll'));
+        expect(readSuiteStartingState(reopened).services).toEqual(services);
+        const live = { ...services[0], launch: undefined };
+        const cleared = await roundTrip(setSuiteOutsideServices(reopened, [live]));
+        expect(readSuiteStartingState(cleared).services).toEqual([{ id: 'payments', name: 'Payments', origins: ['https://payments.example'], mode: 'passThrough' }]);
+        expect(findWorkflowBlock(cleared, launch.id)).toEqual(launch);
+    });
+
+    describe('a suite that starts more than its app', () => {
+        const start = (id: string): WorkflowBlock => ({ ...launch, id, input: { ...launch.input, targetId: literal(`project-service:${id}`),
+            declaration: literal({ workspaceRefId: 'shop', selection: { kind: 'manifest', name: id } }) } });
+        const pays = { id: 'payments', name: 'Payments', origins: ['https://payments.example'], mode: 'passThrough',
+            launch: { mode: 'test', variable: 'PAYMENTS_KEY', secret: { ref: 'payments-test' } } } as const;
+        const mail = { id: 'mail', name: 'Mail', origins: ['https://mail.example'], mode: 'block',
+            launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: 'project-service:mailbox' } } as const;
+
+        it('gives the app the mailbox that the suite starts beside it', async () => {
+            const saved = trySetSuiteOutsideServices(makeDraft('mail', [setup([start('mailbox'), launch]), test]), [mail, pays]);
+            expect(saved.kind).toBe('updated');
+            expect(findWorkflowBlock(saved.draft, 'mailbox')).toEqual(start('mailbox'));
+            expect(readSuiteStartingState(await roundTrip(saved.draft)).services).toEqual([mail, pays]);
+        });
+
+        it('asks which step is the app and remembers the answer', async () => {
+            const draft = makeDraft('two', [setup([start('worker'), launch]), test]);
+            expect(trySetSuiteOutsideServices(draft, [pays])).toMatchObject({ kind: 'unavailable', reason: 'ambiguous_app_launch', appStepIds: ['worker', launch.id], draft });
+            const saved = await roundTrip(trySetSuiteOutsideServices(draft, [pays], launch.id).draft);
+            expect(findWorkflowBlock(saved, 'worker')).toEqual(start('worker'));
+            const changed = { ...pays, launch: { ...pays.launch, secret: { ref: 'other-test' } } };
+            expect(readSuiteStartingState(trySetSuiteOutsideServices(saved, [changed]).draft).services).toEqual([changed]);
+        });
+
+        it('keeps the choices readable and removable after another service joins', () => {
+            const saved = trySetSuiteOutsideServices(makeDraft('later', [setup([launch]), test]), [pays]).draft;
+            const joined = addSuiteMomentStep(saved, 'beforeAll', start('worker'), 0);
+            expect(readSuiteStartingState(joined).services).toEqual([pays]);
+            const cleared = setSuiteOutsideServices(joined, [{ ...pays, launch: undefined }]);
+            expect(findWorkflowBlock(cleared, launch.id)).toEqual(launch);
+        });
+
+        it('gives a fresh branch to the app that already carries the outside services', () => {
+            const branch = { kind: 'branch', link: { environmentId: 'qa', targetLinkId: 'ledger', copy: 'schema' }, scripts: [] } as const satisfies SuiteTestData;
+            const draft = makeDraft('branch', [setup([start('mailbox'), launch]), test]);
+            expect(trySetSuiteTestData(draft, branch)).toMatchObject({ kind: 'unavailable', reason: 'ambiguous_app_launch' });
+            expect(readSuiteStartingState(trySetSuiteTestData(draft, branch, { appStepId: launch.id }).draft).data).toEqual(branch);
+            const withMail = trySetSuiteOutsideServices(draft, [mail]).draft;
+            const written = trySetSuiteTestData(withMail, branch).draft;
+            expect(readSuiteStartingState(written).data).toEqual(branch);
+            expect(readSuiteStartingState(written).services).toEqual([mail]);
+        });
     });
 
     it('saves, changes and clears the sign-in for a suite with only saved test calls', async () => {

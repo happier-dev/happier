@@ -1,3 +1,4 @@
+import type { SavedSecretReferenceV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SuiteSignInImportResult } from '@/components/browser/profile/importSuiteSignIns';
@@ -28,6 +29,8 @@ export type SuiteStartingStateSources = Readonly<{
     /** The project's folder as the person knows it: "~/code/ledger". */
     directory: string | null;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
+    readProjectVariables?: SuiteRead<Readonly<{ secrets: readonly string[]; config: readonly string[] }>>;
+    readSavedSecrets?: SuiteRead<readonly Readonly<{ name: string; secret: SavedSecretReferenceV1 }>[]>;
     readScripts: SuiteRead<readonly SuiteScriptChoice[]>;
     readServices: SuiteRead<readonly SuiteServiceChoice[]>;
     readServiceReadyUrl: (targetId: string, signal: AbortSignal) => Promise<string | null>;

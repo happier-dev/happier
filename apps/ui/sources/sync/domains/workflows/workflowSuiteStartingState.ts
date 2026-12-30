@@ -1,4 +1,4 @@
-import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LOCAL_SERVICE_START_ACTION_ID_V1 as LAUNCH, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
     BROWSER_REQUEST_RULES_ACTION_IDS_V1,
     BROWSER_VIEW_OPEN_ACTION_ID_V1 as OPEN,
@@ -7,6 +7,16 @@ import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 as SCRIPT } from '@happier-dev/protocol
 import { BrowserRequestRulesV1Schema, type BrowserAnswerRecordingV1, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { BrowserPlatformV1Schema, type BrowserPlatformV1 } from '@happier-dev/protocol/browser/view/v1';
+import {
+    ProjectOutsideServiceVariablesV1Schema,
+    ProjectTestInboxLaunchBindingV1Schema,
+    type ProjectTestInboxLaunchBindingV1,
+} from '@happier-dev/protocol/local/services/launcher/v1';
+import {
+    readSecretReferenceOverlayV1Reference,
+    SecretReferenceOverlayV1Schema,
+    type SavedSecretReferenceV1,
+} from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { DeploymentRunBranchCreateInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import {
@@ -43,6 +53,8 @@ type Binding = WorkflowActionLeafV1['input'][string];
 /** The Project place, when no authored Project step already supplies its workspace. */
 export type SuiteStartingStateContext = Readonly<{
     workspace?: Binding;
+    /** The step that starts the app under test, where a suite starts several services. */
+    appStepId?: string;
 }>;
 
 export type SuiteDatabaseLink = Readonly<{
@@ -65,7 +77,18 @@ export type SuiteTestDataWriteResult = Readonly<{ kind: 'updated'; draft: Workfl
             'missing_project_workspace' | 'unsupported_data_layout';
     }>;
 
-export type SuiteOutsideServices = Readonly<BrowserRequestRulesV1['services']>;
+export type SuiteOutsideService = BrowserRequestRulesV1['services'][number] & Readonly<{
+    launch?: { mode: 'test'; variable: string; secret: SavedSecretReferenceV1 }
+        | ({ mode: 'caught' } & ProjectTestInboxLaunchBindingV1);
+}>;
+export type SuiteOutsideServices = readonly SuiteOutsideService[];
+export type SuiteOutsideServicesWriteResult = Readonly<{ kind: 'updated'; draft: WorkflowEditorDraft }>
+    | Readonly<{
+        kind: 'unavailable';
+        draft: WorkflowEditorDraft;
+        reason: 'missing_app_launch' | 'app_environment_already_bound' | 'unsupported_browser_rules' | 'invalid_service_binding';
+    }>
+    | Readonly<{ kind: 'unavailable'; draft: WorkflowEditorDraft; reason: 'ambiguous_app_launch'; appStepIds: readonly string[] }>;
 export type SuiteSignIn = string | null;
 
 export type SuiteMoment = 'beforeAll' | 'beforeEach' | 'afterEach' | 'afterAll';
@@ -96,7 +119,6 @@ type PlacedBlock = Place & Readonly<{ block: WorkflowBlock }>;
 
 const ROOT = { kind: 'root' } as const;
 const END = { kind: 'alwaysAtEnd' } as const;
-const LAUNCH = 'localServices.launcher.start';
 const RULES = BROWSER_REQUEST_RULES_ACTION_IDS_V1.set;
 const DATA_SCRIPT_NAME = 'Prepare test data';
 
@@ -262,7 +284,7 @@ export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartin
     if (layout.row?.rowGroup || shared) availableMoments.push('afterEach');
     availableMoments.push('afterAll');
     return {
-        data, signedInAs, services: services.rules.success ? services.rules.data.services : [],
+        data, signedInAs, services: services.rules.success ? readOutsideServiceBindings(draft, branch, services.rules.data.services) : [],
         moments: represented.filter(({ block }) => !hidden.has(block.id))
             .map(step => step.block.id === branch?.app.id ? { ...step, held: true as const } : step),
         availableMoments, stepIds,
@@ -341,19 +363,105 @@ function removeMomentBlock(draft: WorkflowEditorDraft, blockId: string): Workflo
     return removeWorkflowBlock(draft, setup?.id ?? blockId).draft;
 }
 
-/** Called tests get one suite Setup rule; a standalone Browser keeps its authored session. */
+/** The app among the services a suite starts: the one that already carries its outside services, else the chosen one, else each that could be it. */
+function selectSuiteApps(launches: readonly Action[], appStepId?: string, mailboxId?: string): readonly Action[] {
+    const bound = launches.filter(({ input }) => input.outsideServiceVariables);
+    if (bound.length > 0) return bound;
+    const apps = launches.filter(({ input }) => mailboxId === undefined || valueOf(input.targetId) !== mailboxId);
+    const chosen = apps.filter(({ id }) => id === appStepId);
+    return chosen.length > 0 ? chosen : apps;
+}
+
+function outsideServiceApps(draft: WorkflowEditorDraft, branch: BranchSelection, appStepId?: string, mailboxId?: string) {
+    if (branch) return [branch.app];
+    const launches = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).flatMap(block => asAction(block, LAUNCH) ?? []);
+    return selectSuiteApps(launches, appStepId, mailboxId);
+}
+
+function readOutsideServiceBindings(
+    draft: WorkflowEditorDraft,
+    branch: BranchSelection,
+    services: BrowserRequestRulesV1['services'],
+): SuiteOutsideServices {
+    const [app, other] = outsideServiceApps(draft, branch);
+    if (!app || other) return services;
+    const variables = ProjectOutsideServiceVariablesV1Schema.safeParse(valueOf(app.input.outsideServiceVariables));
+    if (!variables.success) return services;
+    const testSecrets = SecretReferenceOverlayV1Schema.safeParse(valueOf(app.input.testSecrets));
+    const inbox = ProjectTestInboxLaunchBindingV1Schema.safeParse(valueOf(app.input.testInbox));
+    return services.map(service => {
+        if (!Object.hasOwn(variables.data, service.id)) return service;
+        const variable = variables.data[service.id];
+        if (typeof variable !== 'string') return service;
+        if (service.mode === 'block' && inbox.success && variable === inbox.data.variable) {
+            return { ...service, launch: { mode: 'caught', ...inbox.data } };
+        }
+        const secret = testSecrets.success && readSecretReferenceOverlayV1Reference(testSecrets.data, variable);
+        return service.mode === 'passThrough' && secret ? { ...service, launch: { mode: 'test', variable, secret } } : service;
+    });
+}
+
 export function setSuiteOutsideServices(draft: WorkflowEditorDraft, services: SuiteOutsideServices): WorkflowEditorDraft {
+    return trySetSuiteOutsideServices(draft, services).draft;
+}
+
+/** `appStepId` answers an `ambiguous_app_launch`: the step, of those it names, that starts the app under test. */
+export function trySetSuiteOutsideServices(draft: WorkflowEditorDraft, services: SuiteOutsideServices, appStepId?: string): SuiteOutsideServicesWriteResult {
+    const refuse = (reason: Exclude<Extract<SuiteOutsideServicesWriteResult, { kind: 'unavailable' }>['reason'], 'ambiguous_app_launch'>): SuiteOutsideServicesWriteResult =>
+        ({ kind: 'unavailable', draft, reason });
+    const selections = services.flatMap(({ id, launch }) => launch ? [{ id, launch }] : []);
     const layout = suiteLayout(draft);
-    const { browser, calledTests, entry, setter, canSetRules } = suiteBrowserRules(draft, layout);
-    if (!canSetRules) return draft;
-    if (services.length === 0) return setter ? removeMomentBlock(draft, setter.id) : draft;
-    const rules = BrowserRequestRulesV1Schema.safeParse({ v: 1, services });
-    if (!rules.success) return draft;
+    const mailboxId = selections.flatMap(({ launch }) => launch.mode === 'caught' ? [launch.serviceId] : [])[0];
+    const apps = outsideServiceApps(draft, readBranchSelection(layout), appStepId, mailboxId);
+    const [app, other] = apps;
+    if (selections.length && !app) return refuse('missing_app_launch');
+    if (selections.length && other) return { kind: 'unavailable', draft, reason: 'ambiguous_app_launch', appStepIds: apps.map(({ id }) => id) };
+    const browserRules = suiteBrowserRules(draft, layout);
+    if (!browserRules.canSetRules) return refuse('unsupported_browser_rules');
+    const rules = BrowserRequestRulesV1Schema.safeParse({
+        v: 1,
+        services: services.map(({ launch, ...service }) => launch
+            ? { ...service, mode: launch.mode === 'test' ? 'passThrough' : 'block' }
+            : service),
+    });
+    if (!rules.success) return refuse('invalid_service_binding');
+    const next = writeSuiteBrowserRules(draft, rules.data, browserRules);
+    if (!app || other) return { kind: 'updated', draft: next };
+    const { outsideServiceVariables, testSecrets, testInbox, ...previous } = app.input;
+    if (!selections.length) {
+        return { kind: 'updated', draft: outsideServiceVariables ? patchAction(next, app, previous) : next };
+    }
+    if (!outsideServiceVariables && (testSecrets || testInbox)) return refuse('app_environment_already_bound');
+    const variables = ProjectOutsideServiceVariablesV1Schema.safeParse(Object.fromEntries(
+        selections.map(({ id, launch }) => [id, launch.variable]),
+    ));
+    const tests = selections.flatMap(({ launch }) => launch.mode === 'test' ? [[launch.variable, launch.secret]] : []);
+    const caught = selections.flatMap(({ launch }) => launch.mode === 'caught'
+        ? [{ serviceId: launch.serviceId, variable: launch.variable }] : []);
+    const overlay = tests.length ? SecretReferenceOverlayV1Schema.safeParse({ v: 1, bindings: Object.fromEntries(tests) }) : undefined;
+    const inbox = caught.length ? ProjectTestInboxLaunchBindingV1Schema.safeParse(caught[0]) : undefined;
+    if (!variables.success || new Set(Object.values(variables.data)).size !== selections.length || caught.length > 1 ||
+        overlay?.success === false || inbox?.success === false) return refuse('invalid_service_binding');
+    return { kind: 'updated', draft: patchAction(next, app, {
+        ...previous,
+        outsideServiceVariables: literal(variables.data),
+        ...(overlay?.success ? { testSecrets: literal(overlay.data) } : {}),
+        ...(inbox?.success ? { testInbox: literal(inbox.data) } : {}),
+    }) };
+}
+
+/** Called tests get one suite Setup rule; a standalone Browser keeps its authored session. */
+function writeSuiteBrowserRules(
+    draft: WorkflowEditorDraft,
+    rules: BrowserRequestRulesV1,
+    { browser, calledTests, entry, setter }: ReturnType<typeof suiteBrowserRules>,
+): WorkflowEditorDraft {
+    if (rules.services.length === 0) return setter ? removeMomentBlock(draft, setter.id) : draft;
     const { browserSessionId: _session, ...previous } = setter?.input ?? {};
     const input = {
         ...previous,
         ...(!calledTests && browser?.session ? { browserSessionId: browser.session } : {}),
-        rules: literal(rules.data),
+        rules: literal(rules),
     };
     const block: Action = setter ? { ...setter, input }
         : { kind: 'action', id: newId(draft, 'outside-services'), actionId: RULES, input };
@@ -679,8 +787,9 @@ function writeBranchSelection(
         return app ? [{ ...entry, app }] : [];
     });
     if (!branch && launches.length === 0) return unavailable('missing_app_launch');
-    if (!branch && apps.length > 1) return unavailable('ambiguous_app_launch');
-    const [launch] = apps;
+    const selected = selectSuiteApps(apps.map(({ app }) => app), context?.appStepId);
+    if (!branch && selected.length > 1) return unavailable('ambiguous_app_launch');
+    const launch = apps.find(({ app }) => app === selected[0]);
     if (!branch && (!launch || invocations.some(block => asAction(block, CREATE_BRANCH) || asAction(block, REMOVE_BRANCH)))) {
         return unavailable('unsupported_data_layout');
     }

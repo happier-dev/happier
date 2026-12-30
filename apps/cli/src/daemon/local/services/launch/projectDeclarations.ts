@@ -19,7 +19,9 @@ import type { ProjectCommandSourceV1, ProjectExecutionInputV1 } from '@happier-d
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readProjectFiniteIngressRefusal, readProjectRuntimeAdmissionRefusal, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import { resolveProjectRequesterSecretInputs } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
+import { composeProjectLauncherSecretBindings, resolveProjectRequesterSecretInputs } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
+import { prepareProjectTestInboxEnvironment } from '@/workspaces/projectSetup/testInbox';
+import { isProjectSecretRequirement } from '@/settings/secrets/secretReferenceOverlay';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
 import { startProjectSetupAutostartServices } from '@/workspaces/projectSetup/projectSetupAutostart';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
@@ -80,6 +82,7 @@ type AdmittedReview = Readonly<{
     runtimeEnvironments?: Map<string, Readonly<Record<string, string>>>;
     /** The requester native operation that the containing setup or launch already holds. */
     memberOperation?: MemberOperation;
+    invocationEnvironment?: Readonly<Record<string, string>>;
 }>;
 type MemberOperation = Awaited<ReturnType<NonNullable<ProjectFiniteActionRuntime['nativeOperationRuntime']>['prepareNativeOperation']>>;
 type SupportedServiceCommand = Exclude<PreparedProjectSetupCommand, { kind: 'pluginNativeReference' }>;
@@ -93,7 +96,7 @@ type SelectedDeclaration = Readonly<{
     localComposeReview?: Review;
 }>;
 type PluginRuntimeLease = Readonly<{
-    registry: Readonly<{ projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject'> }>
+    registry: Readonly<{ projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'resolveProjectServiceDeclaration'> }>
         & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'prepareServiceLaunchEnvironments'>>;
     release(): Promise<void>;
 }>;
@@ -317,7 +320,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             request: { ...request, workspace: request.workspace, declaration: request.declaration },
             ingress: { ...ingress, machineAdmission: admission, verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent }, context };
     }
-    async function review(nativeInvocations: Set<ProjectNativeEffectCaptureForHost>, { runtime: authorityRuntime, request, ingress, context, dotenvPreparations, runtimeEnvironments, originalEnvironment, memberOperation }: AdmittedReview,
+    async function review(nativeInvocations: Set<ProjectNativeEffectCaptureForHost>, { runtime: authorityRuntime, request, ingress, context, dotenvPreparations, runtimeEnvironments, originalEnvironment, memberOperation, invocationEnvironment }: AdmittedReview,
         afterCopy = false, executeCanonicalAction?: CanonicalPoolRead,
         nativeCustody?: Pick<ReturnType<typeof createProjectNativeInvocationCustody>, 'retain'>,
         approvalPreparation = false, copiedSource?: SourceReview, admittedLaunch = false): Promise<Review | SourceReview> {
@@ -330,6 +333,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 afterCopy, approvalPreparation, durationMs: Math.round(performance.now() - startedAt) }); }
         };
         const approval = context.nativeServiceStartApproval;
+        const { testInbox } = request;
+        const environmentBindingsInput = composeProjectLauncherSecretBindings(request.environmentBindings, request.testSecrets, authorityRuntime.platform ?? process.platform);
         if (approval && !sameStrictJsonValue(approval.request, request)) throw new ServiceStartRefusal('project_service_effect_changed');
         const admission = ingress.machineAdmission;
         const signal = context.signal ? AbortSignal.any([ingress.signal, context.signal]) : ingress.signal;
@@ -417,6 +422,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     toolchain: { kind: 'host' }, configEnvironment: runtime.configEnvironment ?? {}, platform: platformFor(runtime) }
                 : undefined;
             const reviewedEffect = projectNativeJsonValueForTransport({ v: 1, purpose: 'service', declaration: request.declaration,
+                ...(testInbox ? { testInbox } : {}),
+                ...(environmentBindingsInput ? { environmentBindings: environmentBindingsInput } : {}),
                 source: { ...workspaceAddressFromRefV1(association.workspace), projectKey: association.workspace.projectKey },
                 target: { ...workspaceAddressFromRefV1(basis.target), projectKey: basis.target.projectKey }, manifest, fileBasis: snapshot.basis, serviceEffect,
                 ...(!literalHost || executionInputs.length ? { executionInputs } : {}),
@@ -462,7 +469,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         const manifest = worker?.manifest ?? definition.effectiveDefinition.effectiveManifest;
         const { environmentBindings, secretEnvironment } = await phase('requester_environment', () => resolveProjectRequesterSecretInputs(runtime, {
             project: sourceAssociation.project, requirements: manifest?.environmentVariables ?? [],
-            environmentBindings: request.environmentBindings,
+            environmentBindings: environmentBindingsInput,
         }, signal));
         // An approval addresses the resolved checkout using the Home ID in the signed request.
         const approvalTarget = { ...workspaceAddressFromRefV1(association.workspace), serverId: request.workspace.serverId };
@@ -496,6 +503,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             nativeIo: runtime.nativeIo, signal,
             dotenvPreparation,
             originalEnvironment,
+            ...(testInbox ? { suppliedConfigNames: [testInbox.variable] } : {}),
+            ...(invocationEnvironment ? { invocationEnvironment } : {}),
             ...(approval?.setup?.required ? { effectDecision: {
                 project: approval.setup.project, reviewedEffectDigest: approval.setup.reviewedEffectDigest } } : {}),
             retainNativeInvocation: production => nativeCustody ? nativeCustody.retain(production) : nativeInvocations.add(production),
@@ -710,6 +719,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 ...(command.resolution.executedFiles ? { executedFiles: command.resolution.executedFiles } : {}),
                 nativeCommandToolchain: command.resolution.nativeCommandToolchain };
         const reviewedEffect = projectNativeJsonValueForTransport({ v: 1, purpose: 'service', declaration: request.declaration,
+            ...(testInbox ? { testInbox } : {}),
             service, command: resolvedCommand, files: files.sort((a, b) => a.file.localeCompare(b.file)), setupEffectDigest: plan.reviewedEffectDigest,
             placement: placement.placement, choice, configEnvironment: plan.configEnvironment, platform: preparation.platform,
             ...(worker && !worker.serviceEffectDigest ? { sourceReview: worker.reviewedEffect } : {}) });
@@ -887,7 +897,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) throw new ServiceStartRefusal('machine_admission_required');
             if (!context) throw new ServiceStartRefusal('project_service_action_context_unavailable');
             if (!request.workspace || !request.declaration) throw new ServiceStartRefusal('launcher_start_declaration_unavailable');
-            const reviewInputs: AdmittedReview = { runtime: selected.runtime, dotenvPreparations: new Map(), runtimeEnvironments: new Map(),
+            let reviewInputs: AdmittedReview = { runtime: selected.runtime, dotenvPreparations: new Map(), runtimeEnvironments: new Map(),
                 originalEnvironment: Object.freeze({ ...(selected.runtime.hostEnvironment ?? process.env) }),
                 request: { ...request, workspace: request.workspace, declaration: request.declaration },
                 ingress: { ...ingress, machineAdmission: ingress.machineAdmission, verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent }, context };
@@ -918,6 +928,27 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             context.operationProgress?.update({ phase: 'preparing', label: 'Preparing service' });
             let current = initial.kind === 'source' || needsCopy ? await reviewTarget(nativeInvocations, reviewInputs, executeCanonicalAction, undefined, initialSource) : initial;
             unchanged(current);
+            const { testInbox } = request;
+            if (testInbox) {
+                const environmentName = (name: string) => (current.runtime.platform ?? process.platform) === 'win32' ? name.toUpperCase() : name;
+                if (current.plan.manifest?.environmentVariables?.some(requirement =>
+                    isProjectSecretRequirement(requirement) && environmentName(requirement.name) === environmentName(testInbox.variable))) {
+                    throw new ServiceStartRefusal('project_environment_binding_unavailable');
+                }
+                if (current.processMode.kind !== 'managedSpawn') throw new ServiceStartRefusal('test_inbox_service_unavailable');
+                lease = await input.acquirePluginRuntime();
+                const inbox = await prepareProjectTestInboxEnvironment(
+                    lease.registry.projectManagedServices,
+                    workspaceAddressFromRefV1(current.plan.workspace),
+                    testInbox,
+                    { serverId: current.plan.workspace.serverId, accountId: ingress.machineAdmission!.actorAccountId },
+                    current.preparation.signal!,
+                );
+                if (!inbox.ok) throw new ServiceStartRefusal(inbox.errorCode);
+                reviewInputs = { ...reviewInputs, invocationEnvironment: inbox.environment };
+                current = await reviewTarget(nativeInvocations, reviewInputs, executeCanonicalAction, undefined, initialSource);
+                unchanged(current);
+            }
             let setupInput: ProjectSetupExecutionInput | undefined;
             let finishSetup!: (outcome: ProjectSetupExecutionOutcome) => void;
             const settled = new Promise<ProjectSetupExecutionOutcome>(resolve => { finishSetup = resolve; });
@@ -1036,7 +1067,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 unchanged(current);
             }
             if (current.setupReview) throw new ServiceStartRefusal(current.setupReview.code, current.setupReview);
-            lease = await input.acquirePluginRuntime();
+            lease ??= await input.acquirePluginRuntime();
             const registry = lease.registry;
             // Project custody belongs to the stable daemon owner, not the registry projection
             // which supplied its port. Exact selected environment leases retain their own lifetime;
@@ -1065,6 +1096,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     requirements: current.plan.manifest?.environmentVariables ?? [],
                     originalEnvironment: current.plan.preparedLaunchInput.originalEnvironment,
                     projectEnvironment: current.plan.configEnvironment, runtimeEnvironment: runtimeInputs.runtimeEnvironment,
+                    invocationEnvironment: reviewInputs.invocationEnvironment, suppliedConfigNames: current.preparation.suppliedConfigNames,
                     dotenvPreparation: current.plan.dotenvPreparation, platform: current.runtime.platform,
                     ...(registry.prepareServiceLaunchEnvironments ? { service: {
                         project: current.plan.project, serviceId: current.serviceId,

@@ -66,6 +66,30 @@ describe('Compose exact native resource lifetime', () => {
         } finally { await subscription.dispose(); }
     });
 
+    it('resolves remapped SMTP and HTTP ports by container port', async () => {
+        const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
+        const row = { ...container('a', 'running'), NetworkSettings: { Ports: {
+            '8025/tcp': [{ HostIp: '127.0.0.1', HostPort: '18025' }],
+            '1025/tcp': [{ HostIp: '127.0.0.1', HostPort: '11025' }],
+            '11026/udp': [{ HostIp: '127.0.0.1', HostPort: '11026' }],
+        }, Networks: {} } };
+        const capture = createNativeComposeLifecycle({ args, engineId: 'published-ports',
+            environment: { composeService: 'worker', containerIds: [row.Id] }, io: {
+                async events() { return { async dispose() {} }; },
+                async run() { return { exitCode: 0, stdout: JSON.stringify([row]) }; },
+            } });
+        capture.bindLaunch({ command: '/docker', args, cwd: '/release', env: {}, release() {} });
+        const subscription = await capture.lifecycle.observe!(() => {});
+        const signal = new AbortController().signal;
+        try {
+            expect(await capture.lifecycle.readPublishedLoopbackAddress!(1025, signal))
+                .toEqual({ host: '127.0.0.1', port: 11025 });
+            expect(await capture.lifecycle.readPublishedLoopbackAddress!(8025, signal))
+                .toEqual({ host: '127.0.0.1', port: 18025 });
+            expect(await capture.lifecycle.readPublishedLoopbackAddress!(11026, signal)).toBeNull();
+        } finally { await subscription.dispose(); }
+    });
+
     it('lends the retained Docker transport and every observed replica name and network to Domain routing', async () => {
         const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
         const requests: Parameters<ProjectNativeToolchainIo['run']>[0][] = [];

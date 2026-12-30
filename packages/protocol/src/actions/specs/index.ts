@@ -227,7 +227,10 @@ function createRuntimeActionSpecFor<
     },
     sideEffectClass,
     changesAccount: actionId === 'localServices.launcher.start'
-      ? (input: unknown) => readRecord(input).environmentBindings !== undefined
+      ? (input: unknown) => (() => {
+        const request = readRecord(input);
+        return request.environmentBindings !== undefined || request.testSecrets !== undefined;
+      })()
       : RUNTIME_ACCOUNT_CHANGING_ACTION_IDS.has(actionId),
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
     ...(agentMachineReach ? { agentMachineReach } : {}),

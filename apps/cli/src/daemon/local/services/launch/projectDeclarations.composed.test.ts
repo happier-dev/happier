@@ -1,3 +1,15 @@
+import { LOCAL_SERVICE_START_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import { updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
+import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { validateWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
+import { createWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
+import { trySetSuiteOutsideServices } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowSuiteStartingState';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -84,7 +96,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
-import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createDefaultWorkspaceExecutionSettingsV1, type WorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
 import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
@@ -689,6 +701,218 @@ describe('accepted Project Service declaration starter', () => {
             .toMatchObject({ status: 'succeeded' });
         await vi.waitFor(async () => expect(await readFile(marker, 'utf8')).toBe('matched'));
         await h.owner.listProjectServices()[0]!.stop();
+    });
+
+    it('runs a saved suite with caught mail and a test key, refusing missing inputs before starting the app', async () => {
+        const h = await fixture();
+        const marker = join(h.root, 'app-evidence');
+        const mailed = join(h.root, 'mail-evidence');
+        const suppressGreeting = join(h.root, 'suppress-smtp-greeting');
+        const appFile = join(h.root, 'app.cjs');
+        const inboxFile = join(h.root, 'inbox.cjs');
+        const webPort = await reserveEphemeralPort();
+        const smtpListener = await reserveEphemeralPort();
+        await writeFile(suppressGreeting, '');
+        const mailbox = { kind: 'manifest' as const, name: 'mailbox' };
+        const serviceId = createProjectServiceDeclarationTargetIdV1(h.workspace, mailbox);
+        const secret = 'fixture-suite-test-value';
+        const digest = createHash('sha256').update(secret).digest('hex');
+        await writeFile(appFile, `
+            const { hostname, port } = new URL(process.env.SMTP_URL);
+            const fs = require('node:fs');
+            const matches = require('node:crypto').createHash('sha256')
+                .update(process.env.TEST_KEY ?? '').digest('hex') === ${JSON.stringify(digest)};
+            const socket = require('node:net').createConnection({ host: hostname, port: Number(port) });
+            const lines = require('node:readline').createInterface({ input: socket, crlfDelay: Infinity });
+            const dialogue = ['HELO app', 'MAIL FROM:<app@example.test>', 'RCPT TO:<inbox@example.test>', 'DATA', 'Subject: fixture\\r\\n\\r\\nTest message\\r\\n.'];
+            lines.on('line', line => {
+                if (/^(220|250|354) /.test(line) && dialogue.length) socket.write(dialogue.shift() + '\\r\\n');
+                else if (line === '250 accepted') {
+                    fs.writeFileSync(process.argv[2], JSON.stringify({ matches, mailAccepted: true }));
+                    socket.end();
+                }
+            });
+            setInterval(() => {}, 1000);
+        `);
+        await writeFile(inboxFile, `
+            const fs = require('node:fs');
+            const web = require('node:http').createServer((_request, reply) => reply.end('{}'));
+            require('node:net').createServer(socket => {
+                if (fs.existsSync(process.argv[5])) return socket.end();
+                socket.write('220 fixture Mailpit ESMTP Service ready\\r\\n');
+                const lines = require('node:readline').createInterface({ input: socket, crlfDelay: Infinity });
+                let body = [];
+                let data = false;
+                lines.on('line', line => {
+                    if (data && line === '.') {
+                        require('node:fs').writeFileSync(process.argv[4], JSON.stringify({ received: body.includes('Test message') }));
+                        socket.write('250 accepted\\r\\n');
+                        data = false;
+                    } else if (data) body.push(line);
+                    else if (line === 'DATA') { data = true; body = []; socket.write('354 send data\\r\\n'); }
+                    else socket.write('250 OK\\r\\n');
+                });
+            }).listen(Number(process.argv[3]), '127.0.0.1', () => web.listen(Number(process.argv[2]), '127.0.0.1'));
+        `);
+        const command = (...args: string[]) => [process.execPath, ...args].map(value => JSON.stringify(value)).join(' ');
+        const definitionFile = join(h.root, '.happier/project.json');
+        const services = {
+            worker: { source: { kind: 'command', command: command(appFile, marker) } },
+            mailbox: { port: webPort, source: { kind: 'command', command: command(inboxFile, String(webPort), String(smtpListener), mailed, suppressGreeting) } },
+        };
+        await writeFile(definitionFile, JSON.stringify({ ...h.manifest, services, environmentVariables: [
+            { name: 'TEST_KEY', kind: 'secret', required: true },
+            { name: 'SMTP_URL', kind: 'config', required: true },
+        ] }));
+        const provideSecret = (present: boolean) => {
+            h.runtime.secretEnvironment = withSavedSecretMaterializer({ accountSettings: {
+                secrets: present ? [{ id: 'outside-test-key', encryptedValue: { _isSecretValue: true, value: secret } }] : [],
+            }, settingsSecretsReadKeys: [] });
+        };
+        provideSecret(true);
+        const literal = <T>(value: T) => ({ kind: 'literal' as const, value });
+        const skip = { kind: 'compare' as const, operator: 'eq' as const, left: literal(true), right: literal(false) };
+        const childId = '00000000-0000-4000-8000-000000000001';
+        const suiteId = '00000000-0000-4000-8000-000000000002';
+        const title = 'Outside services';
+        const draft = createWorkflowEditorDraft({ draftId: suiteId, name: title, blocks: [
+            { kind: 'group', purpose: 'setup', id: 'setup', body: [{
+                kind: 'action', id: 'start-app', actionId: LOCAL_SERVICE_START_ACTION_ID_V1,
+                input: { machineId: literal(h.request.machineId), targetId: literal(h.request.targetId),
+                    workspace: literal(h.request.workspace), declaration: literal(h.request.declaration) },
+            }] },
+            { kind: 'workflow', id: 'verify-app', workflowRef: childId, input: {}, onFailure: { then: 'continue' } },
+        ] });
+        const edited = trySetSuiteOutsideServices({ ...draft, purpose: 'suite' }, [
+            { id: 'outside', name: 'Outside API', origins: ['https://outside.example.test'], mode: 'passThrough',
+                launch: { mode: 'test', variable: 'TEST_KEY', secret: { ref: 'outside-test-key' } } },
+            { id: 'email', name: 'Email', origins: ['https://email.example.test'], mode: 'block',
+                launch: { mode: 'caught', serviceId, variable: 'SMTP_URL' } },
+        ]);
+        if (edited.kind !== 'updated') throw new Error(edited.reason);
+        // Browser policy is stored, but this journey exercises the app's own network traffic.
+        const rules = walkWorkflowBlocks(edited.draft.blocks).find(block =>
+            block.kind === 'action' && block.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set)!;
+        const validated = validateWorkflowEditorDraft(updateWorkflowBlock(edited.draft, rules.id, block =>
+            block.kind === 'action' ? { ...block, onlyWhen: skip } : block));
+        if (!validated.valid || !validated.normalizedDefinition) throw new Error(JSON.stringify(validated.issues));
+        const reloaded = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1({
+            kind: 'happier.workflow', version: 1, title, definition: validated.normalizedDefinition,
+        }));
+        if (!reloaded.ok) throw new Error(JSON.stringify(reloaded.issues));
+        const workspace = { machineId: h.workspace.machineId, directory: h.root, checkoutRootPath: h.root };
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: reloaded.document.definition,
+            context: { source: { kind: 'saved', definitionId: suiteId, revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
+                inputs: {}, machineId: h.workspace.machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+            admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true,
+                readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
+                    ? { sourceKey: childId, definition: { version: 1, blocks: [{
+                        kind: 'wait', id: 'optional-review', onlyWhen: skip,
+                        document: { text: 'Review', references: [], attachments: [] },
+                    }] } } : null,
+                readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+            },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        const executor = createActionExecutor({ runtimeActionExecute: await h.createRuntimeActionExecutor() });
+        const run = async (runId: string) => {
+            const store = createInMemoryWorkflowCoordinatorStore();
+            const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+                executeStep: async () => { throw new Error('No agent steps in this fixture'); },
+                action: { executor, buildContext: async request => ({
+                    ...buildWorkflowActionContext(request), serverId: h.context.serverId,
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [LOCAL_SERVICE_START_ACTION_ID_V1]: ['agent'] } }),
+                }), observeRun: async () => { throw new Error('No agent Run in this fixture'); },
+                observeOperation: async (target, observation) => {
+                    const result = await h.operationRuntime.handlers.getV2({ operationId: target.operationId,
+                        waitForTerminal: true, includeSetupReview: true }, { ...h.ingress, signal: observation.signal });
+                    if (result.kind !== 'found') throw new Error('Launcher operation missing');
+                    return result.operation;
+                } },
+            });
+            return { result: await coordinator.run({ ...accepted.snapshot, runId }), rows: store.list() };
+        };
+        const missingInbox = await run('missing-inbox');
+        expect(missingInbox.result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+        expect(missingInbox.rows.find(row => row.blockId === 'start-app')).toMatchObject({ reason: 'test_inbox_service_missing' });
+        await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const appDefinition = await readFile(definitionFile, 'utf8');
+        try {
+            await writeFile(definitionFile, JSON.stringify({ ...JSON.parse(appDefinition), environmentVariables: [] }));
+            const request = { ...h.request, targetId: serviceId, declaration: { ...h.request.declaration, selection: mailbox } };
+            const context = { ...h.context, actionRequestId: 'launch-inbox' };
+            const selected = await h.starter.resolveStartTarget(request, h.ingress, context);
+            if (!selected.ok) throw new Error(selected.reasonCode);
+            expect(await h.routes.startTarget!({ ...request, expectedEffectDigest: selected.declaration.reviewedEffectDigest }, h.ingress, context))
+                .toMatchObject({ status: 'succeeded' });
+        } finally { await writeFile(definitionFile, appDefinition); }
+        await vi.waitFor(async () => expect((await fetch(`http://127.0.0.1:${webPort}/api/v1/info`)).ok).toBe(true));
+        const unavailableInbox = await run('unavailable-inbox');
+        expect(unavailableInbox.result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+        expect(unavailableInbox.rows.find(row => row.blockId === 'start-app')).toMatchObject({ reason: 'test_inbox_service_unavailable' });
+        await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+        await rm(suppressGreeting);
+        provideSecret(false);
+        const missingSecret = await run('missing-secret');
+        expect(missingSecret.result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+        expect(missingSecret.rows.find(row => row.blockId === 'start-app')).toMatchObject({ reason: 'project_environment_binding_unavailable' });
+        await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        provideSecret(true);
+        const success = await run('ready');
+        expect(success.rows.find(row => row.blockId === 'start-app')).toMatchObject({ lifecycle: 'completed' });
+        // The only child test is skipped by design. The app start is the completed Setup step.
+        expect(success.result).toMatchObject({ state: 'skipped' });
+        await vi.waitFor(async () => expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual({ matches: true, mailAccepted: true }));
+        expect(JSON.parse(await readFile(mailed, 'utf8'))).toEqual({ received: true });
+        const app = h.owner.listProjectServices().find(service => service.serviceId === h.request.targetId)!;
+        const evidence = JSON.stringify([missingInbox, unavailableInbox, missingSecret, success, h.operationSnapshots,
+            await app.readLogs?.(), await readFile(marker, 'utf8'), await readFile(mailed, 'utf8')]);
+        expect(evidence.includes(secret)).toBe(false);
+    });
+
+    it('starts a Project app with the branch and test mode Saved Secret names', async () => {
+        const h = await fixture();
+        const marker = join(h.root, 'app-binding-names');
+        const appFile = join(h.root, 'app.cjs');
+        const fixtures = { DATABASE_URL: 'branch-value-fixture', EXAMPLE_TEST_KEY: 'test-mode-value-fixture', EXAMPLE_OTHER_KEY: 'other-test-mode-value-fixture' };
+        const expected = Object.entries(fixtures).map(([name, value]) => [name, createHash('sha256').update(value).digest('hex')]);
+        await writeFile(appFile, `
+            const names = ${JSON.stringify(expected)}.filter(([name, digest]) =>
+                require('node:crypto').createHash('sha256').update(process.env[name] ?? '').digest('hex') === digest
+            ).map(([name]) => name);
+            require('node:fs').writeFileSync(process.argv[2], JSON.stringify(names));
+            setInterval(() => {}, 1000);
+        `);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest,
+            environmentVariables: Object.keys(fixtures).map(name => ({ name, kind: 'secret', required: true })),
+            services: { worker: { source: { kind: 'command', command: [process.execPath, appFile, marker].map(value => JSON.stringify(value)).join(' ') } } },
+        }));
+        h.runtime.secretEnvironment = withSavedSecretMaterializer({ accountSettings: {
+            secrets: [
+                { id: 'database-branch', encryptedValue: { _isSecretValue: true, value: fixtures.DATABASE_URL } },
+                { id: 'service-test-mode', encryptedValue: { _isSecretValue: true, value: fixtures.EXAMPLE_TEST_KEY } },
+                { id: 'other-test-mode', encryptedValue: { _isSecretValue: true, value: fixtures.EXAMPLE_OTHER_KEY } },
+            ],
+        }, settingsSecretsReadKeys: [] });
+        const request = DaemonLocalServiceLauncherStartRequestV1Schema.parse({
+            ...h.request,
+            environmentBindings: { v: 1, bindings: { DATABASE_URL: { ref: 'database-branch' } } },
+            testSecrets: { v: 1, bindings: { EXAMPLE_TEST_KEY: { ref: 'service-test-mode' }, EXAMPLE_OTHER_KEY: { ref: 'other-test-mode' } } },
+        });
+        const selected = await h.starter.resolveStartTarget(request, h.ingress, h.context);
+        if (!selected.ok) throw new Error(selected.reasonCode);
+        const result = await h.routes.startTarget!({ ...request, expectedEffectDigest: selected.declaration.reviewedEffectDigest }, h.ingress, h.context);
+        expect(result).toMatchObject({ status: 'succeeded' });
+        await vi.waitFor(async () => expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual(Object.keys(fixtures)));
+        const handle = h.owner.listProjectServices()[0]!;
+        await handle.stop();
+        const publicEvidence = JSON.stringify([result, h.operationSnapshots, handle.snapshot()]);
+        for (const value of Object.values(fixtures)) expect(publicEvidence.includes(value)).toBe(false);
     });
 
     it.each(['authority withdrawal', 'local cancellation'] as const)('keeps one admitted setup review sensitive only to local cancellation (%s)', async change => {

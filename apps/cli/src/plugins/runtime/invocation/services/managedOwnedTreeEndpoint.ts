@@ -41,6 +41,22 @@ function isCorrelatedProcess(entry: ManagedInventoryCandidate, managedPid: numbe
         || process.lineagePids?.includes(managedPid) === true;
 }
 
+export function readManagedOwnedTreeEndpointCandidates(input: Readonly<{
+    entries: readonly ManagedInventoryCandidate[];
+    managedPid: number;
+    minimumConfidence: ManagedEndpointConfidence;
+}>): ManagedInventoryCandidate[] {
+    return input.entries.filter((entry) => (
+        isCorrelatedProcess(entry, input.managedPid)
+        && confidenceRank(
+            entry.provenance?.process?.pid === input.managedPid
+                ? 'high'
+                : entry.processOwnershipConfidence,
+        )
+            >= confidenceRank(input.minimumConfidence)
+    ));
+}
+
 /**
  * Returns the single endpoint owned by `managedPid` (directly, as its parent, or through
  * process lineage) that clears `minimumConfidence`. An exact pid match is treated as `high`
@@ -55,15 +71,7 @@ export function selectManagedOwnedTreeEndpoint(input: Readonly<{
     minimumConfidence: ManagedEndpointConfidence;
     declaredPort?: number;
 }>): ManagedInventoryCandidate | null {
-    const matches = input.entries.filter((entry) => (
-        isCorrelatedProcess(entry, input.managedPid)
-        && confidenceRank(
-            entry.provenance?.process?.pid === input.managedPid
-                ? 'high'
-                : entry.processOwnershipConfidence,
-        )
-            >= confidenceRank(input.minimumConfidence)
-    ));
+    const matches = readManagedOwnedTreeEndpointCandidates(input);
     const declared = matches.filter(entry => entry.port === input.declaredPort);
     const candidates = declared.length > 0 ? declared : matches;
     if (new Set(candidates.map(entry => entry.port)).size !== 1) return null;

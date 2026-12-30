@@ -1,14 +1,21 @@
 import { once } from 'node:events';
+import { createConnection } from 'node:net';
+import { createInterface } from 'node:readline';
 
 import WebSocket from 'ws';
 import { z } from 'zod';
+import type { ProjectTestInboxLaunchBindingV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { TestInboxCodeReadInputV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
     formatProjectManagedServicePreviewAddress,
     readProjectManagedServicePreviewEndpoint,
 } from '@/daemon/local/services/preview/projectEndpoint';
+import type { ProjectLoopbackAddress } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+
+const MAILPIT_SMTP_TARGET_PORT = 1025;
+const MAILPIT_HTTP_TARGET_PORT = 8025;
 
 const recipients = z.array(z.object({ Address: z.string() }));
 const messageSummary = z.object({ ID: z.string(), To: recipients });
@@ -110,13 +117,15 @@ export async function readTestInboxCode(input: Readonly<{
     }
 }
 
-export async function readProjectTestInboxCode(
-    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'resolveProjectServiceDeclaration'>,
-    input: TestInboxCodeReadInputV1,
-    requester: Readonly<{ accountId: string; serverId: string }>,
-    signal: AbortSignal,
+type TestInboxOwner = Pick<ReturnType<typeof createManagedServicesOwner>, 'resolveProjectServiceDeclaration'>;
+type TestInboxProjectService = TestInboxCodeReadInputV1['projectService'];
+type TestInboxRequester = Readonly<{ accountId: string; serverId: string }>;
+
+function resolveProjectTestInbox(
+    owner: TestInboxOwner,
+    projectService: TestInboxProjectService,
+    requester: TestInboxRequester,
 ) {
-    const { projectService, address } = input;
     const root = normalizeWorkspaceRootPathV1(projectService.rootPath);
     const handle = owner.resolveProjectServiceDeclaration(projectService.serviceId, candidate =>
         candidate.requester.accountId === requester.accountId && candidate.requester.serverId === requester.serverId
@@ -128,6 +137,17 @@ export async function readProjectTestInboxCode(
         ok: false as const, error: errorCode === 'cancelled' ? errorCode : serviceName,
         errorCode, details: { serviceId: projectService.serviceId },
     });
+    return { handle, failure };
+}
+
+export async function readProjectTestInboxCode(
+    owner: TestInboxOwner,
+    input: TestInboxCodeReadInputV1,
+    requester: TestInboxRequester,
+    signal: AbortSignal,
+) {
+    const { handle, failure } = resolveProjectTestInbox(owner, input.projectService, requester);
+    const { address } = input;
     let pattern: RegExp | undefined;
     try {
         pattern = input.pattern === undefined ? undefined : new RegExp(input.pattern);
@@ -135,13 +155,68 @@ export async function readProjectTestInboxCode(
         return failure('test_inbox_invalid_pattern');
     }
     if (!handle || handle.kind !== 'workspace') return failure('test_inbox_service_missing');
-    const endpoint = readProjectManagedServicePreviewEndpoint(handle);
-    if (!endpoint) return failure('test_inbox_service_unavailable');
-    const baseUrl = `http://${formatProjectManagedServicePreviewAddress(endpoint)}`;
+    if (!handle.isCurrent() || !handle.isServing() || handle.retirementSignal.aborted) {
+        return failure('test_inbox_service_unavailable');
+    }
+    const admittedSignal = AbortSignal.any([signal, handle.retirementSignal]);
     try {
-        const code = await readTestInboxCode({ baseUrl, address, pattern, signal: AbortSignal.any([signal, handle.retirementSignal]) });
+        const endpoint = handle.snapshot().mode === 'native'
+            ? (await handle.readOwnedLoopbackListeners?.(admittedSignal, MAILPIT_HTTP_TARGET_PORT))?.[0]
+            : readProjectManagedServicePreviewEndpoint(handle);
+        if (!endpoint) return failure('test_inbox_service_unavailable');
+        const baseUrl = `http://${formatProjectManagedServicePreviewAddress({ ...endpoint, scheme: 'http' })}`;
+        const code = await readTestInboxCode({ baseUrl, address, pattern, signal: admittedSignal });
         return { code };
     } catch {
         return failure(signal.aborted ? 'cancelled' : 'test_inbox_service_unavailable');
+    }
+}
+
+async function readSmtpGreeting(address: ProjectLoopbackAddress, signal: AbortSignal): Promise<ProjectLoopbackAddress> {
+    signal.throwIfAborted();
+    // SMTP sends first. Finish the write side without sending commands so listeners
+    // waiting for client input (such as HTTP) can close without a probe timeout.
+    const socket = createConnection({ ...address, signal }, () => socket.end());
+    const lines = createInterface({ input: socket, crlfDelay: Infinity });
+    try {
+        for await (const greeting of lines) {
+            if (/^220 [^ ]+ Mailpit ESMTP Service ready$/.test(greeting)) return address;
+            break;
+        }
+        throw new Error('test_inbox_service_unavailable');
+    } finally {
+        lines.close();
+        socket.destroy();
+    }
+}
+
+/** Resolves the Project mailbox once, at app launch, using the same custody as inbox reads. */
+export async function prepareProjectTestInboxEnvironment(
+    owner: TestInboxOwner,
+    workspace: Omit<TestInboxProjectService, 'serviceId'>,
+    binding: ProjectTestInboxLaunchBindingV1,
+    requester: TestInboxRequester,
+    signal: AbortSignal,
+) {
+    const { handle, failure } = resolveProjectTestInbox(owner, { ...workspace, serviceId: binding.serviceId }, requester);
+    if (!handle || handle.kind !== 'workspace') return failure('test_inbox_service_missing');
+    if (!handle.isCurrent() || !handle.isServing() || handle.retirementSignal.aborted) {
+        return failure('test_inbox_service_unavailable');
+    }
+
+    const admittedSignal = AbortSignal.any([signal, handle.retirementSignal]);
+    const probe = new AbortController();
+    try {
+        const targetPort = handle.snapshot().mode === 'native' ? MAILPIT_SMTP_TARGET_PORT : undefined;
+        const addresses = await handle.readOwnedLoopbackListeners?.(admittedSignal, targetPort) ?? [];
+        const probeSignal = AbortSignal.any([admittedSignal, probe.signal]);
+        const address = await Promise.any(addresses.map(candidate => readSmtpGreeting(candidate, probeSignal)));
+        admittedSignal.throwIfAborted();
+        const endpoint = formatProjectManagedServicePreviewAddress({ scheme: 'http', ...address });
+        return { ok: true as const, environment: { [binding.variable]: `smtp://${endpoint}` } };
+    } catch {
+        return failure(signal.aborted ? 'cancelled' : 'test_inbox_service_unavailable');
+    } finally {
+        probe.abort();
     }
 }

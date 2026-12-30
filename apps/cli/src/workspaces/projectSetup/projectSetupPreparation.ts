@@ -373,6 +373,7 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
             ...(allowMissingProjectInputs ? { allowMissingRequiredConfig: true } : {}),
             runtimeEnvironment: input.runtimeEnvironment, projectEnvironment: configEnvironment,
             profileEnvironment: input.profileEnvironment, invocationEnvironment: input.invocationEnvironment,
+            suppliedConfigNames: input.suppliedConfigNames,
             platform: input.platform.os === 'windows' ? 'win32' : input.platform.os as NodeJS.Platform });
         if (privateLaunch.kind === 'refused') {
             const missingConfig = readMissingProjectConfigNames(privateLaunch);

@@ -7,6 +7,7 @@ import { BrowserViewTargetV1Schema } from '../../../browser/target/v1.js';
 import { SessionTerminalViewTargetV1Schema } from '../../../terminal/workspace.js';
 import { LocalServiceInventoryConfidenceV1Schema } from '../inventory/v1.js';
 import { LocalServiceEstablishmentFailureV1Schema } from './establishmentFailureV1.js';
+import { EnvVarRequirementSchema } from '../../../profiles/environmentVariables.js';
 import { SecretReferenceOverlayV1Schema } from '../../../profiles/secretReferenceOverlayV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
@@ -270,6 +271,16 @@ export type DaemonLocalServiceLauncherSnapshotResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherSnapshotResponseV1Schema
 >;
 
+export const ProjectTestInboxLaunchBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    serviceId: z.string().check(z.trim(), z.minLength(1)),
+    variable: EnvVarRequirementSchema.shape.name,
+}));
+export type ProjectTestInboxLaunchBindingV1 = z.infer<typeof ProjectTestInboxLaunchBindingV1Schema>;
+
+/** Associates saved suite rows with the launch bindings by environment variable. */
+export const ProjectOutsideServiceVariablesV1Schema = lazyZodSchema(() =>
+    z.record(z.string().check(z.minLength(1)), EnvVarRequirementSchema.shape.name));
+
 export const DaemonLocalServiceLauncherStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     targetId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -279,6 +290,9 @@ export const DaemonLocalServiceLauncherStartRequestV1Schema = lazyZodSchema(() =
     workspace: z.optional(WorkspaceAddressV1Schema),
     declaration: z.optional(ProjectServiceDeclarationRefV1Schema),
     environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
+    testInbox: z.optional(ProjectTestInboxLaunchBindingV1Schema),
+    testSecrets: z.optional(SecretReferenceOverlayV1Schema),
+    outsideServiceVariables: z.optional(ProjectOutsideServiceVariablesV1Schema),
     expectedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     /** Move's signed child operand; consent still requires its admitted private root. */
     setupReview: z.optional(ProjectSetupReviewV1Schema),

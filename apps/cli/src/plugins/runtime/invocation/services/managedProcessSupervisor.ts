@@ -62,7 +62,7 @@ import {
     type PackagedRuntimeBinaryExecutableRef,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { normalizeLocalServiceScan } from '@/daemon/local/services/inventory/scanner';
-import { selectManagedOwnedTreeEndpoint, type ManagedEndpointConfidence } from './managedOwnedTreeEndpoint';
+import { readManagedOwnedTreeEndpointCandidates, selectManagedOwnedTreeEndpoint, type ManagedEndpointConfidence } from './managedOwnedTreeEndpoint';
 import {
     reserveLoopbackPort,
     type LoopbackHost,
@@ -192,6 +192,8 @@ export type ProjectNativeAccountingResult =
     | Readonly<{ kind: 'sample'; samples: ReadonlyArray<Extract<MachineServiceAccountingV1, { kind: 'sample' }>['samples'][number]> }>
     | Readonly<{ kind: 'unavailable'; reason: 'unavailable' }>;
 
+export type ProjectLoopbackAddress = Readonly<{ host: '127.0.0.1' | '::1'; port: number }>;
+
 export type ProjectBuiltinNativeLifecycle = Readonly<{
     /** `refresh` asks the engine again where a live observation would otherwise answer from its last event. */
     inspect(options?: Readonly<{ signal?: AbortSignal; refresh?: true }>): Promise<ManagedServiceNativeObservationV1>;
@@ -199,6 +201,7 @@ export type ProjectBuiltinNativeLifecycle = Readonly<{
         keys: readonly MachineNativeEffectKey[]; signal?: AbortSignal; environmentOverrides?: Readonly<Record<string, string>>;
         sensitiveValues?: readonly string[]; assertCurrent(): Promise<void> }>
         & Pick<ServiceCommandEffectOptions, 'allowIncompleteSecretMasking'>): Promise<AdmittedServiceExecContextV1>;
+    readPublishedLoopbackAddress?(targetPort: number, signal: AbortSignal): Promise<ProjectLoopbackAddress | null>;
     /** Read-only native launch codec; the host retains its lease until shell-session settlement. */
     shell?(options?: Readonly<{ signal?: AbortSignal }>): Promise<HostAuthorizedPluginExecLaunch>;
     start?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeObservationV1>;
@@ -345,6 +348,8 @@ export interface ManagedServiceProcessHandle {
     readonly daemonBoundEnvironment?: true;
     readNativeLogs?(options?: ManagedServiceNativeLogReadOptionsForHost): Promise<ManagedServiceNativeLogResultV1>;
     watchNativeLogs?(options: ManagedServiceNativeLogWatchOptionsForHost): Promise<Readonly<{ dispose(): Promise<void> }>>;
+    /** List this occurrence's command listeners or resolve a native container port. */
+    readOwnedLoopbackListeners?(signal: AbortSignal, targetPort?: number): Promise<readonly ProjectLoopbackAddress[]>;
     /** Host-private live admission read; absent boundary doubles cannot admit previews. */
     inspectCurrentOccurrence?(options?: Readonly<{ refresh?: true }>): Promise<ManagedServiceProcessSnapshot>;
     observe?(
@@ -1794,8 +1799,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             }, signal, probeTimeoutMs);
         }
 
-        async function scanOwnedTreeEndpoint(managedPid: number, signal: AbortSignal,
-            minimumConfidence: ManagedEndpointConfidence, listenerOwnerPids?: readonly number[]) {
+        async function readLoopbackInventory(signal: AbortSignal, listenerOwnerPids?: readonly number[]) {
             const { scanPlatformLocalServices } = await import('@/daemon/local/services/inventory/platform/scan');
             assertNotAborted(signal);
             const scan = await waitWithAbort(scanPlatformLocalServices(listenerOwnerPids ? { listenerOwnerPids } : {}), signal);
@@ -1806,17 +1810,22 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 machineId: 'managed-service-endpoint-detection', now: now(), previous: null,
                 listeners: scan.listeners, processes: scan.processes, workspaces: scan.workspaces,
             });
-            const selected = selectManagedOwnedTreeEndpoint({
+            return {
                 // An owned wildcard listener also answers on this Machine's loopback.
-                // Keep process-tree ownership/ambiguity checks; never admit a foreign interface.
                 entries: inventorySnapshot.entries.filter(candidate => candidate.state === 'listening'
                     && (candidate.address.kind === 'loopback' || candidate.address.kind === 'wildcard')),
-                managedPid, minimumConfidence,
+                complete: scan.diagnostics.length === 0 && (scan.socketOwnerReadFailures?.length ?? 0) === 0,
+            };
+        }
+
+        async function scanOwnedTreeEndpoint(managedPid: number, signal: AbortSignal,
+            minimumConfidence: ManagedEndpointConfidence, listenerOwnerPids?: readonly number[]) {
+            const { entries, complete } = await readLoopbackInventory(signal, listenerOwnerPids);
+            const selected = selectManagedOwnedTreeEndpoint({
+                entries, managedPid, minimumConfidence,
                 declaredPort: spec.mode.kind === 'managedSpawn' ? spec.mode.port : undefined,
             });
-            const entry = selected ? inventorySnapshot.entries.find(({ id }) => id === selected.id) : undefined;
-            return { selected, family: entry?.address.family, ownerPid: selected?.provenance?.process?.pid ?? null,
-                complete: scan.diagnostics.length === 0 && (scan.socketOwnerReadFailures?.length ?? 0) === 0 };
+            return { selected, family: selected?.address?.family, ownerPid: selected?.provenance?.process?.pid ?? null, complete };
         }
 
         async function observeOwnedTreeEndpoint(managedPid: number, signal: AbortSignal): Promise<boolean> {
@@ -2838,6 +2847,19 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 try { listener(healthSnapshot); }
                 catch { healthListeners.delete(listener); retainObserverFailure(); }
                 return Object.freeze({ dispose() { healthListeners.delete(listener); } });
+            },
+            async readOwnedLoopbackListeners(signal: AbortSignal, targetPort?: number): Promise<readonly ProjectLoopbackAddress[]> {
+                const observationSignal = AbortSignal.any([signal, entry.lifecycle.signal]);
+                if (spec.mode.kind === 'native') {
+                    if (targetPort === undefined) return [];
+                    const address = await spec.mode.builtinLifecycle?.readPublishedLoopbackAddress?.(targetPort, observationSignal);
+                    return address ? [address] : [];
+                }
+                const managedPid = snapshot.pid;
+                if (!managedPid) return [];
+                const { entries } = await readLoopbackInventory(observationSignal);
+                return readManagedOwnedTreeEndpointCandidates({ entries, managedPid, minimumConfidence: 'medium' })
+                    .map(({ address, port }) => ({ host: address?.family === 'ipv6' ? '::1' : '127.0.0.1', port }));
             },
             async inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>) {
                 if (spec.mode.kind === 'native' && (!isStopped() || spec.mode.observationOnly)) await inspectNative(entry.lifecycle.signal, false,
