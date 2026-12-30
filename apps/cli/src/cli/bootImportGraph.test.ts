@@ -96,6 +96,10 @@ describe('daemon, session host, Session runner preload and finite Action start g
     expect(roleGraph('host').filter((path) => endsWithAny(path, HOST_NEVER_RUN_DAEMON_OWNERS)).map(normalize)).toEqual([]);
   });
 
+  it('keep the Account Home Action executor out of eager Session host startup', () => {
+    expect(roleGraph('host').filter((path) => endsWithAny(path, ['src/api/accountServerActionDeps.ts']))).toEqual([]);
+  });
+
   it('keep speech workers, pack installers, and native inference engines out of boot and Voice role registration', () => {
     const inferenceModules = /(?:\/daemon\/inference\/worker\/|\/daemon\/voiceInference\/(?:voiceInferenceWorker\.ts|publicModelPacks\/runtime\.ts)|\/packages\/model-packs\/|\/node_modules\/(?:onnxruntime-node|@huggingface\/transformers|@xenova\/transformers|sharp|sherpa-onnx-node)\/)/;
     const nativeInference = /^(?:onnxruntime-node|@huggingface\/transformers|@xenova\/transformers|sharp|sherpa-onnx-node)(?:\/|$)/;

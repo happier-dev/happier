@@ -5,7 +5,7 @@ import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import type { ReadHomeSessionDefaults } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import type { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -81,7 +81,9 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
 }> {
   const context = { ...input.context, surface: input.context?.surface ?? 'cli' as const, serverId: input.serverId, ...(input.signal ? { signal: input.signal } : {}) };
   let home: ReturnType<typeof createAccountServerActionDeps> | undefined;
-  const getHome = () => {
+  const getHome = async () => {
+    if (home) return home;
+    const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
     home ??= createAccountServerActionDeps({ credentials: input.credentials, token: input.credentials.token,
       serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
       serverIdentityId: input.serverIdentityId, externalActionMachineInstallationId: input.externalActionMachineInstallationId,
@@ -143,7 +145,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     },
     ...(teamAvailable ? {
       readTeam: async (teamId: string) => {
-        const raw = await getHome().homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId, includeManagedDefaultsRevision: true }, context,
+        const { homeDomainAction } = await getHome();
+        const raw = await homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId, includeManagedDefaultsRevision: true }, context,
           ...(input.signal ? { signal: input.signal } : {}) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
         return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
@@ -152,7 +155,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     ...(homeAvailable ? {
       readHome: async () => {
         const readSigned = async (signal?: AbortSignal) => {
-          const raw = await getHome().homeDomainAction!({
+          const { homeDomainAction } = await getHome();
+          const raw = await homeDomainAction!({
             actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,
             ...(signal ? { signal } : {}) });
           const failure = ActionExecuteFailureSchema.safeParse(raw);
