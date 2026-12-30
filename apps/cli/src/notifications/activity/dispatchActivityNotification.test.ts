@@ -1261,6 +1261,24 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
   });
 
+  it('delivers the metric phone notification when a chosen webhook cannot sign', async () => {
+    const sendToAllDevicesAsync = vi.fn(async () => true);
+    const onChannelNotReached = vi.fn();
+    const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, channels: { webhook: { enabled: true } } } });
+    const phone = NotificationChannelRecordV1Schema.parse({ v: 1, kind: 'expo_push', id: 'builtin:expo_push', topics: {} });
+    const webhook = NotificationChannelRecordV1Schema.parse({ v: 1, kind: 'webhook', id: 'missing-signer',
+      url: 'https://hooks.example.test/happier', signingSecretRef: 'happier:shared-secret:v1:missing', topics: {} });
+    await expect(dispatchActivityNotification({
+      settings, notificationChannelCatalog: { status: 'ready', revision: 1, channels: [phone, webhook], diagnostics: [] },
+      savedSecretMaterializer: createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], resources: [],
+        resourceCatalogState: 'ready' }),
+      expoPushSender: { sendToAllDevicesAsync }, pluginNotifications: null, onChannelNotReached,
+      event: { topic: 'notify_me', message: 'A new reading' }, channels: [webhook.id, phone.id],
+    }, 'continue')).resolves.toEqual({ attemptedChannels: 2, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync).toHaveBeenCalledOnce();
+    expect(onChannelNotReached).toHaveBeenCalledWith(webhook.id, 'saved_secret_resolution_failed');
+  });
+
   it('refuses partial channel inventory instead of delivering its valid neighbors', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => true);
     await expect(dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,

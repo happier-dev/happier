@@ -3027,9 +3027,6 @@ function readWorkflowAlertDelivery(result: unknown, execution: WorkflowCoordinat
   if (!receipt.success) return undefined;
   const dispatched = execution?.kind === 'action'
     ? NotificationsNotifyMeInputV1Schema.safeParse(execution.input).data : undefined;
-  // A successful default send reaches the Inbox even if no outbound channel took it.
-  if (receipt.data.deliveredChannels === 0 &&
-    (!dispatched || dispatched.channels !== undefined || dispatched.channelDestinations !== undefined)) return undefined;
   return { receipt: receipt.data, dispatched };
 }
 
@@ -3264,10 +3261,11 @@ async function executeBlockBody(
           blockId: '$root', scope: [], attempt: 0 }));
         if (!root) throw new WorkflowInputResolutionError('invalid_condition');
         const earlier = deliveredAlert.state.reachedDestinations ?? [];
-        const reached = delivery.receipt.reached?.filter(destination => !gotWorkflowAlert(earlier, destination));
+        const reached = (delivery.receipt.reached ?? []).filter(destination => !gotWorkflowAlert(earlier, destination));
+        const choseChannels = delivery.dispatched?.channels !== undefined || delivery.dispatched?.channelDestinations !== undefined;
         await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
           alertConditionStates: { [deliveredAlert.observationKey]: { ...deliveredAlert.state, lastDeliveredAt: Date.now(),
-            ...(reached && deliveredAlert.state.signal === 'active' ? { reachedDestinations: [...earlier, ...reached] } : {}) } } });
+            ...(choseChannels && deliveredAlert.state.signal === 'active' ? { reachedDestinations: [...earlier, ...reached] } : {}) } } });
       }
     }
     return;
@@ -4507,7 +4505,7 @@ async function executeActionBlock(
       if (recovery.partial && channelDestinations === undefined && channels === undefined) {
         channels = recoveryDestinations.filter(choice => choice.destination === undefined).map(choice => choice.channelId);
       }
-      if ((channelDestinations ?? channels)?.length === 0) {
+      if (recovery.partial && (channelDestinations ?? channels)?.length === 0) {
         await commitWorkflowAlertRecovery(recovery.observationKey, recovery.state, context);
         await skipWorkflowBlock(leaf, scope, context, parentKey, memberOrdinal, 'condition_false');
         return null;
@@ -4750,7 +4748,8 @@ async function executeActionBlock(
       },
     };
     let admittedCanvasDiscussion = false;
-    const noticeActionContext = alertNotice
+    // A partial recovery only retries the destinations that missed the first recovery.
+    const noticeActionContext = alertNotice && !recovery?.partial
       ? withWorkflowMetricNotice(approvalAwareContext, actionRequestId, alertNotice.notice)
       : approvalAwareContext;
     const actionContext: WorkflowActionApprovalContext = withWorkflowStepAdmissionWitness(noticeActionContext,
@@ -5207,14 +5206,15 @@ async function executeActionBlock(
     const advances = canAdvanceCompletedFrontier(leaf, scope, context, parentKey, memberOrdinal);
     if (recovery) {
       const delivery = readWorkflowAlertDelivery(actionResult, row.execution);
-      if (delivery) {
+      if (delivery && (!recovery.partial || delivery.receipt.deliveredChannels > 0)) {
         const { receipt, dispatched } = delivery;
         const failedChannels = new Set(receipt.deliveredChannels > 0
           ? receipt.notReached?.map(({ channelId }) => channelId) : undefined);
         const remaining = dispatched?.channelDestinations
           ? dispatched.channelDestinations.filter(choice => failedChannels.has(choice.channelId)
             && !gotWorkflowAlert(receipt.reached ?? [], choice))
-          : Array.from(failedChannels, channelId => ({ channelId }));
+          : (dispatched?.channels ?? [...failedChannels]).filter(channelId => failedChannels.has(channelId))
+            .map(channelId => ({ channelId }));
         await commitWorkflowAlertRecovery(recovery.observationKey, remaining.length > 0
           ? { ...recovery.state, reachedDestinations: remaining }
           : recovery.state, context);

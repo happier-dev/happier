@@ -438,7 +438,7 @@ describe('workflow coordinator', () => {
     let alertState: { conditionFingerprint: string; signal: 'active' | 'recovered';
       lastDeliveredAt: number | null; lastObservedPeriodTo: number } | null = null;
     let delivered = 0;
-    let deliveryOutcome = 1;
+    let deliveryOutcome: number | 'nowhere' = 1;
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1',
       triggerRevision: 1, occurredAt: 8 * day, evidence: { scheduledFor: 8 * day }, occurrenceKey: 'A'.repeat(43) });
     const run = async (runId: string, value: number, currentPeriodIndex: number, automationCause: typeof cause | undefined) => {
@@ -455,13 +455,18 @@ describe('workflow coordinator', () => {
           provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
         } }),
         action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
-          notificationsNotifyMe: async () => { delivered += deliveryOutcome; return { attemptedChannels: 1, deliveredChannels: deliveryOutcome }; } }),
+          notificationsNotifyMe: async () => {
+            // The real owner refuses the step when neither the Inbox nor a Channel took the notice.
+            if (deliveryOutcome === 'nowhere') return { ok: false as const, errorCode: 'notification_delivery_unavailable', error: 'No destination' };
+            delivered += deliveryOutcome;
+            return { attemptedChannels: 1, deliveredChannels: deliveryOutcome };
+          } }),
           buildContext: async () => ({ surface: 'agent', actionCaller: { kind: 'workflowRun', runId, authorization } }),
           observeRun: async () => { throw new Error('No detached Run expected'); } },
       });
       const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization,
         automationCause });
-      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      expect(result.state, JSON.stringify(result)).toBe(deliveryOutcome === 'nowhere' ? 'interrupted' : 'succeeded');
       if (automationCause) alertState = store.records.get(rootKey)?.alertConditionStates?.notice ?? null;
     };
     await run('alert-first', 40, 6, cause);
@@ -479,9 +484,12 @@ describe('workflow coordinator', () => {
     expect(delivered).toBe(3);
     await run('alert-second-recovery', 10, 10, cause);
     expect(delivered).toBe(4);
-    deliveryOutcome = 0;
+    deliveryOutcome = 'nowhere';
     await run('alert-undelivered', 40, 11, cause);
     expect(alertState).toHaveProperty('signal', 'recovered');
+    deliveryOutcome = 0;
+    await run('alert-inbox-only', 40, 11, cause);
+    expect(alertState, 'the Inbox told the person although the Channel failed').toHaveProperty('signal', 'active');
     deliveryOutcome = 1;
     const beforeManualState = alertState;
     await run('alert-manual', 40, 12, undefined);

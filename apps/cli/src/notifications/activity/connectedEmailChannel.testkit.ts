@@ -27,13 +27,14 @@ import { notificationSettingsFixture } from './activityNotification.testkit';
 type CollectionBoundary = ReturnType<typeof createHttpCollectionBoundary>;
 
 /** The real Channels and Email plugins with one connected mailbox. Only the Home's Collection HTTP and the SMTP/IMAP transport are replaced. */
-export function createConnectedEmailChannelFixture({ credentials, serverHttpBaseUrl, serverIdentityId, machineId, selectCollection }: Readonly<{
+export function createConnectedEmailChannelFixture({ credentials, serverHttpBaseUrl, serverIdentityId, machineId, selectCollection, refuseSubmission }: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   serverIdentityId: string;
   machineId: string;
   /** Another Account's Collections, chosen by the Authorization header of the request. */
   selectCollection?: (authorization: unknown) => CollectionBoundary | undefined;
+  refuseSubmission?: (submission: EmailTransportSubmitRawInputV1) => boolean;
 }>) {
   const settings = notificationSettingsFixture({ notificationsSettingsV1: { pushEnabled: false } });
   const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials));
@@ -48,6 +49,7 @@ export function createConnectedEmailChannelFixture({ credentials, serverHttpBase
       inputSchema: ops.submitRaw.declaration.input.schema.jsonSchema,
       resultSchema: ops.submitRaw.declaration.resultSchema.jsonSchema, title: 'Submit fixture SMTP mail', run(input) {
         const submission = EmailTransportSubmitRawInputV1Schema.parse(input);
+        if (refuseSubmission?.(submission)) return { kind: 'notDelivered', retry: 'safe' };
         sent.push(submission);
         return { kind: 'delivered', providerMessageIds: [submission.messageId] };
       } },

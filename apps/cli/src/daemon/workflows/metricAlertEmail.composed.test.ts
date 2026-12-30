@@ -4,6 +4,9 @@ import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { AUTH_TOKEN_KIND_AUTHORITIES, AutomationRunCauseSchema, PluginManifestV2Schema } from '@happier-dev/protocol';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
+import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, resolveGenericPushTextV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
+import type { ExpoPushMessage } from 'expo-server-sdk';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
@@ -45,7 +48,17 @@ vi.mock('@/persistence', async importOriginal => ({
   readStoredCredentials: vi.fn(async () => null),
 }));
 
+const push = vi.hoisted(() => vi.fn(async (messages: ExpoPushMessage[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({
+  Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: ExpoPushMessage[]) { return [messages]; }
+    sendPushNotificationsAsync = push;
+  },
+}));
+
 afterEach(() => {
+  push.mockClear();
   vi.mocked(readStoredCredentials).mockReset();
   resetActiveAccountSettingsSnapshotForTests();
 });
@@ -55,7 +68,7 @@ function accountToken(accountId: string, signIn: string) {
     provenance: { v: 1, kind: 'terminal', authority: AUTH_TOKEN_KIND_AUTHORITIES.terminal } })).toString('base64url')}.fixture`;
 }
 
-async function startNoticeHome(accountId: string, serverIdentityId: string, mode: 'plain' | 'e2ee') {
+async function startNoticeHome(accountId: string, serverIdentityId: string, mode: 'plain' | 'e2ee', phone: boolean) {
   const accountSecret = new Uint8Array(32).fill(17);
   const credentials = { token: accountToken(accountId, 'runner'),
     encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret: accountSecret } : null };
@@ -70,7 +83,11 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
     }
   });
   app.get('/v1/features/authenticated', async () => ({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
-  app.get('/v1/push-tokens', async () => ({ tokens: [] }));
+  app.get('/v1/push-tokens', async () => ({
+    tokens: phone ? [{ id: 'check-test-phone', token: 'ExponentPushToken[a]' }] : [],
+  }));
+  let refuseNotice = false;
+  let noticeWrites = 0;
   app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
   app.get('/v1/account/encryption/currentness', async () => ({
     ...createAccountEncryptionCurrentnessFixture({ mode, pqEnrollmentAvailable: true, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }),
@@ -84,6 +101,8 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
     return reply.code(response.status).send(response.data);
   });
   app.post<{ Body: { id: string } & Record<string, unknown> }>('/v1/artifacts', async (request, reply) => {
+    noticeWrites++;
+    if (refuseNotice) return reply.code(503).send({ error: 'unavailable' });
     const { id } = request.body;
     if (rows.has(id)) return reply.code(409).send({ error: 'conflict' });
     const kind = decodeArtifactKindV1(request.body.kind);
@@ -108,12 +127,13 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
     if (typeof artifact?.body !== 'string') throw new Error(`Missing notice body for ${id}`);
     return JSON.parse(artifact.body);
   };
-  return { credentials, serverHttpBaseUrl, readInbox, openNotice, rows };
+  return { credentials, serverHttpBaseUrl, readInbox, openNotice, rows,
+    setNoticeUnavailable: (value: boolean) => { refuseNotice = value; }, noticeWrites: () => noticeWrites };
 }
 
 /**
  * A saved question runs against a real SQLite database. Only the Home (artifact, Collection HTTP)
- * and the SMTP transport are replaced.
+ * and the SMTP and Expo transports are replaced.
  */
 const alertScenarios = [
   { name: 'legacy anomaly', kind: 'legacy', observed: [[0, 40]], checks: [[0], [1, 40], [1]] },
@@ -142,12 +162,14 @@ const alertScenarios = [
 const inboxScenario = {
   name: 'Inbox crossing and recovery',
   kind: 'legacy',
-  observed: [[0, 40], [1, 10], [2, 45]],
-  checks: [[0], [1, 40], [1], [2, 10], [2], [3, 45]],
+  observed: [[0, 40], [1, 10], [2, 45], [3, 10]],
+  checks: [[0], [1, 40], [1], [2, 10], [2], [3, 45], [4, 10], [4]],
 } as const;
 
 const deliveries = [
   ...alertScenarios.map(scenario => ({ scenario, mode: 'plain', destination: 'email' } as const)),
+  { scenario: inboxScenario, mode: 'plain', destination: 'email' },
+  { scenario: inboxScenario, mode: 'e2ee', destination: 'phone' },
   { scenario: inboxScenario, mode: 'plain', destination: 'inbox' },
   { scenario: inboxScenario, mode: 'e2ee', destination: 'inbox' },
 ] as const;
@@ -172,11 +194,15 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const accountId = 'metric-owner';
   const machineId = 'machine-1';
   const serverIdentityId = 'srv_metric_home';
-  const home = await startNoticeHome(accountId, serverIdentityId, mode);
+  const checksInbox = scenario === inboxScenario || destination === 'inbox';
+  const hasPhone = scenario === inboxScenario;
+  const home = await startNoticeHome(accountId, serverIdentityId, mode, true);
   const { credentials, serverHttpBaseUrl } = home;
-  const email = createConnectedEmailChannelFixture({ credentials, serverHttpBaseUrl, serverIdentityId, machineId });
+  let smtpUnavailable = false;
+  const email = createConnectedEmailChannelFixture({ credentials, serverHttpBaseUrl, serverIdentityId, machineId,
+    refuseSubmission: () => smtpUnavailable });
   if (destination === 'email') await email.seedConnection();
-  const settings = destination === 'inbox'
+  const settings = hasPhone || destination === 'inbox'
     ? notificationSettingsFixture({ notificationsSettingsV1: { pushEnabled: true } })
     : email.settings;
   setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -238,7 +264,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           input: { title: { kind: 'literal', value: 'Orders alert' }, message: granularity === 'hour' ? checkMessage : { kind: 'literal', value: authoredMessage },
             ...(destination === 'email' ? { channelDestinations: { kind: 'literal' as const, value: [{
               channelId: email.channelId, destination: { ...email.destination,
-                newThread: { recipients: ['person@example.com'], subject: 'Happier health alert' } } }] } } : {}) },
+                newThread: { recipients: ['person@example.com'], subject: 'Happier health alert' } } }] } } : {}),
+            ...(destination === 'phone' ? { channels: { kind: 'literal' as const, value: [BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] } } : {}) },
           onlyWhen: { series: { kind: 'result', producer, path: [] },
             seasonality: 'none', cooldownMs: 7 * 86_400_000, ...policy } },
       ] };
@@ -298,11 +325,12 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       if (beforeResume) {
         await expect(run()).rejects.toThrow(WorkflowRuntimeInterruption);
         const admittedMessage = savedMessage();
-        expect(admittedMessage).toBe("It's 42. You wanted to know above 35. Also 40 on Dec 14.");
+        if (scenario.kind === 'retry') expect(admittedMessage).toBe("It's 42. You wanted to know above 35. Also 40 on Dec 14.");
         beforeResume();
         const result = await run();
         expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
         expect(savedMessage()).toBe(admittedMessage);
+        alertConditionStates = store.records.get(rootKey)?.alertConditionStates;
         return admittedMessage;
       }
       const result = await run();
@@ -344,18 +372,33 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         }
       }
       const priorMail = email.sent.length;
-      const beforeResume = scenario.kind === 'retry' && offset === 2
+      const priorPush = push.mock.calls.length;
+      const priorNoticeWrites = home.noticeWrites();
+      const emailRecovery = scenario === inboxScenario && destination === 'email';
+      smtpUnavailable = emailRecovery && index === 3;
+      const isChannelRetry = emailRecovery && index === 4;
+      const inboxUnavailable = emailRecovery && index === 6;
+      home.setNoticeUnavailable(inboxUnavailable);
+      let writesAtResume = 0;
+      const beforeResume = inboxUnavailable ? () => {
+        expect(email.sent.length - priorMail).toBe(1);
+        expect(push.mock.calls.length - priorPush).toBe(1);
+        writesAtResume = home.noticeWrites();
+        expect(writesAtResume).toBeGreaterThan(priorNoticeWrites);
+        home.setNoticeUnavailable(false);
+      } : scenario.kind === 'retry' && offset === 2
         ? () => {
           expect(email.sent.length - priorMail).toBe(1);
           workbench.recordPeriod(period(0), 99, 8);
         }
         : undefined;
       const sentMessage = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(`check-${index}`, due, beforeResume));
-      if (destination === 'inbox') {
-        inboxCount += expected.length ? 1 : 0;
+      if (inboxUnavailable) expect(home.noticeWrites()).toBe(writesAtResume);
+      if (checksInbox) {
+        inboxCount += expected.length && !inboxUnavailable ? 1 : 0;
         const inbox = await home.readInbox();
         expect(inbox.items, `Inbox at look ${index + 1} for ${period(offset)}`).toHaveLength(inboxCount);
-        if (expected.length) {
+        if (expected.length && !inboxUnavailable) {
           const item = inbox.items.find(candidate => !capturedNotices.has(candidate.artifactId));
           if (!item) throw new Error(`Missing Inbox notice at look ${index + 1}`);
           expect(item.header).not.toHaveProperty('metricCurve');
@@ -374,16 +417,28 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           capturedNotices.set(item.artifactId, body.metricCurve);
           const receipt = await notify.mock.results.at(-1)?.value;
           expect(receipt).toMatchObject({
-            attemptedChannels: expect.any(Number), deliveredChannels: 0,
-            notReached: expect.arrayContaining([expect.objectContaining({ channelId: expect.any(String) })]),
+            attemptedChannels: expect.any(Number),
+            deliveredChannels: destination === 'email' && !smtpUnavailable ? 2 : 1,
           });
           expect(receipt.attemptedChannels).toBeGreaterThan(0);
         }
-        continue;
       }
+      const pushes = push.mock.calls.slice(priorPush).flatMap(([messages]) => messages);
+      expect(pushes).toHaveLength(hasPhone && expected.length ? 1 : 0);
+      if (mode === 'e2ee' && expected.length) {
+        expect(pushes[0]).toMatchObject(resolveGenericPushTextV1('notify_me'));
+        expect(pushes[0]?.data).toEqual(expect.objectContaining({
+          topic: 'notify_me', [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: expect.any(Object),
+        }));
+        const wireRows = JSON.stringify([...home.rows.values()]);
+        expect(wireRows).not.toContain(authoredMessage);
+        expect(wireRows).not.toContain('Daily orders');
+        expect(wireRows).not.toContain('metricCurve');
+      }
+      if (destination !== 'email') continue;
       const notices = email.sent.slice(priorMail);
-      expect(notices, `Machine for ${period(offset)}`).toHaveLength(expected.length ? 1 : 0);
-      if (expected.length) {
+      expect(notices, `Machine for ${period(offset)}`).toHaveLength((expected.length && !smtpUnavailable) || isChannelRetry ? 1 : 0);
+      if ((expected.length && !smtpUnavailable) || isChannelRetry) {
         const sent = notices[0]!;
         expect(sent).toMatchObject({ envelope: { from: email.mailbox, to: ['person@example.com'] } });
         const mail = Buffer.from(sent.mimeBase64, 'base64').toString('utf8');
@@ -417,8 +472,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           expect(alertConditionStates?.notice).toMatchObject({ lastObservedPeriodTo: due, lastDeliveredAt: expect.any(Number) });
         }
         if (!ordered) {
-          expect(mail).toContain('Subject: Orders alert');
-          expect(mail).toContain('Daily orders changed');
+          const recovery = isChannelRetry || (emailRecovery && index === 6);
+          expect(mail).toContain(recovery ? 'Subject: Back to normal: Orders alert' : 'Subject: Orders alert');
+          expect(mail).toContain(recovery ? "It's 10." : authoredMessage);
         }
       }
       lastDue = due;
@@ -428,10 +484,21 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       }
     }
 
-    if (destination === 'email') {
-      expect((await home.readInbox()).items).toEqual([]);
-      return;
+
+    if (destination === 'email' && hasPhone) {
+      const priorMail = email.sent.length;
+      const priorPush = push.mock.calls.length;
+      const ordinary = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => executor.execute(NOTIFICATION_NOTIFY_ME_ACTION_ID,
+        { title: 'Coffee ready', message: 'Break time', channelDestinations: [{ channelId: email.channelId, destination: {
+          ...email.destination, newThread: { recipients: ['person@example.com'], subject: 'Coffee ready' },
+        } }] }, { surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId, serverId: serverIdentityId,
+          actionCaller: { kind: 'host' }, bypassApprovals: true }));
+      expect(ordinary.ok).toBe(true);
+      expect(email.sent).toHaveLength(priorMail + 1);
+      expect(push.mock.calls).toHaveLength(priorPush);
+      expect((await home.readInbox()).items).toHaveLength(inboxCount);
     }
+    if (destination !== 'inbox') return;
 
     const inbox = await home.readInbox();
     const crossings = inbox.items.filter(item => item.header.title === 'Orders alert');
@@ -439,9 +506,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       header: expect.objectContaining({ title: 'Orders alert', type: 'blocked', body: 'Daily orders changed',
         source: expect.objectContaining({ kind: 'host', topic: 'notify_me' }) }),
     })));
-    expect(inbox.items.filter(item => item.header.title === 'Back to normal: Orders alert')).toEqual([
-      expect.objectContaining({ header: expect.objectContaining({ type: 'update' }) }),
-    ]);
+    expect(inbox.items.filter(item => item.header.title === 'Back to normal: Orders alert')).toEqual(
+      Array.from({ length: 2 }, () => expect.objectContaining({ header: expect.objectContaining({ type: 'update' }) })),
+    );
     expect(email.sent).toEqual([]);
     if (mode === 'e2ee') {
       const retainedRows = JSON.stringify([...home.rows.values()]);

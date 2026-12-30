@@ -4,6 +4,7 @@ import type { postWebhookJsonAsync, WebhookDestinationAdmissionError } from '@/n
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -257,7 +258,9 @@ function createCliNotificationActionDepsForHost(
       const suppressed: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const reached: NonNullable<NotificationsNotifyMeResultV1['reached']> = [];
-      const sendsToInbox = channels === undefined && !options?.channelsOnly;
+      const notice = options?.channelsOnly ? undefined : readWorkflowMetricNotice(context);
+      const sendsToInbox = !options?.channelsOnly && (notice !== undefined || channels === undefined);
+      const outboundChannels = notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
       const send = async () => {
         const { PushNotificationClient } = await import("@/api/pushNotifications");
         const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
@@ -272,7 +275,7 @@ function createCliNotificationActionDepsForHost(
             params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
             params.serverId ?? configuration.activeServerId),
           ...(params.resolvePluginNotifications ? { pluginNotifications: params.resolvePluginNotifications() } : {}),
-          ...(channels ? { channels } : {}),
+          ...(outboundChannels ? { channels: outboundChannels } : {}),
           ...(input.channelDestinations ? { channelDestinations: input.channelDestinations } : {}),
           onChannelSuppressed: (channelId, reason) => { suppressed.push({ channelId, reason }); },
           onChannelNotReached: (channelId, reason) => { notReached.push({ channelId, reason }); },
@@ -283,7 +286,7 @@ function createCliNotificationActionDepsForHost(
             ...(attachments === undefined ? {} : { attachments }),
             ...(input.open ? { open: input.open } : {}),
             ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
-        });
+        }, notice ? 'continue' : 'abort');
       };
       const writeInbox = async () => {
         const accountId = readAccountIdFromToken(credentials.token);
@@ -293,7 +296,6 @@ function createCliNotificationActionDepsForHost(
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: context.serverIdentityId });
         const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-        const notice = readWorkflowMetricNotice(context);
         const metricCurve = notice?.curve;
         return runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
@@ -317,8 +319,9 @@ function createCliNotificationActionDepsForHost(
         : counts.attemptedChannels > 0 || notReached.length > 0
           || (channels?.length && suppressed.some(channel => channel.reason === 'destination_required')));
       if (counts.deliveredChannels === 0) notReached.push(...suppressed);
+      const reachedChoices = channels && reached.filter(({ channelId }) => channels.includes(channelId));
       const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}),
-        ...(channels && reached.length > 0 ? { reached } : {}) };
+        ...(reachedChoices?.length ? { reached: reachedChoices } : {}) };
       if (unavailable) {
         if (sendsToInbox) context.signal?.throwIfAborted();
         return { ok: false, errorCode: 'notification_delivery_unavailable',

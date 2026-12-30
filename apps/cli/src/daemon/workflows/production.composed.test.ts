@@ -1809,8 +1809,8 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     await expect(send.mock.results[4]?.value).resolves.toMatchObject({ status: 'accepted' });
     const recoveryReceipts = await Promise.all(notify.mock.results.slice(1).map(result => result.value));
     expect(recoveryReceipts).toEqual([
-      expect.objectContaining({ attemptedChannels: 2, deliveredChannels: 1,
-        notReached: [expect.objectContaining({ channelId: defaultRecovery ? recipients[1] : 'fixture.alerts/mail' })] }),
+      expect.objectContaining({ attemptedChannels: defaultRecovery ? 2 : 3, deliveredChannels: 1,
+        notReached: expect.arrayContaining([expect.objectContaining({ channelId: defaultRecovery ? recipients[1] : 'fixture.alerts/mail' })]) }),
       { attemptedChannels: 1, deliveredChannels: 1, reached: [expect.objectContaining({
         channelId: defaultRecovery ? recipients[1] : 'fixture.alerts/mail',
       })] },
@@ -1899,15 +1899,22 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       selectedDestinations = [...routedDestinations, { channelId: 'fixture.alerts/mail', destination: { roomId: 'room-c' } }];
     }
     const beforeRecovery = send.mock.calls.length;
-    const { storage } = await runAt(period++, 10, false);
+    if (scenario === 'partial delivery with removed recipient') {
+      // The remaining recovery is Inbox-only here. This fixture has no authenticated Inbox.
+      await runAt(period, 10, false, 'view-a', 0, true);
+      expect(send).toHaveBeenCalledTimes(beforeRecovery);
+      await expect(notify.mock.results.at(-1)?.value).resolves.toMatchObject({
+        ok: false, errorCode: 'notification_delivery_unavailable',
+        details: { inboxFailure: { errorCode: 'notice_account_scope_mismatch' } },
+      });
+      return;
+    }
+    await runAt(period++, 10, false);
     const destinations = send.mock.calls.slice(beforeRecovery).map(([{ destination, title }]) => {
       expect(title).toBe('Back to normal: Metric changed');
       return destination;
     });
-    if (scenario === 'partial delivery with removed recipient') {
-      expect(destinations).toEqual([]);
-      expect(storage.rows().some(({ index }) => index.lifecycle === 'skipped')).toBe(true);
-    } else if (repeatAfterCooldown) expect(destinations).toEqual([{ roomId: 'room-a' }, { roomId: 'room-b' }]);
+    if (repeatAfterCooldown) expect(destinations).toEqual([{ roomId: 'room-a' }, { roomId: 'room-b' }]);
     else expect(destinations).toEqual([{ roomId: 'room-a' }]);
     if (scenario !== 'partial delivery with added recipient') selectedDestinations = routedDestinations;
     await runAt(period, 10, false);
@@ -1933,7 +1940,8 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       setNotificationPolicy(true);
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Date.now() / day) * day + day / 2);
       try {
-        await runAt(normalPeriod++, 10, false);
+        // Policy suppresses the outbound destinations. This fixture has no authenticated Inbox.
+        await runAt(normalPeriod++, 10, false, 'view-a', 0, true);
         expect(send).toHaveBeenCalledTimes(1);
       } finally {
         clock.mockRestore();
