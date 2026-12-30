@@ -3128,6 +3128,8 @@
 | `./protocol` | `DeploymentPreviewProvenanceV1` | type | any |
 | `./protocol` | `DeploymentReceiptFailureV1` | type | any |
 | `./protocol` | `DeploymentReceiptHeaderV1` | type | any |
+| `./protocol` | `DeploymentRunBranchCreateInputV1ProtocolSchema` | value | any |
+| `./protocol` | `DeploymentRunBranchDeleteInputV1ProtocolSchema` | value | any |
 | `./protocol` | `DeploymentSecretBindingSourceV1` | type | any |
 | `./protocol` | `DeploymentSourceIntentV1` | type | any |
 | `./protocol` | `DeploymentStateV1` | type | any |
@@ -3439,6 +3441,7 @@
 | `./protocol` | `selectCurrentPreviewEnvironmentsV1` | value | any |
 | `./protocol` | `selectPublicTelemetryCollectorDomainV1` | value | any |
 | `./protocol` | `startsOnlyPreviewDatabase` | value | any |
+| `./protocol` | `stripMarkdown` | value | any |
 | `./protocol` | `tryReadGitHubChannelRepositoryCredentialSelectionV1` | value | any |
 | `./providers` | `ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1` | value | any |
 | `./providers` | `AgentProviderRequirementsV1` | type | any |
