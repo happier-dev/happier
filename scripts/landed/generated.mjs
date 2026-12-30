@@ -40,6 +40,8 @@ export const generators = [
     { run: ['apps/ui/tools/pdfjs/buildPdfjsWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts'] },
     { run: ['apps/ui/tools/tiptap/buildTiptapWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated.ts'] },
     { run: ['apps/ui/tools/codemirror/buildCodeMirrorWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/code/editor/bridge/codemirrorWebViewBundle.generated.ts'] },
+    { run: ['--input-type=module', '--eval', "const { buildPageEditPreviewBundle } = await import('./apps/ui/scripts/buildPageEditPreviewBundle.mjs'); await buildPageEditPreviewBundle({ uiPackageDir: process.cwd() + '/apps/ui' });"],
+      name: 'pageEditPreviewBundle', writes: ['apps/ui/sources/sync/domains/browser/pageEdits/previewBundle.generated.ts'] },
     { run: ['apps/ui/tools/xterm/buildXtermWebViewBundle.mjs'],
       writes: ['Assets', 'Helpers'].map(part => `apps/ui/sources/components/terminal/xterm/webview/xtermWebView${part}.generated.ts`) },
     { run: ['apps/ui/tools/mermaid/buildMermaidWebViewBundle.mjs'], writes: ['apps/ui/sources/components/markdown/mermaidWebViewBundle.generated'] },
