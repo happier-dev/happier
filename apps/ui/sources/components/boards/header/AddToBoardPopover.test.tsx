@@ -527,4 +527,17 @@ describe('AddToBoardPopover library recovery', () => {
             expect(screen.findHostByTestId('board-add.runs-failure')).not.toBeNull();
         });
     });
+
+    it('says that a running Run needs a decision', async () => {
+        const waiting = createWorkflowRunSummaryFixture({ id: 'run-needs-decision', state: 'running',
+            invocationAttentionRequired: true, attentionRequired: true });
+        harness.answerDefinitions(serverId, { body: [] });
+        harness.home.answer(serverId, RUN_STORAGE_PATH, { body: await boardRunStoragePage([waiting, run]) });
+        const screen = await renderScreen(picker());
+        const subtitle = (id: string) => options(screen).find(option => option.id.includes(id))?.subtitle;
+        await waitForHomeGovernance(() => expect(subtitle(waiting.id)).toBeDefined());
+        expect(subtitle(waiting.id)).toContain(t('workStatus.buckets.needs_you'));
+        expect(subtitle(run.id)).toContain(t('workflows.runState.running'));
+        await screen.unmount();
+    });
 });
