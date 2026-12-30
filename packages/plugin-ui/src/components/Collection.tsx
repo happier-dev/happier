@@ -706,6 +706,11 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
   /** Extra room from a fitted preview, per titled group. The Collection bounds it to its spacing rhythm. */
   groupGapPx?: number;
   /**
+   * The list is the body of a titled section, so in a page-scrolled list its groups keep the list's own group rhythm
+   * instead of reading as further sections of the page.
+   */
+  withinSection?: boolean;
+  /**
    * Groups drawn as their band alone in the list and table, by group key: the title, the count of the rows it
    * holds and what they share ("Done 6 · This week"), with the rows put away (not drawn, not focusable). The
    * caller owns which groups are collapsed and offers the way to open one, usually the group's `groupAction`.
@@ -3782,9 +3787,13 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     // it on entering a view would pull the page back to the list's start.
     scroll: { offsetRef: scrollOffsetRef, request: view.scrollRequest ?? (listOnPage ? null : viewportScrollRequest) },
     ...(pageSections && palette !== null ? {
-      sectionHeaderTitleRole: sheetTable ? 'group' as const : 'section' as const,
+      sectionHeaderTitleRole: sheetTable || props.withinSection === true ? 'group' as const : 'section' as const,
       sectionHeaderStyle: {
         ...pageSectionHeadingRhythm,
+        ...(props.withinSection === true ? {
+          paddingTop: HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx,
+          paddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
+        } : {}),
         // A page-list's group label shares its rows' leading mark edge. Grid headings
         // retain their own card-column anatomy below.
         paddingHorizontal: catalogDirectory ? directoryHeadingInsetPx
@@ -3861,7 +3870,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {header}
       </driver.AnimatedView>
     ),
-  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, listOnPage, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, renderVisibleRows, renderPresentedRows, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions, restingHeadingInsetPx]);
+  }), [canPeek, catalogDirectory, catalogSideList, directoryColumns, directoryHeadingInsetPx, driver, expandable, metrics, model, multipleStore, navigationKeys, nestedRows, onTableCellKey, setBranchOpen, treeNodes, props.retainedRowKeys, listOnPage, wrapTitles, ruledInsetPx, restingTextInsetPx, anatomy.loadingGlyph, pageWindows, pageGeometry, pageSections, renderVisibleRows, renderPresentedRows, sheetShown, pageSheetHeader, enclosingPageSheet, flatBrowseColors, flatBrowseSheet, containingMaterial, paintColor, palette, presentation, progress, props.groupAction, props.testID, props.withinSection, scrollOffsetRef, singleChoice === undefined, tabStopKey, theme.colors.divider, theme.colors.elevatedSurface, theme.colors.surface, transition, view.scrollRequest, viewportScrollRequest, rowGeometry, props.useRowActions, restingHeadingInsetPx]);
 
   // ---- Escape returns to the table from anywhere inside the Collection (web keyboard) ----
   const rootRef = useRef<View | null>(null);
@@ -5100,7 +5109,8 @@ function PageScroller(props: Readonly<{ enabled: boolean; contained: boolean; wi
 }
 
 const stageStyle: HappierPortableStyle = { flex: 1, flexDirection: 'row', minWidth: 0, minHeight: 0 };
-const paneStyle: HappierPortableStyle = { minWidth: 0, minHeight: 0, overflow: 'hidden' };
+// A pane never scrolls itself: on web it clips, so content reaching across the page gutter can't slide it sideways.
+const paneStyle: HappierPortableStyle = { minWidth: 0, minHeight: 0, overflow: Platform.OS === 'web' ? 'clip' as 'hidden' : 'hidden' };
 const hiddenStyle: HappierPortableStyle = { display: 'none' };
 const gaplessStyle: HappierPortableStyle = { gap: 0 };
 const headerStackStyle: HappierPortableStyle = { gap: HAPPIER_PAGE_METRICS.collectionHeaderGapPx };

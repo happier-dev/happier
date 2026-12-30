@@ -186,7 +186,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     },
   }, [editing, model, text]);
   return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')}
-    presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none"
+    presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none" withinSection
     {...(props.search === undefined ? {} : { search: { ...props.search, placeholder: props.search.label } })}
     minListWidth={280} minDetailWidth={320} preferredListRatio={1}
     empty={<EmptyState titleKey="plugins.triage.tasks.job.phaseEmpty" title="Nothing in it yet" />} />;
