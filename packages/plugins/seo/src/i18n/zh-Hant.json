@@ -369,6 +369,7 @@
   "plugins.seo.ui.botsThatVisited": "來訪的機器人",
   "plugins.seo.ui.botsThatVisitedDescription": "過去 28 天的 AI 助理和搜尋引擎。機器人絕不會計為真人。",
   "plugins.seo.ui.readingBotVisits": "正在讀取機器人造訪",
+  "plugins.seo.ui.readingPosts": "正在讀取貼文",
   "plugins.seo.ui.botVisitsCouldNotBe": "無法讀取機器人造訪",
   "plugins.seo.ui.aiAssistantsAndCrawlers": "AI 助理和爬蟲",
   "plugins.seo.ui.searchEngines": "搜尋引擎",

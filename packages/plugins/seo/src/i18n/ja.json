@@ -369,6 +369,7 @@
   "plugins.seo.ui.botsThatVisited": "訪れたボット",
   "plugins.seo.ui.botsThatVisitedDescription": "過去 28 日間の AI アシスタントと検索エンジンです。ボットは人として数えません。",
   "plugins.seo.ui.readingBotVisits": "ボットの訪問を読み込み中",
+  "plugins.seo.ui.readingPosts": "投稿を読み込み中",
   "plugins.seo.ui.botVisitsCouldNotBe": "ボットの訪問を読み取れませんでした",
   "plugins.seo.ui.aiAssistantsAndCrawlers": "AI アシスタントとクローラー",
   "plugins.seo.ui.searchEngines": "検索エンジン",

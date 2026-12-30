@@ -5,10 +5,10 @@
  */
 import * as React from 'react';
 import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { usePluginHostApi } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import { SeoSiteBots } from './BotTraffic.js';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView, socialScheduledList } from '../seoActionIds.js';
 import { useSeoReadRecovery } from './historyReads.js';
 import { chartDays, type SeoAgentIntent, type SeoReport } from './model.js';
 import { SeoReferrals, type SeoReferralColumn, type SeoReferralPost } from './Referrals.js';
@@ -19,7 +19,9 @@ import {
   unknown,
   type SeoMeasure,
 } from './sources.js';
+import { formatSeoWeekdayDay } from './seoIntlCache.js';
 import { errorCode, seoFailure, useSeoRead, type Read, type SeoFailure } from './useSeoRead.js';
+import { useSeoWords } from './useSeoWords.js';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
@@ -60,6 +62,38 @@ export function useSeoBingReferrals(site: Site | undefined, now: number, inputs:
   return read;
 }
 
+type NamedPost = Readonly<{ title: string; publishedAt: number | null }>;
+
+/** What Social's own history says about these posts: their opening words and when they went out, by publication key. */
+async function readSocialPosts(
+  host: ReturnType<typeof usePluginHostApi>,
+  keys: readonly string[],
+  signal: AbortSignal,
+): Promise<ReadonlyMap<string, NamedPost>> {
+  const wanted = new Set(keys);
+  const found = new Map<string, NamedPost>();
+  let cursor: string | null = null;
+  do {
+    const page = await host.executeAction(socialScheduledList, cursor === null ? {} : { cursor }, { signal }) as Readonly<{
+      items: readonly Readonly<{
+        publicToken?: string;
+        parts: readonly Readonly<{ text: string }>[];
+        outcome: Readonly<{ publishedAt?: number }> | null;
+      }>[];
+      nextCursor: string | null;
+    }>;
+    for (const post of page.items) {
+      if (post.publicToken === undefined || !wanted.has(post.publicToken)) continue;
+      found.set(post.publicToken, {
+        title: post.parts[0]?.text.replace(/\s+/gu, ' ').trim() ?? '',
+        publishedAt: post.outcome?.publishedAt ?? null,
+      });
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== null && found.size < wanted.size);
+  return found;
+}
+
 const sumClicks = (days: readonly Readonly<{ clicks: number | null }>[]) =>
   days.reduce<number | null>(
     (total, day) => day.clicks === null ? total : (total ?? 0) + day.clicks,
@@ -83,7 +117,7 @@ export function SeoSiteReferrals(
     onChooseGoal: () => void;
   }>,
 ) {
-  const text = usePluginTranslation();
+  const { text, locale } = useSeoWords();
   const { site, bingRead } = props;
   const host = usePluginHostApi();
   const { since, until } = referralWindow(props.now);
@@ -110,11 +144,9 @@ export function SeoSiteReferrals(
           const { rows, attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.parse(result);
           const ai = rows.find(row => row.channel === 'ai_referrals')?.entries ?? 0;
           const social = rows.find(row => row.channel === 'social_referrals')?.entries ?? 0;
-          const posts: SeoReferralPost[] | null = attribution
+          const posts = attribution
             ? attribution.posts.map(post => ({
                 targetKey: post.postKey,
-                title: '',
-                when: null,
                 visits: measured(post.siteClicks, 'analytics'),
                 signups: goalEvent
                   ? measured(post.goals.find(goal => goal.event === goalEvent)?.count ?? null, 'analytics')
@@ -127,6 +159,19 @@ export function SeoSiteReferrals(
     true,
   );
   useSeoReadRecovery(channelRead.kind === 'failed', retryChannels);
+  const taggedPosts = channelRead.kind === 'ready' ? channelRead.value.posts : null;
+  // Analytics counts by publication key; the post's words and date are Social's. Without them a row keeps its numbers.
+  const [namesRead] = useSeoRead(
+    taggedPosts?.length
+      ? (signal) => readSocialPosts(host, taggedPosts.map(post => post.targetKey), signal)
+      : null,
+    [host, taggedPosts],
+  );
+  const posts = React.useMemo<readonly SeoReferralPost[] | null>(() => taggedPosts?.map((post) => {
+    const named = namesRead.kind === 'ready' ? namesRead.value.get(post.targetKey) : undefined;
+    return { ...post, title: named?.title ?? '',
+      when: named?.publishedAt == null ? null : formatSeoWeekdayDay(named.publishedAt, locale) };
+  }) ?? null, [taggedPosts, namesRead, locale]);
   const analyticsMissing = environmentId === null ||
     (channelRead.kind === 'failed' && unavailableAnalytics.has(channelRead.code));
   // A Collector can keep request traces with product events turned off.
@@ -206,7 +251,8 @@ export function SeoSiteReferrals(
   return (
     <SeoReferrals
       columns={analyticsMissing || channelRead.kind === 'loading' ? columns.slice(0, 1) : columns}
-      posts={channels.kind === 'ready' ? channels.value.posts : null}
+      posts={channels.kind === 'ready' ? posts : null}
+      readingPosts={!analyticsMissing && (channelRead.kind === 'loading' || Boolean(taggedPosts?.length && namesRead.kind === 'loading'))}
       hasMorePosts={channels.kind === 'ready' && channels.value.hasMorePosts}
       openPostError={openPostFailure?.failure}
       retryOpenPost={openPostFailure ? () => openPost(openPostFailure.publicationKey) : undefined}

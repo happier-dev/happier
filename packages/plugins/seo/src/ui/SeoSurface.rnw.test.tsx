@@ -18,6 +18,7 @@ import {
 import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
 import { useSeoPrivateDeployLabels } from './historyReads.js';
+import { formatSeoWeekdayDay } from './seoIntlCache.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 import { createTriageEphemeralSharedScopeOriginFixture } from '../../../triage/src/ui/window/ephemeralSharedScope.test-support.js';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
@@ -3492,6 +3493,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       } });
     });
     const publicationKey = 'post.exact.from.preview';
+    const publishedAt = Date.UTC(2026, 11, 3, 12);
+    const answer = Promise.withResolvers<void>();
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if (call.action === 'action.spec.get') {
         const { id } = call.input as { id: string };
@@ -3500,12 +3503,21 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         return json({ actionSpec: {} });
       }
       const { localId } = call.action as { localId?: string };
+      if (localId === 'scheduled-list') {
+        if (discoveryRefusal) throw new PluginError({ code: discoveryRefusal });
+        // The post is not on the first page of the history, and another one is.
+        return json((call.input as { cursor?: string }).cursor === undefined
+          ? { items: [{ publicToken: 'post.other', parts: [{ text: 'Another post' }], outcome: null }], nextCursor: 'more' }
+          : { items: [{ publicToken: publicationKey, parts: [{ text: 'The first roses\n\nare open.' }, { text: 'Second part' }],
+            outcome: { status: 'published', publishedAt } }], nextCursor: 'never-read' });
+      }
       if (localId === SEO_ACTION_IDS.sitesList)
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment', ...(goal ? { conversionGoalEvent: goal } : {}) }] });
       if (localId === SEO_ACTION_IDS.gscReport)
         throw new PluginError({ code: 'seo_history_machine_unavailable' });
       if (call.action === 'deployments.environments.analytics.query') {
         const { attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse((call.input as { input: unknown }).input);
+        await answer.promise;
         return json({
           ok: true, result: { rows: [
             { channel: 'ai_referrals', entries: 17 },
@@ -3522,6 +3534,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, openSurface }, { siteId: SITES[0]!.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    // Until Analytics answers, nothing is said about what Social shares.
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referral-posts')?.innerHTML).toContain('Reading posts'));
+    expect(mounted.text()).not.toContain('Visits by post appear once');
+    answer.resolve();
     await vi.waitFor(() => {
       expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17visits');
       expect(mounted!.byTestId('seo-referrals-social')?.textContent).toMatch(one ? /1visit(?!s)/u : /5visits/u);
@@ -3536,8 +3552,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         attribution: { goalEvents: goal ? [goal] : [] },
       } },
     })]]);
+    // Each row is named by its post, from Social's own history, read only until every counted post is found.
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referral-posts')?.textContent)
+      .toContain(discoveryRefusal ? 'Social post' : `The first roses are open.${formatSeoWeekdayDay(publishedAt, createSurfaceContextFixture().locale)} · `));
     expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
-      .toHaveLength(0);
+      .toHaveLength(discoveryRefusal ? 1 : 2);
     expect(openSurface).not.toHaveBeenCalled();
     if (!goal) expect(mounted.text()).toContain('Choose a goal');
     const postLine = one ? '1 visit · 1 conversionOpen post' : goal ? '3 visits · 0 conversions' : '3 visits';

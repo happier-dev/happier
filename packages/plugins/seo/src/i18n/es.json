@@ -369,6 +369,7 @@
   "plugins.seo.ui.botsThatVisited": "Bots que han visitado el sitio",
   "plugins.seo.ui.botsThatVisitedDescription": "Asistentes de IA y buscadores en los últimos 28 días. Los bots nunca se cuentan como personas.",
   "plugins.seo.ui.readingBotVisits": "Leyendo las visitas de bots",
+  "plugins.seo.ui.readingPosts": "Leyendo las publicaciones",
   "plugins.seo.ui.botVisitsCouldNotBe": "No se pudieron leer las visitas de bots",
   "plugins.seo.ui.aiAssistantsAndCrawlers": "Asistentes y rastreadores de IA",
   "plugins.seo.ui.searchEngines": "Buscadores",

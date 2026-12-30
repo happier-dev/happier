@@ -369,6 +369,7 @@
   "plugins.seo.ui.botsThatVisited": "Bots zu Besuch",
   "plugins.seo.ui.botsThatVisitedDescription": "KI-Assistenten und Suchmaschinen in den letzten 28 Tagen. Bots zählen nie als Personen.",
   "plugins.seo.ui.readingBotVisits": "Bot-Besuche werden gelesen",
+  "plugins.seo.ui.readingPosts": "Beiträge werden gelesen",
   "plugins.seo.ui.botVisitsCouldNotBe": "Die Bot-Besuche konnten nicht gelesen werden",
   "plugins.seo.ui.aiAssistantsAndCrawlers": "KI-Assistenten und -Crawler",
   "plugins.seo.ui.searchEngines": "Suchmaschinen",

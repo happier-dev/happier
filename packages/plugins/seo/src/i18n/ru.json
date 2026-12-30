@@ -369,6 +369,7 @@
   "plugins.seo.ui.botsThatVisited": "Боты на сайте",
   "plugins.seo.ui.botsThatVisitedDescription": "ИИ-ассистенты и поисковые системы за последние 28 дней. Боты никогда не считаются людьми.",
   "plugins.seo.ui.readingBotVisits": "Чтение визитов ботов",
+  "plugins.seo.ui.readingPosts": "Чтение постов",
   "plugins.seo.ui.botVisitsCouldNotBe": "Не удалось прочитать визиты ботов",
   "plugins.seo.ui.aiAssistantsAndCrawlers": "ИИ-ассистенты и ИИ-краулеры",
   "plugins.seo.ui.searchEngines": "Поисковые системы",

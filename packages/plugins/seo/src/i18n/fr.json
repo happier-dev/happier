@@ -369,6 +369,7 @@
   "plugins.seo.ui.botsThatVisited": "Robots passés sur le site",
   "plugins.seo.ui.botsThatVisitedDescription": "Assistants IA et moteurs de recherche sur les 28 derniers jours. Les robots ne sont jamais comptés comme des personnes.",
   "plugins.seo.ui.readingBotVisits": "Lecture des visites de robots",
+  "plugins.seo.ui.readingPosts": "Lecture des publications",
   "plugins.seo.ui.botVisitsCouldNotBe": "Les visites de robots n’ont pas pu être lues",
   "plugins.seo.ui.aiAssistantsAndCrawlers": "Assistants et robots d’IA",
   "plugins.seo.ui.searchEngines": "Moteurs de recherche",

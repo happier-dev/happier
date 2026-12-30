@@ -13,6 +13,7 @@ import {
   Button,
   Item,
   ItemGroup,
+  LoadingState,
   Row,
   Stack,
   Text,
@@ -50,6 +51,8 @@ export type SeoReferralsProps = Readonly<{
   columns: readonly SeoReferralColumn[];
   /** Null until a grouped per-post attribution read is available for this site. */
   posts: readonly SeoReferralPost[] | null;
+  /** The posts' numbers or their words are still being read. */
+  readingPosts?: boolean;
   hasMorePosts?: boolean;
   analyticsMissing: boolean;
   analyticsFailure?: SeoFailure;
@@ -171,7 +174,8 @@ export function SeoReferrals(props: SeoReferralsProps) {
           </Row>
         ) : null}
         {props.openPostError ? <Action.Failure testID="seo-referral-open-post-failure" execution={props.openPostError} onRetry={props.retryOpenPost} /> : null}
-        {props.posts === null ? props.analyticsMissing ? null : (
+        {props.readingPosts ? <LoadingState title={text('plugins.seo.ui.readingPosts', 'Reading posts')} rows={2} />
+        : props.posts === null ? props.analyticsMissing ? null : (
           <Stack style={SECTION_INSET}>
             <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.visitsByPostAppearOnce', 'Visits by post appear once Social shares its publication links with Analytics.')} />
           </Stack>
