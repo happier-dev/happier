@@ -19,6 +19,8 @@ export function versionEffectNote(result: DeploymentVersionEffectResult, environ
         case 'refused': return result.reason === 'countedFilterRequiresPlaintext' ? null : { tone: 'refused', text: result.reason === 'noRight'
             ? `${t('visitorVersions.noRight', { environment: environmentName })} ${t('visitorVersions.noRightNothing')}`
             : result.reason === 'testRunning' ? t('visitorVersions.testDecides', { environment: environmentName })
+            : result.reason === 'writesPending' ? t('visitorVersions.writesPending')
+            : result.reason === 'numbersAway' ? t('visitorVersions.numbersAway')
                 : t('visitorVersions.unavailable') };
     }
 }

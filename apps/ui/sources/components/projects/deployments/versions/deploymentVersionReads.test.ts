@@ -82,6 +82,43 @@ describe('the Deployment Changes page', () => {
         });
     });
 
+    it('keeps earlier visitor counts and the finished goal when the test is reopened', () => {
+        const test = {
+            id: 'release-test', ruleId: 'everyone', startedAtMs: 21, newVisitorsUntilMs: 29, resultOnMs: 31,
+            allocationRevision: 4, round: 3, state: 'finished', endedAtMs: 31, keptVersionId: null,
+            shares: [{ versionId: 'original', percent: 30 }, { versionId: 'new', percent: 70 }],
+        } satisfies NonNullable<DeploymentVersionServingV1['test']>;
+        const serving: DeploymentVersionServingV1 = {
+            originalVersionId: 'original', allowedOrigins: [], test,
+            versions: [
+                { id: 'original', value: { kind: 'number', number: 10 } },
+                { id: 'new', value: { kind: 'number', number: 20 } },
+            ],
+            rules: [{ id: 'everyone', kind: 'everyone', off: true, versionId: 'original' }],
+        };
+        const goal = { id: 'goal', kind: 'rate', direction: 'higher', unit: 'rate', windowMs: 10, step: { event: 'signed-up' } } as const;
+        const result = (round: number, assigned: number) => ({
+            testId: test.id, round, allocationRevision: round + 1, readAt: 31, case: 'too-few' as const,
+            keepVersion: null, qualifyingVersions: [], gaps: [], arrival: [], display: [], goals: [], limits: [], cohorts: [],
+            versions: [{ version: 'original', assigned, displayed: assigned, couldntShow: 0, unreported: 0 }],
+        });
+        const row = {
+            mayChange: true as const, environmentId: 'production', environmentName: 'Production', production: true,
+            key: 'pricing', revision: 5, serving, content: null, changedAtMs: 31, lastAskedOnDay: null,
+            countedResults: [
+                { result: result(1, 0), choice: { kind: 'record' as const }, interruptedPeriod: { fromMs: 1, toMs: 11 } },
+                { result: result(2, 10), choice: { kind: 'record' as const }, interruptedPeriod: { fromMs: 11, toMs: 21 } },
+                { result: result(3, 12), choice: { kind: 'ask' as const }, mainGoal: goal },
+            ],
+        };
+        const { environment } = projectDeploymentVersionReadRow(row, serving, null);
+        expect(environment.countedRounds).toMatchObject([
+            { interruptedPeriod: { fromMs: 11, toMs: 21 }, comparison: { round: 2, versions: [{ assigned: 10 }] } },
+            { comparison: { round: 3 } },
+        ]);
+        expect(environment.mainGoal).toEqual(goal);
+    });
+
     it('joins two Environments by key in one demanded page and applies only relevant Home wakes', async () => {
         const test = row('test', 'offers');
         const production = row('production', 'offers');

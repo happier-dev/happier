@@ -177,8 +177,9 @@ export function useDeploymentCollection(controller: DeploymentReadControllerV1 |
 const NO_ENVIRONMENT_TITLES: ReadonlyMap<string, string> = new Map();
 
 /** The mounted reader updates one selection. Its controller owns the admitted overlap. */
+/** Undefined while they load; null when they couldn't be read. */
 export function useDeploymentNamedEnvironments(controller: DeploymentReadControllerV1 | null, environmentIds: readonly string[],
-    demand: DeploymentReadDemandV1): DeploymentEnvironmentCollectionV1['items'] | undefined {
+    demand: DeploymentReadDemandV1): DeploymentEnvironmentCollectionV1['items'] | null | undefined {
     const currentIds = React.useRef(environmentIds);
     React.useLayoutEffect(() => { currentIds.current = environmentIds; }, [environmentIds]);
     const acquire = React.useMemo(() => controller
@@ -187,7 +188,7 @@ export function useDeploymentNamedEnvironments(controller: DeploymentReadControl
     const lease = useDeploymentLeaseBinding(acquire, demand);
     React.useLayoutEffect(() => { lease?.select(environmentIds); }, [lease, environmentIds]);
     const { snapshot } = useDeploymentSnapshot(lease, demand);
-    return snapshot.status === 'ready' || snapshot.status === 'loading' ? snapshot.value?.items : undefined;
+    return snapshot.status === 'ready' || snapshot.status === 'loading' || snapshot.status === 'idle' ? snapshot.value?.items : null;
 }
 
 export function useDeploymentEnvironmentTitles(controller: DeploymentReadControllerV1 | null, environmentIds: readonly string[],

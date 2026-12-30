@@ -98,7 +98,8 @@ function status(result: { ok: boolean; error?: string }) {
             || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required'
             || result.error === 'managed_server_limit' ? 409
         : result.error === 'machine_unavailable' || result.error === 'plan_config_unavailable' || result.error === 'broker_operation_unavailable'
-            || result.error === 'hosted_analytics_not_configured' ? 503
+            || result.error === 'hosted_analytics_not_configured' || result.error === 'analytics_store_unavailable'
+            || result.error === 'hosted_analytics_writes_pending' ? 503
         : result.error === 'hosted_analytics_events_limit' ? 429
         : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
 }

@@ -1,12 +1,12 @@
 import { DeploymentVersionServingV1Schema, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { copyPublishedDeploymentPageFiles, type DeploymentPageFileEffect } from './deploymentPagePublication';
+import { copyPublishedDeploymentPageFiles, type DeploymentWriteEffect } from './deploymentPagePublication';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { cancelHostedDeploymentVersionCloseInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 
 export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
     sourceEnvironmentId: string; environmentId: string; actorAccountId: string; preview: boolean; now: Date;
-    pageFiles: DeploymentPageFileEffect<Map<string, string>>;
+    pageFiles: DeploymentWriteEffect<Map<string, string>>;
 }>): Promise<boolean> {
     const { sourceEnvironmentId, environmentId, actorAccountId, preview, now, pageFiles } = input;
     const source = await tx.deploymentVersion.findMany({ where: { environmentId: sourceEnvironmentId } });

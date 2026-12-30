@@ -3,14 +3,16 @@ import { z } from 'zod';
 import { DeploymentActionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
     DEPLOYMENT_VERSION_AUDIENCE_CHOICES_HTTP_PATH_V1, DEPLOYMENT_VERSION_EXPLANATION_HTTP_PATH_V1,
-    DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1, DeploymentVersionAudienceChoicesV1Schema,
-    DeploymentVersionExplanationV1Schema, DeploymentVersionHistoryResultV1Schema,
+    DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1, DEPLOYMENT_VERSION_NOTICE_PREFERENCES_HTTP_PATH_V1, DeploymentVersionAudienceChoicesV1Schema,
+    DeploymentVersionExplanationV1Schema, DeploymentVersionHistoryResultV1Schema, DeploymentVersionNoticePreferencesResultV1Schema,
+    type DeploymentVersionNoticeChoicesV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { homeDomainActionFailureFromDomainFailure, homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import type { DeploymentVersionHistoryView } from './deploymentVersionViews';
+import { settleDeploymentVersionActionResult } from './deploymentVersionActionResult';
+import type { DeploymentVersionEffectResult, DeploymentVersionHistoryView } from './deploymentVersionViews';
 
 type ReadState<T> = Readonly<{
     status: 'loading' | 'ready' | 'denied' | 'unavailable';
@@ -21,6 +23,17 @@ const loading: ReadState<never> = { status: 'loading', data: null, code: null };
 const unavailable: ReadState<never> = { status: 'unavailable', data: null, code: 'action_account_scope_changed' };
 const NO_GROUPS: readonly { id: string; name: string }[] = [];
 const NO_HISTORY: DeploymentVersionHistoryView[] = [];
+
+function requestPrivateVersion<T>(lifetime: ServerAccountScopeLifetime, path: string, input: Readonly<Record<string, unknown>>, schema: z.ZodType<T>, effect: 'read' | 'write', signal?: AbortSignal) {
+    const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
+    return requestHomeDomain<T, string>({
+        scope: lifetime.scope, path, input: { ...input, serverId }, schema, effect, signal,
+        errorSchema: { safeParse: error => {
+            const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
+            return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
+        } },
+    });
+}
 
 function usePrivateVersionRead<T>(
     lifetime: ServerAccountScopeLifetime | null,
@@ -54,15 +67,7 @@ function usePrivateVersionRead<T>(
                     ? { ...state, data: previous.state.data } : state,
             }));
         };
-        const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
-        void requestHomeDomain<T, string>({
-            scope: lifetime.scope, path, input: { ...JSON.parse(serializedInput), serverId },
-            schema, effect: 'read', signal: controller.signal,
-            errorSchema: { safeParse: error => {
-                const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
-                return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
-            } },
-        }).then(response => {
+        void requestPrivateVersion(lifetime, path, JSON.parse(serializedInput), schema, 'read', controller.signal).then(response => {
             if (response.ok) return settle({ status: 'ready', data: response.value, code: null });
             const code = homeDomainFailureCode(response.failure);
             settle({ status: code === 'deployment_access_denied' ? 'denied' : 'unavailable', data: null, code });
@@ -102,4 +107,25 @@ export function useDeploymentVersionHistory(
     const state = usePrivateVersionRead(lifetime, environmentId, DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1,
         JSON.stringify({ key }), DeploymentVersionHistoryResultV1Schema, revision);
     return { status: state.status, code: state.code, items: state.data?.items ?? NO_HISTORY, retry: state.retry };
+}
+
+type NoticeChoices = z.infer<typeof DeploymentVersionNoticeChoicesV1Schema>;
+
+/** What this person wants to hear about one running test. A null address reads nothing. */
+export function useDeploymentVersionNoticePreferences(
+    lifetime: ServerAccountScopeLifetime | null,
+    address: Readonly<{ environmentId: string; key: string; testId: string }> | null,
+) {
+    const environmentId = address?.environmentId ?? null, key = address?.key, testId = address?.testId;
+    const { status, code, data, retry } = usePrivateVersionRead(lifetime, environmentId, DEPLOYMENT_VERSION_NOTICE_PREFERENCES_HTTP_PATH_V1,
+        JSON.stringify({ environmentId, key, testId }), DeploymentVersionNoticePreferencesResultV1Schema);
+    const save = React.useCallback(async (choices: NoticeChoices): Promise<DeploymentVersionEffectResult> => {
+        const refuse = (errorCode: string) => settleDeploymentVersionActionResult({ ok: false, error: errorCode, errorCode }, async () => {});
+        if (!lifetime?.isCurrent() || !environmentId) return refuse('deployment_unavailable');
+        const response = await requestPrivateVersion(lifetime, DEPLOYMENT_VERSION_NOTICE_PREFERENCES_HTTP_PATH_V1.replace(':environmentId', encodeURIComponent(environmentId)),
+            { environmentId, key, testId, choices }, DeploymentVersionNoticePreferencesResultV1Schema, 'write');
+        retry();
+        return response.ok ? { status: 'done' } : settleDeploymentVersionActionResult(homeDomainActionFailureFromDomainFailure('deployment.version.notices', response.failure), async () => {});
+    }, [environmentId, key, lifetime, retry, testId]);
+    return { status, code, choices: data?.choices ?? null, save };
 }

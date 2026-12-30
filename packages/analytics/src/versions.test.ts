@@ -20,6 +20,40 @@ describe('Deployment version client', () => {
         expect(fetch).toHaveBeenCalledOnce();
         expect(hydrated.variant('trial')).toBe('Alternate');
     });
+    it('keeps a serving-only pin across loads and consent changes', async () => {
+        const { createDeploymentVersions } = Analytics;
+        const endpoint = 'https://home.example.test/retained-pin';
+        const retainedPin = { testId: 'test', visitorId: 'visitor', round: 1, allocationRevision: 2, versionId: 'b', untilMs: null };
+        const answer = { visitorId: 'visitor', versions: [{ key: 'trial', revision: 3, versionId: 'b',
+            value: { kind: 'text', text: 'Alternate' }, retainedPin }] };
+        const storage = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            getItem: (key: string) => storage.get(key),
+            setItem: (key: string, value: string) => storage.set(key, value),
+            removeItem: (key: string) => storage.delete(key),
+        });
+        const requests: unknown[] = [];
+        const fetch: typeof globalThis.fetch = async (_, options) => {
+            const request = JSON.parse(String(options?.body));
+            requests.push(request);
+            return Response.json(request.consent === 'allowed' ? answer : { versions: [] });
+        };
+        try {
+            const client = createDeploymentVersions({ endpoint, fetch, initialAnswer: answer as Analytics.DeploymentVersionAnswer });
+            const view = { path: '/', consent: 'allowed' } as const;
+            expect((await client.load(view))?.versions[0]).not.toHaveProperty('assignment');
+            expect(client.variant('trial')).toBe('Alternate');
+            const reopened = createDeploymentVersions({ endpoint, fetch });
+            await reopened.load(view);
+            await reopened.load(view);
+            await reopened.load({ ...view, consent: 'refused' });
+            await createDeploymentVersions({ endpoint, fetch }).load(view);
+            expect(requests).toMatchObject([{ pins: [retainedPin] }, { pins: [retainedPin] }, { pins: [] }, { pins: [] }]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('serves the original for a missing answer, rejected request, or answer after a view ends', async () => {
         expect(Analytics).toHaveProperty('createDeploymentVersions');
         const { createDeploymentVersions } = Analytics;

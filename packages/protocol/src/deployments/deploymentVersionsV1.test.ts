@@ -26,6 +26,19 @@ it('keeps admitted visitors until the result date, then serves the original if n
     const afterResult = decideDeploymentVersionV1(row, returning, 20);
     expect(afterResult).toMatchObject({ versionId: 'a' });
     expect(afterResult).not.toHaveProperty('assignment');
+    const reweighted = { ...row, revision: 3, serving: { ...serving, test: {
+        ...serving.test!, round: 2, allocationRevision: 3, startedAtMs: 8, newVisitorsUntilMs: 25, resultOnMs: 30,
+        shares: [{ versionId: 'a', percent: 99 }, { versionId: 'b', percent: 1 }],
+        reweightedFromAllocationRevision: 2,
+    } } };
+    const kept = decideDeploymentVersionV1(reweighted, returning, 21);
+    expect(kept).toMatchObject({ versionId: 'b', retainedPin: { ...first.assignment, untilMs: 30 } });
+    expect(kept).not.toHaveProperty('assignment');
+    const withoutB = { ...reweighted, serving: { ...reweighted.serving, test: {
+        ...reweighted.serving.test, shares: [{ versionId: 'a', percent: 100 }],
+    } } };
+    expect(decideDeploymentVersionV1(withoutB, returning, 21)).toMatchObject({ versionId: 'a', retainedPin: { versionId: 'b' } });
+    expect(decideDeploymentVersionV1(reweighted, returning, 30)).not.toHaveProperty('retainedPin');
     const stopped = { ...row, serving: { ...serving, rules: serving.rules.map(rule => ({ ...rule, off: true })),
         test: { ...serving.test!, state: 'stopped' as const, endedAtMs: 8 } } };
     expect(decideDeploymentVersionV1(stopped, returning, 9)).toMatchObject({ key: row.key, revision: row.revision, versionId: 'a', reason: 'off' });

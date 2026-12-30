@@ -18,6 +18,7 @@ import {
     DeploymentVersionAudienceChoicesV1Schema, DeploymentVersionExplanationInputV1Schema, DeploymentVersionExplanationV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { Fastify } from '@/app/api/types';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
@@ -32,6 +33,12 @@ import { DeploymentPageFileWriteError } from '@/app/deployments/deploymentPagePu
 import { registerDeploymentPageFileRoutes } from './deploymentPageFileRoutes';
 import { isPrismaUniqueConstraintError } from '@/storage/prisma';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import {
+    DEPLOYMENT_VERSION_NOTICE_PREFERENCES_HTTP_PATH_V1,
+    DeploymentVersionNoticePreferencesInputV1Schema, DeploymentVersionNoticePreferencesResultV1Schema,
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+
+import { resolveDeploymentVersionNoticePreferences } from '@/app/deployments/deploymentVersionNoticePreferences';
 
 const environmentParams = z.object({ environmentId: z.string() });
 const failures = {
@@ -58,7 +65,7 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
             if (next.input.environmentId !== request.params.environmentId) return reply.code(400).send(deploymentFailure('deployment_invalid'));
             const authentication = readTeamOperationAuthenticationFromRequest(request);
             try {
-                const result = await changeDeploymentVersion(request.userId, authentication, next);
+                const result = await changeDeploymentVersion(request.userId, authentication, next, next.kind === 'start' ? createRequestAbortSignal(reply) : undefined);
                 return 'error' in result ? reply.code(status(result)).send(result) : reply.code(200).send(result);
             } catch (error) {
                 if (error instanceof PrivateStorageUnavailableError) {
@@ -102,6 +109,21 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
         const authentication = readTeamOperationAuthenticationFromRequest(request);
         const result = await inReadSnapshot(tx => listDeploymentVersionsInTx(tx, request.userId, authentication, request.body));
         return 'error' in result ? reply.code(status(result)).send(result) : reply.code(200).send(result);
+    });
+
+    app.post(DEPLOYMENT_VERSION_NOTICE_PREFERENCES_HTTP_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { params: environmentParams, body: DeploymentVersionNoticePreferencesInputV1Schema,
+            response: { 200: DeploymentVersionNoticePreferencesResultV1Schema, ...failures } },
+    }, async (request, reply) => {
+        reply.header('cache-control', 'private, no-store');
+        if (request.validationError || request.body.environmentId !== request.params.environmentId) {
+            return reply.code(400).send(deploymentFailure('deployment_invalid'));
+        }
+        const result = await resolveDeploymentVersionNoticePreferences(
+            request.userId, readTeamOperationAuthenticationFromRequest(request), request.body,
+        );
+        return result.ok ? reply.code(200).send(result) : reply.code(status(result)).send(result);
     });
 
     function privateRead<Schema extends z.ZodMiniType<{ serverId: string }>, Result>(

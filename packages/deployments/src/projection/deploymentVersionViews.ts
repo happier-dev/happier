@@ -40,6 +40,7 @@ export type DeploymentVersionSettledTestReadingV1 = Readonly<{
     state: 'settled';
     comparison: DeploymentVersionCountedResultV1['result'];
     choice: DeploymentVersionCountedResultV1['choice'];
+    interruptedPeriod?: DeploymentVersionCountedResultV1['interruptedPeriod'];
     measures: DeploymentTestMeasureTitles;
 }>;
 
@@ -89,6 +90,7 @@ export type DeploymentVersionView = Readonly<{
     pageAddress?: string;
     pageEvents?: readonly DeploymentVersionPageEventV1[];
     testReading?: DeploymentVersionDraftV1['testReading'];
+    mainGoal?: VersionComparisonInputV1['goal'];
     /** When what visitors get was last published; private words and keeping on purpose don't count. */
     publishedAtMs: number | null;
     /** Somebody said that it stays in the code. */

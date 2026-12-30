@@ -56,7 +56,7 @@ import { hasCurrentManagedDataTargetLinkInTx, linkDeploymentTargetForAdmittedEnv
 import { admitDeploymentEnvironmentPrincipalsInTx, createDeploymentEnvironmentPrincipalRows, deploymentEnvironmentPrincipalSelect,
     readDeploymentEnvironmentPrincipals, replaceDeploymentEnvironmentPrincipalsInTx, sameDeploymentEnvironmentPrincipals,
     type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
-import { DeploymentPageFileEffect } from './deploymentPagePublication';
+import { DeploymentWriteEffect } from './deploymentPagePublication';
 import { copyDeploymentVersionsInTx } from './deploymentVersionLifecycle';
 import { admitPreviewEnvironmentRelationInTx } from './previewEnvironmentRelation';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
@@ -602,7 +602,7 @@ async function preparePendingDeploymentBindingCapturesInTx(tx: Tx, actorAccountI
 export async function createDeploymentEnvironment(actorAccountId: string, input: DeploymentEnvironmentCreateAdmissionInputV1,
     authentication: DeploymentAuthentication,
 ) {
-    const pageFiles = new DeploymentPageFileEffect<Map<string, string>>();
+    const pageFiles = new DeploymentWriteEffect<Map<string, string>>();
     const copyEnvironmentId = randomUUID();
     return pageFiles.run(() => inTx(tx => createDeploymentEnvironmentInTx(tx, actorAccountId, input, authentication,
         { pageFiles, copyEnvironmentId }), { isolationLevel: deploymentWriteIsolationLevel() }));
@@ -611,7 +611,7 @@ export async function createDeploymentEnvironment(actorAccountId: string, input:
 /** Create an independent private-content relationship after destination management and optional copy-source admission. */
 export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentCreateAdmissionInputV1,
     authentication: DeploymentAuthentication = {},
-    pages?: { pageFiles: DeploymentPageFileEffect<Map<string, string>>; copyEnvironmentId: string },
+    pages?: { pageFiles: DeploymentWriteEffect<Map<string, string>>; copyEnvironmentId: string },
 ) {
     await lockPostgresRepeatKeyInTx(tx, environmentCreationRepeatKey(actorAccountId, input.requestKey));
     const digest = environmentCreationIntentDigest(input);
@@ -647,7 +647,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         & { projectSourceId: string }) | (Omit<DeploymentHostedEnvironmentCreateInputV1, 'projectSourceId' | 'newProject'>
         & { projectSourceId: string }),
     authentication: DeploymentAuthentication, digest: string,
-    pages: { pageFiles: DeploymentPageFileEffect<Map<string, string>>; copyEnvironmentId: string } | undefined,
+    pages: { pageFiles: DeploymentWriteEffect<Map<string, string>>; copyEnvironmentId: string } | undefined,
 ) {
     const prepared = 'contentArtifactId' in request ? request : undefined;
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { ...request, includeDeletedSource: false }, authentication);
@@ -766,7 +766,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     });
     const pageFilesKeptFromSource = flagSourceId && await copyDeploymentVersionsInTx(tx, {
         sourceEnvironmentId: flagSourceId, environmentId: row.id, actorAccountId, preview: row.purpose === 'preview', now,
-        pageFiles: pages?.pageFiles ?? new DeploymentPageFileEffect<Map<string, string>>(),
+        pageFiles: pages?.pageFiles ?? new DeploymentWriteEffect<Map<string, string>>(),
     });
     let revision = row.revision;
     let runtimeTargetLinkId: string | undefined;

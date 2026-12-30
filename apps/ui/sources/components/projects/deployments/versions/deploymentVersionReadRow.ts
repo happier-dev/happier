@@ -13,12 +13,20 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
         ? { audience, offFor } : projectDeploymentVersionAudiencesV1(serving, new Map());
     const plan = draft?.testReading;
     const measures = plan?.measures ?? {};
-    const countedRounds = countedResults?.map(({ choice, result }): DeploymentVersionSettledTestReadingV1 => ({
+    const settled = countedResults?.find(({ result }) =>
+        test?.id === result.testId && test.round === result.round && test.allocationRevision === result.allocationRevision);
+    const countedRounds = countedResults?.filter(({ interruptedPeriod, result }) =>
+        !interruptedPeriod || result.versions.some(({ assigned }) => assigned > 0),
+    ).map(({ choice, result, interruptedPeriod }): DeploymentVersionSettledTestReadingV1 => ({
         state: 'settled', choice, comparison: result,
+        ...(interruptedPeriod ? { interruptedPeriod } : {}),
         measures: plan?.allocationRevision === result.allocationRevision ? measures : {},
     }));
+    const mainGoal = test?.state === 'finished' || test?.state === 'kept'
+        ? plan?.allocationRevision === test.allocationRevision ? plan.comparison.goal : settled?.mainGoal
+        : undefined;
     let reading: DeploymentVersionTestReadingV1 | undefined = countedRounds?.find(({ comparison }) =>
-        test?.id === comparison.testId && test.round === comparison.round && test.allocationRevision === comparison.allocationRevision);
+        comparison === settled?.result);
     if (!reading && !countedCloseUnavailable && !countedCloseRefusal && plan && test?.state === 'running'
         && plan.allocationRevision === test.allocationRevision && test.newVisitorsUntilMs !== null && test.resultOnMs !== null) {
         reading = { state: 'live', measures, comparison: bindDeploymentVersionComparisonV1(plan.comparison, {
@@ -42,6 +50,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
             ...(countedRounds ? { countedRounds } : {}),
             ...(draft?.pageAddress ? { pageAddress: draft.pageAddress } : {}),
             ...(plan ? { testReading: plan } : {}),
+            ...(mainGoal ? { mainGoal } : {}),
             publishedAtMs: latestPublication?.publishedAtMs ?? null,
             changedByName: changedByName ?? null, keptOnPurpose: keptOnPurpose ?? false, oneVersionId: versionForEverybody(serving),
             ...summaries,

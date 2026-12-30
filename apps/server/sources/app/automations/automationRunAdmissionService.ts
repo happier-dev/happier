@@ -62,6 +62,7 @@ import {
     validateAutomationStoredContentEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
 
+import { readHostedDeploymentVersionOccurrenceKind } from './deploymentVersionCloseOccurrence';
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import {
     automationActionTriggerConfigurationSelect,
@@ -689,7 +690,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         } else if (automation.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) {
             const target = AutomationCloudDeploymentVersionEffectTargetSchema.safeParse(automation.cloudGrowthTarget);
             if (!target.success || cause.kind !== 'trigger' || cause.triggerKind !== 'schedule'
-                || cause.evidence.scheduledFor !== target.data.intent.resultOnMs || automation.cloudSiteId !== null) {
+                || !readHostedDeploymentVersionOccurrenceKind(target.data, cause.triggerId, cause.evidence.scheduledFor) || automation.cloudSiteId !== null) {
                 return { kind: 'ineligible', reason: 'definitionInvalid' };
             }
         } else if (automation.cloudJobKind === 'workflow_template') {

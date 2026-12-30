@@ -14,6 +14,8 @@ export type DeploymentChangesResult = Readonly<{
     items: readonly DeploymentChangeView[];
     drafts: readonly DeploymentVersionDraftView[];
     closedEnvironments: readonly DeploymentClosedEnvironmentView[];
+    /** Closed Environments whose names are still on their way. */
+    openingEnvironmentIds: readonly string[];
     code: string | null;
     failure: DeploymentReadFailureV1 | null;
     retry(): Promise<void>;
@@ -74,7 +76,7 @@ export function useDeploymentChanges(lifetime: ServerAccountScopeLifetime | null
             : snapshot.status === 'ready' ? 'ready' : 'loading';
         const closedEnvironments = status === 'denied' || !closedIds.length ? EMPTY_CLOSED
             : projectClosedDeploymentEnvironments(closedIds, named ?? [], askNames, snapshot.value?.askableVersionsByEnvironment);
-        return { status, closedEnvironments, items: status === 'denied' ? EMPTY_CHANGES : namedRows.items,
+        return { status, closedEnvironments, openingEnvironmentIds: status !== 'denied' && named === undefined ? closedIds : EMPTY_IDS, items: status === 'denied' ? EMPTY_CHANGES : namedRows.items,
             drafts: status === 'denied' ? EMPTY_DRAFTS : namedRows.drafts,
             failure, code: failure?.code ?? null, retry: refresh, refresh };
     }, [snapshot, refresh, closedIds, named, namedRows, askNames]);

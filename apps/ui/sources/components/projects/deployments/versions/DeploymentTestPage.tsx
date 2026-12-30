@@ -5,10 +5,17 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 import { resolvePublicShareApplicationUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '../deploymentInsightsNavigation';
 import { DeploymentTestView } from './DeploymentTestView';
+import type { DeploymentVersionActions } from './deploymentVersionViews';
+import { openTestTell } from './openTestTell';
+import { useDeploymentVersionNoticePreferences } from './useDeploymentVersionPrivateReads';
+import { openChangeShares } from './openChangeShares';
+import { measureOf } from './testReading';
+import { useDeploymentTestGoalCheck } from './useDeploymentTestGoalCheck';
 import { useDeploymentTestLinks } from './useDeploymentTestLinks';
 
 /** One test, with where it was made and the link that shows it to somebody else. What comes next before it starts stands on the draft's and the flag's page. */
@@ -18,7 +25,8 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     demand: DeploymentReadDemandV1;
     /** An earlier round of this test is open. */
     round?: number;
-}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'links' | 'onShare'>) {
+    actions: DeploymentVersionActions;
+}> & Omit<React.ComponentProps<typeof DeploymentTestView>, 'actions' | 'links' | 'onShare' | 'onChangeShares' | 'check' | 'onTellMe' | 'told'>) {
     const { scope } = lifetime;
     const { environmentId } = view.version;
     const { key } = view.change;
@@ -31,5 +39,27 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
         publishPresentationNotice({ key: 'visitorVersions.share', severity: copied ? 'info' : 'error', message: t(copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLinkFailed') });
     }, [copy, environmentId, key, projectSourceId, round, scope]);
     const links = useDeploymentTestLinks(lifetime, { projectSourceId, environmentId }, view.version, demand);
-    return <DeploymentTestView {...view} links={links} onShare={() => void share()} />;
+    const { reading = null, readOnly = false } = view;
+    const goal = reading?.comparison.goals.find((candidate) => candidate.purpose === 'main');
+    const decided = view.version.test?.state === 'kept' && !readOnly;
+    const check = useDeploymentTestGoalCheck(lifetime, view.version, reading && goal ? measureOf(reading, goal.id).title : null, decided && demand.visible);
+    const { test, testReading } = view.version;
+    const testId = test && !readOnly && view.counted && (test.state === 'running' || test.state === 'lastVisitors') ? test.id : null;
+    const notices = useDeploymentVersionNoticePreferences(lifetime, React.useMemo(() => testId === null ? null : { environmentId, key, testId }, [environmentId, key, testId]));
+    const openTell = () => {
+        const filter = testReading?.comparison.goal.step?.propertyFilter;
+        if (notices.code === 'counted_filter_requires_plaintext') {
+            Modal.alert(t('visitorVersions.tellMe'), t('visitorVersions.filterReadable', { condition: filter ? `${filter.key}: ${String(filter.value)}` : t('visitorVersions.goal') }));
+        } else if (notices.status === 'denied') {
+            Modal.alert(t('visitorVersions.tellMe'), t('visitorVersions.noRight', { environment: view.version.environmentName }));
+        } else {
+            openTestTell({ environmentName: view.version.environmentName, choices: notices.choices, resultOnMs: test?.resultOnMs ?? null, save: notices.save,
+                limits: testReading ? testReading.comparison.limits.map(({ measure }) => testReading.measures[measure.id]?.title ?? measure.id)
+                    : reading ? reading.comparison.limits.map(({ id }) => measureOf(reading, id).title) : [] });
+        }
+    };
+    // A test the Home doesn't count, or an older Home, has nothing to tell.
+    const tells = notices.status === 'ready' || notices.status === 'denied' || notices.code === 'counted_filter_requires_plaintext';
+    return <DeploymentTestView {...view} links={links} check={check} onTellMe={testId !== null && tells ? openTell : undefined} told={notices.choices !== null && Object.values(notices.choices).some(Boolean)} onShare={() => void share()}
+        onChangeShares={() => openChangeShares({ change: view.change, version: view.version, reading, actions: view.actions, onOpenApproval: view.onOpenApproval })} />;
 }

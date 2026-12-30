@@ -37,6 +37,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import { isViewCheckEnabled as isCheckOn } from './viewCheck';
+
 import { CheckCareFields } from './CheckCareFields';
 import { CheckLimitChart, CheckMessageCurve, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
@@ -129,8 +131,6 @@ function CheckList(props: ViewCheckSheetProps & CustomModalInjectedProps & Reado
             }} />;
     })}</ItemGroup>;
 }
-
-const isCheckOn = (set: ViewCheckRecord['set']) => set.enabled && set.triggers.some(trigger => trigger.enabled);
 
 function CheckBellGlyph() {
     const { theme } = useUnistyles();

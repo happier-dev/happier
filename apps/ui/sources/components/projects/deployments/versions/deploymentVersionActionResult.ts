@@ -27,6 +27,11 @@ export async function settleDeploymentVersionActionResult(result: ActionExecuteR
             return { status: 'refused', reason: 'countedFilterRequiresPlaintext', code, failure: result };
         case 'deployment_access_denied':
             return { status: 'refused', reason: 'noRight', code, failure: result };
+        // The Home reads what was counted so far before it starts anew; without it nothing is changed.
+        case 'hosted_analytics_writes_pending':
+            return { status: 'refused', reason: 'writesPending', code, failure: result };
+        case 'analytics_store_unavailable':
+            return { status: 'refused', reason: 'numbersAway', code, failure: result };
         case 'deployment_content_unavailable':
         case 'deployment_unavailable':
             return { status: 'refused', reason: 'unavailable', code, failure: result };

@@ -116,7 +116,8 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('host'), topic: z.literal('community_index_report') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('team_usage_budget') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('home_check') }),
-  z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_result') }),
+  z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_result'),
+    warning: z.optional(z.enum(['worse', 'few'])) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_question') }),
   ManagedComputerNoticeSourceV1Schema,
   ServiceHealthNoticeSourceV1Schema,
@@ -217,9 +218,13 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && !value.recoveryChoices && !value.reviewAttention
     && (value.healthPhase === 'open' && (value.type === 'blocked' || value.type === 'update') && !value.resolved
       || value.healthPhase === 'recovered' && value.type === 'update');
-  if (value.source.topic === 'deployment_version_result' || value.source.topic === 'deployment_version_question') return value.type === 'decision'
-    && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
-    && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  if (value.source.topic === 'deployment_version_result' || value.source.topic === 'deployment_version_question') {
+    const warning = value.source.topic === 'deployment_version_result' ? value.source.warning : undefined;
+    return (value.type === 'decision' && !warning || value.type === 'update' && value.source.topic === 'deployment_version_result')
+      && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
+      && (!warning || (value.page.page === 'deployment_version_result' && value.page.testId !== undefined))
+      && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  }
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic
     && value.page === undefined && value.healthPhase === undefined && value.investigation === undefined && value.recoveryChoices === undefined;
   return value.notice === undefined && value.healthPhase !== undefined && value.investigation === undefined
@@ -311,6 +316,10 @@ export const AccountNoticePushDataV1Schema = lazyZodSchema(() => z.strictObject(
 }).check(z.refine(value => Boolean(value.serverId || value.serverUrl) && (value.source.kind === 'plugin'
   ? (!value.page || !('kind' in value.page)) && (!value.pluginNotification || value.pluginNotification.pluginId === value.source.pluginId)
   : value.source.topic === 'account_sign_in' || value.source.topic === 'backup_vault' ? !value.page && !value.pluginNotification
+  : value.source.topic === 'deployment_version_result' ? value.pluginNotification === undefined
+    && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
+    && (!value.source.warning || value.page.testId !== undefined)
+    && (!value.serverId || value.page.environment.serverId === value.serverId)
   : value.source.topic === 'service_health' && value.pluginNotification === undefined && matchingHealthPage(value.source, value.page)
     && (!value.serverId || value.page && 'kind' in value.page
       && (value.page.page === 'machine_service' ? value.page.machine.serverId : value.page.environment.serverId) === value.serverId)))));

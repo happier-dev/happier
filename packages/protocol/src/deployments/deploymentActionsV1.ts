@@ -501,7 +501,7 @@ export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(false), error: z.enum(['deployment_unavailable',
     'deployment_access_denied', 'deployment_conflict', 'deployment_cancel_too_late', 'telemetry_bearer_in_use', 'deployment_content_unavailable',
     'deployment_teardown_required', 'unsupported_action', 'client_required', 'hosted_analytics_not_included',
-    'counted_filter_requires_plaintext',
+    'counted_filter_requires_plaintext', 'analytics_store_unavailable', 'hosted_analytics_writes_pending',
     'hosted_analytics_not_configured', 'hosted_analytics_events_limit', 'plan_config_unavailable',
     'account_not_found', 'team_not_found']) }),
   z.strictObject({ ok: z.literal(false), error: z.literal('deployment_in_progress'),

@@ -42,6 +42,7 @@ import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema
 
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
+import { readHostedDeploymentVersionOccurrenceKind } from './deploymentVersionCloseOccurrence';
 import { readCloudSocialRunTarget } from './automationCloudSocialTarget';
 export { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
 
@@ -555,7 +556,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 : run.cloudJobKind === 'seo_crawl'
                     ? seoTarget?.siteId === run.cloudSiteId && seoPlacement?.placement.kind === 'cloud'
                 : run.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND
-                    ? versionTarget?.success === true && scheduledCause?.causeScheduledFor === versionTarget.data.intent.resultOnMs
+                    ? versionTarget?.success === true && scheduledCause !== null
+                        && readHostedDeploymentVersionOccurrenceKind(versionTarget.data, scheduledCause.triggerId, scheduledCause.causeScheduledFor) !== null
                         && run.cloudSiteId === null
                 : automation?.enabled === true && automation.deletedAt === null
                 && automation.cloudJobKind === run.cloudJobKind

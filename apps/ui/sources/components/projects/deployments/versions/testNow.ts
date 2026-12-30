@@ -38,7 +38,7 @@ const weekdayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, u
 export const testDayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
 
 /** How far a running test is and when it ends: "9 of 28 days. New visitors until 9 June, result on 16 June." A row says only how far. Null without dates. */
-export function testProgressWords(test: DeploymentVersionTestView, nowMs: number, row = false): string | null {
+export function testProgressWords(test: DeploymentVersionTestView, nowMs: number, row = false, anew = false): string | null {
     const { startedAtMs, newVisitorsUntilMs: until, resultOnMs } = test;
     if (testPaused(test)) return [t('visitorVersions.pausedLine'), ...(until === null ? [] : [t('visitorVersions.stillEnds', { day: weekdayWords(until) })])].join(' ');
     if (startedAtMs === null || until === null || resultOnMs === null) return null;
@@ -46,7 +46,7 @@ export function testProgressWords(test: DeploymentVersionTestView, nowMs: number
     if (nowMs >= until) return row ? t('visitorVersions.untilWithResult', { last: result }) : t('visitorVersions.lastVisitorsLine', { last, result });
     const number = (days: number) => formatWithCachedNumberFormatter(days);
     const all = Math.max(1, Math.round((until - startedAtMs) / DAY_MS)), gone = Math.min(all, Math.max(0, Math.floor((nowMs - startedAtMs) / DAY_MS)));
-    const far = gone === 0 ? t('visitorVersions.justStarted') : t('visitorVersions.daysGone', { gone: number(gone), all: number(all) });
+    const far = gone === 0 ? t(anew ? 'visitorVersions.startedAnew' : 'visitorVersions.justStarted') : t('visitorVersions.daysGone', { gone: number(gone), all: number(all) });
     return row ? far : [far,
         last === result ? t('visitorVersions.untilWithResult', { last }) : t('visitorVersions.runningUntil', { last, result })].join(' ');
 }

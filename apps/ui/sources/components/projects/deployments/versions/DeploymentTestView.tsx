@@ -24,7 +24,9 @@ import { TestLinks, VersionDesignLink } from './TestLinks';
 import { TestNumbers } from './TestNumbers';
 import { moreAWeek, measureOf, readingTrouble, testAnswer, visitorsPerWeek, type DeploymentTestReading } from './testReading';
 import { TestSteps, testSteps } from './TestSteps';
+import { GoalCheckLine, type GoalCheck } from './GoalCheckLine';
 import { KeptBand } from './KeptBand';
+import { RoundsApart, roundsApart } from './RoundsApart';
 import { choiceByResults, testDayWords, testDaysRun, testPaused, testProgressWords } from './testNow';
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
 import { testVersionChoices } from './testVersionChoices';
@@ -51,7 +53,7 @@ function closeWords(refusal: DeploymentVersionTestView['countedCloseRefusal']): 
 const NO_LINKS: readonly never[] = [];
 
 /** One test: which versions there are, who gets which, and the one thing to do now. */
-export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, readOnly = false, nowMs, onBack, onStart, onAnotherRound, onChangeShares, onTellMe, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval }: Readonly<{
+export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, readOnly = false, nowMs, onBack, onStart, onAnotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval, check = null }: Readonly<{
     change: DeploymentChangeView;
     version: DeploymentVersionView;
     actions: Pick<DeploymentVersionActions, 'pause' | 'stop' | 'keep' | 'turnOff'>;
@@ -67,8 +69,10 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     onAnotherRound?: (versionId: string) => void;
     /** New shares for new visitors; the comparison starts anew. */
     onChangeShares?: () => void;
-    /** Opens the check on what this test looks for. */
+    /** Asks what somebody wants to hear about this test. */
     onTellMe?: () => void;
+    /** Something was chosen there. */
+    told?: boolean;
     onShare?: () => void;
     /** Shows which code nobody uses any more and hands it to an agent. */
     onTakeOut?: () => void;
@@ -76,6 +80,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     links?: readonly DeploymentTestLink[];
     onTurnOnInsights: () => void;
     onOpenApproval: (approvalId: string) => void;
+    /** Whether somebody is told later when the goal goes wrong. */
+    check?: GoalCheck | null;
 }>) {
     const { test, environmentId, environmentName, key, revision } = version;
     // The result date has passed: the Home serves today's version until there is a choice.
@@ -176,7 +182,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const status = awaitingClose ? t(closeAway ? 'visitorVersions.closeAwayBody' : 'visitorVersions.closePendingBody') : byResults ? [answer?.description, t(everybody && nothingWorse ? 'visitorVersions.keptByResults' : 'visitorVersions.keptByResultsPlain', { version: letterOf(kept!.id) })].filter(Boolean).join(' ')
         : kept ? more ? t('visitorVersions.moreIfItStays', more) : answer?.description
         : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), canChoose ? t('visitorVersions.overUntilYouChoose') : null].filter(Boolean).join(' ')
-        : running && test ? testProgressWords(test, nowMs) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) })
+        : running && test ? testProgressWords(test, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) })
         : stopped ? ran ? t('visitorVersions.stoppedAfter', ran) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs) })
             : t('visitorVersions.readyLine');
     const notes: VersionNote[] = [];
@@ -208,7 +214,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         if (onChangeShares && beforeLastDay) menu.push({ id: 'shares', category: 'test', icon: 'sliders-horizontal', testID: 'visitor-test.shares', title: t('visitorVersions.changeShares'), subtitle: t('visitorVersions.changeSharesHint'), onSelect: onChangeShares });
         if (beforeLastDay) menu.push(paused ? { id: 'pause', category: 'test', icon: 'play', testID: 'visitor-test.goOn', title: t('visitorVersions.goOn'), subtitle: t('visitorVersions.goOnHint'), loading: busy === 'pause', onSelect: () => setPaused(false) }
             : { id: 'pause', category: 'test', icon: 'pause', testID: 'visitor-test.pause', title: t('visitorVersions.pause'), subtitle: t('visitorVersions.pauseHint'), loading: busy === 'pause', onSelect: () => setPaused(true) });
-        if (onTellMe && counted && !test?.countedCloseUnavailable && (phone || paused)) menu.push({ id: 'tell', category: 'test', icon: 'bell', testID: 'visitor-test.tell', title: t('visitorVersions.tellMe'), onSelect: onTellMe });
+        if (onTellMe && counted && !test?.countedCloseUnavailable && (phone || paused)) menu.push({ id: 'tell', category: 'test', icon: 'bell', testID: 'visitor-test.tell', title: t('visitorVersions.tellMe'), ...(told ? { subtitle: t('visitorVersions.tellOn') } : {}), onSelect: onTellMe });
         if (onShare) menu.push(shareRow);
         // Nobody has to wait for numbers or a date to keep a version.
         for (const [index, choice] of choices.entries()) {
@@ -277,6 +283,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                     <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} foot={designLink} perWeek={perWeek} grid={grid} />
                     {reading && running && reading.comparison.cohorts.length > 0 ? <TestDays cohorts={reading.comparison.cohorts} startedAtMs={test?.startedAtMs ?? reading.comparison.cohorts[0]!.at}
                         newVisitorsUntilMs={test?.newVisitorsUntilMs ?? null} resultOnMs={test?.resultOnMs ?? null} day={formatDay} /> : null}
+                    {readOnly ? null : <RoundsApart version={version} />}
+                    {check && kept && !kept.original && !readOnly ? <GoalCheckLine check={check} environmentName={environmentName} /> : null}
                     <VersionNotes notes={notes} />
                     <TestLinks links={links} />
                     {reading ? <TestNumbers reading={reading} choices={choices} over={over} /> : null}

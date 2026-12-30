@@ -203,15 +203,15 @@ export function scheduleDeploymentPageFileCleanupInTx(tx: Tx, environmentIds: re
     });
 }
 
-/** Hand storage work out of the transaction. The writer rechecks its existing admission and revision
- * on re-entry and only consumes bytes prepared for the current inputs. Nothing durable tracks the handoff.
+/** Hand external work out of the transaction. The writer rechecks its existing admission and revision
+ * on re-entry and only consumes results prepared for the current inputs. Nothing durable tracks the handoff.
  */
-export class DeploymentPageFileEffect<T> {
+export class DeploymentWriteEffect<T> {
     private result?: { key: string; value: T };
 
     read(key: string, perform: () => Promise<T>): T {
         if (this.result?.key === key) return this.result.value;
-        throw new DeploymentPageFileEffectRequired(async () => {
+        throw new DeploymentWriteEffectRequired(async () => {
             this.result = { key, value: await perform() };
         });
     }
@@ -221,13 +221,13 @@ export class DeploymentPageFileEffect<T> {
             try {
                 return await write();
             } catch (error) {
-                if (!(error instanceof DeploymentPageFileEffectRequired)) throw error;
+                if (!(error instanceof DeploymentWriteEffectRequired)) throw error;
                 await error.perform();
             }
         }
     }
 }
 
-class DeploymentPageFileEffectRequired extends Error {
-    constructor(readonly perform: () => Promise<void>) { super('Page file effect required before writing'); }
+class DeploymentWriteEffectRequired extends Error {
+    constructor(readonly perform: () => Promise<void>) { super('External effect required before writing'); }
 }

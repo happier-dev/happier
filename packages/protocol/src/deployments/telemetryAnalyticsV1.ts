@@ -227,6 +227,7 @@ const versionMeasure = z.discriminatedUnion('kind', [
         step: z.nullable(measure.step), valueProperty: z.nullable(text),
         summary: z.enum(['mean', 'minimum', 'maximum']) }),
 ]);
+export const AnalyticsVersionComparisonMeasureV1Schema = projectZodProtocolSchema(versionMeasure);
 export const AnalyticsVersionComparisonMeasureKindV1Schema = projectZodProtocolSchema(
     z.enum(versionMeasureKinds),
 );

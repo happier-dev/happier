@@ -1,0 +1,84 @@
+import type { AnalyticsViewDefinitionInputV1, DataViewRefV1 } from '@happier-dev/database-protocol/v1';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+
+import { showViewCheckSheet } from '@/components/workflows/checks/ViewCheckSheet';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { HappyError } from '@/utils/errors/errors';
+
+import { findDeploymentTestGoalViews } from './deploymentTestGoalChecks';
+import type { DeploymentVersionView } from './deploymentVersionViews';
+import { readDeploymentEventProductViews } from './readDeploymentEventProductViews';
+
+type ProductSource = Extract<DataViewRefV1, { kind: 'product-analytics' }>;
+type GoalSource = ProductSource & Readonly<{
+    query: Extract<ProductSource['query'], { operation: 'trend' }>;
+}>;
+export type DeploymentTestCheckGoal = AnalyticsViewDefinitionInputV1 & Readonly<{
+    source: GoalSource;
+    presentation: Readonly<{ kind: 'chart'; measure: 'events' | 'uniqueActors' }>;
+}>;
+export type DeploymentTestCheckResult = Readonly<{ status: 'opened' }>
+    | Readonly<{ status: 'refused'; code: string }>;
+
+const WEEK_MS = 604_800_000;
+/** What a new chart shows. The check reads its own weeks. */
+const SHOWN_WEEKS = 12;
+
+/**
+ * What the test looked for, as a chart of the whole Environment in weeks: who did it, or how often it happened. After the choice
+ * everybody has the same version, so there is no comparison to repeat. Null when a chart would count something else.
+ */
+export function deploymentTestCheckGoal(goal: NonNullable<DeploymentVersionView['mainGoal']>,
+    { serverId, environmentId, title, nowMs }: Readonly<{ serverId: string; environmentId: string; title: string | null; nowMs: number }>): DeploymentTestCheckGoal | null {
+    if ((goal.kind !== 'rate' && goal.kind !== 'frequency') || !goal.step || goal.step.propertyFilter) return null;
+    const { event } = goal.step;
+    return {
+        title: title ?? event,
+        source: { kind: 'product-analytics', query: { operation: 'trend', input: { serverId, environmentId, since: nowMs - SHOWN_WEEKS * WEEK_MS, until: nowMs, bucketMs: WEEK_MS, event } } },
+        presentation: { kind: 'chart', measure: goal.kind === 'rate' ? 'uniqueActors' : 'events' },
+    };
+}
+
+function isCheckScopeCurrent(lifetime: ServerAccountScopeLifetime): boolean {
+    return lifetime.isCurrent() && areServerAccountScopesEqual(lifetime.scope, getActiveServerAccountScope());
+}
+
+export async function openDeploymentTestCheck(
+    lifetime: ServerAccountScopeLifetime | null,
+    { environmentId, mayChange }: Pick<DeploymentVersionView, 'environmentId' | 'mayChange'>,
+    goal: DeploymentTestCheckGoal,
+): Promise<DeploymentTestCheckResult> {
+    if (!mayChange) return { status: 'refused', code: 'deployment_access_denied' };
+    if (!lifetime || !isCheckScopeCurrent(lifetime)) {
+        return { status: 'refused', code: 'deployment_unavailable' };
+    }
+    const request = new AbortController();
+    const retirement = lifetime.onRetire(() => request.abort());
+    try {
+        const views = await readDeploymentEventProductViews(lifetime, request.signal);
+        if (!isCheckScopeCurrent(lifetime)) return { status: 'refused', code: 'deployment_unavailable' };
+        const [saved] = findDeploymentTestGoalViews(views, goal, environmentId);
+        let artifactId = saved?.artifactId;
+        if (!artifactId) {
+            const { serverId, accountId } = lifetime.scope;
+            const execute = createFrontDoorUiActionExecutor(undefined, { serverId, expectedAccountId: accountId });
+            const result = await execute(ACTION_INVOKE_ACTION_ID_V1, {
+                action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.create },
+                input: goal,
+            }, { signal: request.signal });
+            artifactId = ArtifactActionOutputSchemasV1['artifact.create'].parse(result).artifactId;
+        }
+        if (!isCheckScopeCurrent(lifetime)) return { status: 'refused', code: 'deployment_unavailable' };
+        showViewCheckSheet({ artifactId, name: saved?.title ?? goal.title });
+        return { status: 'opened' };
+    } catch (error) {
+        const code = error instanceof HappyError ? error.code : error instanceof PluginError ? error.data.code : undefined;
+        return { status: 'refused', code: code ?? 'deployment_unavailable' };
+    } finally {
+        retirement.dispose();
+    }
+}

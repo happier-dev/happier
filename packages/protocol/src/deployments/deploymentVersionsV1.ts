@@ -3,7 +3,7 @@ import { CanvasArtifactRefV1Schema } from '../artifacts/artifactCollaborationV1.
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { AnalyticsBoundVersionComparisonV1Schema, AnalyticsVersionComparisonMeasureKindV1Schema, AnalyticsVersionComparisonOperandsV1Schema, AnalyticsVersionComparisonResultV1Schema,
+import { AnalyticsBoundVersionComparisonV1Schema, AnalyticsVersionComparisonMeasureKindV1Schema, AnalyticsVersionComparisonMeasureV1Schema, AnalyticsVersionComparisonOperandsV1Schema, AnalyticsVersionComparisonResultV1Schema,
     type VersionComparisonInputV1, type VersionComparisonOperandsV1 } from './telemetryAnalyticsV1.js';
 
 const identifier = z.string().min(1);
@@ -39,6 +39,7 @@ export const DeploymentVersionTestV1Schema = z.object({
     id: identifier, ruleId: identifier, shares, allocationRevision: revision, round: revision,
     startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
     enrollmentPaused: z.literal(true).optional(),
+    reweightedFromAllocationRevision: revision.optional(),
     endedAtMs: time.nullable(), keptVersionId: identifier.nullable(),
 }).strict();
 
@@ -91,6 +92,7 @@ export type DeploymentVersionDecisionReasonV1 = z.infer<typeof DeploymentVersion
 const answerVersion = z.object({
     key: storedText, revision, versionId: identifier, value: DeploymentVersionValueV1Schema,
     assignment: DeploymentVersionAssignmentV1Schema.optional(),
+    retainedPin: DeploymentVersionPinV1Schema.optional(),
 }).strict();
 export const DeploymentVersionAnswerV1Schema = z.object({
     visitorId: identifier.optional(), versions: z.array(answerVersion),
@@ -171,6 +173,8 @@ const startCountedPlan = z.discriminatedUnion('kind', [
 ]);
 export const DeploymentVersionCountedResultsV1Schema = z.array(z.strictObject({
     result: asProtocolZod(AnalyticsVersionComparisonResultV1Schema),
+    interruptedPeriod: z.strictObject({ fromMs: time, toMs: time }).optional(),
+    mainGoal: z.optional(asProtocolZod(AnalyticsVersionComparisonMeasureV1Schema)),
     choice: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('ask') }),
         z.strictObject({ kind: z.literal('record') }),
@@ -309,11 +313,11 @@ export function decideDeploymentVersionV1(
     const { test, originalVersionId } = serving;
     const visitorId = !audience?.team && visitor.consent === 'allowed' ? visitor.visitorId : undefined;
     function selected(versionId: string, reason: DeploymentVersionDecisionReasonV1, groupName: string | null = null,
-        assignment?: DeploymentVersionAssignmentV1) {
+        assignment?: DeploymentVersionAssignmentV1, retainedPin?: DeploymentVersionPinV1) {
         const version = serving.versions.find(candidate => candidate.id === versionId);
         return version ? {
             key, revision: rowRevision, versionId, value: version.value,
-            ...(assignment ? { assignment } : {}), reason, groupName,
+            ...(assignment ? { assignment } : {}), ...(retainedPin ? { retainedPin } : {}), reason, groupName,
         } : undefined;
     }
     let rule: DeploymentVersionRuleV1 | undefined;
@@ -343,6 +347,16 @@ export function decideDeploymentVersionV1(
         return selected(originalVersionId, 'test', groupName);
     }
     if (visitorId === undefined) return selected(ordinary, reason, groupName);
+
+    const firstAllocation = test.reweightedFromAllocationRevision;
+    const retained = firstAllocation === undefined ? undefined : visitor.pins.find(pin =>
+        pin.testId === test.id && pin.visitorId === visitorId
+        && pin.allocationRevision >= firstAllocation && pin.allocationRevision < test.allocationRevision);
+    if (retained) {
+        const versionId = test.shares.some(share => share.versionId === retained.versionId && share.percent > 0)
+            ? retained.versionId : originalVersionId;
+        return selected(versionId, 'test', groupName, undefined, { ...retained, untilMs: test.resultOnMs });
+    }
 
     let bucket = draw([key, 'test', test.id, test.allocationRevision, visitorId]);
     const versionId = test.shares.find(share => {
@@ -381,6 +395,18 @@ export const DeploymentVersionExplanationV1Schema = z.object({
 
 export const DEPLOYMENT_VERSION_AUDIENCE_CHOICES_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/audience-choices';
 export const DEPLOYMENT_VERSION_EXPLANATION_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/explanation';
+
+export const DEPLOYMENT_VERSION_NOTICE_PREFERENCES_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/notice-preferences';
+export const DeploymentVersionNoticeChoicesV1Schema = z.strictObject({
+    answer: z.boolean(), worse: z.boolean(), few: z.boolean(),
+});
+export const DeploymentVersionNoticePreferencesInputV1Schema = z.strictObject({
+    serverId: identifier, environmentId: identifier, key: storedText, testId: identifier,
+    choices: DeploymentVersionNoticeChoicesV1Schema.optional(),
+});
+export const DeploymentVersionNoticePreferencesResultV1Schema = z.strictObject({
+    ok: z.literal(true), choices: DeploymentVersionNoticeChoicesV1Schema.nullable(),
+});
 
 export const DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/history';
 export const DeploymentVersionHistoryInputV1Schema = z.object({ serverId: identifier, key: storedText }).strict();

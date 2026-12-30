@@ -51,6 +51,12 @@ export function evenShares(count: number): readonly number[] {
     return Array.from({ length: count }, (_, index) => each + (index < 100 - each * count ? 1 : 0));
 }
 
+/** Most people keep the original; each new version gets a tenth. */
+export function fewShares(originals: readonly boolean[]): readonly number[] {
+    const each = Math.min(10, Math.floor(50 / (originals.length - 1)));
+    return originals.map((original) => original ? 100 - each * (originals.length - 1) : each);
+}
+
 function shortName(choice: DeploymentVersionChoiceView, index: number): string {
     return choice.original ? t('visitorVersions.today') : versionLetter(index);
 }

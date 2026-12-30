@@ -1,4 +1,4 @@
-import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition, hostedAnalyticsQuiescencePrefix } from './hostedAnalyticsPartitionReads';
@@ -18,6 +18,7 @@ import {
 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -27,7 +28,7 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,
     signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { decideDeploymentVersionV1, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
@@ -49,6 +50,15 @@ import { createHostedAnalyticsService, finishPendingHostedAnalyticsEnvironmentEr
 import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
 import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { createHostedDeploymentStoredContentInTx } from './deploymentStoredContent';
+
+// Exercise the real alert policy and payload while replacing the external Expo boundary.
+type ExpoTestMessage = { to: string; body?: string; data?: Record<string, unknown> };
+const sendCountedNoticePush = vi.hoisted(() => vi.fn(async (messages: ExpoTestMessage[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: ExpoTestMessage[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: ExpoTestMessage[]) { return await sendCountedNoticePush(messages); }
+} }));
 
 const serverId = `srv_${'a'.repeat(32)}`;
 const endpoint = '/v1/hosted/analytics/events';
@@ -151,7 +161,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let insightsReads: string[][];
     let onInsert: (() => Promise<void>) | undefined;
     let onInsertStored: (() => Promise<void>) | undefined;
-    let onAnalyticsRead: ((signal: AbortSignal) => Promise<Response>) | undefined;
+    let onAnalyticsRead: ((signal: AbortSignal, request: URL) => Promise<Response>) | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initEncrypt: true, initFiles: false });
@@ -279,7 +289,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(sql).toContain('FINAL');
                 const partitions = parseClickHouseStringArrayParam(input.searchParams.get('param_partitions'));
                 insightsReads.push(partitions);
-                if (onAnalyticsRead && init.signal) return onAnalyticsRead(init.signal);
+                if (onAnalyticsRead && init.signal) return onAnalyticsRead(init.signal, input);
                 const since = Number(input.searchParams.get('param_since'));
                 const until = Number(input.searchParams.get('param_until'));
                 const pageview = /countIf\(name = '([^']+)'\) AS pageviews/u.exec(sql)?.[1];
@@ -331,7 +341,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return new Response();
             }
             if (onAnalyticsRead && init.signal && input.searchParams.get('readonly') === '2') {
-                return onAnalyticsRead(init.signal);
+                return onAnalyticsRead(init.signal, input);
             }
             if (sql.includes('SELECT * FROM grouped ORDER BY at, version')) return new Response();
             if (sql.includes('windowFunnel(')) {
@@ -417,6 +427,282 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
 
+    it('sends each requested counted-test warning once and stops looking after Stop', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(false);
+        const second = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        const team = await db.team.create({ data: { name: 'Test subscribers', paidSeats: 2, memberships: { create: [
+            { accountId: f.ownerId, role: 'owner', status: 'active' },
+            { accountId: second.id, role: 'admin', status: 'active' },
+        ] } } });
+        await prepareAnalyticsMove(f, f.ownerId, team.id);
+        await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        const bearerFor = (accountId: string) => createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+        const otherToken = await bearerFor(second.id);
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        const key = 'counted-warnings';
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (leaf: string, input: object, bearer = f.token) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const day = 86_400_000;
+        const startedAt = Date.now();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(startedAt);
+            const saved = await write('save', { expectedRevision: null, serving: {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                    { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                allowedOrigins: [],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const started = await write('start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: startedAt + 14 * day, resultOnMs: startedAt + 15 * day,
+                counted: { kind: 'hosted', decision: 'manual', comparison: {
+                    versions: [{ version: 'a', share: 5000, needed: 1000 }, { version: 'b', share: 5000, needed: 1000 }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [{ measure: { id: 'limit:0', kind: 'rate', unit: 'rate', direction: 'lower',
+                        windowMs: 60_000, step: { event: 'error' } }, permittedWorsening: 0.1 }],
+                } },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+            const version = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                environmentId: f.environmentId, key,
+            } }, select: { serving: true } });
+            const testId = DeploymentVersionServingV1Schema.parse(version.serving).test!.id;
+            const preference = (bearer: string, choices?: { answer: boolean; worse: boolean; few: boolean }) =>
+                write('notice-preferences', { testId, ...(choices === undefined ? {} : { choices }) }, bearer);
+            const absent = await preference(f.token);
+            expect(absent.statusCode, absent.body).toBe(200);
+            expect(absent.json()).toEqual({ ok: true, choices: null });
+            const first = { answer: true, worse: true, few: true };
+            const other = { answer: false, worse: false, few: true };
+            expect((await preference(f.token, first)).json()).toEqual({ ok: true, choices: first });
+            expect((await preference(otherToken, other)).json()).toEqual({ ok: true, choices: other });
+            expect((await preference(f.token)).json()).toEqual({ ok: true, choices: first });
+            expect((await preference(otherToken)).json()).toEqual({ ok: true, choices: other });
+
+            const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+            const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+            const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+            const workerId = 'counted-notice-worker';
+            const check = async (afterDays: number) => {
+                vi.setSystemTime(startedAt + afterDays * day + 12 * 60 * 60_000);
+                clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                const pass = await runAutomationScheduleWorkerPass({ now: new Date() });
+                expect(pass.failed).toBe(false);
+                const claim = await claimNextCloudAutomationRun({ workerId });
+                if (!claim) return false;
+                if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
+                expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
+                await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                return true;
+            };
+            const notices = async (accountId: string) => {
+                const rows = await db.artifact.findMany({
+                    where: { accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                    select: { id: true }, orderBy: { createdAt: 'asc' },
+                });
+                const bearer = await bearerFor(accountId);
+                return await Promise.all(rows.map(async ({ id }) => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
+                        headers: { authorization: `Bearer ${bearer}` } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return decodePlainArtifactStoredContent(response.json().header);
+                }));
+            };
+            expect(await check(2)).toBe(true);
+            expect(await notices(f.ownerId)).toEqual([]);
+            const comparisonRows = ['a', 'b'].map(version => ({
+                version, at: startedAt + 2 * day, assigned: 25, displayed: 25, couldntShow: 0, waiting: 0,
+                n0: 25, sum0: 8, sq0: 8, missing0: 0, n1: 25,
+                sum1: version === 'b' ? 25 : 0, sq1: version === 'b' ? 25 : 0, missing1: 0,
+            }));
+            onAnalyticsRead = async () => new Response(comparisonRows.map(row => JSON.stringify(row)).join('\n'));
+            expect(await check(3)).toBe(true);
+            const warning = { source: { kind: 'host', topic: 'deployment_version_result', warning: 'worse' },
+                page: { page: 'deployment_version_result', versionKey: key, testId, round: 1 } };
+            expect(await notices(f.ownerId)).toMatchObject([warning]);
+            expect(await notices(second.id)).toEqual([]);
+            expect(await check(4)).toBe(true);
+            expect(await notices(f.ownerId)).toMatchObject([warning]);
+            expect(await check(6)).toBe(true);
+            expect(await notices(f.ownerId)).toMatchObject([warning]);
+
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: second.id } } });
+            expect((await preference(await bearerFor(second.id))).statusCode).toBe(403);
+            expect(await check(7)).toBe(true);
+            expect(await notices(f.ownerId)).toMatchObject([warning,
+                { ...warning, source: { ...warning.source, warning: 'few' } }]);
+            expect(await notices(second.id)).toEqual([]);
+            const stopped = await write('stop', { expectedRevision: 2 }, await bearerFor(f.ownerId));
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            expect(await check(8)).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    async function countedNoticeJourney(key: string) {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(false);
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const headers = async () => ({ authorization: `Bearer ${await createAccountTokenForTests(f.ownerId,
+            { kind: 'account', authority: 'present_user' })}` });
+        const write = async (leaf: string, input: object) => {
+            const response = await app.inject({ method: 'POST', url: `${base}/${leaf}`, headers: await headers(),
+                payload: { serverId, environmentId: f.environmentId, key, ...input } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        await write('save', { expectedRevision: null, serving: {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+            allowedOrigins: [],
+        } });
+        const day = 86_400_000;
+        const row = () => db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+            environmentId: f.environmentId, key,
+        } } });
+        const read = async () => DeploymentVersionServingV1Schema.parse((await row()).serving).test!;
+        const begin = async (expectedRevision: number, decision: 'manual' | 'automatic', needed: number) => {
+            const now = Date.now();
+            await write('start', { expectedRevision, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: now + 8 * day, resultOnMs: now + 9 * day,
+                counted: { kind: 'hosted', decision, comparison: {
+                    versions: [{ version: 'a', share: 5000, needed }, { version: 'b', share: 5000, needed }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [{ measure: { id: 'limit:0', kind: 'rate', unit: 'rate', direction: 'lower',
+                        windowMs: 60_000, step: { event: 'error' } }, permittedWorsening: 0.1 }],
+                } },
+            });
+            return await read();
+        };
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const workerId = 'counted-notice-second-round-worker';
+        const look = async (at: number, counts: 'worse' | 'winner' | 'empty') => {
+            vi.setSystemTime(at);
+            clickhouseNowSeconds = Math.floor(at / 1000);
+            const test = await read();
+            const groups = counts === 'empty' ? [] : ['a', 'b'].map(version => {
+                const converted = counts === 'winner' && version === 'b' ? 25 : 0;
+                const errors = counts === 'worse' && version === 'b' ? 25 : 0;
+                return { version, at: test.startedAtMs + 1, assigned: 25, displayed: 25, couldntShow: 0, waiting: 0,
+                    n0: 25, sum0: converted, sq0: converted, missing0: 0, n1: 25, sum1: errors, sq1: errors, missing1: 0 };
+            });
+            onAnalyticsRead = async () => new Response(groups.map(group => JSON.stringify(group)).join('\n'));
+            expect((await runAutomationScheduleWorkerPass({ now: new Date() })).failed).toBe(false);
+            let ran = false;
+            for (let claim = await claimNextCloudAutomationRun({ workerId }); claim; claim = await claimNextCloudAutomationRun({ workerId })) {
+                if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the counted test occurrence');
+                expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
+                await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+                ran = true;
+            }
+            return ran;
+        };
+        const inbox = async () => {
+            const rows = await db.artifact.findMany({
+                where: { accountId: f.ownerId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                select: { id: true }, orderBy: { createdAt: 'asc' },
+            });
+            const auth = await headers();
+            return await Promise.all(rows.map(async ({ id }) => {
+                const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: auth });
+                expect(response.statusCode, response.body).toBe(200);
+                return { id, ...AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(response.json().header)) };
+            }));
+        };
+        return { f, begin, read, row, look, inbox, day, write };
+    }
+
+    it('repairs counted notices: watches the next round with the same choices', async () => {
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        const flow = await countedNoticeJourney('notices-next-round');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const first = await flow.begin(1, 'manual', 1000);
+            const choices = { answer: false, worse: true, few: false };
+            await flow.write('notice-preferences', { testId: first.id, choices });
+            expect(await flow.look(first.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
+            expect(await flow.look(first.resultOnMs!, 'worse')).toBe(true);
+            expect(await flow.read()).toMatchObject({ state: 'finished', round: 1 });
+            const second = await flow.begin(3, 'manual', 1000);
+            expect(second).toMatchObject({ id: first.id, round: 2, state: 'running' });
+            expect(await flow.write('notice-preferences', { testId: second.id })).toEqual({ ok: true, choices });
+            expect(await flow.look(second.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
+            expect(await flow.inbox()).toMatchObject([1, 2].map(round => ({
+                source: { topic: 'deployment_version_result', warning: 'worse' }, page: { testId: first.id, round },
+            })));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('repairs counted notices: asks for a decision only when the close asks', async () => {
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const observed = [];
+            for (const [decision, counts] of [['manual', 'empty'], ['automatic', 'empty'], ['automatic', 'winner']] as const) {
+                const flow = await countedNoticeJourney(`notices-${decision}-${counts}`);
+                const test = await flow.begin(1, decision, 12);
+                await flow.write('notice-preferences', { testId: test.id, choices: { answer: true, worse: false, few: false } });
+                expect(await flow.look(test.resultOnMs!, counts)).toBe(true);
+                observed.push({ result: (await flow.row()).countedResults, notices: await flow.inbox() });
+            }
+            expect(observed).toMatchObject([
+                { result: [{ choice: { kind: 'ask' } }], notices: [{ type: 'decision' }] },
+                { result: [{ choice: { kind: 'record' } }], notices: [{ type: 'update' }] },
+                { result: [{ choice: { kind: 'keep', versionId: 'b' } }], notices: [{ type: 'update' }] },
+            ]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('repairs counted notices: uses the same specific text in Inbox and on the phone', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
+        await start();
+        await registerDeploymentRoutes(app);
+        artifactsRoutes(app);
+        const flow = await countedNoticeJourney('notices-phone-text');
+        const token = `ExponentPushToken[${randomUUID()}]`;
+        await db.accountPushToken.create({ data: { accountId: flow.f.ownerId, token } });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            const test = await flow.begin(1, 'manual', 1000);
+            await flow.write('notice-preferences', { testId: test.id, choices: { answer: true, worse: true, few: true } });
+            expect(await flow.look(test.startedAtMs + 3 * flow.day, 'worse')).toBe(true);
+            expect(await flow.look(test.startedAtMs + 7 * flow.day, 'worse')).toBe(true);
+            expect(await flow.look(test.resultOnMs!, 'worse')).toBe(true);
+            const inbox = await flow.inbox();
+            const titles = ['Something gets worse in your A/B test', 'Too few people come to your A/B test',
+                'The result of your A/B test is there'];
+            const messages = () => sendCountedNoticePush.mock.calls.flatMap(([batch]) => batch)
+                .filter(message => message.to === token && message.data?.topic === 'account_notice');
+            await vi.waitFor(() => expect(messages()).toHaveLength(3));
+            expect(inbox.map(notice => notice.title)).toEqual(titles);
+            expect(messages()).toEqual(expect.arrayContaining(inbox.map((notice, index) => expect.objectContaining({
+                body: titles[index], data: expect.objectContaining({ artifactId: notice.id }),
+            }))));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
     it('keeps Team tests readable and allows manual Stop and Keep when the starter is erased', async () => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
@@ -513,11 +799,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim', 'finish while enrollment is paused'] as const)('closes counted versions: %s', async mode => {
+    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const autoKeep = mode === 'keep the winner';
-        if (autoKeep) {
+        if (autoKeep || mode === 'reweight with prior visitors') {
             const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
             config.plans[0].limits.hostedAnalyticsEventsPerMonth = 256;
             vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
@@ -561,7 +847,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(saved.statusCode, saved.body).toBe(200);
         const enrollmentEndsAt = Date.now() + 60_000;
         const evidenceEndsAt = enrollmentEndsAt + 60_000;
-        const visitorsPerVersion = autoKeep ? 12 : 1;
+        const reweights = mode === 'reweight with prior visitors';
+        const visitorsPerVersion = autoKeep ? 12 : reweights ? 5 : 1;
         const startRequest = { expectedRevision: 1, ruleId: 'rollout',
             shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
             newVisitorsUntilMs: enrollmentEndsAt, resultOnMs: evidenceEndsAt,
@@ -593,10 +880,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(started.statusCode, started.body).toBe(200);
 
         const moved = mode === 'finish after a worker restarts';
-        const closeAt = evidenceEndsAt + (moved ? 30_000 : 0);
+        const closeAt = evidenceEndsAt + (moved || reweights ? 30_000 : 0);
         const changesDraft = mode === 'save a private draft after claim';
         const pauses = mode === 'finish while enrollment is paused';
-        const runningRevision = pauses ? 7 : moved || changesDraft ? 3 : 2;
+        const runningRevision = pauses ? 7 : moved || changesDraft || reweights ? 3 : 2;
         if (moved) {
             const changeDates = await write('start', { ...startRequest, expectedRevision: 2, resultOnMs: closeAt });
             expect(changeDates.statusCode, changeDates.body).toBe(200);
@@ -656,6 +943,91 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             const earlierB = versions.get('b')![0]!;
+            if (reweights) {
+                vi.setSystemTime(enrollmentEndsAt - 1);
+                const comparisonReads: Array<{ allocationRevision: number; cutoff: number }> = [];
+                onAnalyticsRead = async (_signal, request) => {
+                    const allocationRevision = Number(request.searchParams.get('param_comparison2'));
+                    const cutoff = Number(request.searchParams.get('param_until'));
+                    comparisonReads.push({ allocationRevision, cutoff });
+                    return new Response([...versions.keys()].map(version => {
+                        const assignedRows = writes.flat().filter(row => {
+                            const [context] = JSON.parse(row.version_context ?? '[]');
+                            return row.at < cutoff && context?.allocationRevision === allocationRevision
+                                && context.version === version && context.outcome === 'assigned';
+                        });
+                        return JSON.stringify({ at: 0, version, assigned: assignedRows.length, displayed: 0,
+                            couldntShow: 0, waiting: 0, n0: assignedRows.length, sum0: 0, sq0: 0, missing0: 0 });
+                    }).join('\n'));
+                };
+                const newShares = [{ versionId: 'a', percent: 80 }, { versionId: 'b', percent: 20 }];
+                const changed = await write('start', { ...startRequest, expectedRevision: 2, shares: newShares,
+                    newVisitorsUntilMs: enrollmentEndsAt + 30_000, resultOnMs: closeAt,
+                    counted: { ...startRequest.counted, comparison: { ...startRequest.counted.comparison,
+                        versions: startRequest.counted.comparison.versions.map(row => ({ ...row, share: row.version === 'a' ? 8000 : 2000 })),
+                    } },
+                });
+                expect(changed.statusCode, changed.body).toBe(200);
+                for (const pin of enrolledVisitors) {
+                    const result = (await answer(pin.visitorId, [pin])).json().versions[0];
+                    expect(result).toMatchObject({ versionId: pin.versionId, retainedPin: { allocationRevision: 2, untilMs: closeAt } });
+                    expect(result).not.toHaveProperty('assignment');
+                }
+                const oldServing = DeploymentVersionServingV1Schema.parse(internal.serving);
+                const nextTest = { ...oldServing.test!, round: 2, allocationRevision: 3,
+                    newVisitorsUntilMs: enrollmentEndsAt + 30_000, resultOnMs: closeAt };
+                const withShares = (shares: typeof newShares) => ({
+                    key, revision: 3, serving: { ...oldServing, test: { ...nextTest, shares } },
+                });
+                const eligible = Array.from({ length: 128 }, (_, index) => `fresh-${index}`).find(visitorId => {
+                    const visitor = { path: '/', consent: 'allowed' as const, visitorId, pins: [] };
+                    return decideDeploymentVersionV1(withShares(startRequest.shares), visitor, Date.now())?.versionId === 'b'
+                        && decideDeploymentVersionV1(withShares(newShares), visitor, Date.now())?.versionId === 'a';
+                });
+                if (!eligible) throw new Error('Expected a new visitor whose decision differs between the share splits');
+                const fresh = (await answer(eligible)).json().versions[0];
+                expect(fresh).toMatchObject({ versionId: 'a', assignment: { round: 2, allocationRevision: 3 } });
+                const { testId, round, allocationRevision, visitorId } = fresh.assignment;
+                const newCapture = await app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers: captureHeaders,
+                    payload: { events: [{ name: '$version', id: 'fresh-visitor', actorId: fresh.assignment.visitorId,
+                        versionContext: [{ testId, round, allocationRevision, visitorId, version: fresh.versionId, kind: 'test', outcome: 'assigned' }],
+                    }] },
+                });
+                expect(newCapture.statusCode, newCapture.body).toBe(200);
+                vi.setSystemTime(evidenceEndsAt);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({
+                    versionId: 'b', retainedPin: { untilMs: closeAt },
+                });
+                await pass();
+                expect(await claim('superseded-close')).toBeNull();
+                vi.setSystemTime(closeAt);
+                await pass();
+                const final = await claim('replacement-close');
+                if (final?.jobKind !== 'deployment_version_effect') throw new Error('Expected the replacement close');
+                expect(final.target).toMatchObject({ allocationRevision: 3, intent: { resultOnMs: closeAt } });
+                expect(await startCloudAutomationRun({ workerId: 'replacement-close', runId: final.runId, attempt: final.attempt })).toBe(true);
+                const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+                await executeHostedDeploymentVersionClose(final, { workerId: 'replacement-close', signal: new AbortController().signal });
+                expect(await claim('extra-close')).toBeNull();
+                const reopened = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers, payload: { serverId, projectSourceId: f.sourceId } });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                const item = reopened.json().items.find((value: { key?: string }) => value.key === key);
+                expect(item.countedResults).toMatchObject([
+                    { choice: { kind: 'record' }, interruptedPeriod: { fromMs: expect.any(Number), toMs: enrollmentEndsAt - 1 },
+                        result: { round: 1, allocationRevision: 2,
+                        versions: [{ assigned: 5 }, { assigned: 5 }] } },
+                    { choice: { kind: 'ask' }, mainGoal: startRequest.counted.comparison.goal, result: { round: 2, allocationRevision: 3,
+                        versions: [{ assigned: 1 }, { assigned: 0 }] } },
+                ]);
+                expect(comparisonReads).toEqual([
+                    { allocationRevision: 2, cutoff: enrollmentEndsAt - 1 },
+                    { allocationRevision: 3, cutoff: closeAt },
+                ]);
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: 'a' });
+                return;
+            }
             if (pauses) {
                 vi.setSystemTime(enrollmentEndsAt - 1);
                 const setPause = (expectedRevision: number, enrollmentPaused: boolean) => {

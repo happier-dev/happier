@@ -1,3 +1,4 @@
+import { readHostedDeploymentVersionOccurrenceKind } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { CLOUD_AUTOMATION_LEASE_MS, settleCloudAutomationRun, type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import type { DeploymentVersionCountedResultV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DeploymentVersionEvidenceChangedError, readAdmittedDeploymentVersionClose, prepareAdmittedDeploymentVersionCloseInTx } from './deploymentVersionService';
@@ -19,6 +20,11 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
     }
     const { plan, projectSourceId } = admitted;
     const now = Date.now();
+    const morning = readHostedDeploymentVersionOccurrenceKind(target, claim.triggerId, claim.causeScheduledFor) === 'morning';
+    if (morning && now >= plan.comparison.evidenceEndsAt) {
+        await settleCloudAutomationRun({ ...settlement, outcome: { kind: 'succeeded' }, deploymentVersionClose: { writesNotice: false, prepare: async () => null } });
+        return;
+    }
     const analytics = createHostedAnalyticsService(process.env);
     const reading = await analytics.readAdmittedVersionComparison(projectSourceId, environmentId, plan.comparison, now, signal);
     if (signal.aborted) return;
@@ -28,7 +34,7 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
         });
         return;
     }
-    if (reading.kind === 'unavailable') {
+    if (!morning && reading.kind === 'unavailable') {
         await settleCloudAutomationRun({
             ...settlement, outcome: { kind: 'failed', errorCode: reading.cause },
             deploymentVersionClose: {
@@ -39,18 +45,26 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
         return;
     }
 
-    const { result } = reading;
-    const choice: DeploymentVersionCountedResultV1['choice'] = plan.decision === 'manual' ? { kind: 'ask' }
-        : result.keepVersion === null ? { kind: 'record' }
-        : { kind: 'keep', versionId: result.keepVersion };
     try {
         await settleCloudAutomationRun({
-            ...settlement, outcome: { kind: 'succeeded' },
+            ...settlement, outcome: reading.kind === 'unavailable'
+                ? { kind: 'failed', errorCode: reading.cause } : { kind: 'succeeded' },
             deploymentVersionClose: {
-                writesNotice: choice.kind === 'ask',
-                prepare: tx => prepareAdmittedDeploymentVersionCloseInTx(tx, address, {
-                    reading: { result, choice }, admittedPlan: plan, nowMs: now,
-                }),
+                writesNotice: reading.kind === 'finished',
+                prepare: tx => {
+                    if (morning) return prepareAdmittedDeploymentVersionCloseInTx(tx, address, {
+                        kind: 'morning', result: reading.kind === 'finished' ? reading.result : undefined,
+                        admittedPlan: plan, nowMs: now,
+                    });
+                    if (reading.kind !== 'finished') return Promise.resolve(null);
+                    const { result } = reading;
+                    const choice: DeploymentVersionCountedResultV1['choice'] = plan.decision === 'manual' ? { kind: 'ask' }
+                        : result.keepVersion === null ? { kind: 'record' }
+                        : { kind: 'keep', versionId: result.keepVersion };
+                    return prepareAdmittedDeploymentVersionCloseInTx(tx, address, {
+                        kind: 'close', reading: { result, choice }, admittedPlan: plan, nowMs: now,
+                    });
+                },
             },
         });
     } catch (error) {

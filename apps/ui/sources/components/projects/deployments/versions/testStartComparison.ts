@@ -1,9 +1,10 @@
 import type { VersionComparisonInputV1 } from '@happier-dev/database-protocol';
-import { deploymentVersionCountedMeasureIdV1 as measureId, deploymentVersionCountedMeasureUnitV1 as measureUnit } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { deploymentVersionCountedMeasureIdV1 as measureId, deploymentVersionCountedMeasureUnitV1 as measureUnit, type DeploymentVersionDraftV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { VersionComparisonOperandsV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import { areTestSharesValid, estimateTestEnrollment } from './testEstimate';
 import { TEST_DAY_MS, testPlanDates, type TestDates, type TestPlan, type TestTraffic } from './testPlan';
+import type { DeploymentChangeView, DeploymentVersionView } from './deploymentVersionViews';
 import type { DeploymentTestReading } from './testReading';
 
 type Measure = VersionComparisonInputV1['goal'];
@@ -17,6 +18,15 @@ export type PreparedTestStart = Readonly<{
     comparison: VersionComparisonOperandsV1;
     measures: DeploymentTestReading['measures'];
 }>;
+
+/** The words that go with a counted test: only people who may read the Environment open them. */
+export function privateTestDraft({ title, sentence }: Pick<DeploymentChangeView, 'title' | 'sentence'>,
+    { choices, links, pageEvents }: Pick<DeploymentVersionView, 'choices' | 'links' | 'pageEvents'>, pageAddress: string | undefined): DeploymentVersionDraftV1 {
+    return {
+        title, sentence, choices: choices.map(({ id, name, sentence: about }) => ({ id, name: name ?? '', sentence: about })),
+        ...(pageAddress ? { pageAddress } : {}), ...(links ? { links } : {}), ...(pageEvents ? { pageEvents: [...pageEvents] } : {}),
+    };
+}
 
 /** The first share is the tested rule's ordinary version, and traffic is for this plan's selected audience. */
 export function prepareDeploymentTestStart(

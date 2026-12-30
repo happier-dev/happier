@@ -8,6 +8,7 @@ import { DeploymentFlagsView } from '@/components/projects/deployments/versions/
 import { DeploymentFlagView } from '@/components/projects/deployments/versions/DeploymentFlagView';
 import { DeploymentTestsView, deploymentTestEntries } from '@/components/projects/deployments/versions/DeploymentTestsView';
 import { DeploymentTestView } from '@/components/projects/deployments/versions/DeploymentTestView';
+import { openChangeShares } from '@/components/projects/deployments/versions/openChangeShares';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
 import type { TestMakingFacts } from '@/components/projects/deployments/versions/TestMaking';
 import { ClosedEnvironment } from '@/components/projects/deployments/versions/ClosedEnvironment';
@@ -125,7 +126,12 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     };
     return <DeploymentTestView change={change} version={version} counted={counted} reading={reading} onAnotherRound={NOOP} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onTurnOnInsights={NOOP} onOpenApproval={NOOP}
         onStart={() => void start()} onTellMe={NOOP} onShare={NOOP} links={TEST_LINKS}
-        onChangeShares={() => void openTestStart({ change, version, anew: true, counted: false, shares: version.test?.shares, actions: { start: answer.start } })} actions={{ stop: async (input) => {
+        check={state === 'kept' ? { goal: 'Sends the sign-up form', counts: 'people', on: { side: 'below', limit: 320 }, onOpen: NOOP } : null}
+        onChangeShares={() => openChangeShares({ change, version, reading, onOpenApproval: NOOP, actions: { start: async (input) => {
+            const result = await answer.start(input);
+            if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...current.test!, startedAtMs: VISITOR_VERSIONS_NOW, shares: input.shares, newVisitorsUntilMs: input.newVisitorsUntilMs, resultOnMs: input.resultOnMs } }));
+            return result;
+        } } })} actions={{ stop: async (input) => {
             const result = await answer.stop(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...current.test!, state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW } }));
             return result;

@@ -15,7 +15,9 @@ type Value =
     | Readonly<{ kind: 'page'; address: string }>;
 export type DeploymentVersionAnswer = Readonly<{
     visitorId?: string;
-    versions: readonly Readonly<{ key: string; revision: number; versionId: string; value: Value; assignment?: Assignment }>[];
+    versions: readonly Readonly<{
+        key: string; revision: number; versionId: string; value: Value; assignment?: Assignment; retainedPin?: Pin;
+    }>[];
 }>;
 type Visit = Readonly<{
     path: string;
@@ -106,19 +108,20 @@ function isValue(value: unknown): value is Value {
     }
 }
 
-function isAssignment(value: unknown): value is Assignment {
+function isPin(value: unknown): value is Pin {
     return hasOnlyFields(value, ['testId', 'visitorId', 'versionId', 'round', 'allocationRevision', 'untilMs'])
         && isIdentifier(value.testId) && isIdentifier(value.visitorId) && isIdentifier(value.versionId)
-        && isPositiveInteger(value.round) && isPositiveInteger(value.allocationRevision)
+        && (value.round === undefined || isPositiveInteger(value.round)) && isPositiveInteger(value.allocationRevision)
         && (value.untilMs === null || value.untilMs === 0 || isPositiveInteger(value.untilMs));
 }
 
 type Version = DeploymentVersionAnswer['versions'][number];
 
 function isVersion(value: unknown): value is Version {
-    return hasOnlyFields(value, ['key', 'revision', 'versionId', 'value', 'assignment'])
-        && isIdentifier(value.key) && isPositiveInteger(value.revision) && isIdentifier(value.versionId)
-        && isValue(value.value) && (value.assignment === undefined || isAssignment(value.assignment));
+    return hasOnlyFields(value, ['key', 'revision', 'versionId', 'value', 'assignment', 'retainedPin'])
+        && isIdentifier(value.key) && isPositiveInteger(value.revision) && isIdentifier(value.versionId) && isValue(value.value)
+        && (value.assignment === undefined || (value.retainedPin === undefined && isPin(value.assignment) && value.assignment.round !== undefined))
+        && (value.retainedPin === undefined || isPin(value.retainedPin));
 }
 
 /** The standalone browser client accepts the Home's public V1 answer at its network and hydration boundaries. */
@@ -126,6 +129,13 @@ function readAnswer(value: unknown): DeploymentVersionAnswer | undefined {
     if (!hasOnlyFields(value, ['visitorId', 'versions']) || !Array.isArray(value.versions)
         || !value.versions.every(isVersion) || (value.visitorId !== undefined && !isIdentifier(value.visitorId))) return undefined;
     return { ...(value.visitorId !== undefined ? { visitorId: value.visitorId } : {}), versions: value.versions };
+}
+
+function answerPins(answer: DeploymentVersionAnswer): Pin[] {
+    return answer.versions.flatMap(({ assignment, retainedPin }) => {
+        const pin = assignment ?? retainedPin;
+        return pin ? [pin] : [];
+    });
 }
 
 function readValue(value: Value | undefined): string | number | undefined {
@@ -215,7 +225,7 @@ export function createDeploymentVersions(options: Readonly<{
         try {
             if (allow && answer?.visitorId) {
                 globalThis.localStorage?.setItem(storageKey, JSON.stringify({
-                    visitorId: answer.visitorId, pins: answer.versions.flatMap(version => version.assignment ? [version.assignment] : []),
+                    visitorId: answer.visitorId, pins: answerPins(answer),
                 }));
             } else if (!allow) globalThis.localStorage?.removeItem(storageKey);
         } catch {
@@ -235,7 +245,7 @@ export function createDeploymentVersions(options: Readonly<{
             const teamProof = team.needsAnswer ? await team.resolve() : undefined;
             if (currentVisit !== visit || visit.signal?.aborted) return undefined;
             const allow = visit.consent === 'allowed' && !teamProof;
-            const ordinaryAnswer = !answer?.visitorId && !answer?.versions.some(version => version.assignment);
+            const ordinaryAnswer = !answer?.visitorId && !answer?.versions.some(version => version.assignment || version.retainedPin);
             const sameHydrationView = visit.view !== undefined && visit.view === hydrationView;
             if ((hydrated || sameHydrationView) && (allow || ordinaryAnswer) && !visit.signal?.aborted) {
                 if (hydrated) hydrationView = visit.view;
@@ -250,7 +260,7 @@ export function createDeploymentVersions(options: Readonly<{
             if (!allow) remember(allow);
             if (visit.signal?.aborted) return undefined;
             const stored = allow ? readStored() : {};
-            const previousPins = previous?.versions.flatMap(version => version.assignment ? [version.assignment] : []);
+            const previousPins = previous && answerPins(previous);
             const result = await requestAnswer(options, visit, {
                 path: visit.path, consent: teamProof ? 'refused' : visit.consent,
                 ...(teamProof ? { teamProof } : {}),

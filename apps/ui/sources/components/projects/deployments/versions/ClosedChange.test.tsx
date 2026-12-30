@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 
 /** Sam may deploy to Test only; Nora changes Production. */
-async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; asked: boolean; refuse?: boolean }) {
+async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; asked: boolean; refuse?: boolean; names?: Promise<void> }) {
     const serverIdentityId = `srv_${(lens === 'tests' ? 'd' : 'e').repeat(32)}`;
     const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home',
         serverUrl: `https://closed-${lens}.test`, accountId: 'sam', accountEncryptionMode: 'plain' });
@@ -41,7 +41,8 @@ async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; as
         environments.push(environment);
         homes.answer(serverId, `/v1/deployments/environments/${id}`, { body: { ok: true, environment, targetLinks: [] } });
     }
-    homes.answer(serverId, '/v1/deployments/environments', { select: (_input, request) => {
+    homes.answer(serverId, '/v1/deployments/environments', { select: async (_input, request) => {
+        await state.names;
         const wanted = new URL(request.url).searchParams.get('environmentIds')?.split(',');
         return { body: { ok: true, coverage: 'complete', nextCursor: null, items: environments.filter(({ id }) => !wanted || wanted.includes(id)) } };
     } });
@@ -109,6 +110,23 @@ it('offers no question the Home does not allow', async () => {
         await shown(() => expect(screen.getTextContent()).toContain('Nora'));
         expect(screen.findByTestId('visitor-closed.ask')).toBeNull();
     } finally {
+        await close();
+    }
+});
+
+it('waits for the name of the closed Environment before it says what is open there', async () => {
+    let arrive = () => {};
+    const { screen, close } = await openClosed('flags', { askable: true, asked: false, names: new Promise((resolve) => { arrive = resolve; }) });
+    try {
+        await shown(() => expect(requestsTo(DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1)).toBeGreaterThan(0));
+        for (let turn = 0; turn < 20; turn += 1) {
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+            expect(screen.getTextContent()).not.toContain(t('visitorVersions.missing'));
+        }
+        arrive();
+        await shown(() => expect(screen.findByTestId('visitor-closed.ask')).not.toBeNull());
+    } finally {
+        arrive();
         await close();
     }
 });

@@ -248,6 +248,38 @@ export type VisitorVersionsCopy = Readonly<{
     questionNoticeBody: string;
     questionNoticeBodyHere: string;
     stripedDays: string;
+    tellAnswer: string;
+    tellWorse: string;
+    tellFew: string;
+    tellWorseHow: string;
+    tellAnswerWhen: string;
+    tellNothing: string;
+    tellWhere: string;
+    tellOn: string;
+    tellSaved: string;
+    tellOff: string;
+    resultNotice: string;
+    resultNoticeOver: string;
+    resultNoticeWorse: string;
+    resultNoticeWorseBody: string;
+    resultNoticeFew: string;
+    resultNoticeFewBody: string;
+    sharesHint: string;
+    anewFresh: string;
+    anewDates: string;
+    anewPeople: string;
+    anewPauseEnds: string;
+    startedAnew: string;
+    sharesSaved: string;
+    writesPending: string;
+    numbersAway: string;
+    roundApart: string;
+    roundApartBody: string;
+    checkBelow: string;
+    checkAbove: string;
+    checkOff: string;
+    checkPeople: string;
+    checkEvents: string;
     chance: string;
     chanceUntil: string;
     newUntilHere: string;
@@ -558,6 +590,20 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             everybodySince: fillTranslation<{ when: string }>(copy.everybodySince),
             lastAskedIn: fillTranslation<{ environment: string }>(copy.lastAskedIn),
             closedOthers: fillTranslation<{ environment: string }>(copy.closedOthers),
+            anewDates: fillTranslation<{ before: string; end: string; result: string }>(copy.anewDates),
+            anewPeople: fillTranslation<{ people: string }>(copy.anewPeople),
+            roundApart: fillTranslation<{ from: string; to: string }>(copy.roundApart),
+            roundApartBody: fillTranslation<{ people: string }>(copy.roundApartBody),
+            checkBelow: fillTranslation<{ goal: string; limit: string }>(copy.checkBelow),
+            checkAbove: fillTranslation<{ goal: string; limit: string }>(copy.checkAbove),
+            checkOff: fillTranslation<{ goal: string }>(copy.checkOff),
+            checkPeople: fillTranslation<{ environment: string }>(copy.checkPeople),
+            checkEvents: fillTranslation<{ environment: string }>(copy.checkEvents),
+            tellWorseHow: fillTranslation<{ limits: string }>(copy.tellWorseHow),
+            tellAnswerWhen: fillTranslation<{ day: string }>(copy.tellAnswerWhen),
+            resultNotice: fillTranslation<{ change: string }>(copy.resultNotice),
+            resultNoticeWorse: fillTranslation<{ change: string }>(copy.resultNoticeWorse),
+            resultNoticeFew: fillTranslation<{ change: string }>(copy.resultNoticeFew),
             whyShare: fillTranslation<{ count: number }>(copy.whyShare),
         },
     } as const;

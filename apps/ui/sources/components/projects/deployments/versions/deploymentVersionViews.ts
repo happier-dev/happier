@@ -31,7 +31,7 @@ export type DeploymentVersionEffectResult =
     | CountedStartFilterRefusal
     | Readonly<{ status: 'done' }>
     | Readonly<{ status: 'approval'; approvalId: string; approval: ActionApprovalRequestCreatedResult }>
-    | Readonly<{ status: 'refused'; reason: 'noRight' | 'testRunning' | 'unavailable'; code: string; failure: ActionExecuteFailure }>
+    | Readonly<{ status: 'refused'; reason: 'noRight' | 'testRunning' | 'unavailable' | 'writesPending' | 'numbersAway'; code: string; failure: ActionExecuteFailure }>
     /** The Changes page has settled its refresh. Its snapshot owns any read failure. */
     | Readonly<{ status: 'changedMeanwhile'; code: string; failure: ActionExecuteFailure }>
     /** The Home may have done it, but its answer never arrived. The refresh has settled. */
@@ -53,7 +53,7 @@ export type DeploymentVersionActions = Readonly<{
     saveDraft(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; draft: Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices' | 'links'> }>): Promise<DeploymentVersionEffectResult>;
     start(input: Readonly<{ environmentId: string; key: string; expectedRevision: number;
         shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; ruleId?: string;
-        counted?: Readonly<{ kind: 'hosted'; plan: PreparedTestStart; privateDraft: DeploymentVersionDraftV1 }> }>): Promise<DeploymentVersionEffectResult>;
+        counted?: Readonly<{ kind: 'hosted'; plan: Pick<PreparedTestStart, 'decision' | 'comparison' | 'measures'>; privateDraft: DeploymentVersionDraftV1 }> }>): Promise<DeploymentVersionEffectResult>;
     /** Lets nobody new into a running test, or lets them in again; its dates stay. */
     pause(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; enrollmentPaused: boolean }>): Promise<DeploymentVersionEffectResult>;
     stop(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;

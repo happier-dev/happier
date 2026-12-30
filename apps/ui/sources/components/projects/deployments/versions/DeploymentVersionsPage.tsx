@@ -63,7 +63,7 @@ function useSettledActions(actions: DeploymentVersionActions, refresh: () => Pro
 }
 
 /** Tests and flags of one Environment, with or without Analytics. */
-export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round, open }: Props) {
+export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round: asked, open }: Props) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const project = useDeploymentProject(lifetime, projectSourceId, demand);
@@ -91,6 +91,8 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const numberSource = { lifetime, projectSourceId, demand };
     const change = items.find(candidate => candidate.key === changeKey);
     const version = change?.environments.find(candidate => candidate.environmentId === environmentId);
+    // A link to the round that still runs opens the test itself.
+    const round = asked !== undefined && version?.test?.reading?.state === 'live' && version.test.reading.comparison.round === asked ? undefined : asked;
     const frozen = round === undefined ? undefined : version?.countedRounds?.find(({ comparison }) => comparison.round === round);
     const showLive = lens === 'tests' && round === undefined && Boolean(version);
     const latest = useDeploymentTestReading(showLive ? lifetime : null, readingAddress, showLive ? version ?? null : null, demand);
@@ -113,6 +115,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
             title={loading ? t('common.loading') : t('projects.deployments.allLoadErrorTitle')} diagnosticCode={read.code ?? undefined}
             action={read.failure?.retryable ? { label: t('common.retry'), onPress: read.retry } : undefined} />;
     }
+    if (read.openingEnvironmentIds.includes(environmentId)) return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
     const complete = read.closedEnvironments.length === 0 && read.failure === null;
     const closed = read.closedEnvironments.find((candidate) => candidate.environmentId === environmentId);
     const openName = closed ? items.flatMap((change) => change.environments).find((candidate) => candidate.environmentId !== environmentId)?.environmentName : undefined;

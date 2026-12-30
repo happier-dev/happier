@@ -932,7 +932,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 await lockDeploymentEnvironmentInTx(tx, environmentId);
                 return await tx.simpleCache.findMany({
                     where: { key: { startsWith: hostedAnalyticsQuiescencePrefix(partition) },
-                        createdAt: { lt: new Date(input.evidenceEndsAt) } },
+                        createdAt: { lt: new Date(Math.min(input.evidenceEndsAt, readAt)) } },
                     select: { value: true },
                 });
             }, { ...usageTx, signal });

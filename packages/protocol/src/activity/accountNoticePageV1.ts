@@ -42,6 +42,7 @@ const deploymentVersionPage = lazyZodSchema(() => z.strictObject({
 const deploymentVersionResultPage = lazyZodSchema(() => z.extend(deploymentVersionPage, {
   page: z.literal('deployment_version_result'),
   round: z.number().check(z.int(), z.minimum(1)),
+  testId: z.optional(z.string().check(z.minLength(1))),
 }));
 
 const deploymentVersionQuestionPage = lazyZodSchema(() => z.extend(deploymentVersionPage, {

@@ -46,6 +46,10 @@ export type ViewCheckValue = Readonly<{
     when: CheckSchedule;
     care: CheckCare;
 }>;
+export function isViewCheckEnabled(set: WorkflowTriggerSetV1): boolean {
+    return set.enabled && set.triggers.some(trigger => trigger.enabled);
+}
+
 export type ViewCheckRecord =
     | Readonly<{ kind: 'window'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
     /** Written or changed elsewhere: it opens in the trigger's own window. */
@@ -185,6 +189,19 @@ export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId
         if (set.hostedDataViewArtifactId === artifactId && set.observationOnly?.hostedDataViewAlert) return [other];
         const source = readSource(set, artifactId);
         return source === null ? [] : [source === 'other' ? other : readWindowRecord(set, source) ?? other];
+    });
+}
+
+export function readViewCheckLimits(sets: readonly WorkflowTriggerSetV1[], artifactId: string) {
+    return readViewChecks(sets, artifactId).flatMap(record => {
+        const { set } = record;
+        const hosted = set.hostedDataViewArtifactId === artifactId
+            ? set.observationOnly?.hostedDataViewAlert?.condition : undefined;
+        const value = record.kind === 'window' ? record.value
+            : hosted?.kind === 'threshold' ? { side: hosted.direction, limit: hosted.threshold } : null;
+        return value?.limit != null
+            ? [{ automationId: set.automationId, enabled: isViewCheckEnabled(set), side: value.side, limit: value.limit }]
+            : [];
     });
 }
 

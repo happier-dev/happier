@@ -32,6 +32,49 @@ function closeAutomationId({ environmentId, key, allocationRevision }: Address):
     ])).digest('hex');
 }
 
+const morningTriggerSuffix = '_morning';
+const morningTriggerId = (address: Address) => closeAutomationId(address) + morningTriggerSuffix;
+
+export function readHostedDeploymentVersionOccurrenceKind(target: AutomationCloudDeploymentVersionEffectTarget,
+    triggerId: string, scheduledFor: number): 'morning' | 'close' | null {
+    if (triggerId === morningTriggerId(target)) return scheduledFor < target.intent.resultOnMs ? 'morning' : null;
+    return scheduledFor === target.intent.resultOnMs ? 'close' : null;
+}
+
+export async function hasHostedDeploymentVersionOccurrenceInTx(tx: Tx, address: Address): Promise<boolean> {
+    return await tx.automation.findFirst({
+        where: { id: closeAutomationId(address), enabled: true, deletedAt: null }, select: { id: true },
+    }) !== null;
+}
+
+/** Only an opted-in, active round has a morning occurrence. A finished check can arm the next morning. */
+export async function setHostedDeploymentVersionMorningInTx(tx: Tx, address: Address,
+    resultOnMs: number, nowMs: number, requested: boolean): Promise<void> {
+    const id = morningTriggerId(address);
+    const morning = new Date(nowMs);
+    morning.setUTCHours(8, 0, 0, 0);
+    if (morning.getTime() <= nowMs) morning.setUTCDate(morning.getUTCDate() + 1);
+    const waiting = await tx.automationTrigger.findUnique({ where: { id }, select: { nextRunAt: true } });
+    if (requested && waiting?.nextRunAt != null && waiting.nextRunAt.getTime() < resultOnMs) return;
+    if (!requested || morning.getTime() >= resultOnMs) {
+        const { count } = await tx.automationTrigger.updateMany({
+            where: { id, nextRunAt: { not: null } },
+            data: { enabled: false, nextRunAt: null, revision: { increment: 1 } },
+        });
+        if (count) afterTx(tx, emitAutomationScheduleWake);
+        return;
+    }
+    if (!await hasHostedDeploymentVersionOccurrenceInTx(tx, address)) return;
+    const automationId = closeAutomationId(address);
+    const schedule = { enabled: true, scheduledAt: morning, nextRunAt: morning, remainingOccurrences: 1 };
+    await tx.automationTrigger.upsert({
+        where: { id },
+        create: { id, automationId, kind: 'schedule', scheduleKind: 'once', ...schedule },
+        update: { ...schedule, revision: { increment: 1 } },
+    });
+    afterTx(tx, emitAutomationScheduleWake);
+}
+
 type CloseProjection = Pick<DeploymentVersionReadableItemV1, 'countedClosePending' | 'countedCloseUnavailable' | 'countedCloseRefusal'>;
 
 export async function readHostedVersionClosesInTx(tx: Tx,
@@ -44,7 +87,8 @@ export async function readHostedVersionClosesInTx(tx: Tx,
     for (const ids of portableQueryChunks({ values: [...byAutomation.keys()], bindingsPerValue: 1 })) {
         const occurrences = await tx.automation.findMany({
             where: { id: { in: ids } },
-            select: { id: true, runs: { orderBy: { createdAt: 'desc' }, take: 1, select: { state: true, errorCode: true } } },
+            select: { id: true, runs: { where: { triggerId: { not: { endsWith: morningTriggerSuffix } } },
+                orderBy: { createdAt: 'desc' }, take: 1, select: { state: true, errorCode: true } } },
         });
         for (const occurrence of occurrences) {
             const address = byAutomation.get(occurrence.id);
@@ -151,7 +195,7 @@ export async function retargetHostedDeploymentVersionCloseInTx(tx: Tx, input: Re
     const automationId = closeAutomationId(input);
     const due = new Date(input.resultOnMs);
     const changed = await tx.automationTrigger.updateMany({
-        where: { automationId, kind: 'schedule', enabled: true, nextRunAt: { not: null } },
+        where: { automationId, id: { not: morningTriggerId(input) }, kind: 'schedule', enabled: true, nextRunAt: { not: null } },
         data: { scheduledAt: due, nextRunAt: due, revision: { increment: 1 } },
     });
     if (changed.count === 0) return false;

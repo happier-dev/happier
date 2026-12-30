@@ -35,6 +35,8 @@ const { DeploymentDraftView } = await import('./DeploymentDraftView');
 const { DeploymentTestsView } = await import('./DeploymentTestsView');
 const { DeploymentTestView } = await import('./DeploymentTestView');
 const { openTestStart } = await import('./openTestStart');
+const { openChangeShares } = await import('./openChangeShares');
+const { planTestAnew } = await import('./testAnew');
 const { TestStartPlan } = await import('./TestStartPlan');
 const { testAnswer } = await import('./testReading');
 const { settleDeploymentVersionActionResult } = await import('./deploymentVersionActionResult');
@@ -477,5 +479,51 @@ describe('shares', () => {
         const next = setShare(shares, at, value);
         expect(next.reduce((sum, share) => sum + share, 0)).toBe(100);
         expect(Math.min(...next)).toBeGreaterThanOrEqual(1);
+    });
+});
+
+describe('other shares while a test runs', () => {
+    const two: DeploymentVersionView = { ...running, test: { ...running.test!, shares: [{ versionId: 'original', percent: 50 }, { versionId: 'b', percent: 50 }] },
+        testReading: { allocationRevision: 1, decision: 'manual', measures: {}, comparison: { ...OPERANDS, versions: OPERANDS.versions.map((entry) => ({ ...entry, needed: 2000 })) } } };
+    const refused = (code: string): DeploymentVersionActions['start'] => async () => settleDeploymentVersionActionResult({ ok: false, error: code, errorCode: code }, async () => {});
+
+    it('runs longer when the smallest part gets smaller, and as long as before without a planned size', () => {
+        const DAY = 86_400_000, after = two.test!.resultOnMs! - two.test!.newVisitorsUntilMs!;
+        const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
+        // 4,000 visitors in four weeks; a tenth needs 2.8 times as many.
+        expect(planTestAnew(two, null, shares, 0)).toMatchObject({ dates: { newVisitorsUntilMs: 12 * 7 * DAY, resultOnMs: 12 * 7 * DAY + after },
+            counted: { comparison: { versions: [{ version: 'original', share: 9000, needed: 10_000 }, { version: 'b', share: 1000, needed: 1112 }] } } });
+        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, 0)).toEqual({ dates: { newVisitorsUntilMs: 4 * 7 * DAY, resultOnMs: 4 * 7 * DAY + after }, counted: null });
+    });
+
+    it('says what happens to everybody so far before it starts anew, and nothing changed when the last visits still count', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(refused('hosted_analytics_writes_pending'));
+        const screen = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        await act(async () => { openChangeShares({ change, version: two, reading: createVisitorReading('collecting', ['original', 'b']), actions: { start }, onOpenApproval: () => {} }); });
+        const save = () => screen.findByTestId('visitor-shares.save')!;
+        expect(save().props.disabled ?? save().props.accessibilityState?.disabled).toBe(true);
+        await screen.pressByTestIdAsync('visitor-shares.few');
+        expect(screen.getTextContent()).toContain(t('visitorVersions.anewTitle'));
+        expect(screen.getTextContent()).toContain(t('visitorVersions.anewPeople', { people: '4,738' }));
+        await screen.pressByTestIdAsync('visitor-shares.save');
+        expect(start.mock.lastCall?.[0]).toMatchObject({ expectedRevision: two.revision, shares: [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }],
+            counted: { plan: { comparison: { versions: [{ share: 9000 }, { share: 1000 }] } }, privateDraft: { title: change.title } } });
+        expect(start.mock.lastCall![0].resultOnMs! - start.mock.lastCall![0].newVisitorsUntilMs!).toBe(two.test!.resultOnMs! - two.test!.newVisitorsUntilMs!);
+        expect(screen.getTextContent()).toContain(t('visitorVersions.writesPending'));
+        start.mockImplementation(refused('analytics_store_unavailable'));
+        await screen.pressByTestIdAsync('visitor-shares.save');
+        expect(screen.getTextContent()).toContain(t('visitorVersions.numbersAway'));
+        start.mockResolvedValue({ status: 'done' });
+        await screen.pressByTestIdAsync('visitor-shares.save');
+        expect(screen.findByTestId('visitor-shares.save')).toBeNull();
+    });
+
+    it('keeps the days with other shares apart, only of this test', async () => {
+        const round = (testId: string, at: number) => ({ state: 'settled' as const, choice: { kind: 'record' as const }, measures: {}, interruptedPeriod: { fromMs: VISITOR_VERSIONS_NOW - 9 * 86_400_000, toMs: VISITOR_VERSIONS_NOW },
+            comparison: { ...SETTLED, testId, round: at, versions: [{ version: 'original', assigned: 2100, displayed: 2100, couldntShow: 0 }, { version: 'b', assigned: 2100, displayed: 2100, couldntShow: 0 }] } });
+        const screen = await show({ ...two, test: { ...two.test!, startedAtMs: VISITOR_VERSIONS_NOW }, countedRounds: [round(two.test!.id, 1), round('another-test', 1)] }, 'collecting');
+        expect(screen.findAllByTestId('visitor-test.apart.1')).toHaveLength(1);
+        expect(screen.getTextContent()).toContain(t('visitorVersions.roundApartBody', { people: '4,200' }));
+        expect(screen.getTextContent()).toContain(t('visitorVersions.startedAnew'));
     });
 });

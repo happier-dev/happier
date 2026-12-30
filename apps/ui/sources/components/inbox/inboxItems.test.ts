@@ -1,3 +1,4 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
@@ -802,6 +803,28 @@ describe('one Inbox row projection', () => {
             deploymentQuestionSubjects: new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop' }]]) })).toMatchObject({
             view: 'needs_you', title: t('visitorVersions.questionNotice', { name: 'Sam', change: 'A note with a gift' }), context: t('visitorVersions.questionNoticeBody', { environment: 'Shop' }) });
         expect(row({})).toMatchObject({ title: t('visitorVersions.questionNoticeUnnamed', { change: 'gift-note' }), context: t('visitorVersions.questionNoticeBodyHere') });
+    });
+
+    it('says what a test brought back, and warns while it still runs', async () => {
+        const current = await input();
+        const { createVisitorReading } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
+        const choice = (id: string) => ({ id, original: id === 'original', name: id, sentence: null, value: { kind: 'text' as const, text: id } });
+        const reading = createVisitorReading('one-winner', ['original', 'b']);
+        const subjects = new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop', choices: [choice('original'), choice('b')],
+            rounds: [{ state: 'settled' as const, choice: { kind: 'ask' as const }, measures: reading.measures, comparison: { ...reading.comparison, testId: 'test-1', round: 2, allocationRevision: 1, arrival: [], display: [] } }] }]]) as never;
+        const row = (warning?: 'worse' | 'few', deploymentQuestionSubjects = subjects, round = 2, type = warning ? 'update' : 'decision') => {
+            const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type,
+                source: { kind: 'host', topic: 'deployment_version_result', ...(warning ? { warning } : {}) },
+                page: { kind: 'host', page: 'deployment_version_result', versionKey: 'gift-note', round, testId: 'test-1', environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
+            return buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', deploymentQuestionSubjects,
+                notices: [{ artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }] })[0];
+        };
+        expect(row()).toMatchObject({ view: 'needs_you', title: t('visitorVersions.resultNotice', { change: 'A note with a gift' }), context: joinHappierFacts(t('visitorVersions.resWinner', { version: 'A' }), 'Shop') });
+        expect(row(undefined, subjects, 1)?.context).toBe(joinHappierFacts(t('visitorVersions.resultNoticeOver'), 'Shop'));
+        // The Home kept the winner itself: nothing is left to decide.
+        expect(row(undefined, subjects, 2, 'update')?.view).toBe('updates');
+        expect(row('worse')).toMatchObject({ view: 'updates', title: t('visitorVersions.resultNoticeWorse', { change: 'A note with a gift' }) });
+        expect(row('few', null as never)?.title).toBe(t('visitorVersions.resultNoticeFew', { change: 'gift-note' }));
     });
 
     it('joins a live owner and a private plugin notice without retaining settled live work', async () => {
