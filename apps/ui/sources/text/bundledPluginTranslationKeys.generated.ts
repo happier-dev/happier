@@ -10731,6 +10731,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sessionLinks.unlinkFailed'
     | 'plugins.triage.sessionLinks.unlinkNamed'
     | 'plugins.triage.sessionLinks.unreadable'
+    | 'plugins.triage.sessionTasks.description'
     | 'plugins.triage.source.tasks'
     | 'plugins.triage.sourceFailure.code'
     | 'plugins.triage.sourceFailure.collectionUpdateInstructions'
@@ -11633,7 +11634,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.completed'
     | 'plugins.triage.tasks.create'
     | 'plugins.triage.tasks.description'
-    | 'plugins.triage.tasks.draft.fromDiscussion'
     | 'plugins.triage.tasks.draft.fromSession'
     | 'plugins.triage.tasks.draft.leaveOutQuote'
     | 'plugins.triage.tasks.draft.leftOut.few'
@@ -11684,7 +11684,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.firstRun.trackers.description'
     | 'plugins.triage.tasks.firstRun.trackers.title'
     | 'plugins.triage.tasks.firstRun.trustLive'
-    | 'plugins.triage.tasks.fromADiscussion'
     | 'plugins.triage.tasks.hideDone'
     | 'plugins.triage.tasks.hold.allow'
     | 'plugins.triage.tasks.hold.pause'
@@ -11781,6 +11780,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.new'
     | 'plugins.triage.tasks.newTaskHint'
     | 'plugins.triage.tasks.noCreateSource'
+    | 'plugins.triage.tasks.openADiscussion'
+    | 'plugins.triage.tasks.openDiscussion'
     | 'plugins.triage.tasks.order.after'
     | 'plugins.triage.tasks.order.before'
     | 'plugins.triage.tasks.order.external'
@@ -22888,6 +22889,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sessionLinks.unlinkFailed",
   "plugins.triage.sessionLinks.unlinkNamed",
   "plugins.triage.sessionLinks.unreadable",
+  "plugins.triage.sessionTasks.description",
   "plugins.triage.source.tasks",
   "plugins.triage.sourceFailure.code",
   "plugins.triage.sourceFailure.collectionUpdateInstructions",
@@ -23790,7 +23792,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.completed",
   "plugins.triage.tasks.create",
   "plugins.triage.tasks.description",
-  "plugins.triage.tasks.draft.fromDiscussion",
   "plugins.triage.tasks.draft.fromSession",
   "plugins.triage.tasks.draft.leaveOutQuote",
   "plugins.triage.tasks.draft.leftOut.few",
@@ -23841,7 +23842,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.firstRun.trackers.description",
   "plugins.triage.tasks.firstRun.trackers.title",
   "plugins.triage.tasks.firstRun.trustLive",
-  "plugins.triage.tasks.fromADiscussion",
   "plugins.triage.tasks.hideDone",
   "plugins.triage.tasks.hold.allow",
   "plugins.triage.tasks.hold.pause",
@@ -23938,6 +23938,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.new",
   "plugins.triage.tasks.newTaskHint",
   "plugins.triage.tasks.noCreateSource",
+  "plugins.triage.tasks.openADiscussion",
+  "plugins.triage.tasks.openDiscussion",
   "plugins.triage.tasks.order.after",
   "plugins.triage.tasks.order.before",
   "plugins.triage.tasks.order.external",
