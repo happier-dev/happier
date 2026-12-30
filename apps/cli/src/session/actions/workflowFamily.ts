@@ -1349,11 +1349,12 @@ export function createCliWorkflowFamily(
   const prepareWorkflowRunStartApproval: CliWorkflowFamily['prepareWorkflowRunStartApproval'] = async (request, presentationDeps) => {
     if (request.actionId !== 'workflow.run.start' || !createOwnedWorkflowExecutor || params.workflowAction) return null;
     const startedAtMs = Date.now();
+    const { invokeChild } = request;
     try {
       const args = { actionId: request.actionId, input: WorkflowRunStartRequestV1Schema.parse(request.input),
         context: request.context,
-        readReviewDocumentEdition: (subject, context) => readReviewDocumentEditionV1(subject, context, (action, input) =>
-          request.invokeChild({ action, role: action, input })),
+        ...(invokeChild ? { readReviewDocumentEdition: (...[subject, context]: Parameters<NonNullable<WorkflowActionExecuteArgs<'workflow.run.start'>['readReviewDocumentEdition']>>) => readReviewDocumentEditionV1(subject, context,
+          (action, input) => invokeChild({ action, role: action, input })) } : {}),
       } satisfies WorkflowActionExecuteArgs<'workflow.run.start'>;
       const resolved = await resolveWorkflowActionArgs(args);
       if ('ok' in resolved) return resolved;

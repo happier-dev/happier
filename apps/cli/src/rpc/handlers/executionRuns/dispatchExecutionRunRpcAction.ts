@@ -1684,7 +1684,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           if (!reader) return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
           const { rpcSessionAuthorization: _ownerReceipt, ...ownContext } = reviewContext;
           const editionContext = authorization ? { ...reviewContext, externalActionExecutionAuthorization: authorization }
-            : { ...ownContext, serverIdentityId: ownContext.serverIdentityId ?? params.context.readHomeServerIdentityId?.() };
+            : { ...ownContext, serverIdentityId: ownContext.serverIdentityId ?? params.context.readHomeServerIdentityId?.() ?? undefined };
           return await readReviewDocumentEditionV1(subject, editionContext,
             (action, input, context) => reader.execute(action, input, context));
         },

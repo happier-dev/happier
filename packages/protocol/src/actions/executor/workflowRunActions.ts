@@ -79,6 +79,7 @@ import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normal
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 import { ReviewStartInputSchema, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
+import type { ReviewDocumentEditionRequestV1 } from '../../reviews/reviewKindsV1.js';
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
@@ -1841,7 +1842,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const selectedSubject = replayRequest.subject;
       const opensCurrentDocument = previousSubject && replaySource.accepted.origin?.reviewRoundAdmitted
         && replayRequest.intent === 'another_round' && !replayRequest.reviewerIds && !selectedSubject;
-      const documentRequest = selectedSubject ?? (opensCurrentDocument ? { artifactId: previousSubject.artifactId } : undefined);
+      const documentRequest: ReviewDocumentEditionRequestV1 | undefined = selectedSubject ?? (opensCurrentDocument ? { artifactId: previousSubject.artifactId } : undefined);
       let document;
       if (documentRequest) {
         if (previousSubject?.artifactId !== documentRequest.artifactId || replayRequest.scope === 'new_commits'
