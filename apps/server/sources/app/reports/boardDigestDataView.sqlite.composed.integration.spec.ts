@@ -66,7 +66,8 @@ type Sources = Readonly<{
     createCliActionDeps(input: object): Partial<ActionExecutorDeps>;
     createAccountServerActionDeps(input: object): Partial<ActionExecutorDeps>;
     createUnavailableActionTransportDeps(): ActionExecutorDeps;
-    runWithServerHttpBaseUrl<T>(url: string, run: () => Promise<T>): Promise<T>;
+    runWithServerHttpBaseUrl<T>(home: string | { serverId: string; serverApiUrl: string }, run: () => Promise<T>): Promise<T>;
+    configuration: Readonly<{ activeServerId: string }>;
     projectRequesterAccountActionAuthorization(input: object): Promise<Root | null>;
     projectExternalActionRequesterHttpAuthorization(input: object): Promise<Root | null>;
     pluginReloadController: object;
@@ -82,7 +83,7 @@ type Sources = Readonly<{
 // Crosses workspace source roots only at runtime, so the server typecheck stays local.
 const load = async (specifier: string): Promise<object> => await import(specifier) as object;
 const loadSources = async () => Object.assign({}, ...await Promise.all([
-    ...["session/actions/createCliActionDeps", "testkit/actionTransportDeps", "api/accountServerActionDeps", "api/client/serverHttpBaseUrl", "api/artifacts/accountArtifactStore",
+    ...["configuration.ts", "session/actions/createCliActionDeps", "testkit/actionTransportDeps", "api/accountServerActionDeps", "api/client/serverHttpBaseUrl", "api/artifacts/accountArtifactStore",
         "auth/accountScopedCryptoMaterial", "settings/secrets/hydrateSavedSecretCatalog",
         "settings/accountSettings/bootstrapAccountSettingsContext", "settings/accountSettings/activeAccountSettingsSnapshot",
         "daemon/sessionEncryption/requesterAccountActionProjection", "api/externalActionExecutionAuthorization",
@@ -175,7 +176,8 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
                     }) };
             });
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-        const home = { serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl };
+        const home = { serverId: cli.configuration.activeServerId, serverIdentityId, serverHttpBaseUrl };
+        const invocationHome = { serverId: home.serverId, serverApiUrl: serverHttpBaseUrl };
 
         const artifacts = (owner: Credentials) => cli.createCredentialedAccountArtifactStore(owner, { serverIdentityId });
         const save = async (owner: Credentials, item: Readonly<{ artifactId?: string; header: Record<string, unknown>; body: string }>) =>
@@ -216,13 +218,13 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
                 [path, await readFile(new URL(`../../../../../packages/plugins/${folder}/${path}`, import.meta.url))] as const)));
         const signing = { externalActionMachineRequestPrivateKey: signingKey.secretKey, externalActionMachineInstallationId: installationId };
         // A running daemon keeps its Account's settings loaded.
-        await cli.runWithServerHttpBaseUrl(serverHttpBaseUrl, () => cli.bootstrapAccountSettingsContext({ credentials, mode: "blocking", refresh: "force" }));
-        const runtime = await cli.runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => cli.createAuthoredAdmittedPluginRuntimeFixture({
+        await cli.runWithServerHttpBaseUrl(invocationHome, () => cli.bootstrapAccountSettingsContext({ credentials, mode: "blocking", refresh: "force" }));
+        const runtime = await cli.runWithServerHttpBaseUrl(invocationHome, async () => cli.createAuthoredAdmittedPluginRuntimeFixture({
             controller: cli.pluginReloadController,
             plugins: await Promise.all(([[cli.plugin, "analytics-views"], [cli.databasePlugin, "database-workbench"]] as const).map(async ([plugin, folder]) => ({
                 manifest: plugin.manifest, instantiateCommittedModule: () => ({ activate: plugin.activate, collectionMigrations: plugin.collectionMigrations }),
                 files: { ...await readAssets(plugin, folder), [plugin.manifest.entrypoints.daemon]: "export function activate() {}" } }))),
-            runtimeOptions: { externalActionHomeBinding: { serverId: serverIdentityId, serverIdentityId, ...signing },
+            runtimeOptions: { externalActionHomeBinding: { serverId: home.serverId, serverIdentityId, ...signing },
                 resolveCurrentMachineId: () => machine.id,
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId: machine.id }) },
         }));
@@ -243,7 +245,7 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
                 // The Machine's Action ingress puts the person's own custody and the signed HTTP ports onto what Home admitted.
                 const custody = await cli.projectRequesterAccountActionAuthorization({ authorization: root, serverIdentityId,
                     bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true,
-                        attribution: { serverId: serverIdentityId, accountId: person.id, machineId: machine.id, installationId } } });
+                        attribution: { serverId: home.serverId, accountId: person.id, machineId: machine.id, installationId } } });
                 const authorization = custody && await cli.projectExternalActionRequesterHttpAuthorization({ authorization: custody, ...home,
                     target, installationId, privateKey: signingKey.secretKey, rootAdmitted: true, resolvedTargetAdmitted: true });
                 if (!authorization) throw new Error("Expected the person's admitted custody");
@@ -251,7 +253,7 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
                 const deps = { ...cli.createUnavailableActionTransportDeps(), ...cli.createAccountServerActionDeps(host),
                     ...cli.createCliActionDeps({ ...host, sessionId: "", mode, ctx: null, runtimeActionMachineId: machine.id,
                         machineActionDirectTargetTransport }) };
-                return await cli.runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createActionExecutor(deps).execute(actionId, input, {
+                return await cli.runWithServerHttpBaseUrl(invocationHome, () => createActionExecutor(deps).execute(actionId, input, {
                     surface: "ui", authority: "present_user", bypassApprovals: true, actionRequestId: requestId, ...home,
                     externalActionTarget: target, externalActionContinuation: true, externalActionExecutionAuthorization: authorization,
                     machineAdmission: { actorAccountId: person.id, custodianAccountId: person.id, machineId: machine.id, installationId, role: "manage", encryptionMode: mode } }));
