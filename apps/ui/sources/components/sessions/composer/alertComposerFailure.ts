@@ -10,7 +10,7 @@ import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/session
 
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
-import { getHomeSessionPictureFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
+import { getHomeSessionPictureFailureLabelKey, sessionInputFailureLabelKeys } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
 import { SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE } from '@/sync/domains/session/input/types';
@@ -31,6 +31,9 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 function presentComposerFailure(error: unknown, message: string, fallback: string, homePicture = false): ReturnType<typeof presentApprovalFailure> {
     if (typeof error === 'object' && error !== null) {
         const code = 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null;
+        if (code === 'session_access_forbidden') {
+            return { reason: t(sessionInputFailureLabelKeys[code]), code };
+        }
         if (homePicture && typeof code === 'string') {
             const pictureLabel = getHomeSessionPictureFailureLabelKey(code);
             if (pictureLabel) return { reason: t(pictureLabel), code };
