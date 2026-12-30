@@ -1,6 +1,6 @@
 import { StoreListingVersionRow } from './StoreListingVersionRow';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { List } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
@@ -35,8 +35,11 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
@@ -244,6 +247,8 @@ export function StoreMyListingsScreen(
     },
     [router],
   );
+  const phone = useDeviceType() === 'phone';
+  const { theme } = useUnistyles();
   const matches = mine.listings?.filter(row => row.listing.slug === props.slug);
   const entry = matches?.length === 1 ? matches[0] : matches?.find(row => row.destination.kind === 'home');
 
@@ -316,6 +321,7 @@ export function StoreMyListingsScreen(
   else
     body = (
       <ItemGroup surface="none" testID="store.mine.list">
+        {phone ? null : <ListingColumnHeads />}
         <List
           testID="store.mine.rows"
           items={mine.listings}
@@ -326,6 +332,7 @@ export function StoreMyListingsScreen(
               destination={row.destination}
               listing={row.listing}
               destinationLabel={destinations.length > 1 ? row.destination.label : undefined}
+              onWithdrawn={() => mine.patch(row, held => ({ ...held, status: 'withdrawn' }))}
               onOpen={() =>
                 go(
                   buildPluginsHomeRoute('app', {
@@ -356,6 +363,16 @@ export function StoreMyListingsScreen(
             title={t('capabilities.store.community.mine.title')}
             alwaysShowTitle
             description={t('capabilities.store.community.mine.subtitle')}
+            // What can be published is one of the person's own things: its Share holds Publish to Store.
+            actions={requested.length === 0 ? undefined : (
+              <RoundButton
+                testID="store.mine.publish"
+                title={t('capabilities.store.community.mine.publishListing')}
+                display="secondary"
+                leading={<Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
+                onPress={() => go('/artifacts')}
+              />
+            )}
           />
           {mine.listings === null && (loading || mine.loading) && !mine.failure ? (
             <ItemGroup surface="none" testID="store.mine.loading">
@@ -410,8 +427,44 @@ export function StoreMyListingsScreen(
   );
 }
 
+/** Asks once, then withdraws; null when the person kept the listing. */
+async function withdrawListing(destination: StorePublishDestination, listing: MyListing) {
+  const confirmed = await Modal.confirm(
+    t('capabilities.store.community.mine.withdrawTitle', { name: listing.title }),
+    t('capabilities.store.community.mine.withdrawBody'),
+    { confirmText: t('capabilities.store.community.mine.withdraw'), destructive: true },
+  );
+  return confirmed ? withdrawCommunityListing(destination, listing.slug) : null;
+}
+
+/** The wide list's heads: a row of the same frame, so each word stands over its column. */
+function ListingColumnHeads() {
+  const head = (key: 'listing' | 'status' | 'reports' | 'updated') => (
+    <Text variant="meta" emphasis="semiBold" style={styles.quiet}>{t(`capabilities.store.community.mine.columns.${key}`)}</Text>
+  );
+  return (
+    <Item
+      testID="store.mine.heads"
+      mode="info"
+      density="compact"
+      title={head('listing')}
+      leftElement={<View />}
+      iconBoxSize={PAGE_LIST_METRICS.rowLeadingMediaPx.width}
+      showChevron={false}
+      rightElement={(
+        <View style={styles.columns}>
+          <View style={styles.statusColumn}>{head('status')}</View>
+          <View style={styles.reportsColumn}>{head('reports')}</View>
+          <View style={styles.updatedColumn}>{head('updated')}</View>
+          <View style={styles.menuColumn} />
+        </View>
+      )}
+    />
+  );
+}
+
 function ListingRow(
-  props: Readonly<{ destination: StorePublishDestination; listing: MyListing; destinationLabel?: string; onOpen: () => void }>,
+  props: Readonly<{ destination: StorePublishDestination; listing: MyListing; destinationLabel?: string; onOpen: () => void; onWithdrawn: () => void }>,
 ) {
   const { destination, listing } = props;
   const phone = useDeviceType() === 'phone';
@@ -430,6 +483,21 @@ function ListingRow(
     </Text>
   ) : null;
   const updated = current ? formatWithCachedDateTimeFormatter(current.createdAt, undefined, updatedDate) : null;
+  const withdraw = async () => {
+    const result = await withdrawListing(destination, listing);
+    if (result === null) return;
+    if (result.ok) props.onWithdrawn();
+    else Modal.alert(t('common.error'), storePublishFailureMessage(result));
+  };
+  const actions: ItemAction[] = [
+    ...(listing.status === 'restricted' ? [{ id: 'appeal', title: t('capabilities.store.community.mine.appeal'), icon: 'flag' as const,
+      onPress: () => showStoreAppealSheet({ destination, slug: listing.slug }) }] : []),
+    { id: 'details', title: t('capabilities.store.community.mine.detailsTitle'), icon: 'pencil-simple' as const, onPress: props.onOpen },
+    ...(withdrawn ? [] : [{ id: 'withdraw', title: t('capabilities.store.community.mine.withdraw'), icon: 'trash' as const,
+      destructive: true, onPress: () => void withdraw() }]),
+  ];
+  const menu = <ItemRowActions title={listing.title} actions={actions} overflowOnly overflowPhoneSheet={{}}
+    overflowTriggerTestID={`store.mine.row.${listing.slug}.more`} />;
   return (
     <Item
       testID={`store.mine.row.${listing.slug}`}
@@ -450,11 +518,20 @@ function ListingRow(
           <View style={styles.rowFacts}>{status}{reports}</View>
         </View>
       ) : facts}
-      rightElement={phone ? undefined : (
+      // The menu is its own control beside the row's press; the columns open the listing like the row does.
+      rightElementOutsidePressable
+      rightElement={phone ? menu : (
         <View style={styles.columns}>
-          <View style={styles.statusColumn}>{status}</View>
-          <View style={styles.factColumn}>{reports}</View>
-          <View style={styles.factColumn}>{updated ? <Text variant="meta" style={styles.quiet}>{updated}</Text> : null}</View>
+          <Pressable style={styles.columns} onPress={props.onOpen} accessible={false} focusable={false} tabIndex={-1}>
+            <View style={styles.statusColumn}>{status}</View>
+            <View style={styles.reportsColumn}>
+              {listing.reportCount > 0 ? (
+                <Text variant="body" style={styles.figure} testID={`store.mine.row.${listing.slug}.reports`}>{listing.reportCount}</Text>
+              ) : <Text variant="body" style={[styles.figure, styles.none]}>0</Text>}
+            </View>
+            <View style={styles.updatedColumn}>{updated ? <Text variant="meta" style={styles.quiet}>{updated}</Text> : null}</View>
+          </Pressable>
+          <View style={styles.menuColumn}>{menu}</View>
         </View>
       )}
       showChevron={false}
@@ -858,18 +935,8 @@ function ListingDetail(
   };
 
   const withdraw = async () => {
-    const confirmed = await Modal.confirm(
-      t('capabilities.store.community.mine.withdrawTitle', {
-        name: listing.title,
-      }),
-      t('capabilities.store.community.mine.withdrawBody'),
-      {
-        confirmText: t('capabilities.store.community.mine.withdraw'),
-        destructive: true,
-      },
-    );
-    if (!confirmed) return;
-    const result = await withdrawCommunityListing(destination, listing.slug);
+    const result = await withdrawListing(destination, listing);
+    if (result === null) return;
     if (!result.ok) {
       setWithdrawFailure(result);
       return;
@@ -1115,7 +1182,11 @@ const styles = StyleSheet.create((theme) => ({
   phoneFacts: { gap: theme.space.s4, paddingTop: theme.space.s2 },
   columns: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
   statusColumn: { width: 96, alignItems: 'flex-start' },
-  factColumn: { width: 72, alignItems: 'flex-end' },
+  reportsColumn: { width: 72, alignItems: 'flex-end' },
+  updatedColumn: { width: 72, alignItems: 'flex-start' },
+  menuColumn: { width: theme.space.s32, alignItems: 'flex-end' },
+  figure: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+  none: { color: theme.colors.text.tertiary },
   cover: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset },
   coverImage: { width: '100%', height: '100%' },
   withdrawn: { opacity: HAPPIER_COLLECTION_LIST_METRICS.dimmedOpacity },

@@ -123,6 +123,10 @@ export type StoreCommunityTranslation = Readonly<{
     status: Readonly<{ live: string; restricted: string; withdrawn: string }>;
     row: (params: RowFacts) => string;
     reports: (params: Count) => string;
+    /** The wide list's column heads. */
+    columns: Readonly<{ listing: string; status: string; reports: string; updated: string }>;
+    /** The page's own action: it opens the person's things, where Share leads to Publish to Store. */
+    publishListing: string;
     restrictedTitle: (params: Name) => string;
     restrictedBody: (params: Reason) => string;
     appeal: string;
@@ -326,6 +330,8 @@ const en: StoreCommunityTranslation = {
     loadFailed: 'Your listings couldn’t be loaded.',
     status: { live: 'Live', restricted: 'Restricted', withdrawn: 'Withdrawn' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Listing', status: 'Status', reports: 'Reports', updated: 'Updated' },
+    publishListing: 'Publish a listing',
     reports: ({ count }) => (count === 1 ? '1 report' : `${count} reports`),
     restrictedTitle: ({ name }) => `${name} is restricted`,
     restrictedBody: ({ reason }) =>
@@ -525,6 +531,8 @@ const ca: StoreCommunityTranslation = {
     loadFailed: 'No s’han pogut carregar els teus anuncis.',
     status: { live: 'En línia', restricted: 'Restringit', withdrawn: 'Retirat' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Anunci', status: 'Estat', reports: 'Informes', updated: 'Actualitzat' },
+    publishListing: 'Publica un anunci',
     reports: ({ count }) => (count === 1 ? '1 informe' : `${count} informes`),
     restrictedTitle: ({ name }) => `${name} està restringit`,
     restrictedBody: ({ reason }) =>
@@ -724,6 +732,8 @@ const de: StoreCommunityTranslation = {
     loadFailed: 'Deine Einträge konnten nicht geladen werden.',
     status: { live: 'Online', restricted: 'Eingeschränkt', withdrawn: 'Zurückgezogen' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Eintrag', status: 'Status', reports: 'Meldungen', updated: 'Aktualisiert' },
+    publishListing: 'Eintrag veröffentlichen',
     reports: ({ count }) => (count === 1 ? '1 Meldung' : `${count} Meldungen`),
     restrictedTitle: ({ name }) => `${name} ist eingeschränkt`,
     restrictedBody: ({ reason }) =>
@@ -923,6 +933,8 @@ const es: StoreCommunityTranslation = {
     loadFailed: 'No se han podido cargar tus publicaciones.',
     status: { live: 'Publicado', restricted: 'Restringido', withdrawn: 'Retirado' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Publicación', status: 'Estado', reports: 'Denuncias', updated: 'Actualizado' },
+    publishListing: 'Publicar algo',
     reports: ({ count }) => (count === 1 ? '1 denuncia' : `${count} denuncias`),
     restrictedTitle: ({ name }) => `${name} está restringido`,
     restrictedBody: ({ reason }) =>
@@ -1122,6 +1134,8 @@ const fr: StoreCommunityTranslation = {
     loadFailed: 'Impossible de charger vos fiches.',
     status: { live: 'En ligne', restricted: 'Restreinte', withdrawn: 'Retirée' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Fiche', status: 'État', reports: 'Signalements', updated: 'Mise à jour' },
+    publishListing: 'Publier une fiche',
     reports: ({ count }) => (count === 1 ? '1 signalement' : `${count} signalements`),
     restrictedTitle: ({ name }) => `${name} est restreint`,
     restrictedBody: ({ reason }) =>
@@ -1321,6 +1335,8 @@ const it: StoreCommunityTranslation = {
     loadFailed: 'Non è stato possibile caricare le tue schede.',
     status: { live: 'Online', restricted: 'Limitata', withdrawn: 'Ritirata' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Scheda', status: 'Stato', reports: 'Segnalazioni', updated: 'Aggiornata' },
+    publishListing: 'Pubblica una scheda',
     reports: ({ count }) => (count === 1 ? '1 segnalazione' : `${count} segnalazioni`),
     restrictedTitle: ({ name }) => `${name} è limitato`,
     restrictedBody: ({ reason }) =>
@@ -1520,6 +1536,8 @@ const ja: StoreCommunityTranslation = {
     loadFailed: '掲載を読み込めませんでした。',
     status: { live: '公開中', restricted: '制限中', withdrawn: '取り下げ済み' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: '掲載', status: '状態', reports: '報告', updated: '更新日' },
+    publishListing: '掲載を公開',
     reports: ({ count }) => `報告 ${count} 件`,
     restrictedTitle: ({ name }) => `${name} は制限されています`,
     restrictedBody: ({ reason }) =>
@@ -1719,6 +1737,8 @@ const pl: StoreCommunityTranslation = {
     loadFailed: 'Nie udało się wczytać Twoich wpisów.',
     status: { live: 'Aktywny', restricted: 'Ograniczony', withdrawn: 'Wycofany' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Wpis', status: 'Stan', reports: 'Zgłoszenia', updated: 'Aktualizacja' },
+    publishListing: 'Opublikuj wpis',
     reports: ({ count }) => {
       if (count === 1) return '1 zgłoszenie';
       const lastTwo = count % 100;
@@ -1946,6 +1966,8 @@ const pt: StoreCommunityTranslation = {
     loadFailed: 'Não foi possível carregar suas listagens.',
     status: { live: 'No ar', restricted: 'Restrita', withdrawn: 'Retirada' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Listagem', status: 'Status', reports: 'Denúncias', updated: 'Atualização' },
+    publishListing: 'Publicar uma listagem',
     reports: ({ count }) => (count === 1 ? '1 denúncia' : `${count} denúncias`),
     restrictedTitle: ({ name }) => `${name} está restrito`,
     restrictedBody: ({ reason }) =>
@@ -2145,6 +2167,8 @@ const ru: StoreCommunityTranslation = {
     loadFailed: 'Не удалось загрузить ваши публикации.',
     status: { live: 'Опубликовано', restricted: 'Ограничено', withdrawn: 'Снято' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Публикация', status: 'Статус', reports: 'Жалобы', updated: 'Обновлено' },
+    publishListing: 'Опубликовать',
     reports: ({ count }) => {
       const lastTwo = count % 100;
       const last = count % 10;
@@ -2361,6 +2385,8 @@ const zhHans: StoreCommunityTranslation = {
     loadFailed: '无法加载你的条目。',
     status: { live: '已上线', restricted: '受限', withdrawn: '已撤下' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: '条目', status: '状态', reports: '举报', updated: '更新' },
+    publishListing: '发布条目',
     reports: ({ count }) => `${count} 条举报`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>
@@ -2550,6 +2576,8 @@ const zhHant: StoreCommunityTranslation = {
     loadFailed: '無法載入你的項目。',
     status: { live: '已上線', restricted: '受限', withdrawn: '已下架' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: '項目', status: '狀態', reports: '檢舉', updated: '更新' },
+    publishListing: '發佈項目',
     reports: ({ count }) => `${count} 則檢舉`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>

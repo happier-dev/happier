@@ -512,6 +512,35 @@ describe('Store → My listings', () => {
     }
   });
 
+  it('withdraws from a row’s menu and leads Publish a listing to the person’s own things', async () => {
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 2, fontScale: 1 });
+    const push = vi.fn();
+    const { screen, writes } = await open(null, false, (page) => (
+      <DestinationInstanceHost tabId="my-listings" phone={false} ref={{ kind: 'store', params: {} }} pathname="/plugins"
+        focused visible navigation={{ push, replace: () => {}, back: () => {}, canGoBack: () => false }}>
+        {page}
+      </DestinationInstanceHost>
+    ));
+    const menuOf = (slug: string): readonly { id: string; onPress: () => void }[] =>
+      screen.root.findAll((node) => node.props?.overflowTriggerTestID === `store.mine.row.${slug}.more`)[0]!.props.actions;
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.row.warm-paper')).not.toBeNull());
+      expect(screen.getTextContent(screen.findByTestId('store.mine.heads')!)).toContain(
+        t('capabilities.store.community.mine.columns.reports'));
+      expect(menuOf('warm-paper').map(action => action.id)).toEqual(['details', 'withdraw']);
+      expect(menuOf('pricing-page-kit').map(action => action.id)).toEqual(['appeal', 'details', 'withdraw']);
+      expect(menuOf('desk-scenes').map(action => action.id)).toEqual(['details']);
+      await act(async () => { menuOf('warm-paper').find(action => action.id === 'withdraw')!.onPress(); });
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]!.path).toContain('warm-paper');
+      await vi.waitFor(() => expect(menuOf('warm-paper').map(action => action.id)).toEqual(['details']));
+      await screen.pressByTestIdAsync('store.mine.publish');
+      expect(push).toHaveBeenCalledWith('/artifacts');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it.each([
     { phone: true, history: true },
     { phone: true, history: false },
