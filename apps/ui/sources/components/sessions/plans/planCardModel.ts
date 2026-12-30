@@ -63,6 +63,8 @@ export type PlanCardModel = Readonly<{
     startSaves: boolean;
     /** The Tasks part first needs an answer, so Start can't be pressed yet. */
     startHeld?: boolean;
+    /** Whether it was already answered elsewhere is still being read, so nothing can be pressed yet. */
+    answersHeld?: boolean;
     /** How saving went. In a frame whose body scrolls it stands beside Start. */
     taskSaveNews?: boolean;
     onStart?: () => void | Promise<void>;

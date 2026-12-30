@@ -22,6 +22,7 @@ import {
     type SessionMachineTargetState,
     type SessionMachineTargetIdentity,
     type SessionDisplayIdentity,
+    type SessionTargetMetadataLike,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveSessionWorkspaceTargetState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
@@ -125,11 +126,12 @@ function useSessionTargetSnapshot<T>(
 }
 
 /** Stable attribution while a machine is offline; this is not permission to issue an RPC. */
-export function useSessionMachineDisplayIdentity(sessionId: string, serverId?: string | null): SessionDisplayIdentity {
+export function useSessionMachineDisplayIdentity(sessionId: string, serverId?: string | null, metadata?: SessionTargetMetadataLike): SessionDisplayIdentity {
     const resolvedSessionId = normalizeSessionId(sessionId);
     const sessionScope = useSessionMachineTargetStorageScope(resolvedSessionId, serverId);
     return useStorage(useShallow((state) => resolveDisplayIdentityForSessionFromState({
-        state: state as SessionMachineTargetState, sessionId: resolvedSessionId, serverId,
+        state: state as SessionMachineTargetState, sessionId: resolvedSessionId, serverId, metadata,
+        preferProvidedMetadata: metadata !== undefined,
     })), sessionScope);
 }
 

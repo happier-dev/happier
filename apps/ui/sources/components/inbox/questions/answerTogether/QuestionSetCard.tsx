@@ -27,7 +27,7 @@ function BoundCard({ member, session }: Readonly<{ member: QuestionSetMember; se
     const { request, address } = member;
     const group = useInlineQuestionSendGroup(true);
     const processLost = isSessionProcessLost(session);
-    const { machineAway } = useSessionMachineAway(address.sessionId, address.serverId);
+    const { machineAway } = useSessionMachineAway(address.sessionId, address.serverId, session);
     const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({ access: session.access, active: session.active, presence: session.presence, processLost },
         machineAway ? 'unreachable' : undefined), [machineAway, processLost, session.access, session.active, session.presence]);
     const pendingPrompt = React.useMemo(() => ({ session, requests: { permissionRequests: [], userActionRequests: [request] } }), [request, session]);

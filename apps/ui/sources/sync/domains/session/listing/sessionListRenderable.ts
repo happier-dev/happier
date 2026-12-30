@@ -3,6 +3,7 @@ import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { reconcileSessionViewerRequestCounts } from '../readState/sessionViewer';
 import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection, reconcileSessionTupleProjection, sessionTupleProjectionFields } from '../sessionTupleApplyCurrentness';
 import { reconcileSessionLifecycleProjection, sessionLifecycleProjectionFields } from '../sessionLifecycleProjection';
 import { isSessionProcessLost } from '../control/sessionStopHold';
@@ -1151,6 +1152,8 @@ export function preserveSessionListRenderableStaleFields(
         previous = undefined;
     }
     const incoming = next;
+    const viewer = reconcileSessionViewerRequestCounts(previous?.viewer, next.viewer);
+    if (viewer !== next.viewer) next = { ...next, viewer };
     next = preserveSessionListRenderableTitle(previous,
         preserveSessionListRenderablePendingFlags(previous, reconcileSessionLifecycleProjection(previous, next)));
     // A projection pass re-derives every renderable, so an unchanged session still arrives as a

@@ -63,9 +63,22 @@ function createReadyQuestionGroup() {
     let state: QuestionGroupState = { ready: [], total: 0, waiting: 0, sendingCount: 0, results: [] };
     // A newly settled answer can move on once all registered questions are settled.
     const settledIds = new Set<string>();
+    function removeDetached(id: string) {
+        const unsubscribe = detached.get(id);
+        if (!unsubscribe) return false;
+        questions.delete(id);
+        detached.delete(id);
+        unsubscribe();
+        return true;
+    }
     function settle(ids: readonly string[], moveOn: (() => void) | undefined) {
         const previousSize = settledIds.size;
-        ids.forEach(id => settledIds.add(id));
+        let removed = false;
+        for (const id of ids) {
+            settledIds.add(id);
+            if (removeDetached(id)) removed = true;
+        }
+        if (removed) publishQuestions();
         if (settledIds.size === previousSize || [...questions.values()].some(({ question }) => !settledIds.has(question.id))) return;
         moveOn?.();
     }

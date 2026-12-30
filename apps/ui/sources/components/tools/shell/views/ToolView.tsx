@@ -14,7 +14,7 @@ import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
-import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
+import { useToolKeptAnswer } from '../permissions/useToolKeptAnswer';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { usePendingPromptLanding } from '../permissions/usePendingPromptPrimaryFocus';
@@ -209,7 +209,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const toolForRendering = headerModel.toolForRendering;
     // A command whose computer is away still asks, unless its Session was stopped.
     const isWaitingForPermission = headerModel.isWaitingForPermission && !(isMachineOffline && interaction.permissionDisabledReason === 'inactive');
-    const answerWaits = useToolAnswerWaits(transcriptSource, toolForRendering);
+    const keptAnswer = useToolKeptAnswer(transcriptSource, toolForRendering);
+    const answerWaits = keptAnswer.waits;
     const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId, {
         turnId: toolForRendering.permission?.turnId,
         requestCreatedAt: toolForRendering.permission?.requestCreatedAt,
@@ -293,7 +294,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             toolName: normalizedToolName,
         });
 
-    const effectiveDetailLevel = isExpanded ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;
+    const effectiveDetailLevel = isExpanded || keptAnswer.notSentInBody ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;
 
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
@@ -433,9 +434,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             metadata: props.metadata ?? null,
             permissionDisabledReason: interaction.permissionDisabledReason,
             historicalAgentId,
+            answerSaysHowItEnded: keptAnswer.saysHowItEnded,
         })
         : undefined,
-        [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, statusKind, toolForRendering],
+        [keptAnswer.saysHowItEnded, historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, statusKind, toolForRendering],
     );
     const bodyStatesError = errorDisplay && doesToolInlineBodyStateError(errorDisplay);
     let errorSummary: string | null = null;
@@ -452,7 +454,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
 
     return (
         <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
-            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits) && isBodyVisible && !headerModel.shouldHideBodyPermanently}>
+            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent) && isBodyVisible && !headerModel.shouldHideBodyPermanently}>
         <TranscriptRowSeqProvider value={transcriptSeq}>
         <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === sessionId ? normalizeSessionAddress(transcriptSource.serverId, sessionId) : null}
@@ -497,7 +499,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 </TouchableOpacity>
 
                 <View style={styles.headerRight}>
-                    {isMachineOffline ? (
+                    {isMachineOffline && !answerWaits ? (
                         <ToolOutcomeStatus testID="tool-view-machine-offline" label={interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
                     ) : null}
                     {errorSummary ? (
@@ -576,6 +578,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             detailLevel={renderBodyDetailLevel}
                             setHeaderActions={setHeaderActions}
                             declinedApprovalShown={declinedApprovalShown}
+                            answerSaysHowItEnded={keptAnswer.saysHowItEnded}
+                            answerNotSent={keptAnswer.notSentInBody}
                         />
                         {isExpanded ? props.children : null}
                     </View>
@@ -585,7 +589,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             {renderToolPermissionFooter({
                 tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
                 metadata: props.metadata, canApprovePermissions: viewerCanAnswer, disabledReason: interaction.permissionDisabledReason,
-                showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
+                showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent,
                 composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'card' : undefined,
             })}
             {normalizedToolName === 'Script' && sessionId ? (

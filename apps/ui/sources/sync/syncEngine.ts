@@ -7541,6 +7541,7 @@ class Sync {
             : undefined;
         const accountLifetime = appliedScope ? undefined : openedLifetime;
         const expectedScope = expectedOutboxScope ?? appliedScope;
+        let reading = false;
         if (
             !accountLifetime && expectedScope
             && !areServerAccountScopesEqual(this.embedSessionScope ? this.getAppliedTransportAccountScope() : getActiveServerAccountScope(), expectedScope)
@@ -7557,6 +7558,7 @@ class Sync {
                     }
                 }
             }
+            reading = true;
             for (const recipient of recipients) {
                 await fetchAndApplyPendingMessagesV2({
                     sessionId,
@@ -7570,7 +7572,13 @@ class Sync {
                     isOutboxScopeCurrent: isCurrent,
                 });
             }
-        }, expectedScope, undefined, accountLifetime);
+        }, expectedScope, undefined, accountLifetime).catch((error: unknown) => {
+            // The read owner reports its own failures; one that could not even start would leave its reader waiting.
+            if (!reading && recipients.includes(undefined) && openedLifetime?.isCurrent()) {
+                storage.getState().setPendingReadState(sessionId, openedLifetime.scope, 'error');
+            }
+            throw error;
+        });
         if (recipients.includes(undefined) && !accountLifetime
             && (!appliedScope || (openedLifetime?.isCurrent() && this.isAppliedTransportAccountScopeCurrent(appliedScope)))) {
             this.requestTranscriptReconciliationForUncommittedLocalOutbound(sessionId, 'pending_snapshot');

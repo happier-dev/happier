@@ -1,4 +1,5 @@
 import { projectPendingActivationFailureDetailsForRecipient } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -844,6 +845,7 @@ export type SessionTranscriptPublicationRealtimeProjection = Readonly<{
     activeAt?: number;
     lastViewedSessionSeq?: number;
     pendingPermissionRequestCount?: number;
+    remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
     pendingUserActionRequestCount?: number;
     pendingRequestObservedAt?: number | null;
     latestReadyEventSeq?: number | null;
@@ -931,6 +933,7 @@ export function projectSessionTranscriptPublicationRealtimeProjection(
 }
 
 export type SessionTranscriptPublicationPendingProjection = Readonly<{
+    remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
     pendingVersion: number;
     pendingCount: number;
     pendingBlockedCount?: number;

@@ -45,6 +45,8 @@ function buildNewbornSessionPersonalRow(
         pendingActivationRequestedAt: session.pendingActivationRequestedAt,
         pendingActivationStatus: session.pendingActivationStatus,
         pendingActivationFailureCode: session.pendingActivationFailureCode,
+        agentStateVersion: session.agentStateVersion,
+        pendingVersion: session.pendingVersion,
         pendingPermissionRequestCount: session.pendingPermissionRequestCount,
         pendingSharedActionConfirmationCount: session.pendingSharedActionConfirmationCount,
         pendingUserActionRequestCount: session.pendingUserActionRequestCount,

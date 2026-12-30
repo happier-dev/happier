@@ -3,11 +3,12 @@ import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-co
 import type { DiscardedPendingMessage, PendingMessage } from '../../domains/state/storageTypes';
 import { shouldPreservePendingProjectionAfterCommittedUserLocalId } from '../../domains/pending/pendingTranscriptProjection';
 import { isPendingMessageForRecipient } from '../../domains/pending/pendingMessageRecipient';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '../../domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '../../domains/scope/serverAccountScope';
 
 import type { StoreGet, StoreSet } from './_shared';
 import { markChangedStorageKeys } from '../../domains/state/storageSubscriptions';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 
 export type SessionPending = {
@@ -18,18 +19,20 @@ export type SessionPending = {
     mainSnapshot?: Readonly<{ scope: ServerAccountScope; version: number }>;
     /** Main-queue read state; a failed refresh can coexist with a retained snapshot. */
     readState?: 'loading' | 'error';
+    /** A Main read settled for each named Home and Account, including unversioned snapshots and refusals. */
+    mainReadScopes?: Readonly<Record<string, true | undefined>>;
 };
 
 type PendingSnapshot = Readonly<{
     messages: PendingMessage[];
     discarded: DiscardedPendingMessage[];
-    mainSnapshot?: SessionPending['mainSnapshot'] | null;
+    mainSnapshot?: Readonly<{ scope: ServerAccountScope; version: number | null }>;
     recipient?: PendingMessage['recipient'];
 }>;
 
 export type PendingDomain = {
     sessionPending: Record<string, SessionPending>;
-    setPendingReadState: (sessionId: string, readState: NonNullable<SessionPending['readState']>) => void;
+    setPendingReadState: (sessionId: string, scope: ServerAccountScope, readState: NonNullable<SessionPending['readState']>) => void;
     invalidatePendingMainSnapshot: (sessionId: string, scope: ServerAccountScope) => void;
     applyPendingLoaded: (sessionId: string) => void;
     applyPendingSnapshot: (sessionId: string, snapshot: PendingSnapshot) => void;
@@ -305,6 +308,11 @@ function reconcilePendingMessages<T extends { id: string }>(previous: T[], incom
     });
 }
 
+function recordSettledMainRead(previous: SessionPending['mainReadScopes'], scope: ServerAccountScope) {
+    const key = serverAccountScopeKeySuffix(scope);
+    return previous?.[key] ? previous : { ...previous, [key]: true as const };
+}
+
 function replacePendingBucket<S extends PendingDomain & PendingDomainDependencies>(
     state: S,
     sessionId: string,
@@ -321,7 +329,11 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
     const previousDiscarded = existing?.discarded ?? [];
     const nextMessages = reconcilePendingMessages(previousMessages, filteredMessages);
     const nextDiscarded = reconcilePendingMessages(previousDiscarded, snapshot.discarded);
-    const mainSnapshot = snapshot.mainSnapshot === undefined ? existing?.mainSnapshot : snapshot.mainSnapshot ?? undefined;
+    const readSnapshot = snapshot.mainSnapshot;
+    const mainSnapshot = !readSnapshot ? existing?.mainSnapshot
+        : readSnapshot.version === null ? undefined : { scope: readSnapshot.scope, version: readSnapshot.version };
+    const mainReadScopes = readSnapshot ? recordSettledMainRead(existing?.mainReadScopes, readSnapshot.scope)
+        : existing?.mainReadScopes;
     const readState = snapshot.recipient || !snapshot.isLoaded ? existing?.readState : undefined;
     if (
         existing
@@ -330,6 +342,7 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
         && existing.isLoaded === snapshot.isLoaded
         && sameStrictJsonValue(existing.mainSnapshot, mainSnapshot)
         && existing.readState === readState
+        && existing.mainReadScopes === mainReadScopes
     ) {
         return state;
     }
@@ -341,6 +354,7 @@ function replacePendingBucket<S extends PendingDomain & PendingDomainDependencie
             isLoaded: snapshot.isLoaded,
             ...(mainSnapshot ? { mainSnapshot } : {}),
             ...(readState ? { readState } : {}),
+            ...(mainReadScopes ? { mainReadScopes } : {}),
         }),
     };
 }
@@ -354,14 +368,18 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
 }): PendingDomain {
     return {
         sessionPending: {},
-        setPendingReadState: (sessionId, readState) => set(state => {
+        setPendingReadState: (sessionId, scope, readState) => set(state => {
             const existing = state.sessionPending[sessionId];
-            if (existing?.readState === readState || (existing?.isLoaded && readState === 'loading')) return state;
+            const mainReadScopes = readState === 'error'
+                ? recordSettledMainRead(existing?.mainReadScopes, scope) : existing?.mainReadScopes;
+            if ((existing?.readState === readState || (existing?.isLoaded && readState === 'loading'))
+                && existing?.mainReadScopes === mainReadScopes) return state;
             return {
                 ...state,
                 sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
                     ...(existing ?? { messages: [], discarded: [], isLoaded: false }),
                     readState,
+                    ...(mainReadScopes ? { mainReadScopes } : {}),
                 }),
             };
         }),
@@ -382,8 +400,7 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
             return {
                 ...state,
                 sessionPending: withSessionPendingBucket(state.sessionPending, sessionId, {
-                    messages: existing?.messages ?? [],
-                    discarded: existing?.discarded ?? [],
+                    ...(existing ?? { messages: [], discarded: [] }),
                     isLoaded: true,
                 }),
             };
@@ -419,6 +436,8 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
                 // (`sync/engine/socket/socket.ts` pending-changed → `fetchPendingMessages(…, recipient)`),
                 // never this main-queue count, so rows addressed to a Run are left alone here.
                 if (!isPendingMessageForRecipient(message, undefined)) return true;
+                // Home excludes native answers from pendingCount. Their own snapshot settles them.
+                if (message.pendingRequestedAction?.kind === PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind) return true;
                 // A settled refusal stays visible for recovery until a snapshot removes it.
                 if (isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)) return true;
                 if (message.source === 'server_pending') return false;

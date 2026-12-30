@@ -347,6 +347,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const detachedMachineOffline = props.sessionId === null && presence.presenceOnline === false;
     const presented = useLayoutPresentationActive();
     useSessionRealtimeTranscriptConsumer(presented && hasQualifiedSession ? props.sessionId : null, pendingScopeServerId);
+    // An attached Run's native decisions are queued in its Session, independently of Run replies.
+    source?.useWaitingAnswersRead?.(presented && hasQualifiedSession);
     const pendingScopeResolution = useServerCredentialAccountScopeResolution(pendingScopeServerId);
     const pendingOutboxScope = pendingScopeResolution.kind === 'bound' ? pendingScopeResolution.scope : null;
     const { execute: executeAction, executeValue, isCurrent: actionScopeIsCurrent, approval, ready: actionReady } = useMountedActionExecution(pendingOutboxScope);

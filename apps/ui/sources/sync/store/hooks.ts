@@ -3626,6 +3626,22 @@ export function useIsMachineListSettled(serverId: string | null | undefined): bo
   }, serverId ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
+/** Whether this Home's computers were never read here, and nothing says yet that they can't be. */
+export function useIsMachineListUnread(serverId: string | null | undefined): boolean {
+  useServerProfilesGeneration(Boolean(serverId));
+  return useStorage((state) => {
+    if (!serverId) return false;
+    const { machines, status } = resolveServerScopedMachineInventory<Machine>({
+      serverId,
+      activeServerId: '',
+      activeMachines: [],
+      machineListByServerId: state.machineListByServerId ?? {},
+      machineListStatusByServerId: state.machineListStatusByServerId,
+    });
+    return machines === null && status !== 'error' && status !== 'signedOut';
+  }, serverId ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
+}
+
 export function useIsActiveMachineListSettled(): boolean {
   return useIsMachineListSettled(useActiveServerSnapshot().serverId);
 }

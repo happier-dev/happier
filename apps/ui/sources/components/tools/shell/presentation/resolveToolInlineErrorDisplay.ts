@@ -44,7 +44,10 @@ export function resolveToolInlineErrorDisplay(params: Readonly<{
     metadata: Metadata | null;
     historicalAgentId?: string | null;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
+    /** The person's unsent answer on this row says how the request ended. */
+    answerSaysHowItEnded?: boolean;
 }>): ToolInlineErrorDisplay {
+    if (params.answerSaysHowItEnded) return { override: null, append: null };
     // A plan sent back, declined or never answered keeps its card, which says so.
     if (params.tool.permission?.status !== 'approved' && readOfferedPlanAnswer(params.tool)) return { override: null, append: null };
     if (questionBodySaysItEnded(params.tool, params.normalizedToolName)) return { override: null, append: null };

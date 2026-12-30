@@ -56,6 +56,8 @@ export function createSessionProjectionWithoutViewerSelect(accountId: string, co
         pendingActivationRequestedAt: true,
         pendingActivationStatus: true,
         pendingActivationFailureCode: true,
+        agentStateVersion: true,
+        pendingVersion: true,
         pendingPermissionRequestCount: true,
         pendingSharedActionConfirmationCount: true,
         pendingUserActionRequestCount: true,
@@ -105,6 +107,8 @@ export function createSessionPersonalAttentionProjectionSelectForAccounts(accoun
         pendingActivationRequestedAt: true,
         pendingActivationStatus: true,
         pendingActivationFailureCode: true,
+        agentStateVersion: true,
+        pendingVersion: true,
         pendingPermissionRequestCount: true,
         pendingSharedActionConfirmationCount: true,
         pendingUserActionRequestCount: true,
@@ -129,7 +133,7 @@ type SelectedSessionPersonalAttentionProjectionRow = Prisma.SessionGetPayload<{
 }>;
 // Legacy list projections omit activation columns; the activation mapper already
 // treats their absence as no retained activation, just as responsibility is optional.
-type OptionalPersonalProjectionField = "responsibleAccountId" | "pendingCount"
+type OptionalPersonalProjectionField = "responsibleAccountId" | "pendingCount" | "agentStateVersion" | "pendingVersion"
     | Extract<keyof SelectedSessionPersonalProjectionRow, `pendingActivation${string}`>;
 
 export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>
@@ -146,7 +150,7 @@ export type SessionPendingFromOthersFact = Readonly<{ pendingFromOthersCount?: n
  */
 export async function attachSessionPendingFromOthersInTx<Row extends Readonly<{ id: string; accountId: string; pendingCount?: number }> & SessionPendingFromOthersFact
     & Parameters<typeof readLiveNativeRequestCounts>[0]>(
-    tx: Pick<Tx, "$queryRaw" | "machine" | "sessionPendingMessage">, selectedRows: readonly Row[], ownerAccountIds: readonly string[],
+    tx: Pick<Tx, "$queryRaw" | "machine" | "session" | "sessionPendingMessage">, selectedRows: readonly Row[], ownerAccountIds: readonly string[],
 ): Promise<Row[]> {
     const rows = await attachNativeRequestAttentionFactsInTx(tx, selectedRows);
     const owners = new Map(rows.flatMap(row => (row.pendingCount ?? 0) > 0 && row.pendingFromOthersCount === undefined
@@ -278,7 +282,7 @@ function projectSessionViewerAttentionState(params: Readonly<{
         pendingBlockedCount: live ? row.pendingBlockedCount
             + (mapPendingActivationAuthorization(row)?.status === 'failed' ? 1 : 0)
             + (ownedByMe && isOthersMessageWaitingForOwnerV1({ ...row, pendingStartRefused: mapPendingActivationFailureDetails(row) !== undefined }) ? 1 : 0) : 0,
-        pendingPermissionRequestCount: nativeRequests.permission + (live ? row.pendingSharedActionConfirmationCount ?? 0 : 0),
+        pendingPermissionRequestCount: nativeRequests.permission + nativeRequests.sharedActionConfirmation,
         pendingUserActionRequestCount: nativeRequests.userAction,
         capabilities: {
             canSubmitAgentInput: access?.capabilities.submitAgentInput === true,
@@ -290,7 +294,11 @@ function projectSessionViewerAttentionState(params: Readonly<{
         reminderDue: standingFacts.reminderDue,
         onceDelivery: follow.onceDelivery,
     });
-    return { access, attention, follow, latestFailureSeq, now, ownedByMe, readState, responsible, standing };
+    const remainingNativeRequestCountsV1 = live && access?.capabilities.readTranscript
+        && row.agentStateVersion !== undefined && row.pendingVersion !== undefined
+        ? { ...nativeRequests, agentStateVersion: row.agentStateVersion, pendingVersion: row.pendingVersion }
+        : undefined;
+    return { access, attention, follow, latestFailureSeq, now, ownedByMe, readState, responsible, standing, remainingNativeRequestCountsV1 };
 }
 
 /** Content-free personal facts for exact attention, badges and coordinator summaries. */
@@ -377,6 +385,7 @@ export function projectSessionViewer(params: Readonly<{
         // Existing mentions that are already read remain relevance, never
         // ongoing attention; the state above used baseline-derived facts only.
         attention: state.attention,
+        ...(state.remainingNativeRequestCountsV1 ? { remainingNativeRequestCountsV1: state.remainingNativeRequestCountsV1 } : {}),
     }, params.defaultFollowPreferences);
 }
 

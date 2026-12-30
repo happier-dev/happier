@@ -189,6 +189,7 @@ type NewSessionSocketEncryption = {
 type NewSessionSocketUpdateBody = Readonly<{
     t: 'new-session';
     viewer?: unknown;
+    remainingNativeRequestCountsV1?: unknown;
     id?: unknown;
     sid?: unknown;
     seq?: unknown;
@@ -399,7 +400,7 @@ export async function buildNewSessionFromSocketUpdate(params: {
         id: sessionId,
         projectKey: typeof updateBody.projectKey === 'string' ? updateBody.projectKey : undefined,
         botPausedAt: typeof updateBody.botPausedAt === 'number' ? updateBody.botPausedAt : undefined,
-        viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, undefined),
+        viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, undefined, updateBody.remainingNativeRequestCountsV1, updateBody),
         ...(typeof params.sourceServerId === 'string' && params.sourceServerId.trim().length > 0
             ? { serverId: params.sourceServerId.trim() }
             : {}),
@@ -579,7 +580,7 @@ export function buildUpdatedSessionProjectionFromSocketUpdate(params: {
     // reach the client through the list/detail readers instead.
     const nextSession: Session = {
         ...session,
-        viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, session.viewer),
+        viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, session.viewer, updateBody.remainingNativeRequestCountsV1, updateBody),
         encryptionMode,
         currentStorageState: readExternalSessionStorageState(updateBody.currentStorageState) ?? session.currentStorageState,
         cloudCopyLeftAt: typeof updateBody.cloudCopyLeftAt === 'number' ? updateBody.cloudCopyLeftAt : session.cloudCopyLeftAt,
@@ -1100,7 +1101,7 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
             ? nextActiveAt
             : renderable.thinkingAt,
     );
-    const viewer = resolveSessionViewerProjectionUpdate(updateBody.viewer, renderable.viewer);
+    const viewer = resolveSessionViewerProjectionUpdate(updateBody.viewer, renderable.viewer, updateBody.remainingNativeRequestCountsV1, updateBody);
     const shouldRecomputeUnread =
         typeof updateBody.lastViewedSessionSeq === 'number'
         || typeof updateBody.latestReadyEventSeq === 'number'

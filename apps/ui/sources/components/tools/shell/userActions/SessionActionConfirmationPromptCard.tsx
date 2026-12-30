@@ -10,6 +10,7 @@ import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/Approva
 import { Text } from '@/components/ui/text/Text';
 import { alertApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useTranscriptRetainedAnswer } from '@/components/sessions/transcript/source/waitingAnswers';
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
@@ -68,6 +69,8 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
     serverId?: string;
     canApprovePermissions: boolean;
     disabledReason?: TranscriptPermissionDisabledReason;
+    /** Somebody already answered the request, so this person's own answer came too late. */
+    answered?: boolean;
     chrome?: 'card' | 'inline';
 }>) {
     const source = useSessionTranscriptSource();
@@ -78,7 +81,11 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         () => buildPresentation(props.request, source.sessionId),
         [props.request, source.sessionId],
     );
-    const waitingAnswer = source.useWaitingAnswer?.({ id: props.request.id, turnId: presentation?.turnId ?? props.request.turnId }) ?? null;
+    const answerRequest = { id: props.request.id, turnId: presentation?.turnId ?? props.request.turnId, createdAt: props.request.createdAt ?? undefined };
+    const waitingAnswer = source.useWaitingAnswer?.(answerRequest) ?? null;
+    const retainedAnswer = useTranscriptRetainedAnswer(source, answerRequest);
+    const unsentAnswer = !waitingAnswer && retainedAnswer?.state === 'notSent' ? retainedAnswer.answer : null;
+    const keptAnswer = waitingAnswer ?? unsentAnswer;
     source.useWaitingAnswersRead?.(isAnswerKeptForRequest(interaction, { ...props.request, turnId: presentation?.turnId ?? props.request.turnId }));
     const sleepingComputer = source.useSleepingComputer?.(interaction.machineOffline === true && !waitingAnswer) ?? null;
     const [isDeciding, setIsDeciding] = React.useState(false);
@@ -86,9 +93,10 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
     const chrome = props.chrome ?? 'card';
     const waitsForMachine = requestWaitsForMachine(interaction, { ...props.request, turnId: presentation?.turnId ?? props.request.turnId });
     const disabled = actions === null || !interaction.canApprovePermissions || !props.canApprovePermissions || Boolean(props.disabledReason) || waitsForMachine;
+    const answersHeld = source.useAnswersHeld?.(!disabled && !keptAnswer) === true;
 
     const decide = React.useCallback(async (decision: 'approve' | 'reject') => {
-        if (decisionInFlightRef.current || disabled || !actions) return;
+        if (decisionInFlightRef.current || disabled || answersHeld || !actions) return;
         decisionInFlightRef.current = true;
         setIsDeciding(true);
         try {
@@ -107,29 +115,29 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
             decisionInFlightRef.current = false;
             setIsDeciding(false);
         }
-    }, [actions, disabled, presentation, props.request, accountId, source]);
+    }, [actions, answersHeld, disabled, presentation, props.request, accountId, source]);
 
-    if (props.disabledReason === 'inactive' && !waitingAnswer) return null;
+    if (props.disabledReason === 'inactive' && !keptAnswer) return null;
 
     return (
         <ApprovalPromptChrome
             testID="action-confirmation-prompt-card"
             accessibilityRole="summary"
             chrome={chrome}
-            tone={waitingAnswer ? 'neutral' : 'attention'}
+            tone={keptAnswer ? 'neutral' : 'attention'}
             title={presentation?.actionTitle ?? t('approvals.unsafeDetailsTitle')}
             subtitle={t('actionConfirmations.requestedByAgent')}
-            footer={waitingAnswer ? (
+            footer={keptAnswer ? (
                 <PermissionAnswerWaitingNotice testIDPrefix="action-confirmation"
-                    loading={waitingAnswer === 'loading'}
-                    answer={waitingAnswer === 'loading' ? undefined : t(waitingAnswer.approved ? 'common.yes' : 'notifications.actions.deny')} />
+                    loading={keptAnswer === 'loading'} notSent={!unsentAnswer ? undefined : props.answered ? 'overtaken' : 'ended'}
+                    answer={keptAnswer === 'loading' ? undefined : t(keptAnswer.approved ? 'common.yes' : 'notifications.actions.deny')} />
             ) : (
                 <>
                 {interaction.machineOffline && !disabled ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="action-confirmation" /> : null}
                 <ApprovalDecisionFooter
                     requestId={props.request.id}
                     testIDPrefix="action-confirmation"
-                    disabled={disabled}
+                    disabled={disabled || answersHeld}
                     disabledReason={props.disabledReason ?? (waitsForMachine ? 'machineAway' : undefined)}
                     approveDisabled={!presentation?.isCurrentTarget}
                     isDeciding={isDeciding}

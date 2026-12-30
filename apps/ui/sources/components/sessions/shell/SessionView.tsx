@@ -2282,13 +2282,15 @@ function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedConten
             props.session.ownerMetadataView, props.session.historicalContentReadOnly, props.session.latestTurnStatus, props.session.lastRuntimeIssue, props.machineReachability,
             props.machinePower?.word, props.embedded, ownsComposerSeat],
     );
-    return <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
-        <SessionDraftAdmissionContext.Provider value={ownsComposerSeat && draftHydrationAdmitted}>
-            <SessionDiscussionSourceLinksProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId ?? null}>
-                <SessionViewLoadedContent {...props} ownsComposerSeat={ownsComposerSeat} />
-            </SessionDiscussionSourceLinksProvider>
-        </SessionDraftAdmissionContext.Provider>
-    </AppSessionTranscriptSourceProvider>;
+    return <SessionViewerSourceAccountScopeProvider accountLifetime={props.accountBinding}>
+        <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
+            <SessionDraftAdmissionContext.Provider value={ownsComposerSeat && draftHydrationAdmitted}>
+                <SessionDiscussionSourceLinksProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId ?? null}>
+                    <SessionViewLoadedContent {...props} ownsComposerSeat={ownsComposerSeat} />
+                </SessionDiscussionSourceLinksProvider>
+            </SessionDraftAdmissionContext.Provider>
+        </AppSessionTranscriptSourceProvider>
+    </SessionViewerSourceAccountScopeProvider>;
 }
 type SessionComposerView = ReturnType<typeof useSessionComposerController>['view'];
 const SessionComposerModelContext = React.createContext<SessionComposerModel | null>(null);

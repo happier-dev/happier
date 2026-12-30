@@ -1,3 +1,4 @@
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import * as rpcMetrics from "@/app/monitoring/metrics/index";
 import { createDeferred } from '@/testkit/createDeferred';
 import { once } from 'node:events';
@@ -3872,11 +3873,13 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     });
 
     it.each([
-        { method: RPC_METHODS.SESSION_PERMISSION_RESPOND, cancel: false },
-        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: false },
-        { method: RPC_METHODS.SESSION_PERMISSION_RESPOND, cancel: true },
-        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: true },
-    ])("preserves uncertainty if retention is refused or the caller cancels ($method, cancel=$cancel)", async ({ method, cancel }) => {
+        { method: RPC_METHODS.SESSION_PERMISSION_RESPOND, cancel: false, transport: 'disconnect' },
+        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: false, transport: 'disconnect' },
+        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: false, transport: 'timeout' },
+        { method: RPC_METHODS.SESSION_PERMISSION_RESPOND, cancel: true, transport: 'disconnect' },
+        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: true, transport: 'disconnect' },
+        { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: true, transport: 'timeout' },
+    ])("preserves uncertainty if retention is refused or the caller cancels ($method, $transport, cancel=$cancel)", async ({ method, cancel, transport }) => {
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'sqlite');
         onTestFinished(() => { vi.unstubAllEnvs(); });
         sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
@@ -3906,11 +3909,12 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
         await vi.waitFor(() => expect(emitWithAck).toHaveBeenCalledOnce());
         if (cancel) await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CANCEL, { requestId: 'caller-request' });
-        ack.reject(Object.assign(new Error('target disconnected'), { code: 'SOCKET_DISCONNECTED' }));
+        ack.reject(transport === 'timeout' ? new Error('operation has timed out')
+            : Object.assign(new Error('target disconnected'), { code: 'SOCKET_DISCONNECTED' }));
         await call;
         expect(readRetainedSession).toHaveBeenCalledTimes(cancel ? 0 : 1);
         expect(response).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+            ok: false, errorCode: cancel || transport === 'disconnect' ? RPC_ERROR_CODES.OUTCOME_UNKNOWN : MACHINE_RPC_TIMEOUT_ERROR_CODE,
         }));
         expect(response.mock.calls[0]?.[0]).not.toHaveProperty('effectAttempted');
     });

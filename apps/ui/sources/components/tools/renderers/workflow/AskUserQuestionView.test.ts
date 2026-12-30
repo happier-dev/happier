@@ -14,6 +14,7 @@ import {
     findTestInstanceByTypeContainingText,
     pressTestInstanceAsync,
     createTestSessionTranscriptSource,
+    renderScreen as renderAppScreen,
     renderWithSessionTranscriptSource,
     standardCleanup,
 } from '@/dev/testkit';
@@ -48,6 +49,8 @@ type QuestionRpcFailure = Readonly<{ name: 'PluginError'; code: string; message:
     | Readonly<{ ok: false; errorCode: string; requestId: string }>;
 let questionRpcFailure: QuestionRpcFailure | null = null;
 let retainQuestionAnswer = false;
+let retainedQuestionAcknowledgement: ReturnType<typeof createDeferred<void>> | undefined;
+const retainedQuestionFrames: unknown[] = [];
 let readTestInteraction: () => TranscriptInteraction = () => ({ canSendMessages: true, canApprovePermissions: true });
 const questionRpcRequests: unknown[] = [];
 const readRequestOutcome = vi.fn<(requestId: string) => Promise<'pending' | 'settled'>>();
@@ -203,6 +206,8 @@ installDisconnectedServerSocketBoundary((socket) => {
         if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
             questionRpcRequests.push(raw.params);
             if (retainQuestionAnswer && 'pendingAnswerLocalId' in raw && typeof raw.pendingAnswerLocalId === 'string') {
+                retainedQuestionFrames.push(raw);
+                await retainedQuestionAcknowledgement?.promise;
                 return { ok: true, pendingAnswerLocalId: raw.pendingAnswerLocalId };
             }
             return { ok: true, result: questionRpcFailure };
@@ -544,6 +549,8 @@ describe('AskUserQuestionView', () => {
         sessionAllowWithAnswers.mockReset();
         questionRpcFailure = null;
         retainQuestionAnswer = false;
+        retainedQuestionAcknowledgement = undefined;
+        retainedQuestionFrames.length = 0;
         readTestInteraction = () => ({ canSendMessages: true, canApprovePermissions: true });
         questionRpcRequests.length = 0;
         readRequestOutcome.mockReset();
@@ -677,6 +684,69 @@ describe('AskUserQuestionView', () => {
             .toEqual({ checked: true, disabled: true });
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the first App press while the Home accepts the answer for a still-online computer', async () => {
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+            ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+        } } });
+        homes.answer(account.serverId, '/v1/features', { body: features });
+        homes.answer(account.serverId, '/v1/features/authenticated', { body: features });
+        resetServerFeaturesClientForTests();
+        const questionInput = { questions: [{ id: 'destination', question: 'Where should the report go?',
+            selection: 'single', required: true, options: [{ id: 'archive', label: 'Archive' }] }] };
+        const request = { id: 'first-app-press', turnId: 'stale-online-turn', createdAt: Date.now(),
+            tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: questionInput,
+            questionV1: { mode: 'wait' as const, lasting: false } };
+        const session = { ...readSessionFixture(), agentStateVersion: 4, agentState: { requests: { [request.id]: request } } };
+        await act(async () => { storage.getState().applySessions([session]); });
+        expect(storage.getState().machines['machine-1']?.active).toBe(true);
+        homes.answer(account.serverId, 'GET /v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(session) });
+        homes.answer(account.serverId, 'GET /v2/sessions/s1/pending', { body: { pendingVersion: 0, pending: [] } });
+
+        // The authenticated Home keeps the answer when the still-online computer does not respond.
+        const receipt = createDeferred<void>();
+        retainQuestionAnswer = true;
+        retainedQuestionAcknowledgement = receipt;
+        const tool = makeTool({ input: questionInput, permission: {
+            id: request.id, status: 'pending', turnId: request.turnId, requestCreatedAt: request.createdAt,
+        } });
+        const screen = await renderAppScreen(React.createElement(ModalProvider, {
+            children: React.createElement(AppPaneProvider, {
+                children: React.createElement(AppSessionTranscriptSourceProvider, {
+                    sessionId: session.id, serverId: account.serverId,
+                    interaction: deriveTranscriptInteractionFromSession(session, 'reachable'),
+                    children: React.createElement(AskUserQuestionView, makeToolViewProps(tool, { sessionId: session.id })),
+                }),
+            }),
+        }));
+        try {
+            // It takes an answer once the Session's queue was read.
+            await vi.waitFor(async () => {
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                expect(choiceState(screen, 'ask-user-question.option:0:0')?.disabled).toBe(false);
+            });
+            await chooseOptionAndSubmit(screen, 'Archive');
+            await vi.waitFor(() => expect(questionRpcRequests, screen.getTextContent()).toEqual([expect.objectContaining({
+                id: request.id, turnId: request.turnId, requestCreatedAt: request.createdAt,
+                approved: true, answers: { destination: ['archive'] },
+            })]));
+            expect(retainedQuestionFrames).toEqual([expect.objectContaining({ timeoutMs: null, pendingAnswerLocalId: expect.any(String) })]);
+            expect(choiceState(screen, 'ask-user-question.option:0:0')).toEqual({ checked: true, disabled: true });
+            expect(screen.findAllHostsByTestId('ask-user-question.answer-waiting')).toHaveLength(0);
+            expectNoAlert(screen);
+
+            await act(async () => { receipt.resolve(); });
+            await vi.waitFor(() => expect(screen.findAllHostsByTestId('ask-user-question.answer-waiting')).toHaveLength(1));
+            expect(screen.getTextContent()).toContain('session.pendingMessages.answerWaitsForComputer');
+            expectNoAlert(screen);
+            expect(questionRpcRequests).toHaveLength(1);
+        } finally {
+            receipt.resolve();
+        }
     });
 
     it('sends the displayed occurrence through the Session Action and keeps a draft after a stale-request refusal', async () => {

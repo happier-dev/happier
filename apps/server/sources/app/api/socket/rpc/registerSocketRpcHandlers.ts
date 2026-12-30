@@ -14,7 +14,7 @@ import { isLiveCliApprovalOriginMethod } from '@happier-dev/protocol/approvals/a
 
 import type { Server, Socket } from "socket.io";
 
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -56,7 +56,7 @@ import { StrictJsonValueSchema, sameStrictJsonValue } from '@happier-dev/protoco
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isSessionUsageLimitResetCreditRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { prepareManagedFiniteActionWake, projectManagedFiniteWakeFailureCause, readAdmittedNativeAnswerWakeInTx } from '@/app/machines/managed/managedWake';
-import { PendingNativeAnswerLocalIdV1Schema, PendingNativeAnswerMethodV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PendingNativeAnswerLocalIdV1Schema, PendingNativeAnswerMethodV1Schema, PendingNativeAnswerObservedAgentStateVersionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { retainPendingNativeAnswer } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { applyUndeliveredSessionTurnStop } from '@/app/session/sessionWriteService';
 import { publishSessionTurnMutationAfterCommit } from '@/app/session/turns/publishSessionTurnMutationUpdate';
@@ -2922,12 +2922,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const homeStopSessionId = sessionAuthorization?.method === 'abort' && authorization?.kind === 'session.write'
                 ? authorization.sessionId : null;
             let sessionRunnerAbsent = false;
-            let targetDisconnectedAfterSubmission = false;
+            let targetAckLostAfterSubmission = false;
             const forwarded = await forwardRpcCall({
                 io: params.io,
                 targetUserId,
                 ...(authorization?.kind === 'session.permission.respond'
-                    ? { onTargetDisconnectedAfterSubmission: () => { targetDisconnectedAfterSubmission = true; } } : {}),
+                    ? { onTargetAckLostAfterSubmission: () => { targetAckLostAfterSubmission = true; } } : {}),
                 ...(homeStopSessionId ? { onSessionRunnerAbsent: () => { sessionRunnerAbsent = true; } } : {}),
                 scope,
                 method,
@@ -3075,22 +3075,26 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     return;
                 }
             }
+            const targetAckLost = targetAckLostAfterSubmission && !cancellation?.controller.signal.aborted;
             if (!forwarded.ok && 'errorCode' in forwarded && authorization?.kind === 'session.permission.respond'
                 && ((forwarded.errorCode === 'target_unavailable' && forwarded.effectAttempted === false)
-                    || (forwarded.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN && targetDisconnectedAfterSubmission
-                        && !cancellation?.controller.signal.aborted))
+                    || (targetAckLost && (forwarded.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN
+                        || forwarded.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE)))
                 && requestAuthentication.authority === 'present_user' && !viewer && !sessionActionOrigin
                 && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
                 && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal) {
                 const nativeMethod = PendingNativeAnswerMethodV1Schema.safeParse(unscopedMethod);
-                const pendingAnswerLocalId = (data as { pendingAnswerLocalId?: unknown } | undefined)?.pendingAnswerLocalId;
+                const { pendingAnswerLocalId, pendingAnswerObservedAgentStateVersion } = (data as {
+                    pendingAnswerLocalId?: unknown; pendingAnswerObservedAgentStateVersion?: unknown;
+                } | undefined) ?? {};
                 if (nativeMethod.success && pendingAnswerLocalId !== undefined) {
                     const localId = PendingNativeAnswerLocalIdV1Schema.safeParse(pendingAnswerLocalId);
+                    const observedAgentStateVersion = PendingNativeAnswerObservedAgentStateVersionV1Schema.safeParse(pendingAnswerObservedAgentStateVersion).data;
                     const keep = () => localId.success
                         ? retainPendingNativeAnswer({ localId: localId.data, method: nativeMethod.data,
-                            authorization, callParams, readAdmittedWakeInTx: readAdmittedNativeAnswerWakeInTx })
+                            authorization, callParams, observedAgentStateVersion, readAdmittedWakeInTx: readAdmittedNativeAnswerWakeInTx })
                         : Promise.resolve({ ok: false as const, error: 'invalid_request', errorCode: 'invalid_request', effectAttempted: false as const });
-                    if (targetDisconnectedAfterSubmission) {
+                    if (targetAckLost) {
                         const kept = await keep().catch(() => forwarded);
                         callback?.(kept.ok ? kept : forwarded);
                     } else {

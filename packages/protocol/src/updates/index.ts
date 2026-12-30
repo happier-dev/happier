@@ -9,7 +9,7 @@ import { PushedAccountChangesPageV1Schema } from '../changes/index.js';
 import { MachineKindFromLegacyProjectionSchema } from '../machines/machineKind.js';
 import { ManagedMachineRefV1Schema, ManagedMachineInputRuntimeV1Schema } from '../machines/managed/managedMachineV1.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBinding.js';
-import { SessionViewerProjectionV1Schema } from '../sessions/personal/viewer.js';
+import { RemainingNativeRequestCountsV1Schema, SessionViewerProjectionV1Schema } from '../sessions/personal/viewer.js';
 import { AutomationRunStateV3Schema } from '../automations/automationRunStateV3.js';
 import { ActionAutomationIndexChangeV1Schema } from '../automations/automationActionTriggerV1.js';
 import { AutomationRunStateChangedHostEventV1Schema } from '../plugins/events/hostReferencesV1.js';
@@ -131,6 +131,7 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     sid: z.string(),
     sessionId: z.optional(z.string()),
     pendingVersion: z.number().check(z.int(), z.minimum(0)),
+    remainingNativeRequestCountsV1: z.optional(RemainingNativeRequestCountsV1Schema),
     pendingCount: z.number().check(z.int(), z.minimum(0)),
     pendingBlockedCount: z.optional(z.number().check(z.int(), z.minimum(0))),
     /** Owner recipient only: queued Session messages by other Accounts. */

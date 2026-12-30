@@ -6,11 +6,12 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
-import { createSessionAccessFixture, createSessionFixture, makeToolCall, makeToolViewProps, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture, makeToolCall, makeToolViewProps, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { createPendingQueueEncryption, getSessionEncryptionOrThrow } from '@/sync/engine/pending/pendingQueueV2.testHelpers';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { t } from '@/text';
 
@@ -37,6 +38,8 @@ const PERMISSION = { tool: 'Read', kind: 'permission' as const, arguments: { fil
     ] } };
 const QUESTION_INPUT = { questions: [{ header: 'Build', question: 'Which build?', multiSelect: false,
     options: [{ label: 'Internal track', description: '' }, { label: 'Sideload', description: '' }] }] };
+const SECOND_INPUT = { questions: [{ header: 'Release notes', question: 'Where are the notes?', multiSelect: false,
+    options: [{ label: 'In the wiki', description: '' }, { label: 'In the repository', description: '' }] }] };
 const QUESTION = { tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: QUESTION_INPUT, createdAt: 1, turnId: 'turn-1' };
 
 /** The words one part of the page shows. */
@@ -50,20 +53,25 @@ let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 let homeKeeps: readonly Record<string, unknown>[] = [];
 let homeVersion = 2;
 let queueReads = 0;
+let queueReply: ReturnType<typeof createDeferred<Response>> | undefined;
+/** Holds back, or replaces, what the Home says of its computers. */
+let machinesReply: Promise<Response> | undefined;
 
 describe('an answer the Home keeps until the computer is back', () => {
     beforeEach(async () => {
         homeKeeps = [];
         homeVersion = 2;
         queueReads = 0;
+        queueReply = undefined;
+        machinesReply = undefined;
         home = await serveSessionActionHome({
             homes: [{ key: 'a', serverUrl: 'https://home-a.example.test', accountId: 'alice', profile: { name: 'Alice' } }],
             route: ({ path }) => {
                 if (path === `/v2/sessions/${SESSION_ID}/pending`) {
                     queueReads += 1;
-                    return Response.json({ pendingVersion: homeVersion, pending: homeKeeps });
+                    return queueReply?.promise ?? Response.json({ pendingVersion: homeVersion, pending: homeKeeps });
                 }
-                return path === '/v1/machines' ? Response.json([createPlainMachineRowFixture({ id: 'cloud', accountId: 'alice',
+                return path === '/v1/machines' ? machinesReply ?? Response.json([createPlainMachineRowFixture({ id: 'cloud', accountId: 'alice',
                 machine: createAnsweredMachineFixture({ id: 'cloud', active: false, activeAt: 1 }) })]) : undefined;
             },
         });
@@ -73,6 +81,7 @@ describe('an answer the Home keeps until the computer is back', () => {
             agentState: AgentStateSchema.parse({ requests: { permission: PERMISSION, question: QUESTION } }) })]);
     });
     afterEach(async () => {
+        queueReply?.resolve(Response.json({ pendingVersion: homeVersion, pending: homeKeeps }));
         await standardCleanup();
         await home.dispose();
     });
@@ -87,19 +96,29 @@ describe('an answer the Home keeps until the computer is back', () => {
             })) }),
         });
     }
-    async function render(card: 'permission' | 'question', input: Record<string, unknown> = QUESTION_INPUT) {
+    async function render(card: 'permission' | 'question', input: Record<string, unknown> = QUESTION_INPUT,
+        viewer?: ServerAccountScopeLifetime | null) {
+        const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
         const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
         const { PermissionFooter } = await import('./PermissionFooter');
         const { AskUserQuestionView } = await import('@/components/tools/renderers/workflow/AskUserQuestionView');
         const serverId = home.homes.a!.id;
-        return await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+        function Viewer({ children }: React.PropsWithChildren) {
+            return viewer !== undefined
+                ? <SessionViewerSourceAccountScopeProvider accountLifetime={viewer}>{children}</SessionViewerSourceAccountScopeProvider> : <>{children}</>;
+        }
+        return await afterFirstRead(await renderScreen(<AppPaneProvider><Viewer><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
             {card === 'permission'
                 ? <PermissionFooter sessionId={SESSION_ID} serverId={serverId} toolName="Read" toolInput={PERMISSION.arguments}
                     permission={{ id: 'permission', status: 'pending', turnId: 'turn-1', requestCreatedAt: 1, nativeChoices: PERMISSION.nativeChoices }} />
                 : <AskUserQuestionView {...makeToolViewProps(makeToolCall({ name: 'AskUserQuestion', state: 'running', input,
                     permission: { id: 'question', status: 'pending', turnId: 'turn-1' } }), { sessionId: SESSION_ID, serverId })} />}
-        </AppSessionTranscriptSourceProvider></AppPaneProvider>);
+        </AppSessionTranscriptSourceProvider></Viewer></AppPaneProvider>));
     }
+    /** What the person could press to answer: the buttons, and the question's choices. */
+    const answerable = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAll(node => typeof node.type === 'string'
+        && /^(ask-user-question\.(option|dismiss|submit)|permission-footer)/.test(node.props.testID ?? '')
+        && node.props.disabled !== true && typeof node.props.onPress === 'function');
     const buttons = (screen: Awaited<ReturnType<typeof render>>) => screen.findAll(node => typeof node.type === 'string'
         && node.props.accessibilityRole === 'button' && node.props.disabled !== true && typeof node.props.onPress === 'function');
 
@@ -129,8 +148,22 @@ describe('an answer the Home keeps until the computer is back', () => {
         expect(buttons(reopened).length).toBeGreaterThan(0);
     });
 
+    /** Its queue was read once: until then no card takes an answer. A page that asks nothing never reads it. */
+    async function afterFirstRead<Screen>(screen: Screen): Promise<Screen> {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        if (queueReply || machinesReply) return screen;
+        const turn = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        const read = () => {
+            const queue = storage.getState().sessionPending[SESSION_ID];
+            return queue?.isLoaded === true || queue?.readState === 'error';
+        };
+        for (let turns = 0; turns < 20 && !read(); turns += 1) await turn();
+        if (queueReads > 0) await vi.waitFor(async () => { await turn(); expect(read()).toBe(true); });
+        return screen;
+    }
+
     /** The call's row, the queue below it and the composer with its tray, as one Session page shows them. */
-    async function renderPage() {
+    async function renderPage(twoQuestions = false) {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
         const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
@@ -142,11 +175,14 @@ describe('an answer the Home keeps until the computer is back', () => {
         const { listComposerTrayQuestions } = await import('@/components/tools/renderers/workflow/askUserQuestionCardState');
         const serverId = home.homes.a!.id;
         const messages = [
-            createToolCallMessageFixture({ id: 'read-row', createdAt: 1, tool: { name: 'Read', input: PERMISSION.arguments,
-                permission: { id: 'permission', status: 'pending', kind: 'permission', turnId: 'turn-1', requestCreatedAt: 1, nativeChoices: PERMISSION.nativeChoices } } }),
             createToolCallMessageFixture({ id: 'question-row', createdAt: 2, tool: { name: 'AskUserQuestion', input: QUESTION_INPUT,
-                permission: { id: 'question', status: 'pending', kind: 'user_action', turnId: 'turn-1' } } }),
-        ];
+                permission: { id: 'question', status: 'pending', kind: 'user_action', turnId: 'turn-1', requestCreatedAt: 1 } } }),
+            twoQuestions
+                ? createToolCallMessageFixture({ id: 'second-question-row', createdAt: 3, tool: { name: 'AskUserQuestion', input: SECOND_INPUT,
+                    permission: { id: 'second-question', status: 'pending', kind: 'user_action', turnId: 'turn-1', requestCreatedAt: 2 } } })
+                : createToolCallMessageFixture({ id: 'read-row', createdAt: 1, tool: { name: 'Read', input: PERMISSION.arguments,
+                    permission: { id: 'permission', status: 'pending', kind: 'permission', turnId: 'turn-1', requestCreatedAt: 1, nativeChoices: PERMISSION.nativeChoices } } }),
+        ].sort((a, b) => a.createdAt - b.createdAt);
         const messagesById = Object.fromEntries(messages.map(message => [message.id, message]));
         const messageIdsOldestFirst = messages.map(message => message.id);
         storage.setState({ sessionMessages: { ...storage.getState().sessionMessages,
@@ -171,7 +207,7 @@ describe('an answer the Home keeps until the computer is back', () => {
                     canApprovePermissions={interaction.canApprovePermissions} permissionDisabledReason={interaction.permissionDisabledReason} /></View>
             </>;
         }
-        return await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}><Page /></AppSessionTranscriptSourceProvider></AppPaneProvider>);
+        return await afterFirstRead(await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}><Page /></AppSessionTranscriptSourceProvider></AppPaneProvider>));
     }
 
     it('reads once on the whole page: the answer and its wait on the call, nothing asked, sent or held elsewhere', async () => {
@@ -324,6 +360,52 @@ describe('an answer the Home keeps until the computer is back', () => {
             await publish(homeKeeps);
         });
 
+        it.each(KEPT)('keeps the unsent answer to the %s on its call once the agent stopped waiting, and says so once', async (id, answer) => {
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
+            const { ToolView } = await import('@/components/tools/shell/views/ToolView');
+            const serverId = home.homes.a!.id;
+            const { tool: name, arguments: input, createdAt, ...request } = REQUESTS[id];
+            const message = createToolCallMessageFixture({ id: 'row', createdAt, tool: { name, input, state: 'error', completedAt: 3,
+                permission: { id, status: 'canceled', requestCreatedAt: createdAt, ...request } } });
+            const call = { tool: message.tool, metadata: null, messageId: message.id, sessionId: SESSION_ID, serverId };
+            const views = [['row', <ToolTimelineRow key="row" {...call} />], ['card', <ToolView key="card" {...call} />]] as const;
+            async function read(view: React.ReactElement) {
+                const screen = await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+                    {view}</AppSessionTranscriptSourceProvider></AppPaneProvider>);
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                const text = screen.getTextContent();
+                await screen.unmount();
+                return text;
+            }
+            const unsent = t('session.pendingMessages.answerNoLongerAwaited');
+            homeKeeps = homeKeeps.map((row, index) => ({ ...row, status: 'discarded', discardedAt: 3, discardedReason: 'permission_request_not_found',
+                content: { t: 'plain', v: { id: KEPT[index]![0], turnId: 'turn-1', requestCreatedAt: createdAt, ...KEPT[index]![2] } } }));
+            await publish(homeKeeps);
+            for (const [where, view] of views) {
+                const text = await read(view);
+                expect(text, where).toContain(answer());
+                expect(text.split(unsent), where).toHaveLength(2);
+                expect(text, where).not.toContain(t('approvals.status.canceled'));
+                expect(text, where).not.toContain(waits());
+                if (id === 'question') expect(text, where).toContain('Which build?');
+            }
+            // Somebody else's answer came first: this person's own stands beside it, with that reason.
+            const overtaken = { ...call, tool: { ...message.tool, state: 'completed' as const, result: '', permission: { ...message.tool.permission!,
+                status: 'approved' as const, ...(id === 'question' ? { questionAnswer: { answers: { 'Which build?': ['Sideload'] } } } : {}) } } };
+            for (const [where, view] of [['row', <ToolTimelineRow key="row" {...overtaken} />], ['card', <ToolView key="card" {...overtaken} />]] as const) {
+                const text = await read(view);
+                expect(text, where).toContain(answer());
+                expect(text.split(t('tools.askUserQuestion.anotherAnswerFirst')), where).toHaveLength(2);
+                expect(text, where).not.toContain(unsent);
+                if (id === 'question') expect(text, where).toContain('Sideload');
+            }
+            // Without an unsent answer the call says itself that it was canceled.
+            homeKeeps = [];
+            await publish(null);
+            expect(await read(views[0][1])).not.toContain(unsent);
+        });
+
         it.each(KEPT)('still shows the kept answer to the %s on its call, in the transcript and opened', async (id, answer) => {
             const { storage } = await import('@/sync/domains/state/storageStore');
             const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
@@ -378,6 +460,28 @@ describe('an answer the Home keeps until the computer is back', () => {
                 expect(screen.getTextContent()).toContain(`${t('tools.askUserQuestion.answered')}: ${words()}`);
             });
             expect(screen.getTextContent().includes(t('session.planOutput.startQueued'))).toBe(starts);
+        });
+
+        it.each([
+            ['names it by the choices the plan offered', PERMISSION.nativeChoices, true],
+            ['names no answer when the choices are gone', undefined, false],
+        ] as const)('says of an unsent native answer to a plan that it was not sent, and %s', async (_name, nativeChoices, names) => {
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { ExitPlanToolView } = await import('@/components/tools/renderers/workflow/ExitPlanToolView');
+            const serverId = home.homes.a!.id;
+            await publish([{ ...homeKeeps[2], status: 'discarded', discardedAt: 3, discardedReason: 'permission_request_not_found',
+                content: { t: 'plain', v: { id: 'plan', turnId: 'turn-1', approved: false, requestCreatedAt: 1,
+                    nativeChoice: { requirementId: 'permission', choiceId: 'once' } } } }]);
+            const screen = await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+                <ExitPlanToolView {...makeToolViewProps(makeToolCall({ name: 'ExitPlanMode', state: 'error', input: PLAN.arguments,
+                    permission: { id: 'plan', status: 'canceled', kind: 'user_action', turnId: 'turn-1', requestCreatedAt: 1, ...(nativeChoices ? { nativeChoices } : {}) } }),
+                { sessionId: SESSION_ID, serverId })} />
+            </AppSessionTranscriptSourceProvider></AppPaneProvider>);
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            const text = screen.getTextContent();
+            expect(text.split(t('session.pendingMessages.answerNoLongerAwaited'))).toHaveLength(2);
+            expect(text.includes(t('tools.exitPlanMode.approve'))).toBe(names);
+            expect(text).not.toContain(t('session.planOutput.decline'));
         });
 
         it('still shows on a worker in Needs you the kept answers it lists', async () => {
@@ -528,7 +632,7 @@ describe('an answer the Home keeps until the computer is back', () => {
         it.each([
             ['computer is away', {}, false, 1],
             ['process was lost', LOST, true, 1],
-            ['agent runs', { active: true }, true, 0],
+            ['agent runs', { active: true }, true, 1],
         ] as const)('asks on a card only for what no other device answered, read once while the %s', async (_when, session, online, reads) => {
             const { WorkNeedsYouCard } = await import('@/components/sessions/work/WorkNeedsYouCard');
             homeKeeps = [kept('question', 1, { approved: true, answers: { 'Which build?': ['Sideload'] } })];
@@ -539,7 +643,7 @@ describe('an answer the Home keeps until the computer is back', () => {
                 await settle();
                 const asked = card.findAll(node => typeof node.type === 'string' && node.props.testID === 'ask-user-question.option:0:0'
                     && node.props.disabled !== true && typeof node.props.onPress === 'function');
-                expect(asked).toHaveLength(reads === 0 ? 2 : 1);
+                expect(asked).toHaveLength(1);
             });
             expect(card.getTextContent()).toContain('Which store?');
             expect(queueReads).toBe(reads);
@@ -684,7 +788,7 @@ describe('an answer the Home keeps until the computer is back', () => {
             await goInactive(LOST, true);
             for (const [card, params, text] of [
                 ['question', { approved: true, requestCreatedAt: 1, answers: { 'Which build?': ['Internal track'] } }, resumes()],
-                ['permission', { nativeChoice: { requirementId: 'permission', choiceId: 'once' } }, t('workflows.triggers.row.skippedStale')],
+                ['permission', { nativeChoice: { requirementId: 'permission', choiceId: 'once' } }, t('session.pendingMessages.answerNoLongerAwaited')],
             ] as const) {
                 await act(() => publish({ content: { t: 'plain', v: { id: card, turnId: 'turn-1', ...params } } }));
                 const screen = await render(card);
@@ -806,7 +910,7 @@ describe('an answer the Home keeps until the computer is back', () => {
         const question = { localId: 'a'.repeat(32), content: { t: 'plain', v: { id: 'question', turnId: 'turn-1', approved: true, requestCreatedAt: 1, answers: { 'Which build?': ['Sideload'] } } } };
         const permission = { localId: 'b'.repeat(32), content: { t: 'plain', v: { id: 'permission', turnId: 'turn-1', nativeChoice: { requirementId: 'permission', choiceId: 'once' } } } };
         const item = { key: 'worker', title: 'Builder', agentId: null, status: { word: 'Question' } } as unknown as React.ComponentProps<typeof WorkNeedsYouCard>['item'];
-        const card = await renderScreen(<AppPaneProvider><WorkNeedsYouCard item={item} onOpen={() => {}} sessionId={SESSION_ID} serverId={home.homes.a!.id} /></AppPaneProvider>);
+        const card = await afterFirstRead(await renderScreen(<AppPaneProvider><WorkNeedsYouCard item={item} onOpen={() => {}} sessionId={SESSION_ID} serverId={home.homes.a!.id} /></AppPaneProvider>));
         expect(card.getTextContent()).toContain(t('sessionWork.needsYou.questions', { count: 1 }));
         await act(() => publish([question]));
         expect(card.getTextContent()).not.toContain(t('sessionWork.needsYou.questions', { count: 1 }));
@@ -884,4 +988,264 @@ describe('an answer the Home keeps until the computer is back', () => {
         await publish({ content: { t: 'plain', v: { id: 'permission', turnId: 'turn-0', nativeChoice: { requirementId: 'permission', choiceId: 'once' } } } });
         expect(buttons(await render('permission'))).toHaveLength(2);
     });
+    it('does not reoffer the kept question while its exact queue read is pending after reopen', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await import('@/components/tools/shell/views/ToolInlineBody');
+        const session = storage.getState().sessions[SESSION_ID]!;
+        queueReply = createDeferred<Response>();
+        homeKeeps = [{ localId: 'c'.repeat(32), position: 0, createdAt: 3, updatedAt: 3, messageRole: 'user',
+            authorAccountId: 'alice', requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued',
+            content: { t: 'plain', v: { id: 'second-question', turnId: 'turn-1', requestCreatedAt: 2, approved: true,
+                answers: { 'Where are the notes?': ['In the wiki'] } } } }];
+        storage.setState({ sessionPending: {} });
+        storage.getState().applySessions([{ ...session, encryptionMode: 'plain', pendingVersion: homeVersion,
+            pendingUserActionRequestCount: 2, viewer: createSessionViewerFixture({ remainingNativeRequestCountsV1: {
+                permission: 0, userAction: 1, sharedActionConfirmation: 0, pendingVersion: homeVersion, agentStateVersion: session.agentStateVersion,
+            } }), agentState: AgentStateSchema.parse({ requests: {
+                question: QUESTION, 'second-question': { ...QUESTION, arguments: SECOND_INPUT, createdAt: 2 },
+            } }) }]);
+
+        const page = await renderPage(true);
+        const composer = () => readText(page.findByTestId('page-composer'));
+        expect(composer()).toContain('Which build?');
+        expect(answerable(page)).toEqual([]);
+        await vi.waitFor(() => expect(queueReads).toBeGreaterThan(0));
+        await act(() => queueReply!.resolve(Response.json({ pendingVersion: homeVersion, pending: homeKeeps })));
+        await vi.waitFor(() => {
+            expect(composer()).toContain('Which build?');
+            expect(composer()).not.toContain('Where are the notes?');
+            expect(readText(page.findByTestId('page-row:second-question'))).toContain('In the wiki');
+        });
+        await page.unmount();
+    });
+
+    describe('until the first read of its queue', () => {
+        type Card = 'permission' | 'question';
+        const LOST = { active: false, latestTurnId: 'turn-1', latestTurnStatus: 'failed', lastRuntimeIssue: { v: 1, scope: 'primary_session',
+            status: 'failed', code: 'session_host_lost', source: 'stream_error', occurredAt: 2 } } as const;
+        const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        const shape = (screen: Awaited<ReturnType<typeof render>>) => screen.findAll(node => typeof node.type === 'string')
+            .map(node => [node.type, node.props.testID, node.props.accessibilityLabel]);
+        async function open(session: Record<string, unknown> = {}) {
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            await act(async () => { storage.getState().applySessions([{ ...storage.getState().sessions[SESSION_ID]!, pendingVersion: homeVersion, ...session }]); });
+            return storage;
+        }
+
+        it.each([
+            ['permission', 'of a running agent', { encryptionMode: 'plain' }],
+            ['question', 'of a running agent', { encryptionMode: 'plain' }],
+            // The Home can't match a sealed answer to one of two requests, so it counts both.
+            ['question', 'of an encrypted Session with two open requests', { encryptionMode: 'e2ee', pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1,
+                viewer: createSessionViewerFixture({ remainingNativeRequestCountsV1: { permission: 1, userAction: 1, sharedActionConfirmation: 0,
+                    pendingVersion: 2, agentStateVersion: 0 } }) }],
+            ['question', 'whose process was lost', { encryptionMode: 'plain', ...LOST }],
+        ] as const)('shows the %s %s as it will stand, and takes no answer yet', async (card: Card, _where, session) => {
+            queueReply = createDeferred<Response>();
+            await open(session);
+            const screen = await render(card);
+            await vi.waitFor(async () => { await settle(); expect(queueReads).toBe(1); });
+            expect(answerable(screen)).toEqual([]);
+            expect(screen.getTextContent()).toContain(card === 'question' ? 'Which build?' : 'Allow once');
+            const held = { words: screen.getTextContent(), shape: shape(screen) };
+
+            await act(async () => queueReply!.resolve(Response.json({ pendingVersion: homeVersion, pending: [] })));
+            await vi.waitFor(async () => { await settle(); expect(answerable(screen).length).toBeGreaterThan(0); });
+            expect({ words: screen.getTextContent(), shape: shape(screen) }).toEqual(held);
+
+            // Read once, it never closes again, whatever is read later.
+            queueReply = createDeferred<Response>();
+            const { sync } = await import('@/sync/sync');
+            let later: Promise<unknown> | undefined;
+            await act(async () => { later = sync.fetchPendingMessages(SESSION_ID); await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect(answerable(screen).length).toBeGreaterThan(0);
+            await act(async () => {
+                queueReply!.resolve(Response.json({ pendingVersion: homeVersion, pending: [] }));
+                await later;
+            });
+            await screen.unmount();
+        });
+
+        it('waits for the signed-in Account to read a queue previously read for another Account', async () => {
+            const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+            await open({ encryptionMode: 'plain' });
+            await fetchAndApplyPendingMessagesV2({
+                sessionId: SESSION_ID,
+                encryption: null,
+                outboxScope: { serverId: home.homes.a!.id, accountId: 'previous-account' },
+                isOutboxScopeCurrent: () => true,
+                request: async () => Response.json({ pendingVersion: homeVersion, pending: [] }),
+            });
+            queueReply = createDeferred<Response>();
+            const screen = await render('question');
+            expect(answerable(screen)).toEqual([]);
+            await vi.waitFor(async () => { await settle(); expect(queueReads).toBe(1); });
+
+            await act(async () => queueReply!.resolve(Response.json({ pendingVersion: homeVersion, pending: [] })));
+            await vi.waitFor(async () => { await settle(); expect(answerable(screen).length).toBeGreaterThan(0); });
+            await screen.unmount();
+        });
+
+        it('takes an answer again after that read failed', async () => {
+            queueReply = createDeferred<Response>();
+            await open({ encryptionMode: 'plain' });
+            const screen = await render('question');
+            await vi.waitFor(async () => { await settle(); expect(queueReads).toBe(1); });
+            expect(answerable(screen)).toEqual([]);
+            await act(async () => queueReply!.reject(new Error('The Home did not answer')));
+            await vi.waitFor(async () => { await settle(); expect(answerable(screen).length).toBeGreaterThan(0); });
+            await screen.unmount();
+        });
+    });
+
+    it('does not wait for a read that cannot start', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await act(async () => { storage.getState().applySessions([{ ...storage.getState().sessions[SESSION_ID]!, encryptionMode: 'plain' }]); });
+        // This device holds no sign-in for that Account.
+        const screen = await render('question', QUESTION_INPUT, { scope: { serverId: 'home-without-sign-in', accountId: 'alice' },
+            isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } as unknown as ServerAccountScopeLifetime);
+        expect(answerable(screen).length).toBeGreaterThan(0);
+        expect(queueReads).toBe(0);
+        await screen.unmount();
+    });
+
+    describe('until the state of its computer is read', () => {
+        const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        const over = () => t('errors.sessionNotRunning');
+        const row = createPlainMachineRowFixture({ id: 'cloud', accountId: 'alice', machine: createAnsweredMachineFixture({ id: 'cloud', active: false, activeAt: 1 }) });
+
+        it('settles an inactive question when its viewer has no Machine inventory authority', async () => {
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const machines = createDeferred<Response>();
+            machinesReply = machines.promise;
+            await act(async () => {
+                storage.setState({ machines: {}, machineListByServerId: {}, machineRecordsByServerId: {}, machineListStatusByServerId: {} });
+                storage.getState().applySessions([{ ...storage.getState().sessions[SESSION_ID]!, active: false, encryptionMode: 'plain' }]);
+            });
+            try {
+                const screen = await render('question', QUESTION_INPUT, null);
+                await settle();
+                expect(screen.getTextContent()).toContain('Which build?');
+                expect(screen.getTextContent()).toContain(over());
+                expect(answerable(screen)).toEqual([]);
+                expect(queueReads).toBe(0);
+                await screen.unmount();
+            } finally {
+                await act(async () => machines.resolve(Response.json([])));
+            }
+        });
+
+        it.each([
+            ['is away', () => Response.json([row]), true],
+            ['was removed', () => Response.json([]), false],
+            ['can not be read', () => Response.json({ error: 'forbidden' }, { status: 403 }), false],
+        ] as const)('says nothing of the question being over, which it says only of a computer that %s', async (_state, reply, staysOpen) => {
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const machines = createDeferred<Response>();
+            machinesReply = machines.promise;
+            await act(async () => {
+                storage.setState({ machines: {}, machineListByServerId: {}, machineRecordsByServerId: {}, machineListStatusByServerId: {} });
+                storage.getState().applySessions([{ ...storage.getState().sessions[SESSION_ID]!, active: false, encryptionMode: 'plain' }]);
+            });
+            const screen = await render('question');
+            await settle();
+            expect(screen.getTextContent()).toContain('Which build?');
+            expect(screen.getTextContent()).not.toContain(over());
+            expect(answerable(screen)).toEqual([]);
+
+            const answer = reply();
+            machinesReply = Promise.resolve(answer.clone());
+            await act(async () => machines.resolve(answer));
+            await vi.waitFor(async () => {
+                await settle();
+                expect(answerable(screen).length > 0).toBe(staysOpen);
+                expect(screen.getTextContent().includes(over()), screen.getTextContent()).toBe(!staysOpen);
+            });
+            await screen.unmount();
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('keeps only the second %s question on its card and leaves the first in the tray', async (mode) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await import('@/components/tools/shell/views/ToolInlineBody');
+        const session = storage.getState().sessions[SESSION_ID]!;
+        storage.getState().applySessions([{ ...session, encryptionMode: mode, agentState: AgentStateSchema.parse({
+            requests: { question: QUESTION, 'second-question': { ...QUESTION, arguments: SECOND_INPUT, createdAt: 2 } },
+        }) }]);
+        const localId = 'c'.repeat(32);
+        const answer = { id: 'second-question', turnId: 'turn-1', requestCreatedAt: 2, approved: true,
+            answers: { 'Where are the notes?': ['In the wiki'] } };
+        const encryption = mode === 'e2ee' ? await createPendingQueueEncryption({ sessionId: SESSION_ID }) : null;
+        const content = encryption ? { t: 'encrypted', c: await socketRpcCodec.encodeParams(
+            { mode: 'e2ee', cipher: getSessionEncryptionOrThrow({ encryption, sessionId: SESSION_ID }) }, answer,
+            { method: `${SESSION_ID}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`, callId: localId },
+        ) } : { t: 'plain', v: answer };
+
+        const page = await renderPage(true);
+        await act(() => publish({ localId, content }, encryption));
+        const text = (testID: string) => readText(page.findByTestId(testID));
+        const wait = t('session.pendingMessages.answerWaitsForComputer');
+        expect(text('page-row:second-question')).toContain('In the wiki');
+        expect(text('page-row:second-question')).toContain(wait);
+        expect(text('page-row:question')).not.toContain(wait);
+        expect(text('page-composer')).toContain('Which build?');
+        expect(text('page-composer')).not.toContain('Where are the notes?');
+        expect(text('page-composer')).not.toContain(wait);
+        // The one question left is asked like any single one, without a count.
+        expect(page.findByTestId('question-group-progress')).toBeNull();
+        expect(page.findHostByTestId('ask-user-question.submit')?.props.accessibilityState).toMatchObject({ busy: false, disabled: true });
+        expect(text('page-queue')).toBe('');
+        await page.unmount();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('places a %s Home answer only on its exact card, including after withdrawal', async (mode) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
+        const encryption = mode === 'e2ee' ? await createPendingQueueEncryption({ sessionId: SESSION_ID }) : null;
+        const session = storage.getState().sessions[SESSION_ID]!;
+        storage.getState().applySessions([{ ...session, encryptionMode: mode }]);
+        const localId = 'c'.repeat(32);
+        const answer = { id: 'question', turnId: 'turn-1', requestCreatedAt: 1, approved: true, answers: { 'Which build?': ['Sideload'] } };
+        const content = encryption ? { t: 'encrypted', c: await socketRpcCodec.encodeParams(
+            { mode: 'e2ee', cipher: getSessionEncryptionOrThrow({ encryption, sessionId: SESSION_ID }) }, answer,
+            { method: `${SESSION_ID}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`, callId: localId },
+        ) } : { t: 'plain', v: answer };
+        const card = (requestCreatedAt: number, status: 'pending' | 'canceled' | 'approved') => createToolCallMessageFixture({
+            id: 'question-row', createdAt: requestCreatedAt, tool: { name: 'AskUserQuestion', input: QUESTION_INPUT,
+                permission: { id: 'question', kind: 'user_action', status, turnId: 'turn-1', requestCreatedAt } },
+        });
+        function project(message?: ReturnType<typeof card>) {
+            const queue = storage.getState().sessionPending[SESSION_ID]!;
+            return projectPendingTranscriptItems({ items: [], messageIdsOldestFirst: message ? [message.id] : [],
+                messagesById: message ? { [message.id]: message } : {}, pendingMessages: queue.messages, discardedMessages: queue.discarded });
+        }
+
+        await publish({ localId, content }, encryption);
+        expect(project(card(1, 'pending'))).toEqual([]);
+        expect(project(card(2, 'pending'))).toMatchObject([{ kind: 'pending-queue', pendingMessages: [{ localId }] }]);
+        await publish({ localId, content, status: 'discarded', discardedReason: 'permission_request_not_found', discardedAt: 3 }, encryption);
+        expect(storage.getState().sessionPending[SESSION_ID]?.discarded[0]?.pendingNativeAnswer).toMatchObject(answer);
+        expect(project(card(1, 'canceled'))).toEqual([]);
+        expect(project(card(1, 'approved'))).toEqual([]);
+        expect(project(card(2, 'pending'))).toMatchObject([{ kind: 'pending-queue', discardedMessages: [{ localId }] }]);
+        expect(project()).toMatchObject([{ kind: 'pending-queue', discardedMessages: [{ localId }] }]);
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+        const { useTranscriptRetainedAnswer } = await import('@/components/sessions/transcript/source/waitingAnswers');
+        const completedCard = card(1, 'approved');
+        function CardFacts() {
+            const source = useSessionTranscriptSource();
+            const permission = completedCard.tool.permission!;
+            const retained = useTranscriptRetainedAnswer(source, {
+                id: permission.id, turnId: permission.turnId, createdAt: permission.requestCreatedAt,
+            });
+            return <View testID="retained-answer" accessibilityLabel={JSON.stringify(retained)} />;
+        }
+        const screen = await renderScreen(<AppPaneProvider>
+            <AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={home.homes.a!.id}><CardFacts /></AppSessionTranscriptSourceProvider>
+        </AppPaneProvider>);
+        expect(JSON.parse(screen.findByTestId('retained-answer')!.props.accessibilityLabel)).toMatchObject({ state: 'notSent', answer });
+        await screen.unmount();
+    });
+
 });

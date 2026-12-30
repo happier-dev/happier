@@ -143,6 +143,7 @@ import {
     SESSION_RESUMING_PRESENTATION_TIMEOUT_MS,
 } from '@/sync/domains/session/attention/runtimePresentation';
 import { reconcileLatestUsageContextSnapshotModel } from "@happier-dev/session-core/reducer";
+import { reconcileSessionViewerRequestCounts } from '@/sync/domains/session/readState/sessionViewer';
 import { reconcileSessionTupleProjection } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import {
     buildMachineDisplaysByIdFromMachineList,
@@ -1381,7 +1382,10 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     && orderedSession.meaningfulActivityAt == null
                     ? { ...previousRenderable, meaningfulActivityAt: undefined }
                     : previousRenderable;
-                const session = reconcileSessionLifecycleProjection(previousLifecycle, orderedSession);
+                const lifecycleSession = reconcileSessionLifecycleProjection(previousLifecycle, orderedSession);
+                const viewer = reconcileSessionViewerRequestCounts(previousRenderable?.viewer,
+                    reconcileSessionViewerRequestCounts(previousSession?.viewer, lifecycleSession.viewer));
+                const session = viewer === lifecycleSession.viewer ? lifecycleSession : { ...lifecycleSession, viewer };
                 // Use centralized resolver for consistent state management
                 const presence = session.presence;
 
@@ -2238,7 +2242,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     const session = state.sessions[next.id];
                     if (!session || !next.viewer || next.seq < session.seq
                         || !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) continue;
-                    const viewer = retainDeep(session.viewer, next.viewer);
+                    const viewer = retainDeep(session.viewer, reconcileSessionViewerRequestCounts(session.viewer, next.viewer));
                     if (viewer === session.viewer) continue;
                     if (nextSessions === state.sessions) nextSessions = { ...state.sessions };
                     nextSessions[next.id] = { ...session, viewer };

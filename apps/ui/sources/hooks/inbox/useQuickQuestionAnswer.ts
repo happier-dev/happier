@@ -5,7 +5,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import { markSessionPendingAnswer } from '@/activity/source/pendingNavigationRuntime';
 import { isQuestionForPerson, readQuickQuestion } from '@/activity/presentation/questionSummary';
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
-import { useSessionPendingMessagesRead } from '@/components/sessions/transcript/source/useSessionPendingMessagesRead';
+import { useSessionPendingFirstRead, useSessionPendingMessagesRead } from '@/components/sessions/transcript/source/useSessionPendingMessagesRead';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import { buildQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionAnswers';
 import { sendQuestionAnswer, sessionQuestionAnswerKey } from '@/components/tools/renderers/workflow/sendQuestionAnswer';
@@ -20,6 +20,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { readSessionPresentationRequestCompletion } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { readRetainedSessionAnswerOutcome, readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
@@ -36,9 +37,10 @@ type Attempt = Readonly<{
 
 const EMPTY_IDS: string[] = [];
 
-export function useQuickQuestionAnswer({ serverId, sessionId, request, completion, onAnswering }: Readonly<{
+export function useQuickQuestionAnswer({ serverId, sessionId, session, request, completion, onAnswering }: Readonly<{
     serverId: string | null;
     sessionId: string;
+    session?: Session | null;
     request: SessionPendingRequest | null;
     completion?: ReturnType<typeof readSessionPresentationRequestCompletion>;
     onAnswering?(): void;
@@ -57,9 +59,12 @@ export function useQuickQuestionAnswer({ serverId, sessionId, request, completio
     const waiting = useStorage(store => request && scope
         ? readWaitingSessionAnswer(store.sessionPending[sessionId]?.messages, request, scope) !== null : false,
     { sessionPending: request && scope ? [sessionId] : EMPTY_IDS });
-    const { machineAway } = useSessionMachineAway(request ? sessionId : '', serverId);
-    const waitsForResume = useSessionSelector(request ? sessionId : '', serverId, session => session !== null && isSessionProcessLost(session));
+    const { machineAway } = useSessionMachineAway(request ? sessionId : '', serverId, request ? session : undefined);
+    const storedWaitsForResume = useSessionSelector(request ? sessionId : '', serverId, session => session !== null && isSessionProcessLost(session));
+    const waitsForResume = request && session !== undefined ? session !== null && isSessionProcessLost(session) : storedWaitsForResume;
     useSessionPendingMessagesRead(sessionId, binding, machineAway || waitsForResume);
+    // A list of rows reads only the queues that can keep an answer: that of an open question whose agent is out of reach.
+    const answersHeld = useSessionPendingFirstRead(sessionId, binding, eligible && (machineAway || waitsForResume));
     const retainedOutcome = useStorage(store => {
         if (!scope || !request || attempt?.phase !== 'waiting_for_computer') return null;
         let completed = completion;
@@ -75,7 +80,7 @@ export function useQuickQuestionAnswer({ serverId, sessionId, request, completio
         : retainedOutcome === 'permission_request_not_found' ? 'replaced' : retainedOutcome ? 'failed' : null;
     const phase: QuickQuestionAnswerPhase = state.busy ? 'sending'
         : retainedPhase ?? (waiting ? 'waiting_for_computer' : unconfirmed ? 'not_confirmed' : attempt?.phase ?? 'idle');
-    const canAnswer = eligible && (phase === 'idle' || phase === 'failed');
+    const canAnswer = eligible && !answersHeld && (phase === 'idle' || phase === 'failed');
     const latest = React.useRef({ key, canAnswer });
     React.useLayoutEffect(() => { latest.current = { key, canAnswer }; }, [key, canAnswer]);
 
@@ -141,7 +146,7 @@ export function useQuickQuestionAnswer({ serverId, sessionId, request, completio
         }
     };
     return {
-        answer, phase, waitsForResume, error: retainedOutcome && retainedOutcome !== 'applied' ? { code: retainedOutcome } : attempt?.error ?? null, check,
+        answer, answersHeld, phase, waitsForResume, error: retainedOutcome && retainedOutcome !== 'applied' ? { code: retainedOutcome } : attempt?.error ?? null, check,
         retry: async () => {
             if (attempt?.optionIndex != null && phase === 'failed') await answer(attempt.optionIndex);
             else if (phase === 'not_confirmed') await check();

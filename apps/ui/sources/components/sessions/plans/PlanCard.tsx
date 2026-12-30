@@ -123,6 +123,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
                 {model.taskSaveNews ? props.tasks : null}
+                {props.supplement}
                 {props.settlementNotice}
             </SurfaceCard>
         );
@@ -499,11 +500,11 @@ function PlanFooter(props: Readonly<{
     const sending = state.kind === 'sending';
     const saveLeads = model.primary === 'save' && model.onSave !== undefined;
     const start = decidable && model.onStart ? (
-        <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={state.kind === 'sending' && state.starts} disabled={sending || model.startHeld}
+        <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={state.kind === 'sending' && state.starts} disabled={sending || model.startHeld || model.answersHeld}
             title={model.startSaves ? t('session.planOutput.saveAndStart') : t('session.planOutput.startWork')} action={async () => model.onStart?.()} />
     ) : null;
     const save = decidable && model.onSave ? (
-        <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending}
+        <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending || model.answersHeld}
             title={t('session.planOutput.saveTasks')} onPress={model.onSave} />
     ) : null;
     // While the plan waits a computer's buttons say it; on a phone the line stands beside them.
@@ -515,7 +516,7 @@ function PlanFooter(props: Readonly<{
         </Text>
     ) : phone && waiting ? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.phoneState, styles.grow]}>{footerNote(model)}</Text> : null;
     const decline = phone ? null : <DeclinePlan model={model} testID={testID} />;
-    const edit = !phone && props.onEdit ? <RoundButton testID={`${testID}-edit`} size="small" display="ghost" title={t('common.edit')} onPress={props.onEdit} /> : null;
+    const edit = !phone && props.onEdit ? <RoundButton testID={`${testID}-edit`} size="small" display="ghost" title={t('common.edit')} disabled={model.answersHeld} onPress={props.onEdit} /> : null;
     const openCurrent = state.kind === 'overtaken' && state.onOpenCurrent ? (
         <RoundButton testID={`${testID}-open-current`} size="small" title={t('session.planOutput.openCurrent')} onPress={state.onOpenCurrent} />
     ) : null;
@@ -547,7 +548,7 @@ function declinable({ state, onDecline }: PlanCardModel): boolean {
 }
 
 function DeclinePlan({ model, testID }: Readonly<{ model: PlanCardModel; testID: string }>) {
-    return declinable(model) ? <RoundButton testID={`${testID}-decline`} size="small" display="ghost" disabled={model.state.kind === 'sending'}
+    return declinable(model) ? <RoundButton testID={`${testID}-decline`} size="small" display="ghost" disabled={model.state.kind === 'sending' || model.answersHeld}
         title={t('session.planOutput.decline')} action={async () => model.onDecline?.()} /> : null;
 }
 

@@ -14,6 +14,7 @@ import React, { useRef, useState } from 'react';
 import { View, Platform, type LayoutChangeEvent } from 'react-native';
 import { HappierBodyEdgeContext, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useTranscriptKeptAnswer } from '@/components/sessions/transcript/source/waitingAnswers';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -355,13 +356,16 @@ const PermissionFooterBody = React.memo(({
         turnId: projectedTurnId,
         accountId: source.useAuthorship().viewerScope?.accountId,
     };
-    const waitingAnswer = source.useWaitingAnswer?.(requestPending && executionRun === undefined
-        ? { id: permission.id, turnId: projectedTurnId } : null) ?? null;
+    const { waitingAnswer, unsentAnswer } = useTranscriptKeptAnswer(source, executionRun !== undefined ? null : { id: permission.id,
+        turnId: permission.turnId?.trim() || projectedTurnId,
+        createdAt: permission.requestCreatedAt ?? occurrenceFacts.requestCreatedAt }, requestPending);
     const sleepingComputer = source.useSleepingComputer?.(requestPending && executionRun === undefined
         && canApprovePermissions && !waitingAnswer) ?? null;
+    const answersHeld = source.useAnswersHeld?.(requestPending && executionRun === undefined
+        && canApprovePermissions && !waitingAnswer) === true;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
-        canApprovePermissions && !waitingAnswer && permission.status === 'pending' && projectedTurnId
+        canApprovePermissions && !answersHeld && !waitingAnswer && permission.status === 'pending' && projectedTurnId
             ? { requestId: permission.id, turnId: projectedTurnId } : null,
     );
     const denyLabel = hasRedirectDraft && !redirectsDraft ? t('agentInput.permissionRedirect.declineOnly') : t('common.no');
@@ -398,7 +402,7 @@ const PermissionFooterBody = React.memo(({
     const executionRunAnswerPending = executionRun?.pendingRequestIds.has(permission.id) === true;
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permission.id,
         executionRun === undefined && canApprovePermissions && permission.status === 'pending' && !disabledReason
-        && !isCurrentRequestLoading && !waitingAnswer, messageId, occurrenceFacts);
+        && !isCurrentRequestLoading && !answersHeld && !waitingAnswer, messageId, occurrenceFacts);
 
     React.useEffect(() => {
         isMounted.current = true;
@@ -500,11 +504,14 @@ const PermissionFooterBody = React.memo(({
 
     // The Home keeps the answer until the computer is back: it stands where its buttons were, and none is offered again.
     // It outlives the Session's activity: the computer it waits for is what made the Session inactive.
-    if (waitingAnswer) {
+    // One the agent never got keeps standing there, with the reason.
+    const keptAnswer = waitingAnswer ?? unsentAnswer;
+    if (keptAnswer) {
         return (
             <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <PermissionAnswerWaitingNotice testIDPrefix="permission-footer" loading={waitingAnswer === 'loading'}
-                    answer={waitingAnswer === 'loading' ? undefined : presentGivenPermissionAnswer(choices, waitingAnswer)} />
+                <PermissionAnswerWaitingNotice testIDPrefix="permission-footer" loading={keptAnswer === 'loading'}
+                    notSent={!unsentAnswer ? undefined : permission.status === 'canceled' ? 'ended' : 'overtaken'}
+                    answer={keptAnswer === 'loading' ? undefined : presentGivenPermissionAnswer(choices, keptAnswer)} />
             </View>
         );
     }
@@ -550,7 +557,7 @@ const PermissionFooterBody = React.memo(({
         operation: () => Promise<boolean | void>,
         propagateFailure = false,
     ) => {
-        if (!canApprovePermissions || (executionRun === undefined && actions === null)) return;
+        if (!canApprovePermissions || answersHeld || (executionRun === undefined && actions === null)) return;
         if (isSamePermissionRequest(permissionActionInFlight.current?.requestIdentity ?? null, requestIdentity)) {
             return;
         }
@@ -712,6 +719,7 @@ const PermissionFooterBody = React.memo(({
     const isDenied = permission.status === 'denied';
     const isPending = permission.status === 'pending';
     const answerUnconfirmed = answerUnconfirmedForRequest && isPending;
+    const answerWithheld = answerUnconfirmed || (answersHeld && isPending);
     const isStopped = isDenied && permission.decision === 'abort';
     const isDeniedViaNo = isDenied && !isStopped;
 
@@ -900,14 +908,14 @@ const PermissionFooterBody = React.memo(({
     // Historical Run requests keep their Boolean response; native offers use
     // the same offered-choice presenter and their exact Run response target.
     if (executionRun !== undefined && nativeChoices === undefined) {
-        const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || executionRunAnswerPending;
+        const actionsDisabled = !isPending || answerWithheld || loadingButton !== null || executionRunAnswerPending;
         const decisions = [
             { key: 'allow', onPress: handleApprove, label: t('common.yes'), pendingStyle: styles.buttonTextAllow, spinnerColor: styles.loadingIndicatorAllow.color },
             { key: 'deny', onPress: handleDeny, label: denyLabel, pendingStyle: styles.buttonTextDeny, spinnerColor: styles.loadingIndicatorDeny.color },
         ] as const;
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
+                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerWithheld && styles.buttonContainerWithheld]}>
                     {decisions.map((decision) => (
                         <PermissionDecisionButton
                             key={decision.key}
@@ -976,7 +984,7 @@ const PermissionFooterBody = React.memo(({
                 : undefined,
             permissionOwnerLabel: projectedRequest?.permissionOwnerLabel ?? permission.permissionOwnerLabel,
             primaryId: selectPrimaryPermissionChoice(offeredChoices),
-            disabled: !isPending || answerUnconfirmed || isCurrentRequestLoading || executionRunAnswerPending,
+            disabled: !isPending || answerWithheld || isCurrentRequestLoading || executionRunAnswerPending,
             busyChoiceId: loadingChoiceId,
             feedbackPlacement: mountedComposer ? 'mounted' : 'noComposer',
             onChoose: handleChoose,
@@ -1000,7 +1008,7 @@ const PermissionFooterBody = React.memo(({
                 {sleepingComputerNode}
                 {planApproval?.taskSave && planApproval.taskSave.state.kind !== 'unsaved'
                     ? <OfferedPlanTasks save={planApproval.taskSave} titles={planApproval.taskTitles} /> : null}
-                <View style={answerUnconfirmed ? styles.buttonContainerWithheld : null}>
+                <View style={answerWithheld ? styles.buttonContainerWithheld : null}>
                     {catalogConsent ?? <PermissionFooterOfferedChoices {...choicesProps} />}
                 </View>
                 {actionStatusNode}
@@ -1012,11 +1020,11 @@ const PermissionFooterBody = React.memo(({
     // Agent did not publish a recognized prompt protocol. A single explicit
     // denial keeps the request answerable without granting any authority.
     if (copy.protocol === 'unavailable') {
-        const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null;
+        const actionsDisabled = !isPending || answerWithheld || loadingButton !== null;
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
                 {sleepingComputerNode}
-                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
+                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerWithheld && styles.buttonContainerWithheld]}>
                     <PermissionDecisionButton
                         testID="permission-footer.deny"
                         ref={primaryAnswerRef}
@@ -1065,11 +1073,11 @@ const PermissionFooterBody = React.memo(({
 
     // Render Codex-style decision buttons if the agent uses the Codex decision protocol.
     if (copy.protocol === 'codexDecision') {
-        const actionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || loadingForSession || loadingExecPolicy;
+        const actionsDisabled = !isPending || answerWithheld || loadingButton !== null || loadingForSession || loadingExecPolicy;
         return (
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
                 {sleepingComputerNode}
-                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
+                <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerWithheld && styles.buttonContainerWithheld]}>
                     {/* Decision protocol: Yes button */}
                     <PermissionDecisionButton
                         testID="permission-footer.allow"
@@ -1271,12 +1279,12 @@ const PermissionFooterBody = React.memo(({
     }
 
     // Render rule-update buttons for the non-decision protocol.
-    const primaryActionsDisabled = !isPending || answerUnconfirmed || loadingButton !== null || loadingAllEdits || loadingForSession;
+    const primaryActionsDisabled = !isPending || answerWithheld || loadingButton !== null || loadingAllEdits || loadingForSession;
     const ruleActionsDisabled = primaryActionsDisabled || loadingForSessionPrefix || loadingForSessionCommandName;
     return (
         <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
             {sleepingComputerNode}
-            <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerUnconfirmed && styles.buttonContainerWithheld]}>
+            <View style={[styles.buttonContainer, stacked && styles.buttonContainerStacked, answerWithheld && styles.buttonContainerWithheld]}>
                 <PermissionDecisionButton
                     testID="permission-footer.allow"
                     ref={primaryAnswerRef}

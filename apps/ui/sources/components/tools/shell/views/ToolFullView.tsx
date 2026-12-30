@@ -20,7 +20,7 @@ import { useLocalSetting } from '@/sync/domains/state/storage';
 import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { normalizeToolCallForRendering } from "@happier-dev/session-core/tools";
-import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
+import { useToolKeptAnswer } from '../permissions/useToolKeptAnswer';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -144,6 +144,8 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     const outputExpired = toolForRendering.toolOutputAvailability?.status === 'expired';
     const detachedStatus = detachedToolOutputStatusText(detachedOutput);
 
+    const keptAnswer = useToolKeptAnswer(source, toolForRendering);
+    const answerWaits = keptAnswer.waits;
     const permissionTerminalErrorMessage = React.useMemo(() => {
         return resolveToolPermissionTerminalErrorMessage({
             tool: toolForRendering,
@@ -153,7 +155,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         });
     }, [historicalAgentId, interaction?.permissionDisabledReason, metadata, toolForRendering]);
 
-    const permissionTerminalError = permissionTerminalErrorMessage ? (
+    const permissionTerminalError = permissionTerminalErrorMessage && !keptAnswer.saysHowItEnded ? (
         <TextSelectabilityScope selectable>
             {formatToolPermissionDecisionLabel(toolForRendering.permission)
                 ? <ToolOutcomeStatus testID="tool-details-permission-decision" label={permissionTerminalErrorMessage} glyph="minus-circle" tone="quiet" />
@@ -208,7 +210,6 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     const [showDebug, setShowDebug] = React.useState<boolean>(toolViewShowDebugByDefault);
     const isWaitingForPermission =
         toolForRendering.permission?.status === 'pending' && toolForRendering.state !== 'completed';
-    const answerWaits = useToolAnswerWaits(source, toolForRendering);
 
     const normalizedSessionId = typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null;
     const sidechainId = transcriptSidechainId;
@@ -248,7 +249,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         tool: toolForRendering, toolName: normalizedToolName, sessionId: normalizedSessionId,
         serverId: serverId ?? undefined, metadata: metadata || null,
         canApprovePermissions: interaction.canApprovePermissions, disabledReason: interaction.permissionDisabledReason,
-        showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits,
+        showPrompt: (showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent,
     });
 
     const handleToggleDebug = React.useCallback(() => {
@@ -418,7 +419,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     );
     return (
         <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
-            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits)
+            answersWithCard={((showPermissionPromptsInTranscript && isWaitingForPermission) || answerWaits || keptAnswer.notSent)
                 && !outputExpired && !structuredPage && Boolean(SpecializedFullView)}>
             <CopyToolApprovalScope tool={toolForRendering} serverId={serverId ?? null}>{page}</CopyToolApprovalScope>
         </NativePlanApprovalScope>

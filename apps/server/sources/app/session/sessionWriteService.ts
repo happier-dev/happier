@@ -1,3 +1,5 @@
+import { readRemainingNativeRequestCountsInTx } from '@/app/session/personal/pendingRequestAttention';
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { areAccountScopedWritesAllowedForFencedRow, readAccountScopedTargetWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
@@ -2717,6 +2719,7 @@ export type UpdateSessionAgentStateResult =
         pendingPermissionRequestCount?: number;
         pendingUserActionRequestCount?: number;
         pendingRequestObservedAt?: number | null;
+        remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
         newAgentRequests?: readonly SessionNewAgentRequestV1[];
         newAgentRequestCreatedAtById?: Readonly<Record<string, number>>;
       }
@@ -3321,8 +3324,13 @@ export async function updateSessionAgentState(params: {
             });
             const settledPendingRequestObservedAt = pendingSummary.pendingRequestObservedAt instanceof Date
                 ? pendingSummary.pendingRequestObservedAt.getTime() : pendingSummary.pendingRequestObservedAt;
+            const remainingNativeRequestCountsV1 = params.publishCurrentView
+                && (written.agentStateChanged || pendingSummary.pendingPermissionRequestCount !== undefined
+                    || pendingSummary.pendingUserActionRequestCount !== undefined)
+                ? await readRemainingNativeRequestCountsInTx(tx, sessionId, { onlyWhenRetained: true })
+                : undefined;
             return sessionRecipientPublicationResult({
-                ok: true, version: written.agentState.version, agentState: written.agentState.value,
+                ok: true, remainingNativeRequestCountsV1, version: written.agentState.version, agentState: written.agentState.value,
                 recipientCursors,
                 ...(written.agentStateChanged ? projectNewAgentRequests(parsedUserActionRequiredOccurrences.data) : {}),
                 ...(pendingSummary.pendingPermissionRequestCount !== undefined
@@ -5484,6 +5492,9 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     const sharedConfirmationSummary = "sharedActionConfirmationSummaryV1" in params && params.sharedActionConfirmationSummaryV1
         ? { pendingSharedActionConfirmationCount: params.sharedActionConfirmationSummaryV1.pendingPermissionRequestCount }
         : {};
+    const pendingRequestCountsWereWritten = pendingSummary.pendingPermissionRequestCount !== undefined
+        || pendingSummary.pendingUserActionRequestCount !== undefined
+        || sharedConfirmationSummary.pendingSharedActionConfirmationCount !== undefined;
 
     if (params.mode !== "shared_editor") {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.actorUserId, "content");
@@ -5735,7 +5746,10 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             recipientCursors,
             access.sessionOwnerId,
             accountCurrentness.currentness.encryptionMode,
-            { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) },
+            { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)),
+                ...(publication?.publishCurrentView && (pendingRequestCountsWereWritten || nextAgentStateVersion !== current.agentStateVersion)
+                    ? { remainingNativeRequestCountsV1: await readRemainingNativeRequestCountsInTx(tx, params.sessionId,
+                        sharedConfirmationSummary.pendingSharedActionConfirmationCount === undefined ? { onlyWhenRetained: true } : undefined) } : {}) },
         );
     }
 
@@ -6143,9 +6157,13 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         recipientCursors,
         access.sessionOwnerId,
         accountCurrentness.currentness.encryptionMode,
-        agentStateChanged
-            ? { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) }
-            : runtimeProjection,
+        {
+            ...runtimeProjection,
+            ...(agentStateChanged ? projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) : {}),
+            ...(publication?.publishCurrentView && (agentStateChanged || pendingRequestCountsWereWritten)
+                ? { remainingNativeRequestCountsV1: await readRemainingNativeRequestCountsInTx(tx, params.sessionId,
+                    sharedConfirmationSummary.pendingSharedActionConfirmationCount === undefined ? { onlyWhenRetained: true } : undefined) } : {}),
+        },
         { ownerMetadata: ownerMetadataChanged, agentState: agentStateChanged },
         ownerMetadataMode !== accountMode ? sessionPlacement : undefined,
     );

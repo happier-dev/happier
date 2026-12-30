@@ -208,11 +208,16 @@ describe('finite managed wake original Action authority (real storage)', () => {
         return { dispatch: createExternalActionDaemonDispatcher({ io }), emitWake };
     }
 
+    const runningAnswerHost = { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' },
+        active: true } as const;
+
     it.each([
-        ['is asleep', {}, false],
-        ['is still powering off', { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' }, admittedInput: 'stopping' }, false],
-        ['is connected again', { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' }, active: true }, true],
-    ] as const)('keeps an answer only when something starts the computer: waking is off and it %s', async (_state, change, accepted) => {
+        ['is asleep', {}, 'no receiver', false],
+        ['is still powering off', { observation: runningAnswerHost.observation, admittedInput: 'stopping' }, 'no receiver', false],
+        ['is connected again with no receiver', runningAnswerHost, 'no receiver', true],
+        ['loses the direct acknowledgement', runningAnswerHost, 'timeout', true],
+        ['returns a typed direct refusal', runningAnswerHost, 'refusal', false],
+    ] as const)('keeps an answer only when it has a delivery path and no decision: waking is off and the computer %s', async (_state, change, direct, accepted) => {
         const test = await setup();
         const accountId = test.account.id;
         const machineId = test.guest.id;
@@ -233,20 +238,41 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 requestId: randomUUID(), expectedIntentRevision: test.row.intentRevision, intent: 'stop' } } } : {}) } });
         const caller = createFakeSocket({ id: 'native-answer-caller', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
         qualifyCurrentAccountStoredContentSocket(caller);
+        const method = RPC_METHODS.SESSION_PERMISSION_RESPOND;
+        const scopedMethod = `${session.id}:${method}`;
+        const payload = { id: 'native-request', turnId: 'native-turn', requestCreatedAt: 1740000000000, approved: true };
+        const refusal = { ok: false, errorCode: 'permission_request_not_found', effectAttempted: false };
+        const receiver = createFakeSocket({ id: 'native-answer-receiver', data: { clientType: 'machine-scoped',
+            userId: accountId, machineId, verifiedMachineInstallationId: test.guest.installationId },
+            timeout: () => ({ emitWithAck: async () => {
+                if (direct === 'timeout') throw new Error('operation has timed out');
+                return refusal;
+            } }) });
+        qualifyCurrentAccountStoredContentSocket(receiver);
+        const room = buildRpcMethodRoom({ userId: accountId, method: scopedMethod });
         registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket,
-            io: createSocketRoomDiscoveryHarness(async () => []), sessionPublisherPresence: presence });
+            io: createSocketRoomDiscoveryHarness(async name =>
+                direct !== 'no receiver' && (name === room || name === receiver.id) ? [receiver] : []),
+            sessionPublisherPresence: presence });
         const localId = randomUUID().replaceAll('-', '');
         const envBefore = snapshotEnv();
         applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         try {
             let response: unknown;
             await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({
-                method: `${session.id}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`, pendingAnswerLocalId: localId,
-                params: { v: 1, requestId: 'native-request', turnId: 'native-turn', decision: 'approved' },
+                method: scopedMethod, pendingAnswerLocalId: localId, params: payload,
             }, (value: unknown) => { response = value; });
-            expect(response).toMatchObject(accepted ? { ok: true, pendingAnswerLocalId: localId }
-                : { ok: false, errorCode: 'pending_answer_unsupported', effectAttempted: false });
-            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(accepted ? 1 : 0);
+            const rows = await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } });
+            if (accepted) {
+                expect(response).toEqual({ ok: true, pendingAnswerLocalId: localId });
+                expect(rows).toMatchObject([{ localId, content: { t: 'plain', v: payload }, inputAdmissionReceipt: {
+                    kind: 'native_answer', method, authorization: { sessionId: session.id, actor: { accountId } },
+                } }]);
+            } else {
+                expect(response).toEqual(direct === 'refusal' ? { ok: true, result: refusal }
+                    : { ok: false, error: 'pending_answer_unsupported', errorCode: 'pending_answer_unsupported', effectAttempted: false });
+                expect(rows).toEqual([]);
+            }
         } finally { restoreEnv(envBefore); }
     });
 

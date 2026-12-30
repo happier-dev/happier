@@ -45,7 +45,7 @@ import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happie
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PendingPromptDot, PendingPromptPointer } from '../permissions/PendingPromptPointer';
-import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
+import { useToolKeptAnswer } from '../permissions/useToolKeptAnswer';
 import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
@@ -182,7 +182,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         requestKind: toolForRendering.permission?.kind,
         permissionStatus: toolForRendering.permission?.status,
     });
-    const forceExpandedForPendingUserAction = isPendingUserAction;
+    // An answer the Home keeps for the computer asks nothing more; the row shows it, wherever the question was answered.
+    const keptAnswer = useToolKeptAnswer(transcriptSource, toolForRendering);
+    const answerWaits = keptAnswer.waits;
+    const forceExpandedForPendingUserAction = isPendingUserAction || keptAnswer.notSentInBody;
 
     const initialIsExpandedRef = React.useRef<boolean>(toolViewTimelineFeedDefaultExpanded === true || forceExpandedForPendingUserAction || pendingLandingToken !== undefined);
     const [isExpanded, setIsExpanded] = React.useState<boolean>(initialIsExpandedRef.current);
@@ -362,6 +365,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const isRefusal = actionFailure?.outcome === 'refused' || (planAnswer !== null && statusKind === 'permission_blocked')
         || formatToolPermissionDecisionLabel(toolForRendering.permission) !== null;
     const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
+    // A permission shows it below the row, every other request in its body.
+    const answerSaysHowItEnded = keptAnswer.saysHowItEnded && ((isBodyVisible && !shouldHideBodyPermanently)
+        || shouldShowGenericPermissionPromptForRequest({ toolName: toolForRendering.name, requestKind: toolForRendering.permission?.kind }));
     const errorDisplay = React.useMemo(() => statusKind === 'error' && !shouldHideBodyPermanently && isBodyVisible
         ? resolveToolInlineErrorDisplay({
             tool: toolForRendering,
@@ -369,15 +375,16 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             metadata: props.metadata,
             permissionDisabledReason: interaction.permissionDisabledReason,
             historicalAgentId,
+            answerSaysHowItEnded,
         })
         : undefined,
-        [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, shouldHideBodyPermanently, statusKind, toolForRendering],
+        [answerSaysHowItEnded, historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, shouldHideBodyPermanently, statusKind, toolForRendering],
     );
     // A plan is one card, whether it waits or was answered, so no row stands above it.
     const planCardSaysIt = planWaits || (planAnswer !== null && isBodyVisible && !shouldHideBodyPermanently && inlineDetailLevel !== 'full');
     const bodyShowsReason = errorDisplay?.reasonInRenderer || (errorDisplay?.reasonOnly && errorDisplay.append !== null);
-    const terminalStatusSummary =
-        isBodyVisible && !shouldHideBodyPermanently && questionBodySaysItEnded(toolForRendering, normalizedToolName) ? null
+    const terminalStatusSummary = answerSaysHowItEnded ? null
+        : isBodyVisible && !shouldHideBodyPermanently && questionBodySaysItEnded(toolForRendering, normalizedToolName) ? null
         : statusKind === 'error'
             ? (bodyShowsReason ? null : resolveToolErrorSummary(toolForRendering) ?? t('common.error'))
             : statusKind === 'permission_blocked'
@@ -399,7 +406,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const nativeAnswerPermission = statusKind !== 'error' && statusKind !== 'stopped' && !catalogSettledLineShown
         && resolveNativePermissionAnswer(toolForRendering.permission)
         ? toolForRendering.permission : undefined;
-    const machineOfflineWord = isMachineOffline ? interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline') : null;
+    const machineOfflineWord = isMachineOffline && !answerWaits ? interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline') : null;
     const headerTerminalStatus = machineOfflineWord !== null ? (
         <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={machineOfflineWord} glyph="minus-circle" tone="quiet" />
     ) : nativeAnswerPermission ? (
@@ -453,8 +460,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                     : null
             : null;
 
-    // An answer the Home keeps for the computer asks nothing more; the row shows it, wherever the question was answered.
-    const answerWaits = useToolAnswerWaits(transcriptSource, toolForRendering);
     const asksQuestion = isPendingUserAction && isAskUserQuestionToolName(toolForRendering.name);
     const canApprovePermissions = interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null;
     // Answering a question is sending to the agent; every other request takes the approval right.
@@ -472,7 +477,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         serverId: props.serverId, messageId: props.messageId, metadata: props.metadata,
         canApprovePermissions,
         disabledReason: interaction.permissionDisabledReason,
-        showPrompt: asksPermissionHere || answerWaits,
+        showPrompt: asksPermissionHere || answerWaits || keptAnswer.notSent,
     });
     // While it waits, the one full card lives in the composer; the call's own line only says that it waits.
     const permissionWaitsElsewhere = !showPermissionPromptsInTranscript && isWaitingForPermission && !answerWaits
@@ -549,7 +554,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
 
     return (
         <NativePlanApprovalScope toolName={normalizedToolName} request={toolForRendering.permission} input={toolForRendering.input}
-            answersWithCard={(asksPermissionHere || answerWaits) && isBodyVisible && !shouldHideBodyPermanently}>
+            answersWithCard={(asksPermissionHere || answerWaits || keptAnswer.notSent) && isBodyVisible && !shouldHideBodyPermanently}>
         <TranscriptRowSeqProvider value={transcriptSeq}>
         <TranscriptJumpAttention
             sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}
@@ -593,6 +598,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                             detailLevel={renderBodyDetailLevel}
                             setHeaderActions={setHeaderActions}
                             declinedApprovalShown={declinedApprovalShown}
+                            answerSaysHowItEnded={answerSaysHowItEnded}
+                            answerNotSent={keptAnswer.notSentInBody}
                         />
                         {effectiveIsExpanded ? props.children : null}
                     </View>

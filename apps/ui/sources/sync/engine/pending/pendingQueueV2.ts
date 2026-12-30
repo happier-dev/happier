@@ -30,6 +30,7 @@ import {
     savePendingOutboxMessage,
     type PersistedPendingOutboxMessage,
 } from '@/sync/domains/state/pendingOutboxPersistence';
+import { readPendingSnapshotVersion } from '@/sync/domains/pending/readPendingSnapshotVersion';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { isRetainedBrokerStartInput } from '@/sync/domains/pending/readBrokerStartRetryCandidate';
 import { readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
@@ -1325,17 +1326,8 @@ function captureCommittedTranscriptSeqForSession(sessionId: string): number | nu
     });
 }
 
-function readPendingSnapshotVersion(scope: ServerAccountScope, sessionId: string): number | null {
-    const state = storage.getState();
-    const row = readSessionListRowForServerId(state.sessionListRowsByServerId, scope.serverId, sessionId);
-    const sessionVersion = areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
-        ? state.sessions[sessionId]?.pendingVersion ?? null
-        : null;
-    // A mounted Session receives the socket revision before its list projection
-    // may catch up. Both represent the same monotone Pending frontier; catching
-    // up a projection must not invalidate a read of the already received revision.
-    if (row?.pendingVersion === undefined) return sessionVersion;
-    return sessionVersion === null ? row.pendingVersion : Math.max(row.pendingVersion, sessionVersion);
+function readCurrentPendingSnapshotVersion(scope: ServerAccountScope, sessionId: string): number | null {
+    return readPendingSnapshotVersion(storage.getState(), getActiveServerAccountScope(), scope, sessionId);
 }
 
 function collectCommittedTranscriptLocalIdsAboveSeq(sessionId: string, aboveSeq: number): ReadonlySet<string> {
@@ -2304,7 +2296,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
     }
     const refreshKey = pendingSnapshotKey(params.outboxScope, sessionId, params.recipient);
     const state = storage.getState();
-    let pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
+    let pendingVersionAtCapture = readCurrentPendingSnapshotVersion(params.outboxScope, sessionId);
     let transcriptAtCapture = state.sessionMessages[sessionId];
     const scopedSession = readSessionListRowForServerId(state.sessionListRowsByServerId, params.outboxScope.serverId, sessionId);
     const sessionEncryptionMode = areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
@@ -2317,7 +2309,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
         // Scoped sources return a fresh Promise for the same installed Session reader.
         // Compare the reader, then capture freshness after its asynchronous admission.
         sessionEncryptionAtCapture = (await sessionEncryptionAtCapture) ?? null;
-        pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
+        pendingVersionAtCapture = readCurrentPendingSnapshotVersion(params.outboxScope, sessionId);
         transcriptAtCapture = storage.getState().sessionMessages[sessionId];
     }
     const openingState = storage.getState();
@@ -2391,7 +2383,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         // The Session's one revision also moves for the other queues. A newer notice for a Run registers its own
         // refresh above; for any other notice nothing re-reads the Run, so its read must not be dropped.
         && (params.recipient !== undefined
-            || readPendingSnapshotVersion(params.outboxScope, sessionId) === refreshToken.pendingVersionAtCapture);
+            || readCurrentPendingSnapshotVersion(params.outboxScope, sessionId) === refreshToken.pendingVersionAtCapture);
     const isRefreshScopeCurrent = async (): Promise<boolean> => {
         if (!isRefreshTokenAuthoritative()) return false;
         const isScopeCurrent = params.isOutboxScopeCurrent
@@ -2412,7 +2404,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
     let rows: PendingRow[] = [];
     let snapshotVersion: number | null = refreshToken.skipHttpRead ? 0 : null;
     if (!refreshToken.skipHttpRead) {
-        if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
+        if (!params.recipient) storage.getState().setPendingReadState(sessionId, params.outboxScope, 'loading');
         const query = params.recipient ? 'includeDiscarded=1'
             : `includeDiscarded=1&includeNativeAnswers=1${params.reason === 'session_open' ? '&reconcileAdmittedStart=1' : ''}`;
         const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?${query}`, { method: 'GET', cache: 'no-store' });
@@ -2426,7 +2418,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
                 recipient: params.recipient,
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
-                ...(!params.recipient ? { mainSnapshot: null } : {}),
+                ...(!params.recipient ? { mainSnapshot: { scope: params.outboxScope, version: null } } : {}),
             });
             return;
         }
@@ -2439,7 +2431,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
                 recipient: params.recipient,
                 messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
                 discarded: keepDiscardedOutsideRefreshScope(),
-                ...(!params.recipient ? { mainSnapshot: null } : {}),
+                ...(!params.recipient ? { mainSnapshot: { scope: params.outboxScope, version: null } } : {}),
             });
             return;
         }
@@ -2648,17 +2640,18 @@ async function fetchAndApplyPendingMessagesV2Owned(
             ...visible.discarded,
         ],
         ...(!params.recipient ? {
-            mainSnapshot: snapshotVersion !== null
-                && !pendingMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
-                && !discardedMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
-                ? { scope: params.outboxScope, version: snapshotVersion }
-                : null,
+            mainSnapshot: {
+                scope: params.outboxScope,
+                version: !pendingMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
+                    && !discardedMessages.some(message => message.pendingDecryption || message.pendingDecryptFailure)
+                    ? snapshotVersion : null,
+            },
         } : {}),
     });
     } catch (error) {
         // The same exact-scope/token owner publishes failure without claiming a
         // snapshot loaded or discarding retained content. Run reads do not settle main hydration.
-        if (!params.recipient && await isRefreshScopeCurrent()) storage.getState().setPendingReadState(sessionId, 'error');
+        if (!params.recipient && await isRefreshScopeCurrent()) storage.getState().setPendingReadState(sessionId, params.outboxScope, 'error');
         throw error;
     } finally {
         if (latestPendingSnapshotRefreshByScopedSession.get(refreshKey) === refreshToken) {

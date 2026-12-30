@@ -100,7 +100,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
         selectMachineDisplayName,
     );
     const sessionServerId = props.serverId ?? props.presentationSource?.serverId;
-    const { machineAway } = useSessionMachineAway(session.id, sessionServerId);
+    const { machineAway } = useSessionMachineAway(session.id, sessionServerId, session);
     const processLost = isSessionProcessLost(session);
     const transcriptInteraction = React.useMemo(() => {
         return deriveTranscriptInteractionFromSession({
@@ -218,7 +218,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                 {(statusOnly || stoppedWithPendingRequests ? [] : props.userActionRequests).map((request) => pageSection && transcriptInteraction.canApprovePermissions
                     && request.currentHandler?.kind !== 'session' && readQuickQuestion(request) ? (
                     <View key={request.id} style={styles.quickQuestion}>
-                        <InboxQuickQuestion leftToYou={whyLeftToYou(request)} request={request} sessionId={session.id} serverId={props.serverId} />
+                        <InboxQuickQuestion leftToYou={whyLeftToYou(request)} request={request} sessionId={session.id} session={session} serverId={sessionServerId ?? null} />
                     </View>
                 ) : (
                     <UserActionPromptCard

@@ -6,7 +6,7 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import { MetadataSchema } from '@happier-dev/session-core/state';
 
 import { renderScreen as renderRealScreen } from '@/dev/testkit/render/renderScreen';
-import { createMachineFixture, createSessionFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, createSessionViewerFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import type { ScmStatus } from '@/sync/domains/state/storageTypes';
 import { getUiListsModalMockRef, installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
 import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
@@ -939,6 +939,36 @@ describe('cockpit tab bars', () => {
             menu.props.onSelect('browser');
         });
         expect(pressed).toEqual(['browser']);
+    });
+
+    it('updates the companion request badge live and on reopen from the Home count', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { resolveSessionViewerProjectionUpdate } = await import('@/sync/domains/session/readState/sessionViewer');
+        const element = <MountedSessionCockpitTabBar sessionId="sess_1" serverId="srv_1" activeSurface="chat"
+            terminalTabAvailable={false} openDetailsTabCount={0} onSurfacePress={() => {}} />;
+        await seedCockpitState(element);
+        async function publishCount(userAction: number, version: number) {
+            const session = storage.getState().sessions.sess_1!;
+            const viewer = resolveSessionViewerProjectionUpdate({
+                ...createSessionViewerFixture(),
+                remainingNativeRequestCountsV1: { permission: 0, userAction, sharedActionConfirmation: 0,
+                    agentStateVersion: 1, pendingVersion: version },
+            }, session.viewer);
+            await act(async () => storage.getState().applySessions([{ ...session, viewer, pendingVersion: version }]));
+        }
+        await publishCount(2, 1);
+        let screen = await renderRealScreen(element);
+        const label = () => screen.findHostByTestId('session-cockpit-tab-companion')?.props.accessibilityLabel;
+        expect.soft(label()).toContain('sessionCompanion.needsYouA11y');
+        await publishCount(1, 2);
+        expect.soft(label()).toContain('sessionCompanion.needsYouA11y');
+        await publishCount(0, 3);
+        expect(label()).not.toContain('sessionCompanion.needsYouA11y');
+        await screen.unmount();
+        screen = await renderRealScreen(element);
+        expect(label()).not.toContain('sessionCompanion.needsYouA11y');
+        await publishCount(1, 4);
+        expect(label()).toContain('sessionCompanion.needsYouA11y');
     });
 
     it('puts Chat and the default tools on the bar and lists the rest, pinnable, in the shared More', async () => {

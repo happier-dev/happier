@@ -3370,6 +3370,28 @@ describe('createDefaultActionExecutor approvals', () => {
             sessionId: 's1', requestId: 'req-1', decision: 'approved',
         }, context())).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     });
+    it.each([['current', 9], ['replaced', undefined]] as const)(
+        'qualifies a held permission by the exact published occurrence (%s)', async (occurrence, observedVersion) => {
+            publishSessionResponseMachine();
+            await connectPermissionTransport();
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const { sessionRespondToPermission } = await import('../sessions');
+            const state = getStorage().getState();
+            const id = occurrence === 'current' ? 'req-1' : 'req-2';
+            state.applySessions([{ ...state.sessions.s1!, agentStateVersion: 9, agentState: {
+                requests: { [id]: { tool: 'Bash', kind: 'permission', turnId: 'turn-1', createdAt: 12 } },
+            } }]);
+            const method = 's1:' + RPC_METHODS.SESSION_PERMISSION_RESPOND;
+            rpcAcknowledgement = { then: (resolve: (reply: unknown) => void) => resolve({ ok: true, pendingAnswerLocalId: outgoing.at(-1)?.pendingAnswerLocalId }) };
+            await expect(sessionRespondToPermission('s1', {
+                id: 'req-1', turnId: 'turn-1', requestCreatedAt: 12, approved: true,
+            }, { serverId: homeId, retainNativeAnswer: true })).resolves.toMatchObject({
+                pendingAnswerLocalId: expect.any(String),
+            });
+            const attempts = outgoing.filter(request => request.method === method);
+            expect(attempts).toHaveLength(1);
+            expect(Reflect.get(attempts[0], 'pendingAnswerObservedAgentStateVersion')).toBe(observedVersion);
+        });
     it('reenters the existing answer route once when the Home proves an older daemon cannot retain the answer', async () => {
         const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
         const { PENDING_NATIVE_ANSWER_UNSUPPORTED } = await import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1');

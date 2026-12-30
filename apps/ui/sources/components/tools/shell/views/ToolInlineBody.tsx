@@ -50,6 +50,10 @@ type ToolInlineBodyProps = {
     executionRun?: ExecutionRunPromptResponseTarget;
     /** The row shows a declined request's card for this call: that card says what was asked and that the person said no. */
     declinedApprovalShown?: boolean;
+    /** The person's unsent answer on this row says how the request ended. */
+    answerSaysHowItEnded?: boolean;
+    /** The person's own answer to this question, plan or confirmation never reached the agent. */
+    answerNotSent?: boolean;
     sectionSpacing?: 'default' | 'compact';
     setHeaderActions: (node: React.ReactNode | null) => void;
 };
@@ -91,6 +95,7 @@ function ToolInlineBodyContent(props: ToolInlineBodyProps) {
         metadata: props.metadata ?? null,
         permissionDisabledReason: props.interaction?.permissionDisabledReason,
         historicalAgentId,
+        answerSaysHowItEnded: props.answerSaysHowItEnded,
     });
     if (errorDisplay.override) {
         // When a permission is denied/canceled, the tool body often has no result payload.
@@ -109,7 +114,8 @@ function ToolInlineBodyContent(props: ToolInlineBodyProps) {
 
     // A host confirmation is also materialized as a transcript tool row. Its
     // request is deduplicated there, so that row must retain the decision card.
-    if (props.sessionId && !props.executionRun && tool.permission?.status === 'pending'
+    if (props.sessionId && !props.executionRun && tool.permission
+        && (tool.permission.status === 'pending' || props.answerNotSent)
         && tool.permission.kind === 'user_action' && isSessionActionConfirmationRequest(tool.permission)) {
         return (
             <SessionActionConfirmationPromptCard
@@ -126,6 +132,7 @@ function ToolInlineBodyContent(props: ToolInlineBodyProps) {
                 serverId={props.serverId}
                 canApprovePermissions={props.interaction?.canApprovePermissions === true}
                 disabledReason={props.interaction?.permissionDisabledReason}
+                answered={tool.permission.status === 'approved' || tool.permission.status === 'denied'}
                 chrome={props.mode === 'timeline' ? 'inline' : 'card'}
             />
         );

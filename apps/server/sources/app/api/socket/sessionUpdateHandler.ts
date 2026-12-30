@@ -1415,6 +1415,7 @@ export function sessionUpdateHandler(
                 || typeof result.pendingUserActionRequestCount === "number"
                 || result.pendingRequestObservedAt !== undefined
                 || result.newAgentRequests !== undefined
+                || result.remainingNativeRequestCountsV1 !== undefined
             )
                 ? {
                     ...(typeof result.pendingPermissionRequestCount === "number"
@@ -1435,6 +1436,7 @@ export function sessionUpdateHandler(
                                 result.pendingRequestObservedAt,
                         }
                         : {}),
+                    remainingNativeRequestCountsV1: result.remainingNativeRequestCountsV1,
                     newAgentRequests: result.newAgentRequests,
                     newAgentRequestCreatedAtById: result.newAgentRequestCreatedAtById,
                 }

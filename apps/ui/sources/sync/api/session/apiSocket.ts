@@ -24,6 +24,7 @@ import {
     readRpcRequestDisposition,
     socketRpcCodec,
     type HappierSocketRole,
+    type NativeAnswerRetentionOptions,
     type SocketRpcContinuationHandler,
     type SocketRpcContent,
     waitForAccountEncryptionObservation,
@@ -370,7 +371,7 @@ export type SyncSocketMessageContext = Readonly<{
 type SyncSocketMessageHandler = (data: any, context: SyncSocketMessageContext) => void | Promise<unknown>;
 
 type SessionRpcOptions = Readonly<{
-    retainNativeAnswer?: true;
+    retainNativeAnswer?: NativeAnswerRetentionOptions;
     timeoutMs?: number | null;
     onIssued?: () => void;
     signal?: AbortSignal;

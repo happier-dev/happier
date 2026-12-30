@@ -962,12 +962,15 @@ export function useSessionComposerController({
     const transcriptSource = useSessionTranscriptSource();
     const transcriptInteraction = transcriptSource.useInteraction();
     const pendingRequestLists = transcriptSource.usePendingRequests();
+    const homeRequestCount = transcriptSource.useRemainingNativeRequestCount?.('all');
     const pendingPermissionRequests = pendingRequestLists.permissionRequests;
     const pendingQuestionRequests = React.useMemo(() => listComposerTrayQuestions(pendingRequestLists.userActionRequests, transcriptInteraction),
         [pendingRequestLists.userActionRequests, transcriptInteraction]);
     // What the composer's own text can still answer or decline: not what the Home already keeps an answer for.
     const unansweredPermissionRequests = useUnansweredRequests(transcriptSource, pendingPermissionRequests);
     const unansweredUserActionRequests = useUnansweredRequests(transcriptSource, pendingRequestLists.userActionRequests);
+    // The composer's text answers nothing either while the cards hold their answers.
+    const answersHeld = transcriptSource.useAnswersHeld?.(unansweredPermissionRequests.length + unansweredUserActionRequests.length > 0) === true;
     const unansweredQuestionRequests = React.useMemo(() => listComposerTrayQuestions(unansweredUserActionRequests, transcriptInteraction),
         [transcriptInteraction, unansweredUserActionRequests]);
     const unansweredTrayRequests = React.useMemo(() => [...unansweredPermissionRequests, ...unansweredQuestionRequests],
@@ -7041,7 +7044,7 @@ export function useSessionComposerController({
             usageLimitRecoveryCardShown: visibleUsageLimitRecoveryPresentation !== null,
             // One decision for the approval card and this line (an unknown reachability never claims "offline").
             permissionRequest: resolvePermissionRequestWait({
-                statusSaysPermission: sessionStatus.state === 'permission_required',
+                statusSaysPermission: sessionStatus.state === 'permission_required' && homeRequestCount !== 0,
                 waitsForOwner: sessionStatus.awareness.waitsForOwner,
                 presentedRequestCount: unansweredPermissionRequests.length,
                 requestsAnswered,
@@ -7756,7 +7759,7 @@ export function useSessionComposerController({
     const canAnswerFromComposer = canChooseComposerSendActions && !armedRouteContinuation && !recipientState.sessionMessage
         && !embeddedComposerControlsOnly && !isReadOnly && !isResuming
         && !externalSessionOperationShell.blocksNewOperation && composerInputEffects.composerInputLock === null
-        && transcriptInteraction.canApprovePermissions;
+        && transcriptInteraction.canApprovePermissions && !answersHeld;
     // Declining an ordinary permission and sending a message requires an available agent.
     const canRedirectPermission = canAnswerFromComposer && transcriptInteraction.machineOffline !== true;
     const waitingPlan = React.useMemo(() => canAnswerFromComposer

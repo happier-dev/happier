@@ -16,6 +16,7 @@ import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRu
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { sync } from '@/sync/sync';
+import type { RetainedSessionAnswer, SessionAnswerRequest } from '@/sync/engine/pending/readWaitingSessionAnswer';
 
 export type TranscriptTargetWindowRequest = Parameters<typeof sync.loadTargetWindowMessages>[1];
 export type TranscriptHistoryState = Readonly<{
@@ -87,6 +88,8 @@ export type SessionTranscriptSource = Readonly<{
     useAgentStateSelection<T>(select: (agentState: AgentState | null) => T): T;
     useArchivedAt?(): number | null;
     useSessionTurns?(): readonly SessionTurnV1[] | null;
+    /** The Home's answer for this exact card, including a terminal delivery refusal. */
+    useRetainedAnswer?(request: SessionAnswerRequest | null): RetainedSessionAnswer | null;
     useWorkspacePath(): string | null;
     useForkSupportSource(): SessionForkSupportSource | null;
     useAuthorship(): Readonly<{ viewerScope: ServerAccountScope | null; hasOtherNamedCollaborator: boolean }>;
@@ -101,6 +104,13 @@ export type SessionTranscriptSource = Readonly<{
     useWaitingAnswerIds?(requests: readonly Readonly<{ id: string; turnId?: string }>[]): readonly string[];
     /** Reads the kept answers once while a shown card's request waits for its computer: another device may have answered it. */
     useWaitingAnswersRead?(enabled: boolean): void;
+    /**
+     * True while an open request can't be answered yet: until the Session's queue was read once, which this asks for, an
+     * answer given elsewhere may be kept there. A failed read ends it too, and it never comes back on a mounted card.
+     */
+    useAnswersHeld?(enabled: boolean): boolean;
+    useRemainingNativeRequestCount?(kind: 'permission' | 'userAction' | 'all'): number | undefined;
+
     /** The Session's computer while it sleeps, for a request that waits for an answer; null when it doesn't or `enabled` is false. */
     useSleepingComputer?(enabled: boolean): SleepingComputer | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';

@@ -1,3 +1,4 @@
+import { readWaitingSessionAnswerMessage } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { listPendingUserActionRequestsFromSession, shouldReadTranscriptForPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
@@ -14,6 +15,10 @@ export function watchQuestionWithdrawal(address: SessionAddress, accountId: stri
         return () => {};
     }
     const read = (state: NonNullable<ReturnType<typeof readRegisteredStorageState>>) => {
+        if (readWaitingSessionAnswerMessage(state.sessionPending[address.sessionId]?.messages, request, lifetime.scope)) {
+            withdraw();
+            return;
+        }
         const activeServerId = state.sessionLocalStateScope?.serverId;
         const session = selectHomeQualifiedSession(state, address.sessionId, address.serverId, activeServerId);
         if (session === null) return;
@@ -21,7 +26,7 @@ export function watchQuestionWithdrawal(address: SessionAddress, accountId: stri
             ? readStoredSessionMessagesForAddress(state, address, { activeServerId }) : undefined;
         if (!listPendingUserActionRequestsFromSession(session, messages).some(current => matchesQuestionFormRequest(current, request))) withdraw();
     };
-    const unsubscribe = subscribeRegisteredStorageState(read, { sessions: [address.sessionId], sessionMessages: [address.sessionId] });
+    const unsubscribe = subscribeRegisteredStorageState(read, { sessions: [address.sessionId], sessionMessages: [address.sessionId], sessionPending: [address.sessionId] });
     const retirement = lifetime.onRetire(withdraw);
     const initial = readRegisteredStorageState();
     if (initial) read(initial);

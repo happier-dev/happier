@@ -316,8 +316,8 @@ async function executeRpcForwardCall(params: Readonly<{
      * The normal Socket-RPC result remains backward-compatible.
      */
     onSubmittedUnknown?: () => void;
-    /** Local signal for an owner that can keep an already submitted answer. */
-    onTargetDisconnectedAfterSubmission?: () => void;
+    /** Native transport lost the ACK after emitting to the target. */
+    onTargetAckLostAfterSubmission?: () => void;
     onSessionRunnerAbsent?: () => void;
     /** Accepted wake discovery consumes the original invocation's budget and currentness. */
     callerLifetime?: NonNullable<Parameters<typeof waitForRpcTargetAvailability>[0]['callerLifetime']>
@@ -652,6 +652,9 @@ async function executeRpcForwardCall(params: Readonly<{
                 failure = params.cancellation?.signal.aborted ? 'cancelled'
                     : error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED' ? 'disconnected'
                     : isSocketIoAckTimeoutError(error) ? 'timeout' : 'request_error';
+                if (failure === 'disconnected' || failure === 'timeout') {
+                    params.onTargetAckLostAfterSubmission?.();
+                }
                 if (failure === 'timeout' && targetRequestId) {
                     cancelRpcTarget({ io: params.io, targetSocketId: selection.target.id, targetRequestId });
                 }
@@ -742,9 +745,6 @@ async function executeRpcForwardCall(params: Readonly<{
             && error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED') throw error;
         if (requestSubmitted) params.onSubmittedUnknown?.();
         const targetDisconnected = error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED';
-        if (requestSubmitted && targetDisconnected && !params.cancellation?.signal.aborted) {
-            params.onTargetDisconnectedAfterSubmission?.();
-        }
         recordRpcCallFailure(params.scope, "request_error");
         observeRpcCall({
             scope: params.scope,

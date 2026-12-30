@@ -11,23 +11,29 @@ import { useSessionSelector } from '@/sync/store/hooks';
  * (a question) leaves `answer` out. Once the Session's process is lost, a question's answer waits until the Session is
  * resumed, which this person's answer may have begun, and any other has nothing left to act on. While the kept answer
  * can't be read yet, it says only that it loads.
+ * `notSent`: the agent never got the answer. The request `ended` before, or somebody else's answer came first
+ * (`overtaken`). This one line says both that and why.
  */
-export function PermissionAnswerWaitingNotice(props: Readonly<{ answer?: string; question?: true; loading?: boolean; testIDPrefix: string }>) {
+export function PermissionAnswerWaitingNotice(props: Readonly<{ answer?: string; question?: true; loading?: boolean;
+    notSent?: 'ended' | 'overtaken'; testIDPrefix: string }>) {
     const source = useSessionTranscriptSource();
     const { processLost } = source.useInteraction();
     const resuming = useSessionSelector(source.sessionId, source.serverId, session => session?.resumingAt != null);
-    const waits = t(!processLost ? 'session.pendingMessages.answerWaitsForComputer'
-        : props.question ? resuming ? 'session.resuming' : 'session.pendingMessages.answerWaitsForResume' : 'workflows.triggers.row.skippedStale');
+    const notSent = props.notSent ?? (processLost && !props.question ? 'ended' : null);
+    const status = t(notSent === 'overtaken' ? 'tools.askUserQuestion.anotherAnswerFirst'
+        : notSent ? 'session.pendingMessages.answerNoLongerAwaited'
+        : !processLost ? 'session.pendingMessages.answerWaitsForComputer'
+            : resuming ? 'session.resuming' : 'session.pendingMessages.answerWaitsForResume');
     return (
         <HappierBodyEdgeContext.Provider value>
             <SurfaceStateCard
-                testID={`${props.testIDPrefix}.${props.loading ? 'answer-loading' : 'answer-waiting'}`}
-                kind={props.loading ? 'loading' : 'success'}
+                testID={`${props.testIDPrefix}.${props.loading ? 'answer-loading' : notSent ? 'answer-not-sent' : 'answer-waiting'}`}
+                kind={props.loading ? 'loading' : notSent ? 'empty' : 'success'}
                 size="line"
-                iconName={props.loading ? undefined : 'clock'}
+                iconName={props.loading ? undefined : notSent ? 'minus-circle' : 'clock'}
                 accessibilitySemantics="status"
-                title={props.loading ? t('common.loading') : props.answer === undefined ? waits : `${t('tools.askUserQuestion.answered')}: ${props.answer}`}
-                reason={props.answer === undefined ? undefined : waits}
+                title={props.loading ? t('common.loading') : props.answer === undefined ? status : notSent ? props.answer : `${t('tools.askUserQuestion.answered')}: ${props.answer}`}
+                reason={props.answer === undefined ? undefined : status}
             />
         </HappierBodyEdgeContext.Provider>
     );

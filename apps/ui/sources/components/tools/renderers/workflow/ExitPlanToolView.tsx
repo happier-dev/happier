@@ -9,6 +9,7 @@ import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useTranscriptKeptAnswer } from '@/components/sessions/transcript/source/waitingAnswers';
 import { Modal } from '@/modal';
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -149,9 +150,11 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const accountId = source.useAuthorship().viewerScope?.accountId;
     const occurrenceFacts = React.useMemo(() => ({ ...pendingRequestOccurrenceFacts({ turnId, createdAt: requestCreatedAt }),
         accountId }), [accountId, requestCreatedAt, turnId]);
-    const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && permissionRequestId
-        ? { id: permissionRequestId, turnId } : null) ?? null;
+    const { waitingAnswer, unsentAnswer } = useTranscriptKeptAnswer(source, permissionRequestId && executionRun === undefined
+        ? { id: permissionRequestId, turnId: tool.permission?.turnId ?? turnId,
+            createdAt: tool.permission?.requestCreatedAt ?? requestCreatedAt } : null, isRunning);
     const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && !approval.taskStartApproved && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
+    const answersHeld = source.useAnswersHeld?.(Boolean(canInteract) && executionRun === undefined) === true;
     // Start and decline press the Agent's own offered answers. A lasting grant is no answer to a plan.
     const nativeChoices = activeRequest?.nativeChoices ?? tool.permission?.nativeChoices;
     const offered = React.useMemo(() => {
@@ -169,7 +172,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const sleepingComputer = source.useSleepingComputer?.(Boolean(canInteract) && executionRun === undefined) ?? null;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
-        canInteract && permissionRequestId && turnId ? { requestId: permissionRequestId, turnId } : null,
+        canInteract && !answersHeld && permissionRequestId && turnId ? { requestId: permissionRequestId, turnId } : null,
     );
     const declineOnly = hasRedirectDraft && !redirectsDraft;
     const hasLivePlanRequest = React.useCallback(() => {
@@ -179,7 +182,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const disabledMessage =
         resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason ?? (waitsForMachine ? 'machineAway' : undefined));
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permissionRequestId,
-        Boolean(canInteract) && !isApproving && !isRejecting && !isRequestingChanges, messageId, occurrenceFacts);
+        Boolean(canInteract) && !answersHeld && !isApproving && !isRejecting && !isRequestingChanges, messageId, occurrenceFacts);
     const handleApprove = React.useCallback(async (mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', opts?: { updatedPermissions?: unknown }) => {
         if (!approval || !sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         const permissionId = permissionRequestId;
@@ -385,8 +388,11 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const taskSave = approval?.taskSave ?? null;
     const overtaken = attempt?.status === 'overtaken';
     const showAnswer = isResponded || tool.state === 'completed' || attempt?.status === 'started';
-    const waitingChoice = waitingAnswer && waitingAnswer !== 'loading' ? readWaitingPlanAnswer(waitingAnswer, offered?.start) : null;
-    const queued = waitingChoice ? waitingChoice === 'start' : attempt?.status === 'queued';
+    const keptAnswer = waitingAnswer ?? unsentAnswer;
+    // Without the offered answers a choice's id doesn't say which one it was.
+    const keptChoice = keptAnswer && keptAnswer !== 'loading' && !(keptAnswer.nativeChoice && !offered)
+        ? readWaitingPlanAnswer(keptAnswer, offered?.start) : null;
+    const queued = waitingAnswer && keptChoice ? keptChoice === 'start' : attempt?.status === 'queued';
     const replacement = approval?.currentRequestId;
     const address = replacement ? normalizeSessionAddress(source.serverId, source.sessionId) : null;
     const state: PlanCardState = attempt?.status === 'overtaken' ? {
@@ -404,12 +410,12 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         : canInteract ? { kind: 'waiting' }
         : { kind: 'readOnly', reason: answersHere && isRunning && !canApprovePermissions ? disabledMessage : undefined };
     const hasDecision = Boolean(canInteract) && !isRequestingChanges;
-    const busy = isApproving || isRejecting;
+    const busy = isApproving || isRejecting || answersHeld;
     return {
         offerKey: approval?.offerKey, primaryAnswerRef,
         folded: state.kind === 'started' || state.kind === 'closed',
         model: {
-            ...context, content, state, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'), startHeld: approval?.startHeld,
+            ...context, content, state, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'), startHeld: approval?.startHeld, answersHeld,
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),
             onStart: hasDecision && (offered === null || offered.start) ? () => handleApprove() : undefined,
             onDecline: hasDecision && (offered === null || offered.decline) ? handleReject : undefined,
@@ -425,10 +431,11 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent onSendAgain={approval.retryTaskLinks} /> : null,
         supplement: <>
             {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="exit-plan" /> : null}
-            {answersHere && waitingAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
-                loading={waitingAnswer === 'loading'}
-                answer={waitingChoice ? t(waitingChoice === 'start' ? 'tools.exitPlanMode.approve'
-                    : waitingChoice === 'change' ? 'tools.exitPlanMode.requestChanges' : 'session.planOutput.decline') : undefined} /> : null}
+            {answersHere && keptAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"
+                loading={keptAnswer === 'loading'}
+                notSent={!unsentAnswer ? undefined : tool.permission?.status === 'canceled' ? 'ended' : 'overtaken'}
+                answer={keptChoice ? t(keptChoice === 'start' ? 'tools.exitPlanMode.approve'
+                    : keptChoice === 'change' ? 'tools.exitPlanMode.requestChanges' : 'session.planOutput.decline') : undefined} /> : null}
             {canInteract && isRequestingChanges && !mountedComposer ? (
                 <View>
                     <PermissionFeedbackInput

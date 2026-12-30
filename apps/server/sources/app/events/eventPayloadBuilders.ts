@@ -1,3 +1,4 @@
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { ExternalSessionStorageStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
@@ -281,6 +282,7 @@ export function buildUpdateSessionUpdate(
     agentState?: { value: string | null; version: number },
     projection?: {
         viewer?: SessionViewerProjectionV1;
+        remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
         active?: boolean;
         activeAt?: number;
         lastViewedSessionSeq?: number;
@@ -316,6 +318,7 @@ export function buildUpdateSessionUpdate(
     }
     const body: Record<string, unknown> = { t: 'update-session' };
     if (projection?.viewer) body.viewer = projection.viewer;
+    if (projection?.remainingNativeRequestCountsV1) body.remainingNativeRequestCountsV1 = projection.remainingNativeRequestCountsV1;
     body.id = sessionId;
     // Compatibility: some clients use `sid` for sessionId.
     body.sid = sessionId;
@@ -449,6 +452,7 @@ export function buildPendingChangedUpdate(
     data: {
         sessionId: string;
         pendingVersion: number;
+        remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
         pendingCount: number;
         pendingBlockedCount?: number;
         recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
@@ -481,6 +485,7 @@ export function buildPendingChangedUpdate(
     if (typeof data.pendingBlockedCount === "number") body.pendingBlockedCount = data.pendingBlockedCount;
     if (typeof data.pendingFromOthersCount === "number") body.pendingFromOthersCount = data.pendingFromOthersCount;
     if (data.recipient) body.recipient = data.recipient;
+    if (data.remainingNativeRequestCountsV1) body.remainingNativeRequestCountsV1 = data.remainingNativeRequestCountsV1;
     if (data.pendingExecutionRunIds?.length) body.pendingExecutionRunIds = [...data.pendingExecutionRunIds];
     if (typeof data.hasPendingResetStartDemand === "boolean") body.hasPendingResetStartDemand = data.hasPendingResetStartDemand;
     if (typeof data.changedByAccountId === "string") body.changedByAccountId = data.changedByAccountId;

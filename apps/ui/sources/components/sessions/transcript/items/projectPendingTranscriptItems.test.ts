@@ -60,14 +60,14 @@ describe('Pending presentation: one section docked at the tail', () => {
         expect(items.at(-1)).toMatchObject({ kind: 'pending-queue', pendingMessages: [blocked, second, queued] });
     });
 
-    it('leaves no row and no gap for an answer that waits for the computer, and keeps one it cannot open or that was refused', () => {
+    it('keeps the answer in Pending while its card is absent, its content is unavailable, or the agent refused it', () => {
         const kept: PendingMessage = { id: 'kept', localId: 'kept', createdAt: 5, updatedAt: 5, text: '', rawRecord: null, source: 'server_pending',
             pendingRequestedAction: { v: 3, kind: 'respond_to_agent' }, pendingNativeAnswer: { id: 'question', approved: false, decision: 'denied' } };
         const { pendingNativeAnswer: _answer, ...unopened } = kept;
         const project = (pendingMessages: PendingMessage[], discardedMessages: Parameters<typeof projectPendingTranscriptItems>[0]['discardedMessages'] = []) =>
             projectPendingTranscriptItems({ items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages, discardedMessages });
-        expect(project([kept])).toEqual([]);
-        expect(project([kept, blocked])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [blocked] }]);
+        expect(project([kept])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [kept] }]);
+        expect(project([kept, blocked])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [kept, blocked] }]);
         expect(project([unopened])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [unopened] }]);
         const refused = { ...kept, discardedAt: 6, discardedReason: 'question_answer_mismatch' as const };
         expect(project([], [refused])).toMatchObject([{ kind: 'pending-queue', discardedMessages: [refused] }]);
@@ -112,9 +112,25 @@ describe('Pending presentation: one section docked at the tail', () => {
             tool: { id: 'ask-1', name: 'AskUserQuestion', state: 'running', input: {}, createdAt: 3, startedAt: 3, completedAt: null, description: null } };
         const request = (id: string) => ({ id, tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: {}, createdAt: 3 });
         const committed = { kind: 'message' as const, id: 'msg:ask', messageId: 'ask', createdAt: 3, seq: 1 };
-        const project = (message: Message) => projectPendingTranscriptItems({ items: [committed], messageIdsOldestFirst: ['ask'],
-            messagesById: { ask: message }, pendingMessages: [], pendingUserActionRequests: [request('ask-1'), request('ask-2')] });
+        const project = (message: Message, pendingMessages: PendingMessage[] = [],
+            discardedMessages: Parameters<typeof projectPendingTranscriptItems>[0]['discardedMessages'] = []) => projectPendingTranscriptItems({
+            items: [committed], messageIdsOldestFirst: ['ask'], messagesById: { ask: message }, pendingMessages, discardedMessages,
+            pendingUserActionRequests: [request('ask-1'), request('ask-2')],
+        });
         expect(project(row).map(item => item.id)).toEqual(['msg:ask', 'pending-user-action:ask-2']);
+        const kept: PendingMessage = {
+            id: 'kept', localId: 'kept', createdAt: 4, updatedAt: 4, text: '', rawRecord: null, source: 'server_pending',
+            pendingRequestedAction: { v: 3, kind: 'respond_to_agent' },
+            pendingNativeAnswer: { id: 'ask-1', approved: true, requestCreatedAt: 3 },
+        };
+        expect(project(row, [kept]).map(item => item.id)).toEqual(['msg:ask', 'pending-user-action:ask-2']);
+        // Taking a given question back answers nothing: no row while it waits, and its own row when it came too late.
+        const takenBack: PendingMessage = { ...kept, id: 'taken-back', localId: 'taken-back',
+            pendingNativeAnswer: { id: 'elsewhere', turnId: 'turn', requestCreatedAt: 3, disposition: 'take_back', handoverLocalId: 'given' } };
+        expect(project(row, [takenBack]).map(item => item.id)).toEqual(['msg:ask', 'pending-user-action:ask-2']);
+        const late = { ...takenBack, pendingNativeAnswer: { ...takenBack.pendingNativeAnswer!, id: 'ask-1' },
+            discardedAt: 6, discardedReason: 'permission_request_not_found' as const };
+        expect(project(row, [], [late])).toContainEqual(expect.objectContaining({ kind: 'pending-queue', discardedMessages: [late] }));
         // The computer lost the process that asked: the ended row can't be answered, the waiting request can.
         expect(project({ ...row, tool: { ...row.tool, state: 'error' } }).map(item => item.id))
             .toEqual(['msg:ask', 'pending-user-action:ask-1', 'pending-user-action:ask-2']);

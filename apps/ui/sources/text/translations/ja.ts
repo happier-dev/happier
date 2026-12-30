@@ -11564,6 +11564,7 @@ localTailscale: {
           count > 0 ? `保留中 (+${count})` : "保留中",
         updatesWaiting: ({ count }: { count: number }) => `次のターンを待つ更新 ${count} 件`,
         answerWaitsForComputer: 'エージェントのコンピューターが起動すると届きます',
+        answerNoLongerAwaited: '未送信です。エージェントはこの回答を待つのをやめました。',
         answerWaitsForResume: 'セッションが再開されるとエージェントに届きます',
         answerComputerAsleep: 'エージェントのコンピューターはスリープ中です。',
         answerWakesComputer: '回答すると起動します。',

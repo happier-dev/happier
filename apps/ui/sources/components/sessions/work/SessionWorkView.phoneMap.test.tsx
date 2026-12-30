@@ -741,9 +741,10 @@ describe('phone Work List → Map', () => {
             const option = await waitForHomeGovernance(() => {
                 const choice = screen.findHostByTestId('ask-user-question.option:0:0');
                 expect(choice, screen.getTextContent()).toBeTruthy();
+                // It takes an answer once the Session's queue was read.
+                expect(choice?.props.accessibilityState?.disabled).not.toBe(true);
                 return choice;
             });
-            expect(option?.props.accessibilityState?.disabled).not.toBe(true);
             await pressTestInstanceAsync(option, 'Plain text');
             const submit = screen.findByTestId('ask-user-question.submit');
             expect(submit, screen.getTextContent()).not.toBeNull();
@@ -1007,6 +1008,8 @@ describe('phone Work List → Map', () => {
             const option = await waitForHomeGovernance(() => {
                 const choice = screen.findHostByTestId('ask-user-question.option:0:0');
                 expect(choice).not.toBeNull();
+                // It takes an answer once the Session's queue was read.
+                expect(choice?.props.accessibilityState?.disabled).not.toBe(true);
                 return choice!;
             });
             await pressTestInstanceAsync(option, 'Plain text');
@@ -1015,7 +1018,11 @@ describe('phone Work List → Map', () => {
             await screen.pressByTestIdAsync('session-work-needs-you-next');
             expect(screen.findHostByTestId(`session-work-needs-you-prompts:${helperKey}`)).not.toBeNull();
             await screen.pressByTestIdAsync('session-work-needs-you-next');
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('ask-user-question.submit')).not.toBeNull());
+            await waitForHomeGovernance(() => {
+                const submit = screen.findHostByTestId('ask-user-question.submit');
+                expect(submit).not.toBeNull();
+                expect(submit?.props.accessibilityState?.disabled).not.toBe(true);
+            });
             await screen.pressByTestIdAsync('ask-user-question.submit');
             await waitForHomeGovernance(() => expect(answers, JSON.stringify({ requests: [...new Set(requests)], calls }))
                 .toEqual([expect.objectContaining({ id: requestId, turnId, requestCreatedAt: createdAt,

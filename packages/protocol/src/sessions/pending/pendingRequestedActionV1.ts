@@ -149,6 +149,7 @@ export const PendingNativeAnswerMethodV1Schema = lazyZodSchema(() => z.enum([
   RPC_METHODS.SESSION_USER_ACTION_ANSWER,
 ]));
 export const PendingNativeAnswerLocalIdV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{32}$/)));
+export const PendingNativeAnswerObservedAgentStateVersionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 const PendingNativeAnswerFrameV1Schema = lazyZodSchema(() => z.strictObject({
   localId: PendingNativeAnswerLocalIdV1Schema,
   method: PendingNativeAnswerMethodV1Schema,

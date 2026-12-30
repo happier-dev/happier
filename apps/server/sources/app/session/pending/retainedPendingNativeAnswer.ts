@@ -17,6 +17,7 @@ import { resolveSessionAccountChangePublications } from '@/app/session/changeTra
 import {
     readCurrentCommittedSessionInputMachineTargetForSessionInTx, readStoredSessionMachineBinding, sameMachineTarget,
 } from '@/app/session/messages/sessionInputAdmission';
+import { readRemainingNativeRequestCountsInTx } from '@/app/session/personal/pendingRequestAttention';
 import { isStoredSessionProcessLost } from '@/app/session/turns/parseSessionTurnState';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { logger } from '@/utils/logging/log';
@@ -38,9 +39,10 @@ async function publishNativeAnswerChangeInTx(tx: Tx, input: Readonly<{
     sessionId: string; changedByAccountId: string; position?: number;
 }>) {
     const state = await applyPendingSessionStateChange({ tx, sessionId: input.sessionId, pendingQueueSeq: input.position });
+    const remainingNativeRequestCountsV1 = await readRemainingNativeRequestCountsInTx(tx, input.sessionId);
     afterTx(tx, () => {
         void emitPendingChanged({
-            ...state, sessionId: input.sessionId, changedByAccountId: input.changedByAccountId,
+            ...state, remainingNativeRequestCountsV1, sessionId: input.sessionId, changedByAccountId: input.changedByAccountId,
             recipientCursors: resolveSessionAccountChangePublications(state.recipientCursors),
         })
             .catch(error => logger.warn({ module: 'session-pending-publication', sessionId: input.sessionId, error },
@@ -54,6 +56,7 @@ export async function retainPendingNativeAnswer(input: Readonly<{
     method: PendingNativeAnswerV1['method'];
     authorization: PendingNativeAnswerV1['authorization'];
     callParams: unknown;
+    observedAgentStateVersion?: number;
     readAdmittedWakeInTx: (tx: Tx, input: Readonly<{
         sessionId: string; localId: string; target: SessionInputMachineTargetV1; requestedAt: Date;
     }>) => Promise<Readonly<{
@@ -66,7 +69,7 @@ export async function retainPendingNativeAnswer(input: Readonly<{
     return await inPendingQueuePositionTx(sessionId, async tx => {
         const session = await tx.session.findUnique({ where: { id: sessionId }, select: {
             accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true,
-            publisherGenerationLastActiveAt: true, latestTurnStatus: true, lastRuntimeIssue: true,
+            publisherGenerationLastActiveAt: true, latestTurnStatus: true, latestTurnId: true, lastRuntimeIssue: true, agentStateVersion: true,
         } });
         if (!session) return refusal('target_unavailable');
 
@@ -106,6 +109,10 @@ export async function retainPendingNativeAnswer(input: Readonly<{
         if (wake === 'not_started_by_answer') return refusal(PENDING_NATIVE_ANSWER_UNSUPPORTED);
         const receipt: RetainedPendingNativeAnswerReceipt = {
             v: 1, kind: 'native_answer', method, authorization, target,
+            ...(mode === 'e2ee' && input.observedAgentStateVersion === session.agentStateVersion ? {
+                observedAgentStateVersion: input.observedAgentStateVersion,
+                ...(session.latestTurnId ? { observedTurnId: session.latestTurnId } : {}),
+            } : {}),
             ...(wake ? { managedWakeTarget: wake.target } : {}),
         };
         const position = await peekNextPendingQueuePosition(tx, sessionId);

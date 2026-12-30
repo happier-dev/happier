@@ -857,6 +857,7 @@ function hasSafeCacheOnlySessionProjectionFields(updateBody: any): boolean {
         updateBody.viewer !== undefined
         || updateBody.currentStorageState !== undefined
         || typeof updateBody.lastViewedSessionSeq === 'number'
+        || updateBody.remainingNativeRequestCountsV1 !== undefined
         || typeof updateBody.pendingPermissionRequestCount === 'number'
         || typeof updateBody.pendingUserActionRequestCount === 'number'
         || typeof updateBody.pendingRequestObservedAt === 'number'
@@ -892,7 +893,7 @@ function buildCacheOnlySessionProjectionPatch(params: Readonly<{
     onRuntimeActivityResyncRequired?: SessionRuntimeActivityResyncHandler;
 }>): Partial<SessionListRenderableSession> {
     const { renderable, updateBody, updateSeq, updateCreatedAt } = params;
-    const viewer = resolveSessionViewerProjectionUpdate(updateBody.viewer, renderable.viewer);
+    const viewer = resolveSessionViewerProjectionUpdate(updateBody.viewer, renderable.viewer, updateBody.remainingNativeRequestCountsV1, updateBody);
     const nextSessionSeq = computeNextSessionSeqFromUpdate({
         currentSessionSeq: renderable.seq ?? 0,
         updateType: 'update-session',
@@ -1445,7 +1446,7 @@ export async function handleUpdateContainer(params: {
     const getSessionApplyBaseForSource = (sessionId: string) => {
         const session = getSocketSessionApplyBase(sessionId);
         return session && (!projectionServerId || areServerProfileIdentifiersEquivalent(
-            session.serverId ?? getActiveServerSnapshot().serverId, projectionServerId,
+            session.serverId || getActiveServerSnapshot().serverId, projectionServerId,
         )) ? session : undefined;
     };
     const messageSessionId = updateData.body.t === 'new-message' || updateData.body.t === 'message-updated'
@@ -1723,16 +1724,17 @@ export async function handleUpdateContainer(params: {
         // on the queued session (`getSocketSessionApplyBase`), so deferring it would let a newer
         // `pending-changed` apply first and then be overwritten by this older, smaller count.
         // Only the ROW RETIREMENT has to wait for the messages it is the receipt for.
-        const state = storage.getState();
-        const session = getSocketSessionApplyBase(sessionId);
+        const session = getSessionApplyBaseForSource(sessionId);
+        const counts = updateData.body.remainingNativeRequestCountsV1;
         if (!session) {
             const address = getProjectionAddress(sessionId);
             const cachedRenderable = address ? readSessionListRenderable(address) : undefined;
             if (address && cachedRenderable) {
+                const viewer = resolveSessionViewerProjectionUpdate(undefined, cachedRenderable.viewer, counts);
                 applySessionListRenderablePatches([
                     {
                         address,
-                        patch: pendingPatch,
+                        patch: viewer === cachedRenderable.viewer ? pendingPatch : { ...pendingPatch, viewer },
                     },
                 ]);
                 requestVisibleCacheOnlySessionHydration({
@@ -1755,6 +1757,7 @@ export async function handleUpdateContainer(params: {
             enqueueSocketSessionApplyGuarded(applySessions, [{
                 ...session,
                 ...pendingPatch,
+                viewer: resolveSessionViewerProjectionUpdate(undefined, session.viewer, counts),
             }], shouldContinue);
             // Publish the receipt frontier before yielding or starting its recipient refresh.
             flushQueuedSocketSessionApplies(applySessions, [sessionId]);
@@ -2029,6 +2032,9 @@ export async function handleUpdateContainer(params: {
         const tupleApplyCurrentness = classifySessionTupleApplyCurrentness(currentSession, sourceRequestTuple);
         let nextSession = reconcileSessionLifecycleProjection(currentSession,
             reconcileSessionTupleProjection(currentSession, resolvedUpdate.nextSession));
+        const currentViewer = resolveSessionViewerProjectionUpdate(updateData.body.viewer, currentSession.viewer,
+            updateData.body.remainingNativeRequestCountsV1, updateData.body);
+        if (nextSession.viewer !== currentViewer) nextSession = { ...nextSession, viewer: currentViewer };
         if (updateData.body.metadataDocument === 'omitted') {
             const admission = observeSessionListDocumentVersions(nextSession[SESSION_LIST_DOCUMENT_ADMISSION], {
                 metadataVersion: updateData.body.metadataVersion, metadataLayoutVersion: updateData.body.metadataLayoutVersion,

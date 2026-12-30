@@ -6,6 +6,7 @@ import {
   createSocketRpcAbortError,
   markRpcRequestDisposition,
   readRpcRequestDisposition,
+  type NativeAnswerRetentionOptions,
 } from '@happier-dev/sync-client';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
@@ -62,7 +63,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   payload: A;
   context: Extract<ResolvedServerAccountRequestContext, { scope: 'scoped' }>;
   operationTimeoutMs: number | null;
-  retainNativeAnswer?: true;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   networkMode?: 'background-task';
   onIssued?: () => void;
   signal?: AbortSignal;
@@ -128,7 +129,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
         params: params.payload,
         content: { mode: 'plain' },
         timeoutMs: params.operationTimeoutMs,
-        ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
         onIssued: params.onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -171,7 +172,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       params: params.payload,
       content: { mode: 'e2ee', cipher: sessionEncryption },
       timeoutMs: params.operationTimeoutMs,
-      ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
+      ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
       onIssued: params.onIssued,
       signal: params.signal,
       transferRouting: params.transferRouting,
@@ -194,7 +195,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   method: string;
   payload: A;
   timeoutMs?: number | null;
-  retainNativeAnswer?: true;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   onIssued?: () => void;
   signal?: AbortSignal;
   transferRouting?: SessionTransferRoutingV1;
@@ -226,7 +227,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     try {
       return await apiSocket.sessionRPC<R, A>(sessionId, params.method, params.payload, {
         timeoutMs: operationTimeoutMs,
-        ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
         onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -248,7 +249,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
         payload: params.payload,
         context: retryContext,
         operationTimeoutMs,
-        ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
+        ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
         onIssued,
         signal: params.signal,
         transferRouting: params.transferRouting,
@@ -261,7 +262,7 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
     payload: params.payload,
     context,
     operationTimeoutMs,
-    ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
+    ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
     onIssued,
     signal: params.signal,
     transferRouting: params.transferRouting,
@@ -274,7 +275,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   method: string;
   payload: A;
   timeoutMs?: number | null;
-  retainNativeAnswer?: true;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   onIssued?: () => void;
   signal?: AbortSignal;
   networkMode?: 'background-task';
@@ -297,7 +298,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   if (context.scope === 'active') {
     const active = apiSocket.trySessionRpcForAccountScope<R>(params.scope, sessionId, params.method, params.payload, {
       timeoutMs: typeof params.timeoutMs === 'number' ? context.timeoutMs : null,
-      ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
+      ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
       onIssued: params.onIssued,
       signal: params.signal,
       transferRouting: params.transferRouting,
@@ -319,7 +320,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
     payload: params.payload,
     context,
     operationTimeoutMs: typeof params.timeoutMs === 'number' ? context.timeoutMs : null,
-    ...(params.retainNativeAnswer ? { retainNativeAnswer: true } : {}),
+    ...(params.retainNativeAnswer ? { retainNativeAnswer: params.retainNativeAnswer } : {}),
     onIssued: params.onIssued,
     signal: params.signal,
     networkMode: params.networkMode,

@@ -236,6 +236,12 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
                 {children}
             </AppSessionTranscriptSourceProvider>,
         });
+        // It takes an answer once the Session's queue was read.
+        await waitForHomeGovernance(() => {
+            const allow = positive.findHostByTestId('permission-footer.allow');
+            expect(allow).not.toBeNull();
+            expect(allow?.props.disabled).not.toBe(true);
+        });
         await positive.pressByTestIdAsync('permission-footer.allow');
         expect(sessionRequests).toEqual([expect.objectContaining({
             method: expect.stringContaining('exec-1'),

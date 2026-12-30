@@ -6,6 +6,25 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 
 import { isPendingOutboxProjectionVisible } from './pendingOutboxProjectionIdentity';
 
+export type SessionAnswerRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null }>;
+export type RetainedSessionAnswer = Readonly<{
+    state: 'waiting' | 'notSent';
+    answer: PendingNativeAnswerContent;
+}>;
+
+export function matchesRetainedSessionAnswer(message: PendingMessage, request: SessionAnswerRequest): boolean {
+    const answer = message.pendingNativeAnswer;
+    if (answer?.id !== request.id) return false;
+    if ('discardedAt' in message) {
+        // A handover that came too late answered nothing, so its own row says so.
+        return !('disposition' in answer) && 'discardedReason' in message && message.discardedReason === 'permission_request_not_found'
+            && request.turnId === answer.turnId
+            && request.createdAt != null && request.createdAt === answer.requestCreatedAt;
+    }
+    return (request.turnId === undefined || answer.turnId === request.turnId)
+        && (request.createdAt == null || answer.requestCreatedAt === undefined || answer.requestCreatedAt === request.createdAt);
+}
+
 /** Match the local receipt before reading the durable queue's refusal for it. */
 export function readRetainedSessionAnswerOutcome(
     discarded: readonly DiscardedPendingMessage[] | undefined,
@@ -38,7 +57,7 @@ function hasOpeningSessionAnswer(
 
 export function readWaitingSessionAnswer(
     messages: readonly PendingMessage[] | undefined,
-    request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null,
+    request: SessionAnswerRequest | null,
     scope?: ServerAccountScope | null,
 ): WaitingSessionAnswer | null {
     if (!request) return null;
@@ -54,18 +73,13 @@ function listKept(
     scope?: ServerAccountScope | null,
 ): readonly KeptMessage[] {
     if (!request) return [];
-    return (messages ?? []).filter((message): message is KeptMessage => {
-        const kept = message.pendingNativeAnswer;
-        return kept?.id === request.id
-            && (request.turnId === undefined || kept.turnId === request.turnId)
-            && (request.createdAt == null || kept.requestCreatedAt === undefined || kept.requestCreatedAt === request.createdAt)
-            && isPendingOutboxProjectionVisible(message, scope);
-    });
+    return (messages ?? []).filter((message): message is KeptMessage => matchesRetainedSessionAnswer(message, request)
+        && isPendingOutboxProjectionVisible(message, scope));
 }
 
 export function readWaitingSessionAnswerMessage(
     messages: readonly PendingMessage[] | undefined,
-    request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null,
+    request: SessionAnswerRequest | null,
     scope?: ServerAccountScope | null,
 ): KeptMessage<PendingNativeAnswerContent> | null {
     return listKept(messages, request, scope)
@@ -83,10 +97,22 @@ export function readWaitingQuestionHandover(
     return newest;
 }
 
+export function readRetainedSessionAnswerMessage(
+    queue: Readonly<{ messages: readonly PendingMessage[]; discarded: readonly DiscardedPendingMessage[] }> | undefined,
+    request: SessionAnswerRequest | null,
+    scope?: ServerAccountScope | null,
+): KeptMessage<PendingNativeAnswerContent> | (DiscardedPendingMessage & Readonly<{ pendingNativeAnswer: PendingNativeAnswerContent }>) | null {
+    if (!request) return null;
+    return readWaitingSessionAnswerMessage(queue?.messages, request, scope)
+        ?? queue?.discarded.filter((message): message is DiscardedPendingMessage & Readonly<{ pendingNativeAnswer: PendingNativeAnswerContent }> =>
+            matchesRetainedSessionAnswer(message, request) && isPendingOutboxProjectionVisible(message, scope)).at(-1)
+        ?? null;
+}
+
 /** Requests whose controls wait for the Home’s kept answers to open or reach the computer. */
 export function listWaitingSessionAnswerIds(
     messages: readonly PendingMessage[] | undefined,
-    requests: readonly Readonly<{ id: string; turnId?: string }>[],
+    requests: readonly SessionAnswerRequest[],
     scope?: ServerAccountScope | null,
 ): readonly string[] {
     if (requests.length > 0 && hasOpeningSessionAnswer(messages, scope)) return requests.map(request => request.id);

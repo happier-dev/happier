@@ -1,4 +1,5 @@
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
+import { readSessionViewerRemainingNativeRequestCount } from '@/sync/domains/session/readState/sessionViewer';
 import * as React from 'react';
 import { listPendingPermissionRequests } from '@/utils/sessions/sessionUtils';
 import { View } from 'react-native';
@@ -6,7 +7,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
-import { storage, useSessionProjectScmStatus, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
+import { storage, useSessionListRowSelector, useSessionProjectScmStatus, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
 import { useShallow } from 'zustand/react/shallow';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
@@ -111,24 +112,28 @@ function useSessionCockpitTabFacts(sessionId: string, serverId?: string | null):
     const { machineAway } = useSessionMachineAway(sessionId, serverId);
     const select = React.useMemo(() => {
         let source: Session | null | undefined;
-        let facts = { serverId: null as string | null, agentId: '', pendingPermissions: '[]' };
+        let facts = { serverId: null as string | null, agentId: '', pendingPermissions: '[]', homeCount: undefined as number | undefined };
         return (session: Session | null) => {
             if (session === source) return facts;
             source = session;
-            const asking = withRequestsHeldByAwayMachine(session, machineAway);
+            const homeCount = readSessionViewerRemainingNativeRequestCount(session, 'all');
+            const asking = homeCount === undefined ? withRequestsHeldByAwayMachine(session, machineAway) : null;
             facts = {
                 serverId: session?.serverId ?? null,
                 // A session whose Agent cannot be named has no brand for this tab (see below).
                 agentId: (session ? readSessionPresentationAgentId(session) : null) ?? '',
+                homeCount,
                 pendingPermissions: JSON.stringify(asking ? listPendingPermissionRequests(asking).map(({ id, turnId }) => ({ id, turnId })) : []),
             };
             return facts;
         };
     }, [machineAway]);
-    const { pendingPermissions, ...facts } = useSessionSelector(sessionId, serverId, useShallow(select));
+    const { pendingPermissions, homeCount, ...facts } = useSessionSelector(sessionId, serverId, useShallow(select));
+    const rowCount = useSessionListRowSelector(homeCount === undefined ? serverId : null, sessionId, row =>
+        readSessionViewerRemainingNativeRequestCount(row, 'all'));
     const requests = React.useMemo(() => JSON.parse(pendingPermissions) as readonly PendingPermissionRef[], [pendingPermissions]);
     const answeredIds = useSessionWaitingAnswerIds(sessionId, requests);
-    return { ...facts, pendingPermissionCount: withoutAnswered(requests, answeredIds).length };
+    return { ...facts, pendingPermissionCount: homeCount ?? rowCount ?? withoutAnswered(requests, answeredIds).length };
 }
 
 export function useSessionCockpitTabDefinitions(props: Pick<SessionCockpitTabBarProps,
@@ -138,7 +143,7 @@ export function useSessionCockpitTabDefinitions(props: Pick<SessionCockpitTabBar
         () => normalizeSessionAddress(sessionServerId, props.sessionId),
         [props.sessionId, sessionServerId],
     );
-    const tabFacts = useSessionCockpitTabFacts(props.sessionId, props.serverId);
+    const tabFacts = useSessionCockpitTabFacts(props.sessionId, sessionServerId ?? props.serverId);
     const pendingNavigationAddress = React.useMemo(
         () => normalizeSessionAddress(props.serverId ?? tabFacts.serverId, props.sessionId),
         [props.serverId, props.sessionId, tabFacts.serverId],

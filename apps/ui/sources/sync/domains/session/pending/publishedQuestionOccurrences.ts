@@ -19,7 +19,7 @@ export function projectPublishedQuestionOccurrences(
         .map(request => ({ ...scope, sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request) }));
 }
 
-function readPublishedQuestionSource(
+export function readScopedSessionForPendingAnswer(
     state: StorageState | null, scope: ServerAccountScope, sessionId: string,
     lifetime = readCurrentServerCredentialAccountScopeLifetime(scope.serverId),
 ): Session | null {
@@ -32,7 +32,7 @@ function readPublishedQuestionSource(
 }
 
 export function hasPublishedQuestionSource(scope: ServerAccountScope, sessionId: string): boolean {
-    const session = readPublishedQuestionSource(readRegisteredStorageState(), scope, sessionId);
+    const session = readScopedSessionForPendingAnswer(readRegisteredStorageState(), scope, sessionId);
     return session !== null && (session.agentState != null || session.pendingUserActionRequestCount === 0);
 }
 
@@ -40,7 +40,7 @@ function readPublishedQuestions(
     state: StorageState | null, scope: ServerAccountScope, sessionId: string, lifetime?: ServerAccountScopeLifetime,
 ) {
     if (!state) return null;
-    const session = readPublishedQuestionSource(state, scope, sessionId, lifetime);
+    const session = readScopedSessionForPendingAnswer(state, scope, sessionId, lifetime);
     if (!session) return null;
     const activeServerId = state.sessionLocalStateScope?.serverId;
     const requests = listPendingRequestListsFromSession(session, undefined,

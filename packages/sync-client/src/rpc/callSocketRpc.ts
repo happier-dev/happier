@@ -250,6 +250,8 @@ async function isReadOnlyMachineRpcMethodLazy(method: string): Promise<boolean> 
   return isReadOnlyMachineRpcMethod(method);
 }
 
+export type NativeAnswerRetentionOptions = true | Readonly<{ observedAgentStateVersion: number }>;
+
 export async function callSocketRpc<R>(params: Readonly<{
   socket: SocketRpcSocket; target: Readonly<{ kind: 'session' | 'machine'; id: string }>;
   method: string; params: unknown; content: SocketRpcContent;
@@ -264,7 +266,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   originalActionEnvelope?: ExternalActionRequestEnvelope;
   workflowProjectFilesCopy?: SocketRpcWorkflowProjectFilesCopyV1;
   signal?: AbortSignal; onIssued?: () => void; requestId?: string;
-  retainNativeAnswer?: true;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   origin?: RequestOrigin;
   /** Send cooperative cancellation while retaining this call's result custody. */
   waitForResultOnCancel?: boolean;
@@ -355,6 +357,8 @@ export async function callSocketRpc<R>(params: Readonly<{
       method: answeringClient ? `${params.target.id}:${ANSWERING_CLIENT_RPC_PREFIX_V1}${params.method}` : method,
       params: encoded,
       ...(params.retainNativeAnswer ? { pendingAnswerLocalId: callId } : {}),
+      ...(typeof params.retainNativeAnswer === 'object'
+        ? { pendingAnswerObservedAgentStateVersion: params.retainNativeAnswer.observedAgentStateVersion } : {}),
       ...(params.content.mode === 'e2ee' && params.content.responseContentVersion === 1
         && params.target.kind === 'machine' && supportsSocketRpcResponseContentV1(params.method)
         ? { responseContentVersion: 1 as const } : {}),

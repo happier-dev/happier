@@ -11801,6 +11801,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             count > 0 ? `Ожидает (+${count})` : "Ожидает",
           updatesWaiting: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} обновление ждёт следующего хода` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} обновления ждут следующего хода` : `${count} обновлений ждут следующего хода`,
           answerWaitsForComputer: 'Агент получит ответ, когда его компьютер включится',
+          answerNoLongerAwaited: 'Не отправлено. Агент перестал ждать этот ответ.',
           answerWaitsForResume: 'Агент получит ответ, когда сеанс будет возобновлён',
           answerComputerAsleep: 'Компьютер агента спит.',
           answerWakesComputer: 'Ваш ответ разбудит его.',

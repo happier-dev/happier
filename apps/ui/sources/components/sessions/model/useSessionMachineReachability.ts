@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { useMachinePresenceSummary } from './useMachinePresenceSummary';
 import {
     resolveSessionMachineReachability,
@@ -17,7 +19,7 @@ export function useSessionReachableMachineTarget(sessionId: string, serverId?: s
     return useSessionMachineTarget(resolvedSessionId, serverId);
 }
 
-export function useSessionMachineReachability(sessionId: string, serverId?: string | null): Readonly<{
+export function useSessionMachineReachability(sessionId: string, serverId?: string | null, observedSession?: Session | null): Readonly<{
     machineReachable: boolean;
     machineOnline: boolean;
     machineRpcTargetAvailable: boolean;
@@ -30,8 +32,12 @@ export function useSessionMachineReachability(sessionId: string, serverId?: stri
     sleepingComputer: SleepingComputer | null;
 }> {
     const machineTarget = useSessionReachableMachineTarget(sessionId, serverId);
-    const displayIdentity = useSessionMachineDisplayIdentity(sessionId, serverId);
-    const resolvedMachineId = machineTarget?.machineId ?? (displayIdentity.machineId || null);
+    const observedMetadata = React.useMemo(() => observedSession === undefined || observedSession === null ? undefined
+        : readSessionOwnerMetadataView(observedSession) ?? undefined, [observedSession]);
+    const displayIdentity = useSessionMachineDisplayIdentity(sessionId, serverId, observedMetadata);
+    const resolvedMachineId = (observedMetadata === undefined
+        ? machineTarget?.machineId ?? displayIdentity.machineId
+        : displayIdentity.machineId) || null;
 
     const presence = useMachinePresenceSummary(serverId, resolvedMachineId);
     const machineKnown = presence.machineIsKnown ?? presence.reachability !== 'unknown';
@@ -43,7 +49,7 @@ export function useSessionMachineReachability(sessionId: string, serverId?: stri
     });
     const machineReachability = presence.reachability;
 
-    const machineRpcTargetAvailable = Boolean(machineTarget?.basePath) && machineReachable;
+    const machineRpcTargetAvailable = Boolean(machineTarget?.basePath && machineTarget.machineId === resolvedMachineId && machineReachable);
 
     const machineLastSeenAt = presence.lastSeenAt ?? null;
     // The same presence owner the Machines rail and picker read: native lifecycle words only, never connectivity.

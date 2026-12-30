@@ -82,6 +82,38 @@ describe('QuestionSendGroup', () => {
     expect(withdraw).toBeUndefined();
   });
 
+  it('restores a lone composer reply when the group keeps a question whose editor already left', async () => {
+    const first = { ...question('q1'), replyFromComposer: vi.fn(async () => 'sent' as const) };
+    let kept!: (result: 'waiting') => void;
+    const second = {
+      ...question('q2'),
+      send: vi.fn(() => new Promise<'waiting'>(resolve => { kept = resolve; })),
+      sendDetached: vi.fn(async () => 'waiting' as const),
+      watchWithdrawal: () => () => {},
+    };
+    let readComposerReplyId!: () => string | null;
+    function Tray({ showSecond }: { showSecond: boolean }) {
+      const group = useInlineQuestionSendGroup(true)!;
+      readComposerReplyId = group.readComposerReplyId;
+      return <>
+        <InlineQuestionSet group={group} single={!showSecond} onResults={() => {}}>
+          <ReadyQuestionEntry question={first} ready={false} />
+          {showSecond ? <ReadyQuestionEntry question={second} ready /> : null}
+        </InlineQuestionSet>
+        <QuestionSendBar group={group} chrome="inline" />
+      </>;
+    }
+    const screen = await renderScreen(<Tray showSecond />);
+    await screen.pressByTestIdAsync('question-group-send');
+    await screen.update(<Tray showSecond={false} />);
+    await act(async () => kept('waiting'));
+
+    expect(readComposerReplyId()).toBe('q1');
+    expect(screen.getTextContent()).toContain('sessionWork.needsYou.answered:{"answered":0,"total":1}');
+    expect(second.send).toHaveBeenCalledOnce();
+    expect(second.sendDetached).not.toHaveBeenCalled();
+  });
+
   it('counts every grouped question and sends only the answered ones', async () => {
     const first = question('q1');
     const second = question('q2');

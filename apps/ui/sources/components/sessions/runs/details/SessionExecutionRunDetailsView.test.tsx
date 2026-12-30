@@ -33,7 +33,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { createDeferred, createPendingMessageFixture, createSessionFixture, flattenTestStyle,
     flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -204,6 +204,7 @@ let loseRunSendReply: boolean;
 let loseNextSessionSendReply: boolean;
 let waitReply: (() => Promise<unknown>) | undefined;
 let pendingVersion = 1;
+let keptRunAnswer: Readonly<Record<string, unknown>> | undefined;
 /** Holds the App's next read of the Run's queue: Home has answered, the answer is still on its way. */
 let delayedPendingRead: Readonly<Record<'asked' | 'answer', ReturnType<typeof createDeferred<void>>>> | undefined;
 let sidechainHistory: ReturnType<typeof SessionMessagesPageV1Schema.parse> | undefined;
@@ -398,6 +399,7 @@ beforeEach(async ({ task }) => {
     pendingActionApproval = undefined;
     sidechainHistory = undefined;
     pendingRows.length = 0;
+    keptRunAnswer = undefined;
     pendingVersion = 1;
     delayedPendingRead = undefined;
     runState = createRun();
@@ -475,6 +477,10 @@ beforeEach(async ({ task }) => {
                 // Serve that tuple's CAS through the shared persistence boundary.
                 if (request.method === 'GET' && sessionMetadata.writes.length === 0) {
                     const session = getStorage().getState().sessions.s1;
+                    if (keptRunAnswer && session) {
+                        const { session: projected } = createPlainSessionByIdResponseFixture(session);
+                        return Response.json({ session: { ...projected, pendingVersion: 1, pendingCount: 0 } });
+                    }
                     const { ownerMetadata, ...sharedRecord } = createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: session?.active ?? true,
                         metadata: readSessionOwnerMetadataView(session ?? {}) ?? { path: '/worktree', host: 'localhost' },
                     });
@@ -518,7 +524,7 @@ beforeEach(async ({ task }) => {
                 if (request.url.searchParams.get('scope') === 'sidechain' && sidechainHistory) return Response.json(sidechainHistory);
                 if (request.path.includes('/messages') && initialHistoryResponse) return initialHistoryResponse;
                 return Response.json(request.path.endsWith('/pending')
-                    ? { pending: request.path.includes('/execution-runs/run_1/') ? pendingRows : [],
+                    ? { pending: request.path.includes('/execution-runs/run_1/') ? pendingRows : keptRunAnswer ? [keptRunAnswer] : [],
                         discarded: [], pendingVersion, pendingCount: pendingRows.length }
                     : SessionMessagesPageV1Schema.parse({ messages: [], hasMore: false, nextBeforeSeq: null }));
             }
@@ -2589,6 +2595,27 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         } } }]));
     }
     const runRequestId = 'execution-run:run_1:occurrence:ask';
+
+    it('reads the exact kept answer for a permission on the cold attached Run', async () => {
+        runState = createRun();
+        keptRunAnswer = {
+            localId: 'd'.repeat(32), position: 0, createdAt: 2, updatedAt: 2, messageRole: 'user',
+            authorAccountId: 'account-1', requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued',
+            content: { t: 'plain', v: { id: runRequestId, requestCreatedAt: 1, approved: true } },
+        };
+        getStorage().setState({ sessionPending: {} });
+        await publishRequests();
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1 }]);
+        await mount(); await loaded();
+        const { readRetainedSessionAnswerMessage } = await import('@/sync/engine/pending/readWaitingSessionAnswer');
+        await vi.waitFor(() => {
+            expect(screen.findAllByType(PermissionPromptCard).map(card => card.props.request.id)).toEqual([runRequestId]);
+            const queue = getStorage().getState().sessionPending.s1;
+            expect(readRetainedSessionAnswerMessage(queue, { id: runRequestId, createdAt: 1 }, { serverId, accountId: 'account-1' })
+                ?.pendingNativeAnswer).toMatchObject({ id: runRequestId, approved: true });
+        });
+        expect(httpReads.some(request => request.path === '/v2/sessions/s1/pending')).toBe(true);
+    });
 
     it.each(['before its transcript marker', 'from its transcript marker'] as const)(
         'asks on the Run’s own page, once, and sends the answer to the Session’s own decision (opened %s)', async opened => {

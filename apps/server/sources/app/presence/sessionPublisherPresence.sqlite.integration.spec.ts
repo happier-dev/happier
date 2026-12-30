@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
-import { readPendingNativeAnswerForPublisherInTx, retainPendingNativeAnswer } from '@/app/session/pending/retainedPendingNativeAnswer';
+import { readPendingNativeAnswerForPublisherInTx, retainPendingNativeAnswer, settlePendingNativeAnswerForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 import { settleExplicitMachineStop } from './settleExplicitMachineStop';
 import { applyReleasedUiV021SessionEnd } from '@/app/session/compatibility/applyReleasedUiV021SessionEnd';
@@ -19,6 +19,10 @@ import {
 } from "@happier-dev/protocol";
 import { createFakeSocket, getSocketHandler } from "@/app/api/testkit/socketHarness";
 import { machineUpdateHandler } from "@/app/api/socket/machineUpdateHandler";
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { currentAccountStoredContentCompatibilityHeaders, qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -78,14 +82,20 @@ describe("session publisher presence on SQLite", () => {
     beforeEach(() => harness.resetEnv());
     afterAll(async () => await harness.close());
 
-    async function seed() {
+    async function seed(mode: 'plain' | 'e2ee' = 'e2ee') {
         const owner = await db.account.create({
-            data: createSignedAccountContentBinding(),
+            data: mode === "plain" ? { encryptionMode: mode } : createSignedAccountContentBinding(),
             select: { id: true },
         });
         const participant = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const machineId = `machine-${randomUUID()}`;
-        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: "{}" } });
+        await db.machine.create({ data: {
+            id: machineId, accountId: owner.id, metadata: mode === 'plain'
+                ? encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/test', happyHomeDir: '/home/test/.happier' })
+                : '{}',
+            ...(mode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : {}),
+        } });
         const fence = new Date("2026-07-15T10:00:00.000Z");
         const session = await db.session.create({
             data: {
@@ -118,30 +128,186 @@ describe("session publisher presence on SQLite", () => {
         };
     }
 
+    it.each([
+        { mode: 'plain', open: 1, method: RPC_METHODS.SESSION_PERMISSION_RESPOND, online: false },
+        { mode: 'e2ee', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: false },
+        { mode: 'plain', open: 2, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: false },
+        { mode: 'e2ee', open: 2, method: RPC_METHODS.SESSION_PERMISSION_RESPOND, online: false },
+        { mode: 'plain', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: true },
+        { mode: 'e2ee', open: 1, method: RPC_METHODS.SESSION_PERMISSION_RESPOND, online: true },
+        { mode: 'plain', open: 2, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: true, extra: 'duplicate' },
+        { mode: 'plain', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: true, extra: 'ended' },
+        { mode: 'e2ee', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: true, extra: 'advanced' },
+        { mode: 'e2ee', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: false, extra: 'stale answer' },
+        { mode: 'e2ee', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: false, extra: 'stale answer from older App' },
+    ] as const)('projects $open open $mode native requests when a retained answer is queued and refused (online: $online, extra: $extra)', async ({ mode, open, method, online, ...scenario }) => {
+        const { binding } = await seed(mode);
+        const { accountId, sessionId, machineId } = binding;
+        await getOrCreateServerIdentityId();
+        const permission = method === RPC_METHODS.SESSION_PERMISSION_RESPOND;
+        const counts = (remaining: number) => ({ permission: permission ? remaining : 0, userAction: permission ? 0 : remaining });
+        const agentState = (turnId: string, createdAt: number) => JSON.stringify({
+            requests: Object.fromEntries(Array.from({ length: open }, (_, index) => [`request-${index}`, {
+                tool: permission ? 'Bash' : 'AskUserQuestion', kind: permission ? 'permission' : 'user_action', turnId, createdAt,
+            }])),
+        });
+        await db.session.update({ where: { id: sessionId }, data: { encryptionMode: mode,
+            ...(mode === 'plain' ? { agentState: agentState('native-turn', 10) } : {}),
+            pendingPermissionRequestCount: counts(open).permission, pendingUserActionRequestCount: counts(open).userAction } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true, installationId: randomUUID(),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        try {
+            const presence = createSessionPublisherPresence();
+            const publisherSocket = {};
+            const registered = await presence.registerPublisher({ socket: publisherSocket, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (registered.status !== 'registered') throw new Error(`Expected registration, observed ${registered.status}: ${JSON.stringify(registered)}`);
+            if (!online) {
+                // A presence timeout keeps the admitted publisher fence but clears the online flags.
+                await db.machine.update({ where: { id: machineId }, data: { active: false } });
+                await db.session.update({ where: { id: sessionId }, data: { active: false } });
+            }
+            const viewerSocket = createFakeSocket({ data: { userId: accountId, clientType: 'user-scoped', authAuthority: 'present_user' } });
+            qualifyCurrentAccountStoredContentSocket(viewerSocket);
+            const connection: ClientConnection = { userId: accountId, connectionType: 'user-scoped', socket: viewerSocket as unknown as Socket };
+            eventRouter.addConnection(accountId, connection);
+            try {
+                await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+                    const headers = { 'x-test-user-id': accountId, ...currentAccountStoredContentCompatibilityHeaders };
+                    const read = async (remaining: number, pendingVersion: number, agentStateVersion = 0) => {
+                        const detail = await app.inject({ method: 'GET', url: `/v2/sessions/${sessionId}`, headers });
+                        const list = await app.inject({ method: 'GET', url: '/v2/sessions', headers });
+                        expect(detail.statusCode).toBe(200);
+                        expect(list.statusCode).toBe(200);
+                        for (const session of [detail.json().session, list.json().sessions.find((row: { id: string }) => row.id === sessionId)]) {
+                            expect.soft(session?.viewer?.remainingNativeRequestCountsV1).toEqual({
+                                ...counts(remaining), sharedActionConfirmation: 0, agentStateVersion, pendingVersion,
+                            });
+                            expect.soft(session?.viewer?.attention.reasons.includes(permission ? 'permission_required' : 'user_action_required'))
+                                .toBe(remaining > 0);
+                        }
+                    };
+                    const retainedIds: string[] = [];
+                    const waitForPush = async (pendingVersion: number, remaining: number, agentStateVersion = 0) => {
+                        await vi.waitFor(() => {
+                            expect(viewerSocket.emit.mock.calls.some(([event, packet]) => event === 'update'
+                                && packet?.body?.t === 'pending-changed' && packet.body.sessionId === sessionId
+                                && packet.body.pendingVersion === pendingVersion)).toBe(true);
+                        });
+                        const packet = viewerSocket.emit.mock.calls.find(([event, packet]) => event === 'update'
+                            && packet?.body?.t === 'pending-changed' && packet.body.sessionId === sessionId
+                            && packet.body.pendingVersion === pendingVersion)?.[1];
+                        expect.soft(UpdateBodySchema.parse(packet?.body)).toMatchObject({
+                            remainingNativeRequestCountsV1: { ...counts(remaining), sharedActionConfirmation: 0,
+                                agentStateVersion, pendingVersion },
+                        });
+                    };
+                    const keep = async (index: number, observedAgentStateVersion?: number) => {
+                        const localId = randomUUID().replaceAll('-', '');
+                        const answer = await retainPendingNativeAnswer({ localId, method,
+                            authorization: { kind: 'session.permission.respond', sessionId,
+                                actor: { kind: 'accountUser', accountId, relationship: 'owner' } },
+                            callParams: mode === 'e2ee' ? 'ciphertext' : { id: `request-${index}`, turnId: 'native-turn', requestCreatedAt: 10, approved: true },
+                            ...(observedAgentStateVersion === undefined ? {} : { observedAgentStateVersion }),
+                            readAdmittedWakeInTx: async () => undefined });
+                        expect(answer).toEqual({ ok: true, pendingAnswerLocalId: localId });
+                        retainedIds.push(localId);
+                    };
+                    await read(open, 0);
+                    if ('extra' in scenario) {
+                        if (scenario.extra === 'stale answer' || scenario.extra === 'stale answer from older App') {
+                            // Another device settled the first question, and the same turn opened a new one.
+                            expect(await updateSessionAgentState({ actorUserId: accountId, sessionId,
+                                agentStateCiphertext: 'new-question', expectedVersion: 0,
+                                pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 0,
+                                publishCurrentView: true })).toMatchObject({ ok: true, version: 1 });
+                            await read(1, 0, 1);
+                            // This device still submits its encrypted answer to the first question.
+                            await keep(0, scenario.extra === 'stale answer' ? 0 : undefined);
+                            await waitForPush(1, 1, 1);
+                            await read(1, 1, 1);
+                            return;
+                        }
+                        await keep(0, mode === 'e2ee' ? 0 : undefined);
+                        await waitForPush(1, open - 1);
+                        await read(open - 1, 1);
+                        if (scenario.extra === 'duplicate') {
+                            await keep(0);
+                            await waitForPush(2, 1);
+                            await read(1, 2);
+                        } else {
+                            // A new occurrence can keep the earlier turn and the same open count.
+                            expect(await updateSessionAgentState({ actorUserId: accountId, sessionId,
+                                agentStateCiphertext: mode === 'e2ee' ? 'next-agent-state' : agentState('native-turn', 20), expectedVersion: 0,
+                                pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 0,
+                                publishCurrentView: true })).toMatchObject({
+                                    ok: true, remainingNativeRequestCountsV1: { userAction: 1, agentStateVersion: 1, pendingVersion: 1 },
+                                });
+                            await read(1, 1, 1);
+                        }
+                        return;
+                    }
+                    for (let index = 0; index < open; index += 1) {
+                        await keep(index, mode === 'e2ee' ? 0 : undefined);
+                        const remaining = mode === 'e2ee' && open > 1 ? open : open - index - 1;
+                        await waitForPush(index + 1, remaining);
+                        await read(remaining, index + 1);
+                    }
+                    // Refusal retires the first answer. A currently open request again needs the person.
+                    if (!online) {
+                        await db.machine.update({ where: { id: machineId }, data: { active: true } });
+                        await db.session.update({ where: { id: sessionId }, data: { active: true } });
+                    }
+                    const authority = { ...binding, committedFence: registered.committedFence };
+                    expect(await inTx(tx => readPendingNativeAnswerForPublisherInTx(tx, { authority })))
+                        .toMatchObject({ ok: true, answer: { localId: retainedIds[0] } });
+                    expect(await inTx(tx => settlePendingNativeAnswerForPublisherInTx(tx, { authority, localId: retainedIds[0],
+                        outcome: 'permission_request_not_found' }))).toEqual({ ok: true });
+                    const remaining = mode === 'e2ee' ? open : 1;
+                    await waitForPush(open + 1, remaining);
+                    await read(remaining, open + 1);
+                });
+            } finally {
+                eventRouter.removeConnection(accountId, connection);
+            }
+        } finally {
+            restoreEnv(envBefore);
+        }
+    });
+
     it.each(['active successor question', 'shared confirmation', 'held questions'] as const)(
       'preserves Inbox attention after kept native answers for %s', async (scenario) => {
         const { binding: { accountId, sessionId, machineId }, fence } = await seed();
         const installationId = randomUUID();
         const held = scenario === 'held questions';
         const homeId = await getOrCreateServerIdentityId();
+        const target = { homeId, machineId, accountId, sessionId, installationId };
         await db.machine.update({ where: { id: machineId }, data: { active: !held, installationId } });
         await db.session.update({ where: { id: sessionId }, data: {
             active: !held, publisherGeneration: 1n, publisherGenerationLastActiveAt: fence,
-            runtimeMachineTarget: { homeId, machineId, accountId, sessionId, installationId },
+            runtimeMachineTarget: target,
             pendingUserActionRequestCount: scenario === 'shared confirmation' ? 0 : 1,
             pendingSharedActionConfirmationCount: 0,
         } });
-        await db.sessionPendingMessage.createMany({ data: Array.from({ length: held ? 2 : 1 }, (_, index) => ({
-            sessionId, localId: randomUUID(), position: index + 1, authorAccountId: accountId,
+        await db.sessionPendingMessage.create({ data: {
+            sessionId, localId: randomUUID(), position: 1, authorAccountId: accountId,
             requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION,
             content: { t: 'encrypted', c: 'answer-to-first-question' },
-        })) });
+            inputAdmissionReceipt: { v: 1, kind: 'native_answer', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+                authorization: { kind: 'session.permission.respond', sessionId,
+                    actor: { kind: 'accountUser', accountId, relationship: 'owner' } }, target },
+            ...(scenario === 'active successor question' ? {
+                status: 'discarded', discardedReason: 'permission_request_not_found', discardedAt: new Date(),
+            } : {}),
+        } });
         if (held) {
             await db.session.update({ where: { id: sessionId }, data: { pendingUserActionRequestCount: 2 } });
         } else if (scenario === 'shared confirmation') {
             await db.session.update({ where: { id: sessionId }, data: { pendingSharedActionConfirmationCount: 1 } });
         } else {
-            // The first question settled and a second opened while its answer is still queued.
+            // The refused answer is terminal. A subsequent question needs the person.
             await db.session.update({ where: { id: sessionId }, data: { agentState: 'second-question' } });
         }
         expect.soft(await inTx(tx => countSessionPersonalAttentionRowsInTx(tx, {
@@ -156,9 +322,10 @@ describe("session publisher presence on SQLite", () => {
         const { accountId, sessionId, machineId } = binding;
         const now = new Date();
         let clock = now;
-        await getOrCreateServerIdentityId();
+        const homeId = await getOrCreateServerIdentityId();
+        const installationId = randomUUID();
         await db.machine.update({ where: { id: machineId },
-            data: { active: true, lastActiveAt: now, installationId: randomUUID() } });
+            data: { active: true, lastActiveAt: now, installationId } });
         const presence = createSessionPublisherPresence({ now: () => clock });
         const socket = {};
         const registered = await presence.registerPublisher({ socket, binding,
@@ -207,7 +374,7 @@ describe("session publisher presence on SQLite", () => {
             }
             const point = () => loadSessionViewerProjection({ accountId, sessionId, authentication });
             const persisted = () => db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
-                active: true, archivedAt: true, publisherGenerationLastActiveAt: true, pendingUserActionRequestCount: true,
+                active: true, archivedAt: true, publisherGenerationLastActiveAt: true, pendingUserActionRequestCount: true, agentStateVersion: true,
             } });
             const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
             expect(await count(accountId)).toBe(1);
@@ -244,11 +411,11 @@ describe("session publisher presence on SQLite", () => {
                     expect(withNoise.length).toBe(beforeNoise.length);
                     const addedQueries = withNoise.filter(statement =>
                         statement.includes('WITH signal_ids') || statement.includes(' AS placement')
-                        || statement.includes('"Machine"') || (statement.includes('SessionPendingMessage') && statement.includes('GROUP BY')));
+                        || statement.includes('"Machine"') || (statement.includes('SessionPendingMessage') && statement.includes('inputAdmissionReceipt')));
                     const plan = await Promise.all(addedQueries.map(async statement => ({
                         relation: statement.includes('WITH signal_ids') ? 'candidates'
                             : statement.includes(' AS placement') ? 'retained publishers'
-                            : statement.includes('GROUP BY') ? 'answers' : 'machines',
+                            : statement.includes('inputAdmissionReceipt') ? 'answers' : 'machines',
                         indexes: (await db.$queryRawUnsafe<Array<{ detail: string }>>(
                             'EXPLAIN QUERY PLAN ' + statement.replace(/\?\d*/g, '1'),
                         )).map(row => row.detail).filter(detail => detail.includes('INDEX')),
@@ -261,6 +428,11 @@ describe("session publisher presence on SQLite", () => {
                         await db.sessionPendingMessage.create({ data: {
                             sessionId, localId: randomUUID(), position: 1, authorAccountId: accountId,
                             requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, content: { t: 'encrypted', c: 'ciphertext' },
+                            inputAdmissionReceipt: { v: 1, kind: 'native_answer', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+                                observedAgentStateVersion: before.agentStateVersion,
+                                authorization: { kind: 'session.permission.respond', sessionId,
+                                    actor: { kind: 'accountUser', accountId, relationship: 'owner' } },
+                                target: { homeId, machineId, accountId, sessionId, installationId } },
                         } });
                         break;
                     case 'stop': {

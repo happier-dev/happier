@@ -26,6 +26,21 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); clearMachineRequestReachabilityForTest(); vi.useRealTimers(); getStorage().setState(initialStorage, true); await home.reset(); });
 
 describe('useSessionMachineReachability', () => {
+    it('uses the observed handoff destination for presence while the cached computer remains online', async () => {
+        const store = getStorage();
+        const awayMachine = createAnsweredMachineFixture({ id: 'm2', active: false, activeAt: 1 });
+        await act(async () => store.getState().applyMachines([awayMachine], false, {
+            sourceServerId: serverId, sourceAccountId: 'account',
+        }));
+        const observed = createSessionFixture({ id: 's1', serverId, active: false,
+            metadata: { machineId: 'm2', path: '/handoff', host: 'host-2' } });
+        const prior = await renderHook(() => useSessionMachineReachability('s1', serverId));
+        expect(prior.getCurrent()).toMatchObject({ machineReachability: 'reachable', machineRpcTargetAvailable: true });
+
+        const current = await renderHook(() => useSessionMachineReachability('s1', serverId, observed));
+        expect(current.getCurrent()).toMatchObject({ machineReachability: 'unreachable', machineRpcTargetAvailable: false });
+    });
+
     it('renders the member Session header, Board card and Machine rail once for the same pushed native Start', async () => {
         const { buildUpdatedMachineFromSocketUpdate } = await import('@/sync/engine/machines/syncMachines');
         const { buildBoardCards } = await import('@/components/boards/model/boardCards');
