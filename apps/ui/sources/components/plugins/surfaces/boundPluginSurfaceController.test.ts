@@ -8,6 +8,7 @@ import {
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { manifest as documentPreviewsManifest } from '@happier-dev/plugins-document-previews/manifest';
 import type { PluginUiActionControlEventV1 } from '@happier-dev/protocol/plugins/ui';
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import {
@@ -27,6 +28,8 @@ import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoard
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability,
     replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+import { resolveNegotiatedPluginSurfaceHostApiMethods } from '@/components/plugins/hostApi/negotiatedMethods';
+import { resolvePluginUiRendererTechnicalAdmission } from '@/sync/domains/plugins/ui/artifactAdoption';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
@@ -4492,7 +4495,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const kind = 'workspaceFile' as const;
         const composerRef = { kind: 'session' as const, sessionId: 'session-1' };
         const viewer = createBoundPluginSurfaceController({
-            facts: { ...FACTS, openableContentRequiredHostMethods: ['activeComposer', 'executeAction', 'readClipboard'] },
+            facts: { ...FACTS, openableContentRequiredHostMethods: ['activeComposer', 'executeAction', 'writeClipboard', 'readClipboard'] },
             binding: {
                 openableContent: {
                     ref: { kind, handle: `${kind}_opaque` },
@@ -4510,12 +4513,47 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         onTestFinished(() => viewer.dispose());
         await expect(Promise.resolve(viewer.hostApi.handleRequest(request('activeComposer', {})))).resolves.toEqual(composerRef);
         await expect(viewer.dispatchAction({ pluginId: FACTS.pluginId, localId: 'save' }, null)).resolves.toEqual({ applied: true });
+        // The page is only opened where all it declares is offered.
+        expect(viewer.hostApi.admissionMethods).toContain('writeClipboard');
+        await expect(Promise.resolve(viewer.hostApi.handleRequest(request('writeClipboard', {})))).resolves.toMatchObject({
+            diagnostics: ['plugin_surface_clipboard_write_payload_invalid'],
+        });
         for (const method of ['readComposer', 'readClipboard', 'downloadFile', 'pickWorkspaceFile'] as const) {
             await expect(Promise.resolve(viewer.hostApi.handleRequest(request(method, {})))).resolves.toEqual({
                 code: 'unsupported_method',
                 diagnostics: [`host_api_method_not_installed:${method}`],
             });
         }
+    });
+
+    it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).flatMap(renderer => renderer.kind === 'hostedWeb'
+        ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
+            view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
+            requiredHostMethods: renderer.requiredHostMethods ?? null,
+        })) : []),
+    )('offers the hosted page of $view every host method it requires', ({ kind, requiredHostMethods }) => {
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, openableContentRequiredHostMethods: requiredHostMethods },
+            binding: {
+                openableContent: {
+                    ref: { kind, handle: `${kind}_opaque` },
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                    watch: () => () => undefined,
+                },
+                // What the composer beside the page brings; everything else has to come from the page's own host.
+                createMountedHostApiHandlers: () => ({ handlers: {
+                    activeComposer: () => null, readComposer: () => null, applyComposer: () => null, focusComposer: () => null,
+                    updateEntityDragDrop: () => null,
+                } }),
+            },
+        });
+        onTestFinished(() => viewer.dispose());
+
+        expect(resolvePluginUiRendererTechnicalAdmission({
+            requiredHostMethods, structuralHostMethods: resolveNegotiatedPluginSurfaceHostApiMethods({ installedMethods: viewer.admissionMethods, canPushToSurface: true }),
+            resolveSourceAdmission: () => 'page',
+        })).toEqual({ kind: 'available', sourceAdmission: 'page' });
     });
 
     it('keeps a file viewer supplied by another person within its existing read scope', async () => {

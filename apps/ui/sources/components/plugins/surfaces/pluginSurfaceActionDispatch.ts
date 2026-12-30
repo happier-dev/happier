@@ -4275,7 +4275,8 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
                 const handlers: PluginSurfaceHostApiHandlers = { ...openableHandlers };
                 for (const method of input.viewerMethods ?? []) {
                     if (method === 'context') continue;
-                    const handler = method === 'executeAction' ? executeAction : mounted[method];
+                    const handler = method === 'executeAction' ? executeAction
+                        : method === 'writeClipboard' ? localHostHandlers.writeClipboard : mounted[method];
                     if (handler) handlers[method] = handler;
                 }
                 return handlers;

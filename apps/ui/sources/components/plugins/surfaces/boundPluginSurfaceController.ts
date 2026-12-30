@@ -1007,7 +1007,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         ? input.facts.openableContentRequiredHostMethods?.filter(method =>
             method === 'executeAction' || method === 'downloadFile' || method === 'activeComposer'
             || method === 'readComposer' || method === 'applyComposer' || method === 'focusComposer'
-            || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop')
+            || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop' || method === 'writeClipboard')
         : []);
     const allowsMountedHandlers = !isOpenableContentViewer
         || viewerMethods.has('activeComposer') || viewerMethods.has('readComposer')
