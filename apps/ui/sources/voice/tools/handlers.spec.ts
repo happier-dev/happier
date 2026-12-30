@@ -18,6 +18,7 @@ import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/se
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionMessageV1Schema, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
+import { readSessionWorkEventV1, SESSION_WORK_EVENT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
@@ -3954,7 +3955,11 @@ describe('voice tool handlers', () => {
     }
   });
 
-  it('reviews the Inbox questions in order and opens Check after one confirmed answer', async () => {
+  it.each([
+    { scenario: 'accepted with a lead', hasLead: true, refused: false },
+    { scenario: 'refused with a lead', hasLead: true, refused: true },
+    { scenario: 'accepted without a lead', hasLead: false, refused: false },
+  ])('reviews Inbox questions and records confirmed helper answers ($scenario)', async ({ hasLead, refused }) => {
     account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true,
       privacy: { ...storage.getState().settings.voice.privacy, sharePermissionRequests: true, shareToolNames: true, shareToolArgs: true } });
     account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
@@ -3991,6 +3996,7 @@ describe('voice tool handlers', () => {
     });
     const sessions = [
       createSessionFixture({ ...storage.getState().sessions.s1, id: 's1', serverId: homeA, activeAt: now,
+        manager: hasLead ? { sessionId: 's2' } : null,
         agentState: { requests: { first: ask('First question?', now - 4), second: ask('Second question?', now - 3) } },
         pendingUserActionRequestCount: 2 }),
       createSessionFixture({ ...storage.getState().sessions.s2, id: 's2', serverId: homeA, presence: 'online', activeAt: now,
@@ -4031,9 +4037,29 @@ describe('voice tool handlers', () => {
       };
     } }));
     daemonRpc.mockImplementation(async request => {
-      if (request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) return { ok: true };
+      if (request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
+        return refused ? { ok: false, errorCode: 'permission_request_not_found' } : { ok: true };
+      }
       throw new Error(`Unexpected Voice RPC: ${request.method}`);
     });
+    // Observe the lead's actual persisted transcript event at the Home HTTP boundary.
+    const writes: Array<{ url: string; localId: string; event: ReturnType<typeof readSessionWorkEventV1> }> = [];
+    const http = account.request.getMockImplementation()!;
+    const localId = `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}answered:first`;
+    account.request.mockImplementation(async (request, init) => {
+      const url = new URL(String(request));
+      if (url.pathname.includes('/messages/by-local-id/')) return Response.json({}, { status: 404 });
+      if (init?.method === 'POST' && /^\/v2\/sessions\/[^/]+\/messages$/.test(url.pathname)) {
+        const body = JSON.parse(String(init.body)) as { localId: string; content: unknown };
+        const content = StrictSessionStoredMessageContentEnvelopeSchema.parse(body.content);
+        const record = content.t === 'plain' ? RawRecordSchema.parse(content.v) : null;
+        const event = record?.role === 'agent' && record.content.type === 'event' ? readSessionWorkEventV1(record.content.data) : null;
+        writes.push({ url: url.href, localId: body.localId, event });
+        return Response.json({ didWrite: true, message: { id: 'work-event', seq: 1, localId: body.localId, createdAt: now } });
+      }
+      return http(request, init);
+    });
+    onTestFinished(() => { account.request.mockImplementation(http); });
     const ledger = createVoiceSpokenDecisionLedger();
     const connect = () => createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: homeA, decisionLedger: ledger });
     let tools = connect();
@@ -4059,6 +4085,12 @@ describe('voice tool handlers', () => {
     ledger.markReadoutFinished();
     const confirmationTurn = ledger.beginPersonTurn();
     const second = await review({ operation: 'confirm' }, confirmationTurn);
+    if (refused) {
+      expect(second).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+      expect(daemonRpc).toHaveBeenCalledOnce();
+      expect(writes).toEqual([]);
+      return;
+    }
     expect(JSON.stringify(second)).toContain('Second question?');
     ledger.markReadoutBegun();
     tools = connect();
@@ -4110,6 +4142,17 @@ describe('voice tool handlers', () => {
       expect.objectContaining({ serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         payload: expect.objectContaining({ id: 'first', answers: expect.objectContaining({ 'First question?': ['Blue'] }) }) }),
     ]);
+    if (hasLead) {
+      await vi.waitFor(() => expect(writes).toEqual([{
+        url: `${homeUrlA}/v2/sessions/s2/messages`, localId,
+        event: expect.objectContaining({
+          kind: 'answered', accountId: 'account-a', requestId: 'first',
+          helpers: [expect.objectContaining({ sessionId: 's1' })],
+        }),
+      }]));
+    } else {
+      expect(writes).toEqual([]);
+    }
   });
 
   it.each([
