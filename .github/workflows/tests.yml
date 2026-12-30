@@ -820,8 +820,8 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 1 && steps.gate-unit-install.outcome == 'success' }}
         run: node --max-old-space-size=4096 --test scripts/testing/lib/uiTypecheckProjects.test.mjs
       - name: Run affected package integration suites
-        # UI integration configs are not sharded: run them once, on its first partition.
-        if: ${{ !cancelled() && matrix.part == 1 && steps.gate-unit-install.outcome == 'success' }}
+        # Every UI part runs its share: apps/ui/scripts/runIntegrationSuites.mjs reads the part from the job.
+        if: ${{ !cancelled() && steps.gate-unit-install.outcome == 'success' }}
         env:
           GATE_PACKAGES: ${{ join(matrix.packages, ' ') }}
           CLI_PREPARATION_OUTCOMES: ${{ steps.gate-unit-install.outcome }} ${{ steps.cli-native-load.outcome }}
