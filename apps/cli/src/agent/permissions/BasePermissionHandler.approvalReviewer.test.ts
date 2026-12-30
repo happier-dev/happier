@@ -11,6 +11,8 @@ import { join, resolve } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { createSessionClientExecutionRunService } from '@/api/session/client/executionRuns/createSessionClientExecutionRunService';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 
 const { callSessionRpc } = vi.hoisted(() => ({ callSessionRpc: vi.fn() }));
 
@@ -54,8 +56,8 @@ class SessionBoundary {
 
 class Handler extends BasePermissionHandler {
     protected getLogPrefix() { return '[Approval reviewer test]'; }
-    request(id: string, tool: string, input: unknown) {
-        return this.requestPermissionDecision(id, tool, input);
+    request(id: string, tool: string, input: unknown, nativeChoices?: NativePermissionChoicesV1) {
+        return this.requestPermissionDecision(id, tool, input, { nativeChoices });
     }
 }
 
@@ -68,6 +70,24 @@ function harness(enabled = true) {
 }
 
 describe('BasePermissionHandler approval reviewer', () => {
+    it('leaves a native plan open without a reviewer claim', async () => {
+        const { session, handler } = harness();
+        const id = 'native-plan-review';
+        const toolName = 'ExitPlanMode';
+        const input = { plan: 'My plan' };
+        const nativeChoices = buildClaudePermissionChoices({ requestId: id, toolName, toolInput: input });
+        const pending = handler.request(id, toolName, input, nativeChoices);
+        try {
+            await expect(handler.respondAsApprovalReviewer(id)).resolves.toBe('escalate');
+            expect(session.executionRuns.start).not.toHaveBeenCalled();
+            expect(session.claims).toEqual([]);
+            expect(session.state.requests?.[id]).toMatchObject({ kind: 'permission', nativeChoices });
+        } finally {
+            await handler.reset();
+            await pending.catch(() => undefined);
+        }
+    });
+
     it.each(['wait', 'claim'] as const)('escalates and releases any claim when a JSON child becomes a Date during %s', async phase => {
         const { session, handler } = harness();
         const input: { command: string; metadata: unknown } = { command: 'pwd', metadata: {} };

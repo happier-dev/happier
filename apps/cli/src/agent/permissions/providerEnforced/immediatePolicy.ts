@@ -20,6 +20,7 @@ import type { PermissionResult } from '../BasePermissionHandler';
 import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
 import { resolveCausalPermissionMode } from '../causalPermissionMode';
 import { filterAutomaticPermissionDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
+import { isNativePlanExit } from '../nativePlanExit';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 import {
   isNativeSkillPermissionToolName,
@@ -82,6 +83,7 @@ export function readToolPermissionFacts(input: Readonly<{
   readMcpToolContext: () => McpToolPolicyContext | null;
 }>) {
   const { context } = input;
+  const nativePlanExit = isNativePlanExit(input.toolName);
   const run = context?.runToolPolicy ?? input.run;
   const causalContext = !Object.hasOwn(context ?? {}, 'causalPermissionAuthority')
     && Object.hasOwn(run ?? {}, 'causalPermissionAuthority')
@@ -108,7 +110,7 @@ export function readToolPermissionFacts(input: Readonly<{
     ? resolveMcpToolIdentity({ toolName: input.toolName, context: mcpContext, selectedTool: mcpPolicy?.selectedTool,
         ownWork: mcpPolicy?.ownWork, permissionMode: parseAgentPermissionIntentV1Alias(mcpMode?.ok ? mcpMode.effectiveMode : permissionMode) ?? 'default' })
     : null;
-  return { effective, sessionModeKind, run, mcpContext, mcpTool, managedTransport };
+  return { effective, sessionModeKind, run, mcpContext, mcpTool, managedTransport, nativePlanExit };
 }
 
 export function denyWithReasonCode(reasonCode: string, detail?: string): PermissionResult {
@@ -121,8 +123,8 @@ const READ_ONLY_PLAN_EXIT_ANSWER = 'This Session is read-only and stays so. Ther
  * Some Agents run Read only in their own plan mode, which ends by asking a person to approve a plan. Nobody chose
  * Plan here, so the Agent is told at once. Only an offer whose refusal can carry that explanation is answered.
  */
-function isPlanExitInReadOnly(toolName: string, mode: PermissionMode, chosenMode: string | null, context: ToolPermissionCallContext | undefined): boolean {
-  return mode === 'read-only' && chosenMode !== 'plan' && ['exitplanmode', 'exit_plan_mode'].includes(toolName.trim().toLowerCase())
+function isPlanExitInReadOnly(nativePlanExit: boolean, mode: PermissionMode, chosenMode: string | null, context: ToolPermissionCallContext | undefined): boolean {
+  return nativePlanExit && mode === 'read-only' && chosenMode !== 'plan'
     && context?.nativeChoices?.choices.some(choice => choice.decision === 'denied' && choice.allowsFeedback === true) === true;
 }
 
@@ -139,9 +141,9 @@ function workspaceWriteRefusalReason(mode: 'read-only' | 'plan') {
  * choice, so there it covers only calls known to read.
  */
 export function sessionGrantCountsNow(
-  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'run'>, toolName: string, toolInput: unknown,
+  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'run' | 'nativePlanExit'>, toolName: string, toolInput: unknown,
 ): boolean {
-  if (!facts.effective.ok) return false;
+  if (!facts.effective.ok || facts.nativePlanExit) return false;
   if (!deniesHostMediatedFsWrites(facts.effective.effectiveMode)) return true;
   const command = ['bash', 'shell', 'execute'].includes(toolName.trim().toLowerCase()) ? extractShellCommand(toolInput) : null;
   return command ? isReadOnlyWorkspaceShellCommand(command, facts.run?.cwd ?? readHostedSessionScope()?.workingDirectory, toolInput)
@@ -186,7 +188,9 @@ export function resolveImmediateToolPermission(input: Readonly<{
   const deny = (reasonCode: string): PermissionResult => session || hostWorkspaceEffect
     ? denyWithReasonCode(reasonCode) : { decision: 'denied', reasonCode };
   const native = (decision: PermissionResult | null, policy?: Parameters<typeof resolveNativePermissionImmediateDecision>[2]) =>
-    resolveNativePermissionImmediateDecision(filterAutomaticPermissionDecision(decision, Boolean(context?.requireExplicitApproval)), context?.nativeChoices, policy);
+    resolveNativePermissionImmediateDecision(
+      filterAutomaticPermissionDecision(decision, facts.nativePlanExit || Boolean(context?.requireExplicitApproval)),
+      context?.nativeChoices, policy);
   if (!context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source })) return null;
   if (!facts.effective.ok) {
     return native(run && !hostWorkspaceEffect
@@ -194,7 +198,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
       : deny(facts.effective.reason));
   }
   const mode = facts.effective.effectiveMode;
-  if (isPlanExitInReadOnly(toolName, mode, run ? run.permissionMode : facts.sessionModeKind, context)) {
+  if (isPlanExitInReadOnly(facts.nativePlanExit, mode, run ? run.permissionMode : facts.sessionModeKind, context)) {
     return native({ decision: 'denied', rationale: READ_ONLY_PLAN_EXIT_ANSWER });
   }
   const selectedTool = context?.mcpToolPolicy?.selectedTool;

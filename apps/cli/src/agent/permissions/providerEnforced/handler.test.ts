@@ -316,6 +316,50 @@ describe('native Agent tool approval policy', () => {
       }
     });
 
+
+    it('requires a person even in an automatic Run with a native plan choice', () => {
+      const run = createExecutionRunPermissionHandler({ backendId: 'claude', permissionMode: 'yolo' });
+      const nativeChoices = buildClaudePermissionChoices({ requestId: 'run-plan', toolName: 'ExitPlanMode', toolInput: {} });
+      expect(run.getImmediateDecision('run-plan', 'ExitPlanMode', {}, { nativeChoices })).toBeNull();
+    });
+
+    it.each([true, false])('settles older App plan answers once across devices and replay (approved: %s)', async approved => {
+      const { session, handler } = planSession('plan');
+      const id = 'older-app-plan';
+      const turnId = 'older-app-turn';
+      const toolInput = { plan: 'My plan' };
+      const nativeChoices = buildClaudePermissionChoices({ requestId: id, toolName: 'ExitPlanMode', toolInput });
+      const applyPlanChoice = vi.fn(async () => {});
+      const pending = handler.handleToolCall(id, 'ExitPlanMode', toolInput, {
+        nativeChoices, turnId, acknowledgeDecisionApplication: applyPlanChoice,
+      });
+      const pendingOutcome = pending.then(() => undefined, () => undefined);
+      try {
+        const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+        // Older Apps carry the existing request and turn ids plus their plain decision.
+        const first = { id, turnId, approved };
+        const second = { id, turnId, approved: !approved };
+        const [accepted, overtaken] = await Promise.all([respond(first), respond(second)]);
+        expect(accepted).toBeUndefined();
+        expect(overtaken).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        const decision = approved ? 'approved' : 'denied';
+        await expect(pending).resolves.toMatchObject({ decision, nativeChoice: { choiceId: approved ? 'allow' : 'deny' } });
+        expect(session.agentState.completedRequests[id]).toMatchObject({ decision });
+
+        const reconnected = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reconnected plan]' });
+        try {
+          const replay = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+          await expect(replay(first)).resolves.toBeUndefined();
+          expect(applyPlanChoice).toHaveBeenCalledOnce();
+        } finally {
+          await reconnected.reset();
+        }
+      } finally {
+        await handler.reset();
+        await pendingOutcome;
+      }
+    });
+
     it('still asks the person who chose Plan when the request itself is limited to Read only', async () => {
       const { session, handler } = planSession('plan');
       const pending = handler.handleToolCall('asked', 'ExitPlanMode', {}, {

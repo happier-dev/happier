@@ -8,6 +8,14 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createAcpNativePermissionChoices } from '@/agent/acp/permissions/permissionMapping';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { BasePermissionHandler, type PermissionResult } from './BasePermissionHandler';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { SessionPermissionRemoteRespondInputV1Schema, SessionPermissionRemoteRespondOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createSeparateProcessChannelsIngress } from '@/session/actions/sessionPermissionRemote.channels.testkit';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
+import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
+import { ProviderEnforcedPermissionHandler } from './providerEnforced/handler';
 import { createCliPermissionActionDeps } from '@/session/services/cliPermissionActionDeps';
 import { registerCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import type {
@@ -5607,6 +5615,131 @@ describe('remote native offered permission admission', () => {
       { id: 'save-opaque', label: 'Save locally', scope: 'localPersistent', decision: 'approved', response: { approved: true, decision: 'approved' } },
     ],
   } as const satisfies NativePermissionChoicesV1;
+
+  it('lets chat people allow and deny native plans once without reusing a prior session grant', async () => {
+    // Replace System Record transport only. Channels ingress, Action admission, the
+    // Session permission handler, the mediation store, and native selection are real.
+    const rows = new Map<string, SessionPermissionMediationRecordStored>();
+    const transport = {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' as const }),
+      readPermissionMediationRecord: async ({ identity }) => rows.get(JSON.stringify(identity)) ?? null,
+      writePermissionMediationRecord: async ({ identity, request }) => {
+        if (rows.has(JSON.stringify(identity))) throw Object.assign(new Error('Record already exists'), { code: 'permission_mediation_record_conflict' });
+        const stored = { ...identity, kind: request.kind, content: request.content, revision: 'ssr1.AAAACnJlY29yZC1vbmUAAAAB' };
+        rows.set(JSON.stringify(identity), stored);
+        return stored;
+      },
+      listPermissionMediationRecords: async () => ({ records: [...rows.values()], nextCursor: null, hasNext: false }),
+      prunePermissionMediationRecord: async ({ identity }) => { rows.delete(JSON.stringify(identity)); },
+    } satisfies Pick<SessionClientPort, 'getStoredContentEncryptionContext' | 'readPermissionMediationRecord'
+      | 'writePermissionMediationRecord' | 'listPermissionMediationRecords' | 'prunePermissionMediationRecord'>;
+    const session = Object.assign(new FakeSession(), transport, {
+      getServerBinding: () => ({ serverId: 'home-one' }),
+      getMetadataSnapshot: () => null,
+    });
+    const machineId = 'chat-plan-machine';
+    const pluginId = 'happier.channels';
+    const sourceAuthority = { kind: 'mediatedExternal', mediatorPluginId: pluginId,
+      sourceRef: 'channels:binding:binding-1', sourceRevisionOrEpoch: '1:1', admittedPermissionCeiling: 'default',
+      remoteApprovalMaxScope: 'session' } as const;
+    const toolName = 'ExitPlanMode';
+    const original = activeRemoteMediationGrant(1);
+    if (original.kind !== 'remote_grant.v1') throw new Error('Expected remote grant fixture');
+    const originalRecord = {
+      ...original.record,
+      sourceAuthority,
+      actor: { ...original.record.actor, namespace: 'telegram',
+        assertedBy: { pluginId, contributionLocalId: 'telegram' } },
+      effect: { kind: 'sessionGrant', grantId: 'prior-exit-plan-grant',
+        rule: { kind: 'exactTool', identifier: toolName } },
+    } as const;
+    const store = createPermissionMediationRecordStore(session as unknown as SessionClientPort);
+    if (!store) throw new Error('Expected System Record transport');
+    await expect(store.createExpectedAbsent({ identity: original.identity, kind: original.kind, record: originalRecord }))
+      .resolves.toMatchObject({ status: 'created' });
+    session.agentState.completedRequests[original.identity.requestId] = {
+      status: 'approved', turnId: original.identity.turnId,
+      remoteMediationSettlementId: originalRecord.settlementId,
+    };
+
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Chat plan test]', isMediatorPluginCurrent: () => true, isMediatorContributionCurrent: () => true },
+    );
+    const lifetime = new AbortController();
+    const materialization = createPluginActionCallerMaterializationFixture(pluginId, { machineId });
+    const unused = async (): Promise<never> => { throw new Error('Unexpected transport or interaction call'); };
+    const unbind = registerCurrentSessionUiBinding({ sessionId: session.sessionId, service: { interactions: { request: unused } },
+      signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
+      capabilities: { readPermissionMode: () => handler.getPermissionMode(), permissionHandler: handler } });
+    const actionId = 'session.permission.remote.respond';
+    const actions = createPluginInvocationActionsService({
+      seed: { plugin: { id: pluginId, version: '1.0.0' }, contribution: { id: 'provider/observation-ingest-v1' },
+        occurrenceId: 'chat-plan-ingress', sourceCustody: { kind: 'development', registeredRootId: 'chat-plan-fixture' },
+        resolveCurrentPluginMaterializationRef: materialization.resolveCurrentPluginMaterializationRef,
+        resolveCurrentPluginExecutionOrigin: async () => ({ serverIdentityId: 'srv_permission_process', materializationRef: materialization.materialization }),
+        surface: 'background', signal: lifetime.signal, isOccurrenceCurrent: () => !lifetime.signal.aborted },
+      actionExecutor: createActionExecutor(createCliActionDeps({ token: 'fixture', sessionId: session.sessionId, mode: 'plain', ctx: null })),
+      invokeContributedAction: unused,
+    });
+    const observedActions = { ...actions };
+    const executions = vi.spyOn(observedActions, 'execute');
+    const apply = vi.fn(async (_result: PermissionResult) => {});
+    const causalPermissionAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default', sourceAuthority } as const;
+    const openPlan = (id: string, text: string) => {
+      const input = { plan: text };
+      const buildNativeChoices = () => buildClaudePermissionChoices({ requestId: id, toolName, toolInput: input });
+      const pending = handler.handleToolCall(id, toolName, input, {
+        turnId: `turn-${id}`, causalPermissionAuthority,
+        nativeChoices: buildNativeChoices(), buildNativeChoices, acknowledgeDecisionApplication: apply,
+      });
+      void pending.catch(() => undefined);
+      return pending;
+    };
+    const waitForOpenPlan = (id: string, pending: Promise<PermissionResult>) => Promise.race([
+      vi.waitFor(() => expect(session.agentState.requests[id]).toBeDefined()),
+      pending.then(result => { throw new Error(`Plan ${id} settled before the chat decision: ${result.decision}`); }),
+    ]);
+    let command: Awaited<ReturnType<typeof createSeparateProcessChannelsIngress>> | undefined;
+    try {
+      command = await createSeparateProcessChannelsIngress({ sessionId: session.sessionId, machineId,
+        actions: observedActions, signal: lifetime.signal });
+
+      await expect(handler.listMediatedPermissionGrants({ viewer: { kind: 'host' }, limit: 10 })).resolves.toMatchObject({
+        grants: [{ requestId: original.identity.requestId, grantId: 'prior-exit-plan-grant' }],
+      });
+
+      for (const [decision, outcome] of [['allow', 'approved'], ['deny', 'denied']] as const) {
+        const id = `later-plan-${decision}`;
+        const pending = openPlan(id, `A new plan for the chat ${decision}`);
+        await waitForOpenPlan(id, pending);
+        expect(apply).toHaveBeenCalledTimes(0);
+
+        try {
+          await command(`/${decision} ${id}`, `person-${id}`, 'approvalConsumed');
+        } catch (error) {
+          const lastAction = executions.mock.calls.at(-1)?.[0];
+          const lastResult = await executions.mock.results.at(-1)?.value;
+          throw new Error(`Chat failed to apply ${decision}: ${JSON.stringify({ lastAction, lastResult })}`, { cause: error });
+        }
+        await expect(pending).resolves.toMatchObject({ decision: outcome, nativeChoice: { requirementId: id, choiceId: decision } });
+        const call = executions.mock.calls.findLast(([action]) => action === actionId);
+        const replay = SessionPermissionRemoteRespondInputV1Schema.parse(call?.[1]);
+        expect(SessionPermissionRemoteRespondOutputV1Schema.parse(await actions.execute(actionId, replay))).toMatchObject({
+          status: 'alreadyApplied', requestId: id, decision,
+        });
+        expect(apply).toHaveBeenCalledTimes(1);
+        expect(session.agentState.completedRequests[id]).toMatchObject({ status: outcome });
+        apply.mockClear();
+      }
+      expect(rows.size).toBe(3);
+    } finally {
+      lifetime.abort();
+      await command?.dispose();
+      unbind();
+      await handler.reset();
+    }
+  });
 
   it.each([false, true])('settles an explicit native choice through the CLI Action seam (ambiguous offer: %s)', async ambiguous => {
     const nativeChoice = { requirementId: choices.requirementId, choiceId: 'run-opaque' };

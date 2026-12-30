@@ -284,7 +284,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     // The preflight offer cannot answer an already pending prompt on a later mode change.
     const immediate = this.resolveImmediateDecision(toolName, input, context, facts,
       context?.buildNativeChoices?.acceptsListedToolApproval);
-    if (immediate || context?.requireExplicitApproval) return immediate;
+    if (immediate || facts.nativePlanExit || context?.requireExplicitApproval) return immediate;
 
     const { effective, mcpTool } = facts;
     if (!effective.ok) return null;
