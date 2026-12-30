@@ -1,29 +1,35 @@
 import * as React from 'react';
-import { BrandMark, HappierBreadcrumb, RelationList, Text, usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { BrandMark, HappierBreadcrumb, Item, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
 import { PIECE_GROUP_ORDER, type PieceGroup } from '@happier-dev/plugin-ui/components';
 import { renderTriageAssigneeFace, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import { useTriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
-import { TriageJobSubTasks, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
+import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobTop } from './JobTop.js';
 import type { TriageJobRead } from './useTriageJob.js';
-import { useTriageJobStart } from './useTriageJobStart.js';
+import { useTriageJobStartHere } from './JobStart.js';
 import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, useTriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_PATH_TEST_ID_V1 = 'triage-job-path';
 export const TRIAGE_JOB_THEN_TEST_ID_V1 = 'triage-job-then';
+
+/** So many are named at once; the rest is one press away. */
+const FOLLOWERS_SHOWN = 5;
 
 export type TriageJobStoryParts = Readonly<{
   /** The Tasks this one stands inside, outermost first, each opening its page; `null` for a Task of its own. */
   path: React.ReactNode;
   top: React.ReactNode;
   subTasks: React.ReactNode;
-  /** What can start once this one is finished. */
-  then: React.ReactNode;
+  /** List, Board and Flow, beside the Sub-tasks' name. */
+  subTasksView: React.ReactNode;
+  /** What this Task of a job needs and what can start once it is finished, side by side; `null` for a whole job. */
+  order: Readonly<{ needs: TriageTaskRelationInJobV1; then: React.ReactNode }> | null;
   /** One Task of a job: how many wait for it, and the phase it is the last open Task of. */
   place: Readonly<{ waits?: string; lastOf?: string }> | null;
   /** How many of its Tasks somebody works on now, as the picture counts them. */
@@ -37,10 +43,6 @@ type StoryProps = Readonly<{
   /** The Task's own page may be changed by this person. */
   canEdit: boolean;
   onApplied: TriageDetailRefresh;
-  /** Why no new work can start here now ("New work is paused"); starts stay visible and off with it. */
-  startDisabledReason?: string | undefined;
-  /** The configured actions a start offers, as the list offers them. */
-  configuredActions: Parameters<typeof useTriageJobStart>[0]['configuredActions'];
   children: (job: TriageJobStoryParts | null) => React.ReactNode;
 }>;
 
@@ -85,28 +87,27 @@ function JobStory(props: StoryProps & Readonly<{
   const open = React.useCallback((task: TriageJobTask) => {
     void openTriageLinkedEntry(host, task.ref);
   }, [host]);
+  const nameOf = React.useCallback((accountId: string) => self?.get(accountId) ?? undefined, [self]);
   const renderWho = React.useCallback((piece: TriageJobPiece) => {
-    const name = piece.assignee?.kind === 'person' ? self?.get(piece.assignee.accountId) : undefined;
-    if (name != null) return renderTriageAssigneeFace(name);
+    const name = piece.assignee?.kind === 'person' ? nameOf(piece.assignee.accountId) : undefined;
+    if (name !== undefined) return renderTriageAssigneeFace(name);
     const brand = activity?.get(piece.key)?.brandPluginId;
     return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
-  }, [activity, self]);
+  }, [activity, nameOf]);
   const questionSessionId = React.useCallback((piece: TriageJobPiece) => activity?.get(piece.key)?.sessionId, [activity]);
   const editing = useTriageJobEditing(useTriageJobEdits(model, sourceInstanceId, props.onApplied), words);
-  const start = useTriageJobStart({ model, sourceInstanceId, canStart: props.canEdit, disabledReason: props.startDisabledReason, configuredActions: props.configuredActions });
+  const start = useTriageJobStartHere();
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
 
   const whole = around ?? shown;
   const here = model?.root ?? shown.pieces.find(piece => piece.key === entryKey);
-  const followers = React.useMemo(() => {
-    const at = whole.pieces.find(piece => piece.key === entryKey) ?? whole.phases.find(phase => phase.key === entryKey);
-    return (at?.before ?? []).flatMap(key => {
-      const piece = whole.pieces.find(candidate => candidate.key === key);
-      if (piece !== undefined) return [{ task: piece as TriageJobTask, status: TRIAGE_JOB_GROUP_STATUS[piece.group] }];
-      const phase = whole.phases.find(candidate => candidate.key === key);
-      return phase?.task == null ? [] : [{ task: phase.task, status: triageJobPhaseTally(phase.pieces, whole.complete).status }];
-    });
-  }, [entryKey, whole]);
+  const pieceByKey = React.useMemo(() => new Map(whole.pieces.map(candidate => [candidate.key, candidate])), [whole]);
+  const whoHas = React.useCallback((key: string) => {
+    const related = pieceByKey.get(key);
+    return related === undefined ? null : renderWho(related);
+  }, [pieceByKey, renderWho]);
+  const order = React.useMemo(() => orderAround(whole, entryKey), [entryKey, whole]);
+  const [allFollowers, setAllFollowers] = React.useState(false);
   const piece = model !== null ? undefined : shown.pieces.find(candidate => candidate.key === entryKey);
   const phase = piece === undefined ? undefined : shown.phases.find(candidate => candidate.key === piece.phaseKey);
   const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces, shown.complete);
@@ -128,10 +129,62 @@ function JobStory(props: StoryProps & Readonly<{
       : <TriageJobTop model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho}
         questionSessionId={questionSessionId} />,
     subTasks: model === null ? null
-      : <TriageJobSubTasks model={model} words={words} viewerAccountId={accountScope?.accountId} view={view} onViewChange={setView}
-        filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,
-    then: followers.length === 0 ? null
-      : <RelationList accessibilityLabel={text('plugins.triage.tasks.job.then', 'Then can start')} testID={TRIAGE_JOB_THEN_TEST_ID_V1}
-        entries={followers.map(({ task, status }) => ({ id: task.key, title: task.title, status, onOpen: () => open(task) }))} />,
+      : <TriageJobSubTasks model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
+        nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,
+    subTasksView: model === null ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
+    order: path.length === 0 || order === null ? null : {
+      needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),
+        addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs') },
+      then: (
+        <Stack gap="none">
+          {order.followers.length > 0 ? null : <Text tone="secondary" value={text('plugins.triage.tasks.job.thenNothing', 'Nothing waits for it.')} />}
+          <RelationList accessibilityLabel={text('plugins.triage.tasks.job.then', 'Then can start')} testID={TRIAGE_JOB_THEN_TEST_ID_V1}
+            entries={(allFollowers || order.followers.length <= FOLLOWERS_SHOWN + 1 ? order.followers : order.followers.slice(0, FOLLOWERS_SHOWN))
+              .map(({ task, status }) => ({ id: task.key, title: task.title, status, who: whoHas(task.key), onOpen: () => open(task) }))}
+            {...(!props.canEdit || order.addable.length === 0 ? {} : { add: {
+              label: text('plugins.triage.tasks.job.addNext', 'Add what comes after'),
+              choices: order.addable.map(task => ({ id: task.key, label: task.title })),
+              onAdd: (key: string) => {
+                const next = order.addable.find(task => task.key === key);
+                if (next !== undefined) editing.connect(next, order.here, true);
+              },
+            } })} />
+          {allFollowers || order.followers.length <= FOLLOWERS_SHOWN + 1 ? null
+            : <Item title={words.text('plugins.triage.tasks.job.seeAll', 'See all {count}', { count: order.followers.length })} tone="muted" onPress={() => setAllFollowers(true)} />}
+          {model === null ? editing.foot : null}
+        </Stack>
+      ),
+    },
   })}</>;
+}
+
+/** One Task or phase of a job: what comes after it, and what still could without closing a circle. */
+function orderAround(job: TriageJobModel, key: string) {
+  const nodes = new Map<string, Readonly<{ task: TriageJobTask; status: TaskStatusCategory; before: readonly string[]; after: readonly string[]; phaseKey?: string; begun: boolean }>>();
+  for (const { task, before, after, pieces } of job.phases) {
+    const { status } = triageJobPhaseTally(pieces, job.complete);
+    if (task !== null) nodes.set(task.key, { task, before, after, status, begun: status !== 'unstarted' });
+  }
+  for (const piece of job.pieces) {
+    const { before, after, phaseKey, group } = piece;
+    nodes.set(piece.key, { task: piece, before, after, phaseKey, status: TRIAGE_JOB_GROUP_STATUS[group], begun: piece.state !== 'unstarted' });
+  }
+  const at = nodes.get(key);
+  if (at === undefined) return null;
+  const taken = new Set([key, ...at.before]);
+  const pending = [...at.after];
+  while (pending.length > 0) {
+    const next = pending.pop()!;
+    if (taken.has(next)) continue;
+    taken.add(next);
+    pending.push(...nodes.get(next)?.after ?? []);
+  }
+  const addable = [...nodes].flatMap(([candidate, node]) =>
+    taken.has(candidate) || node.begun || (node.phaseKey === undefined) !== (at.phaseKey === undefined) || node.task.access === 'view' ? [] : [node]);
+  return {
+    here: at.task,
+    followers: at.before.flatMap(next => nodes.get(next) ?? []),
+    // The ones of its own phase first.
+    addable: [...addable.filter(node => node.phaseKey === at.phaseKey), ...addable.filter(node => node.phaseKey !== at.phaseKey)].map(node => node.task),
+  };
 }

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useSyncExternalStore } from 'react';
 
 import { resolveHappierRovingSelection } from './semantics.js';
@@ -107,6 +108,8 @@ export type HappierCollectionGroup = Readonly<{
   key: string;
   /** The group's visible and semantic name. An empty title groups the rows without a label. */
   title: string;
+  /** A Board column's own mark, in front of its name. */
+  mark?: ReactNode;
   /**
    * How many items the group holds when the caller shows only some of them (a compact Browse section with "See all"):
    * its header count says the total, never the number of cards on screen. Omitted, the header counts its rows.

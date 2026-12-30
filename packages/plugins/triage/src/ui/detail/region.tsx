@@ -147,6 +147,7 @@ import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
 import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
+import { TriageJobLead, TriageJobStartScope } from './job/JobStart.js';
 import { useTriageJob } from './job/useTriageJob.js';
 import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
 import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
@@ -415,7 +416,6 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   reviewPreparation: TriageReviewPreparationV1;
   review?: TriageEntryActionControlsPropsV1['review'];
   agentAtWork: boolean;
-  startsParts: boolean;
   leadInstead?: TriageEntryActionControlsPropsV1['leadInstead'];
   startDisabledReason?: string | undefined;
   comparisonRead?: Readonly<{
@@ -777,7 +777,6 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         reviewPreparation={props.reviewPreparation}
         {...(props.review === undefined ? {} : { review: props.review })}
         agentAtWork={props.agentAtWork}
-        startsParts={props.startsParts}
         leadInstead={props.leadInstead}
         startDisabledReason={props.startDisabledReason}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
@@ -1632,8 +1631,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
         jobRead={job}
         onApplied={completePostMutation}
-        configuredActions={props.actions}
-        startDisabledReason={startDisabledReason}
         review={taskReview}
         {...(pauseContent === undefined ? {} : { pause: pauseContent })}
         agentAtWork={agentAtWork}
@@ -1958,11 +1955,15 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       taskInventory={props.taskInventory} excludedParentKeys={job.descendantKeys}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
-      if (display === null || actionPresentation === null || selected === null) return renderDetail(null, task, detailBody);
+      const inJobStart = (page: React.ReactNode) => (
+        <TriageJobStartScope model={job.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
+          disabledReason={startDisabledReason} configuredActions={props.actions}>{page}</TriageJobStartScope>
+      );
+      if (display === null || actionPresentation === null || selected === null) return inJobStart(renderDetail(null, task, detailBody));
       const actionKey = deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
       // Custody belongs to the selected entry, not the header/footer where its controls happen to be placed.
       // A key cannot retain a component moved between those parents during a resize.
-      return (
+      return inJobStart(
         <TriageEntryScopedActionRegion
           key={actionKey}
           takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
@@ -1993,8 +1994,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             ...(snapshot?.reviewRevision?.headSha === undefined ? {} : { observedHead: snapshot.reviewRevision.headSha }) } })}
           agentAtWork={agentAtWork}
           startDisabledReason={startDisabledReason}
-          startsParts={isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null}
-          {...(task.complete == null ? {} : { leadInstead: null })}
+          leadInstead={task.complete != null ? null
+            : job.model !== null ? <TriageJobLead model={job.model} isPhase={job.path.length > 0} />
+              : isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null ? null : undefined}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}

@@ -7,6 +7,7 @@ import {
   HAPPIER_PAGE_METRICS,
   Icon,
   IconButton,
+  Row,
   Stack,
   Step,
   Text,
@@ -27,9 +28,6 @@ import type {
 } from './taskFields.js';
 
 const NO_REFRESH: TriageDetailRefresh = async () => {};
-const NO_ACTIONS: React.ComponentProps<typeof TriageJobStory>['configuredActions'] = Object.freeze({
-  actions: [], resolveForExecution: async () => ({ status: 'unavailable' as const }),
-});
 export const TRIAGE_TASK_STORY_TEST_ID_V1 = 'triage-task-story';
 export const TRIAGE_TASK_ACTIVITY_TEST_ID_V1 = 'triage-task-activity';
 
@@ -59,22 +57,19 @@ export function TriageTaskStory(
     /** The connection this Task is read through: a Happier Task with Tasks inside opens as a job through it. */
     sourceInstanceId?: string;
     jobRead?: TriageJobRead;
-    /** The configured actions a job's start offers. */
-    configuredActions?: React.ComponentProps<typeof TriageJobStory>['configuredActions'];
     /** Reads the open Task again after one of its Sub-tasks changed. */
     onApplied?: TriageDetailRefresh;
     /** New work on this Task is paused, or is being paused: said above everything it holds back. */
     pause?(workingInside: number): React.ReactNode;
     /** An agent holds this Task or works in a linked Session. */
     agentAtWork?: boolean;
-    startDisabledReason?: string | undefined;
   }>,
 ): React.ReactElement {
   const { entryRef, sourceInstanceId } = props;
   if (entryRef === undefined || sourceInstanceId === undefined || props.jobRead === undefined || !isInternalTaskReferenceV1(entryRef)) return <TaskStoryBody {...props} job={null} />;
   return (
     <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} read={props.jobRead}
-      startDisabledReason={props.startDisabledReason} canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH} configuredActions={props.configuredActions ?? NO_ACTIONS}>
+      canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH}>
       {job => <TaskStoryBody {...props} job={job} />}
     </TriageJobStory>
   );
@@ -89,17 +84,14 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
     ? job?.working ?? 0
     : Number(props.agentAtWork === true);
   const relations: Array<readonly [string, TriageTaskRelationChapterV1]> = [];
-  if (task.relations.blockedBy !== null) {
-    relations.push(['blockedBy', task.relations.blockedBy]);
-  }
-  if (job?.then != null) {
-    relations.push(['then', { title: text('plugins.triage.tasks.job.then', 'Then can start'), list: () => <>{job.then}</> }]);
-  }
   if (task.relations.subTasks !== null) {
     relations.push(['subTasks', task.relations.subTasks]);
   } else if (job?.subTasks != null) {
     relations.push(['subTasks', { title: text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks'), list: () => <>{job.subTasks}</> }]);
   }
+  const { blockedBy } = task.relations;
+  const order = job?.order ?? null;
+  if (blockedBy !== null && order === null) relations.push(['blockedBy', blockedBy]);
   const agent = props.renderAgentStep();
   // A released claim is said once, calmly, above the story: the Task is free again and nothing it kept is lost.
   const released = props.claimRelease == null ? null : (
@@ -129,10 +121,25 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
         {...(chapter.summary === undefined || (id === 'subTasks' && job?.subTasks != null) ? {} : {
           trailing: <Text variant="meta" tone="secondary" value={chapter.summary} />,
         })}
+        {...(id === 'subTasks' && job?.subTasksView != null ? { trailing: job.subTasksView } : {})}
       >
         {id === 'subTasks' && job?.subTasks != null ? job.subTasks : chapter.list('chapter')}
       </Step>
     )] as const),
+    ...(order === null ? [] : [['order', (
+      <Row align="flex-start" wrap style={ORDER_COLUMNS}>
+        {blockedBy === null ? null : (
+          <Stack gap="none" style={ORDER_COLUMN}>
+            <Step testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:blockedBy`} title={text('plugins.triage.tasks.job.needs', 'Needs')}>
+              {blockedBy.list('chapter', order.needs)}
+            </Step>
+          </Stack>
+        )}
+        <Stack gap="none" style={ORDER_COLUMN}>
+          <Step testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:then`} title={text('plugins.triage.tasks.job.then', 'Then can start')}>{order.then}</Step>
+        </Stack>
+      </Row>
+    )] as const]),
     ...(props.entryRef === undefined || !isInternalTaskReferenceV1(props.entryRef) ? [] : [['activity', (
       <Step title={text('plugins.triage.tasks.activity', 'Activity')}>
         {/* Who may read and post is the Task's; View only is the edit owner's own decision. An external
@@ -169,6 +176,8 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   );
 }
 
+const ORDER_COLUMNS = Object.freeze({ columnGap: 28, rowGap: 16 });
+const ORDER_COLUMN = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 240, minWidth: 0 });
 /** A section's header stands the shared heading gap under the hairline above it, and its body as far over the next. */
 const STORY_SECTION_GAP_PX_V1 = HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
 const STORY_FIRST_SECTION_STYLE_V1 = Object.freeze({ paddingBottom: STORY_SECTION_GAP_PX_V1 });

@@ -127,8 +127,6 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   review?: TriageShownReviewV1;
   /** An Agent already works on this entry: another start stays possible, but it is not what the entry asks for. */
   agentAtWork?: boolean;
-  /** The entry's page starts the Tasks inside it: that start leads, and this one stays beside it. */
-  startsParts?: boolean;
   /** What leads instead of the Agent's start, which is then a row of ⋯; `null` where the page itself leads. */
   leadInstead?: React.ReactElement | null;
   /**
@@ -455,7 +453,7 @@ export function TriageEntryActionControls(
   const primaryActionId = readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
   const primary = readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
   // The primary keeps its place and press; only its emphasis yields where the fix is not what the entry asks for.
-  const decisionFirst = props.agentAtWork === true || props.startsParts === true || (reviewWork !== null && reviewWork !== 'fix')
+  const decisionFirst = props.agentAtWork === true || (reviewWork !== null && reviewWork !== 'fix')
     || (nothingFound && primary !== null && readTriageActionIntentV1(primary) === 'fix');
   // Beside the one filled action stays the one quiet question (Ask); every other action is one press behind More.
   const asking = offered.find((action) => action !== primary && readTriageActionIntentV1(action) === 'ask') ?? null;
@@ -662,7 +660,8 @@ export function TriageEntryActionControls(
 
   const primaryControl = (
     <>
-      {props.leadInstead !== undefined ? props.leadInstead : primary === null ? null : !startDestinations ? (
+      {props.leadInstead !== undefined ? (compact && props.leadInstead !== null
+        ? <Stack style={COMPACT_PRIMARY_STYLE_V1}>{props.leadInstead}</Stack> : props.leadInstead) : primary === null ? null : !startDestinations ? (
         compact ? <Stack style={COMPACT_PRIMARY_STYLE_V1}>{button(primary, press)}</Stack> : button(primary, press)
       ) : (
         // One control with two presses (lab c7/t1, owner ruling 2026-11-07): the action in its own launch mode,

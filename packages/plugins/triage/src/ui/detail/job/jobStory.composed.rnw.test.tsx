@@ -218,6 +218,20 @@ it('names what waits for a piece opened by such an address', async () => {
   } finally { await ui.dispose(); }
 });
 
+it('makes another Task wait for the open one from its own page', async () => {
+  const later = task('later', 'Write the news', { parentId: build.id });
+  const ui = await openStory(review, [job, build, review, later]);
+  try {
+    expect(section('triage-task-story:then').textContent).toContain('Nothing waits for it.');
+    await pressLabel('Add what comes after');
+    const choice = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => node.textContent?.includes(later.title))!;
+    await act(async () => { choice.click(); });
+    expect(ui.edits).toEqual([expect.objectContaining({ entryRef: internalTaskRef(later.id, 'owner', 'owner'),
+      fields: { blockedBy: [internalTaskRef(review.id, 'owner', 'owner')] } })]);
+    expect(section('triage-task-story:then').textContent).toContain(later.title);
+  } finally { await ui.dispose(); }
+});
+
 it('opens an empty phase and creates a Task within it', async () => {
   const ui = await openStory(empty, [job, build, review, empty]);
   try {

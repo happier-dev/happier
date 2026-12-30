@@ -444,6 +444,7 @@ function BoardColumn<Item>(props: Readonly<{
       {!props.showHeader || group === null || group.title === '' ? null : (
         <View style={card.columnHeaderStyle}>
           <View style={card.lineStyle}>
+            {group.mark ?? null}
             <HappierText variant="label" tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[section.items.length > 0 ? group.tone ?? 'neutral' : 'neutral']} style={[titleStyle, { flexShrink: 1 }]}>{group.title}</HappierText>
             <HappierText variant="meta" tone="muted" tabularNumbers>{String(section.items.length)}</HappierText>
           </View>

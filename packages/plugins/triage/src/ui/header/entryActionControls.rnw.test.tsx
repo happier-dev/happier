@@ -88,16 +88,16 @@ describe('the mounted configured entry action controls', () => {
     expect(writes.filter(write => write.action.startsWith('tasks/'))).toEqual([{ action: 'tasks/open-create-v1', input: { title: originError.display.title, originError } }]);
   });
   it('quiets the agent action while the entry asks for a decision first, keeping its place and press', async () => {
-    const fillOfFix = async (decisionFirst: boolean, agentAtWork = false, startsParts = false) => {
+    const fillOfFix = async (decisionFirst: boolean, agentAtWork = false) => {
       const requests: TriageEntryActionRequestV1[] = [];
       const fixture = await createPluginUiTestkit({
-        identity: { instanceId: 'fixture-instance-decision', mountNonce: `decision-${String(decisionFirst)}-${String(agentAtWork)}-${String(startsParts)}` },
+        identity: { instanceId: 'fixture-instance-decision', mountNonce: `decision-${String(decisionFirst)}-${String(agentAtWork)}` },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => <TriageEntryActionControls
           target={{ kind: 'entry', sectionId: 'open', entryRef: REVIEW_ENTRY,
             sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
           actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false}
-          reviewPreparation="unsupported" agentAtWork={agentAtWork} startsParts={startsParts}
+          reviewPreparation="unsupported" agentAtWork={agentAtWork}
           onAction={(request) => { requests.push(request); }} />),
         surfaceContext: createSurfaceContextFixture(),
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
@@ -119,8 +119,6 @@ describe('the mounted configured entry action controls', () => {
     expect(deciding.fill).not.toBe(leading.fill);
     // An Agent already on it: another start stays possible, but no longer leads as if nothing ran.
     expect(await fillOfFix(false, true)).toEqual(deciding);
-    // A job starts the Tasks inside it: that button leads, this one stays beside it.
-    expect(await fillOfFix(false, false, true)).toEqual(deciding);
   });
   it('names the seeded Fix "Start" on an entry with no code repository, and leads the row with its status control', async () => {
     const requests: TriageEntryActionRequestV1[] = [];

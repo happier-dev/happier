@@ -7,7 +7,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { afterEach, expect, it, vi } from 'vitest';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
 import { appendMissingTriageDefaultActionsV1 } from '../../../settings/actions.js';
-import { TriageJobStartButton, TriageJobStartResults } from './JobStart.js';
+import { TriageJobLead, TriageJobStartButton, TriageJobStartResults, TriageJobStartScope } from './JobStart.js';
 import { TriageJobTop } from './JobTop.js';
 import { buildTriageJob } from './jobModel.js';
 import { useTriageJobWords } from './jobWords.js';
@@ -29,12 +29,12 @@ type Start = NonNullable<ReturnType<typeof useTriageJobStart>>;
 let fixture: PluginUiTestkit;
 afterEach(async () => { await act(async () => { await fixture?.dispose(); }); });
 
-async function mount(Surface: () => React.ReactElement) {
+async function mount(Surface: () => React.ReactElement, handlers: Parameters<typeof createPluginUiTestkit>[0]['handlers'] = {}) {
   await act(async () => { fixture = await createPluginUiTestkit({
     identity: { instanceId: 'job-start-view', mountNonce: 'job-start-view' },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(Surface), surfaceContext: createSurfaceContextFixture(),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers: {},
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers,
   }); });
 }
 
@@ -53,14 +53,32 @@ it('offers the counted Tasks, starts with the chosen action and shows progress w
       start(action) { start(action); setRunning({ started: 1, total: model.pieces.length }); }, cancel: stop,
     }} />;
   });
-  await pressButton('Action: Ask');
-  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Fix' })); });
-  await pressButton('Start 2 Tasks');
+  await fixture.getByRole('button', { name: 'Start 2 Tasks' });
+  await pressButton('Action');
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Fix' })); });
   expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId: 'fix' }));
   await fixture.getByRole('button', { name: 'Starting 1 of 2…' });
   expect(await fixture.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
   await pressButton('Stop');
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it('leads a whole job to the next phase nobody has begun, and starts nothing by that', async () => {
+  const resolveForExecution = vi.fn();
+  const opens: unknown[] = [];
+  const phase = (key: string, title: string, group: 'working' | 'can_start') => {
+    const piece = { ...model.pieces[0]!, key: `${key}-piece`, phaseKey: key, group };
+    return { ...model.phases[0]!, key, task: { ...model.root, key, title }, pieces: [piece] };
+  };
+  const phases = [phase('understand', 'Understand', 'working'), phase('build', 'Build', 'can_start')];
+  await mount(() => <TriageJobStartScope model={{ ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) }}
+    sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart configuredActions={{ actions, resolveForExecution }}>
+    <TriageJobLead model={{ ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) }} isPhase={false} />
+  </TriageJobStartScope>, { openSurface: ({ view }: { view: unknown }) => { opens.push(view); } });
+  expect(await fixture.queryByRole('button', { name: 'Start 1 Task' })).toBeUndefined();
+  await pressButton('Start Build');
+  expect(opens).toHaveLength(1);
+  expect(resolveForExecution).not.toHaveBeenCalled();
 });
 
 it('keeps Start visible and explains a paused job with no currently free Tasks', async () => {
@@ -111,7 +129,6 @@ it('shows the job to a viewer without offering to start its Tasks', async () => 
       onSeeCanStart={() => undefined} renderWho={() => null} />;
   });
   expect(document.body.textContent).toContain('0 of 2 done');
-  expect(await fixture.queryByRole('button', { name: 'Action: Ask' })).toBeUndefined();
   expect(await fixture.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
   expect(resolveForExecution).not.toHaveBeenCalled();
 });
