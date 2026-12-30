@@ -1085,7 +1085,7 @@ export class ApiSessionClient extends EventEmitter {
         const previousStore = this.agentStateRequestStore;
         if (previousStore) store.adoptAppliedCompletions(previousStore);
         this.agentStateRequestStore = store;
-        if (previousStore === null && this.hasOwnerMetadataAuthority()) {
+        if (previousStore === null && this.writesAgentState()) {
             this.recoverSessionActionConfirmations(store);
         }
         if (!this.questionAnswerDeliveryRegistered) {
@@ -1189,7 +1189,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private initializeSessionActionConfirmation() {
-        const store = this.hasOwnerMetadataAuthority()
+        const store = this.writesAgentState()
             ? this.agentStateRequestStore
             : this.getOrCreateScopedSessionActionConfirmationRequestStore();
         if (!store) return null;
@@ -1204,7 +1204,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private getOrCreateScopedSessionActionConfirmationRequestStore(): AgentStateRequestStore | null {
-        if (this.metadataAuthorityKind !== 'shared_editor'
+        if (this.writesAgentState()
             || this.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) return null;
         this.sessionActionConfirmationRequestStore ??= new AgentStateRequestStore({
             target: {
@@ -5828,6 +5828,11 @@ export class ApiSessionClient extends EventEmitter {
         return this.metadataAuthorityKind === 'shared_editor' && this.transport.sessionDetailProof !== undefined;
     }
 
+    /** Agent state is read by the Session's owner alone; a runner that can't write it has only the shared metadata. */
+    private writesAgentState(): boolean {
+        return this.hasOwnerMetadataAuthority() || this.isSessionKeyRuntime();
+    }
+
     /**
      * Agent state travels whole in every write, so answered permissions leave it after their Turn.
      * Agent-authored request content is redacted once, where the request store builds its entry.
@@ -5933,7 +5938,7 @@ export class ApiSessionClient extends EventEmitter {
 
     private async admitAgentStateRequestSettlement(handler: (state: AgentState) => AgentState,
         finishAdmission: () => void): Promise<void> {
-        if (!this.hasOwnerMetadataAuthority() && !this.isSessionKeyRuntime()) {
+        if (!this.writesAgentState()) {
             throw new SessionOwnerAuthorityUnavailableError('Session request settlement');
         }
         const settlement = await this.metadataLock.inLock(async () => {
