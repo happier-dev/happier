@@ -1,4 +1,5 @@
 import { beforeAll, expect, it, vi } from 'vitest';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { preloadTranslations, t } from '@/text';
 import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
@@ -8,6 +9,18 @@ vi.mock('react-native', async () => {
 });
 
 beforeAll(async () => { await preloadTranslations('en'); });
+
+it('names the offline computer from a Home Session start refusal that carries its ID', () => {
+  const machine = 'Office Linux';
+  const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+    machineId: 'offline-machine' };
+  const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+    error: 'invalid_request', code: 'target_unavailable', diagnostic,
+  }));
+  expect(failure.details).toEqual(diagnostic);
+  expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details', { displayName: machine }))
+    .toBe(t('errors.machineNotAnsweringNamed', { machine }));
+});
 
 // The refusals a real start returned for a Preset whose Agent, a Preset or a Role that is gone.
 it.each([

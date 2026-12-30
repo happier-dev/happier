@@ -6279,8 +6279,14 @@ projection. For delivery, Home uses the registered daemon socket. If the method
 is between registrations, Home waits within its existing scoped RPC registration
 grace. A complete Machine-room census showing no daemon after that wait supplies
 the offline diagnostic. A request whose daemon acknowledgment is lost keeps its
-existing unknown outcome. This unreleased 0.3 contract uses the existing wire
-fields, presence timers, and persisted state.
+existing unknown outcome. This unreleased 0.3 contract uses the existing presence
+timers and persisted state.
+
+When that wait ends an exact Session start with `machine_offline`, Home includes the
+admitted `machineId` in the diagnostic. The CLI and App use the computer name from
+their authorized inventory and retain the ID in the failure details. Load matching
+0.3 Home, CLI and App readers because older development readers use a strict HTTP
+diagnostic schema. Current readers still accept offline diagnostics without an ID.
 
 Direct Machine RPC admission and relay replies carry the diagnostic in
 `machineAvailabilityDiagnostic` alongside the existing refusal metadata. The

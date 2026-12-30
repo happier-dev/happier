@@ -311,6 +311,31 @@ it('admits a fresh exact detail retry through Machine RPC after a ping timeout',
     });
 });
 
+it('returns the exact computer in the Session start refusal when the reconnect wait expires', async () => {
+    await withActionRelayFixture({}, async ({ app, token, machine, connectDaemon, readActive, delivered }) => {
+        const invoke = (requestId: string) => app.inject({ method: 'POST', url: '/v1/actions/session.spawn_new',
+            headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, requestId, target: { kind: 'machine', machineId: machine.id },
+                input: { executionTarget: { serverId: homeId, machineId: machine.id },
+                    directory: { kind: 'path', path: '/repo' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } });
+        const daemon = await connectDaemon();
+        const controlId = crypto.randomUUID();
+        const control = await invoke(controlId);
+        expect(control.statusCode, control.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(control.json()).execution, control.body)
+            .toMatchObject({ ok: true, result: { accepted: true } });
+
+        daemon.disconnect();
+        await vi.waitFor(async () => expect(await readActive()).toBe(false));
+        const response = await invoke(crypto.randomUUID());
+        expect(response.statusCode, response.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(response.json()).execution, response.body)
+            .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { ...offline, machineId: machine.id } });
+        expect(delivered).toEqual([controlId]);
+    });
+});
+
 it.each(['connected after persisted presence expired', 'reconnecting after disconnect'] as const)(
     'delivers a new Action once to a Machine %s', async (scenario) => {
         await withActionRelayFixture({}, async ({ app, token, account, machine, io, methodRoom, connectDaemon, readActive, delivered }) => {

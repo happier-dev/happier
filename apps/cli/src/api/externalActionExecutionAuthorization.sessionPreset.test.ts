@@ -123,7 +123,7 @@ it.each([
       if (targetState === 'hidden') return { status: 404, data: { error: 'Machine not found' } };
       if (targetState === 'offline') return { status: 200, data: { machine: {
         id: controller.machineId, installationId: controller.installationId, kind: 'persistent', active: false,
-        revokedAt: null, replacedByMachineId: null,
+        revokedAt: null, replacedByMachineId: null, accessClass: 'full',
         access: { custodian: { accountId: 'company', displayName: 'Company' }, role: 'use', resourceMode: mode, accessState: 'ready' },
       } } };
     }
@@ -145,7 +145,11 @@ it.each([
     expect(path).toBe('/v1/actions/session.spawn_new');
     if (!request.executionAuthorization) throw new Error('Expected Home-admitted Session root');
     expect(request.executionAuthorization.binding).toMatchObject({ accountId: 'member', custodianAccountId: 'company',
-      sessionPresetAcquisition: acquisition });
+      ...(presetBacked ? { sessionPresetAcquisition: acquisition } : {}) });
+    if (targetState === 'offline') return { status: 200, data: { v: 1, actionId: binding.actionId, requestId: binding.requestId,
+      execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+        details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+          machineId: controller.machineId } } } };
     expect(request.envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
     const opened = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: controller.machineId, installationId: controller.installationId,
@@ -163,12 +167,18 @@ it.each([
   });
   const result = await dispatchOriginalAccountAction({ actionId: 'session.spawn_new', input, requestId: binding.requestId,
     target, credentials, serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'srv_home', invocation });
-  if (!presetBacked) {
-    const errorCode = targetState === 'hidden' ? 'access_denied' : 'machine_offline';
-    expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false,
-      failureCause: { phase: 'dispatch.machine_selection', errorCode } });
+  if (targetState === 'offline') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'machine_offline', effectAttempted: false,
+      details: { machineId: controller.machineId, reason: 'machine_offline' } });
+    expect(requests).toContain('/v1/actions/session.spawn_new/execution-authorization');
+    expect(requests).toContain('/v1/actions/session.spawn_new');
+    return;
+  }
+  if (targetState === 'hidden') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false,
+      failureCause: { phase: 'dispatch.machine_selection', errorCode: 'access_denied' } });
     if (result.ok) throw new Error('Expected Machine refusal');
-    expect(result.details).toEqual(targetState === 'hidden' ? undefined : { machineId: controller.machineId });
+    expect(result.details).toBeUndefined();
     expect(requests.some(path => path.endsWith('/execution-authorization'))).toBe(false);
     expect(requests).not.toContain('/v1/actions/session.spawn_new');
     return;

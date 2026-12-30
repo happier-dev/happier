@@ -1418,7 +1418,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     requestId: request.envelope.requestId, machineId, actionId: request.actionId,
                     ...(refusal?.success ? { relayCode: refusal.data } : {}),
                     ...(cause?.success ? { failureCause: cause.data } : {}),
-                    machineAvailabilityDiagnostic: diagnostic,
+                    machineAvailabilityDiagnostic: request.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+                        && diagnostic?.reason === 'machine_offline' ? { ...diagnostic, machineId } : diagnostic,
                     ...(forwarded.kind === 'failed' ? { phaseFailure: forwarded } : {}),
                 });
         }
