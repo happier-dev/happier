@@ -267,8 +267,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     request: BrowserAutomationExecutionRequest,
     controlEpoch: number,
     errorCode: BrowserAutomationErrorCodeV1,
+    status: 'failed' | 'canceled' = 'failed',
   ): BrowserAutomationActionResultV1 {
     const navigationGeneration = runtime.navigationGeneration;
+    const controlEpochAfter = status === 'canceled' ? runtime.inputControl.getStatus().controlEpoch : controlEpoch;
     const entry = BrowserAutomationTimelineEntryV1Schema.parse({
       v: 1,
       timelineEntryId: generateTimelineEntryId(),
@@ -277,7 +279,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       viewId: request.viewId,
       actionKind: request.actionKind,
       requesterKind: request.requestedBy,
-      status: 'failed',
+      status,
       adapterKind: input.adapter.adapterKind,
       fidelity: 'unavailable',
       trustedInput: false,
@@ -285,14 +287,14 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       navigationGenerationBefore: navigationGeneration,
       navigationGenerationAfter: navigationGeneration,
       controlEpochBefore: controlEpoch,
-      controlEpochAfter: controlEpoch,
+      controlEpochAfter,
       reasonCode: errorCode,
     });
     appendTimeline(runtime, entry);
     return BrowserAutomationActionResultV1Schema.parse({
       v: 1,
       automationRequestId: request.automationRequestId,
-      status: 'failed',
+      status,
       durationMs: 0,
       adapterKind: input.adapter.adapterKind,
       fidelity: 'unavailable',
@@ -300,7 +302,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       navigationGenerationBefore: navigationGeneration,
       navigationGenerationAfter: navigationGeneration,
       controlEpochBefore: controlEpoch,
-      controlEpochAfter: controlEpoch,
+      controlEpochAfter,
       errorCode,
     });
   }
@@ -368,9 +370,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
     const requestedBy = request.requestedBy === 'user' ? 'human' : 'agent';
     if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(runtime, request, controlEpoch, 'view_closed');
-    // A form is read to be sent next. While the person has the page that is refused, so it is before the form is read out.
-    if (requestedBy === 'agent' && (request.actionKind === 'check'
-      || request.actionKind === 'queryElements' && (request.payload?.form === true || request.payload?.reviewForm !== undefined))
+    const interruptibleRead = requestedBy === 'agent' && (request.actionKind === 'waitFor' || request.actionKind === 'check');
+    // A form is read to be sent next. Refuse before reading it out while the person has the page.
+    if (requestedBy === 'agent' && request.actionKind === 'queryElements'
+      && (request.payload?.form === true || request.payload?.reviewForm !== undefined)
       && runtime.inputControl.getStatus().controller === 'human') {
       return failureResult(runtime, request, controlEpoch, 'human_interrupted');
     }
@@ -428,19 +431,21 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       // hold. Keep them in the existing drain; agent observation still uses observeWhile.
       const humanInteractionRead = request.requestedBy === 'user'
         && (request.actionKind === 'clipboardRead' || request.actionKind === 'download' || request.actionKind === 'getInteractionState');
-      const readOutcome = ownsInput ? undefined : await runtime.inputControl.readUntilClosed(
+      const read = ownsInput ? undefined : await runtime.inputControl.readUntilInterrupted(
         signal => humanInteractionRead || humanDialogAnswer
           ? runtime.inputControl.drainWhile(() => effect(signal))
           : runtime.inputControl.observeWhile(() => effect(signal),
             outcome => outcome.interruptionCompletion === 'uncertain' ? 'unknown' : 'known'),
-        context?.signal,
+        { signal: context?.signal, interruptOnTakeOver: interruptibleRead },
       );
+      if (read?.ok === false) {
+        const status = read.reason === 'human_interrupted' || read.reason === 'user_canceled' ? 'canceled' : 'failed';
+        return failureResult(runtime, request, controlEpoch, read.reason, status);
+      }
+      const readOutcome = read?.value;
       if (!ownsInput && !readOutcome) {
         const refusal = runtime.inputControl.getObservationFailure('agent');
-        if (refusal) return failureResult(runtime, request, controlEpoch, browserAdmissionError(refusal));
-        const interruptedCheck = request.actionKind === 'check' && requestedBy === 'agent'
-          && runtime.inputControl.getStatus().controlEpoch !== controlEpoch;
-        return failureResult(runtime, request, controlEpoch, interruptedCheck ? 'human_interrupted' : 'policy_denied');
+        return failureResult(runtime, request, controlEpoch, refusal ? browserAdmissionError(refusal) : 'policy_denied');
       }
       const execution = ownsInput ? await runtime.inputControl.execute({
         requestedBy,

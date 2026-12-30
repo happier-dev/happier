@@ -2,6 +2,9 @@ export type SurfaceInputCompletion = 'known' | 'unknown';
 export type SurfaceInputRequester = 'agent' | 'human';
 export type SurfaceInputAdmissionFailure = 'busy' | 'closed' | 'human_interrupted' | 'observation_required' | 'observation_held' | 'uncertain';
 
+type SurfaceInputInterruption = 'view_closed' | 'owner_disconnected' | 'human_interrupted' | 'user_canceled';
+type SurfaceReadResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; reason: SurfaceInputInterruption }>;
+
 export type SurfaceInputExecutionResult<T> =
   | Readonly<{ ok: false; errorCode: SurfaceInputAdmissionFailure }>
   | Readonly<{ ok: true; value: T; interrupted: boolean; completion: SurfaceInputCompletion; reason?: string }>;
@@ -21,8 +24,11 @@ export type SurfaceInputControl = Readonly<{
   clearConfidentialityHold(): boolean;
   /** Retain a non-input operation through confidentiality drain without changing the controller. */
   drainWhile<T>(effect: () => Promise<T>): Promise<T>;
-  /** Settle the read's caller on close while the physical operation keeps its drain. */
-  readUntilClosed<T>(read: (signal: AbortSignal) => Promise<T>, callerSignal?: AbortSignal): Promise<T | undefined>;
+  /** Settle the caller while the physical read stays in its observation drain. */
+  readUntilInterrupted<T>(read: (signal: AbortSignal) => Promise<T>, options: Readonly<{
+    signal?: AbortSignal;
+    interruptOnTakeOver: boolean;
+  }>): Promise<SurfaceReadResult<T>>;
   observeWhile<T>(read: () => Promise<T>, classifyCompletion?: (value: T) => SurfaceInputCompletion): Promise<T | undefined>;
   registerConfidentialityDrain(drain: () => Promise<void>): () => void;
   execute<T>(input: Readonly<{
@@ -33,7 +39,7 @@ export type SurfaceInputControl = Readonly<{
     effect(signal: AbortSignal): Promise<T>;
     classifyCompletion(value: T, signal: AbortSignal): SurfaceInputCompletion;
   }>): Promise<SurfaceInputExecutionResult<T>>;
-  takeOver(reason?: string): Promise<Readonly<{ active: boolean; completion: SurfaceInputCompletion }>>;
+  takeOver(reason?: SurfaceInputInterruption): Promise<Readonly<{ active: boolean; completion: SurfaceInputCompletion }>>;
   handBack(): boolean;
   close(reason?: string): Promise<SurfaceInputCompletion>;
 }>;
@@ -64,6 +70,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
   let confidentialityDrain: Promise<void> | null = null;
   let confidentialityDrained = false;
   const observations = new Set<Promise<unknown>>();
+  const interruptibleReads = new Set<(reason: SurfaceInputInterruption) => void>();
   const captureDrains = new Set<() => Promise<void>>();
 
   function getObservationFailure(requestedBy: SurfaceInputRequester): 'closed' | 'observation_held' | undefined {
@@ -133,15 +140,31 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
     },
     drainWhile,
     hasPendingObservations: () => observations.size !== 0,
-    async readUntilClosed<T>(read: (signal: AbortSignal) => Promise<T>, callerSignal?: AbortSignal): Promise<T | undefined> {
-      if (closed.aborted) return undefined;
-      const retirement = Promise.withResolvers<undefined>();
-      const retire = () => retirement.resolve(undefined);
+    async readUntilInterrupted<T>(read: (signal: AbortSignal) => Promise<T>, {
+      signal: callerSignal, interruptOnTakeOver,
+    }: Readonly<{ signal?: AbortSignal; interruptOnTakeOver: boolean }>): Promise<SurfaceReadResult<T>> {
+      if (closed.aborted) return { ok: false, reason: 'view_closed' };
+      if (interruptOnTakeOver && humanHeld) return { ok: false, reason: 'human_interrupted' };
+
+      const retirement = Promise.withResolvers<SurfaceReadResult<T>>();
+      const abort = interruptOnTakeOver ? new AbortController() : null;
+      const interrupt = (reason: SurfaceInputInterruption) => {
+        retirement.resolve({ ok: false, reason });
+        abort?.abort(reason);
+      };
+      const retire = () => interrupt('view_closed');
       closed.addEventListener('abort', retire, { once: true });
+      if (abort) interruptibleReads.add(interrupt);
       try {
-        const signal = callerSignal ? AbortSignal.any([closed, callerSignal]) : closed;
-        return await Promise.race([read(signal), retirement.promise]);
-      } finally { closed.removeEventListener('abort', retire); }
+        const signals = [closed];
+        if (callerSignal) signals.push(callerSignal);
+        if (abort) signals.push(abort.signal);
+        const signal = signals.length === 1 ? closed : AbortSignal.any(signals);
+        return await Promise.race([read(signal).then(value => ({ ok: true as const, value })), retirement.promise]);
+      } finally {
+        if (abort) interruptibleReads.delete(interrupt);
+        closed.removeEventListener('abort', retire);
+      }
     },
     async observeWhile<T>(read: () => Promise<T>, classifyCompletion?: (value: T) => SurfaceInputCompletion): Promise<T | undefined> {
       if (getObservationFailure('agent')) return undefined;
@@ -216,8 +239,11 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       observationRequirement = 'required';
       const current = active;
       current?.abort.abort(reason);
+      const hadInterruptibleReads = interruptibleReads.size > 0;
+      for (const interrupt of interruptibleReads) interrupt(reason);
+      interruptibleReads.clear();
       if (statusChanged) options.onStatusChange?.();
-      return { active: current !== null, completion: current ? await current.drained : uncertain ? 'unknown' : 'known' };
+      return { active: current !== null || hadInterruptibleReads, completion: current ? await current.drained : uncertain ? 'unknown' : 'known' };
     },
     handBack() {
       if (active || closed.aborted) return false;

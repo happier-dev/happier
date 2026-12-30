@@ -1574,6 +1574,49 @@ describe('control adapter automation transport bridge', () => {
     } finally { service.dispose(); }
   });
 
+  it.each([
+    { actionKind: 'waitFor', payload: { locator: '#never-created-live50' } },
+    { actionKind: 'check', payload: { locator: '#never-created-live50', expect: { kind: 'visible' } } },
+  ] as const)('settles Agent $actionKind when a person takes over a waiting page', async ({ actionKind, payload }) => {
+    vi.useFakeTimers();
+    const firstRead = Promise.withResolvers<void>();
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method !== 'Runtime.evaluate') return {};
+      if (params?.expression === browserContextSensitiveFieldsExpression) return cdpEvaluateValue(false);
+      firstRead.resolve();
+      const value = evaluateBridgeExpression(String(params?.expression), { querySelectorAll: () => [] });
+      return cdpEvaluateValue(value);
+    });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface,
+        browserContext: contextRoutes(surface) }),
+    }) });
+    try {
+      const routes = createBrowserAutomationRoutes({ service });
+      const caller = { authority: 'account_automation' } as const;
+      const request = { ...view, v: 1, automationRequestId: 'live50-wait', navigationGeneration: 0,
+        requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'tester' }, timeoutMs: 30_000 };
+      const pending = routes.dispatch(`browser.automation.${actionKind}`, { ...request, actionKind, payload }, caller);
+      await Promise.race([firstRead.promise, pending]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const takeover = service.recordHumanInput({ ...view, authority: 'present_user' });
+      const beforeNextTick = new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await Promise.race([pending, beforeNextTick])).toMatchObject({
+        status: 'canceled', errorCode: 'human_interrupted', controlEpochBefore: 0, controlEpochAfter: 1,
+      });
+      expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
+      expect(service.getStatus(view).controller).toBe('human');
+      const reads = calls.filter(call => call.method === 'Runtime.evaluate').length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(calls.filter(call => call.method === 'Runtime.evaluate')).toHaveLength(reads);
+      expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: true });
+      expect(await routes.dispatch('browser.automation.snapshot', {
+        ...request, automationRequestId: 'live50-after-handback', actionKind: 'snapshot', payload: {},
+      }, caller)).toMatchObject({ status: 'succeeded' });
+    } finally { service.dispose(); vi.useRealTimers(); }
+  });
+
   it('settles a pending wait when its view closes without a page reply', async () => {
     let hold = false;
     const entered = Promise.withResolvers<AbortSignal | undefined>();
