@@ -76,19 +76,24 @@ export function keptWorkflowMaterialFields() {
 }
 
 /** Workflow and renewed sign-ins, readable without Account encryption material. */
-export const AutomationKeptStartPlainPartAV1Schema = lazyZodSchema(() => z.strictObject({
+const keptStartPlainPartASchema = lazyZodSchema(() => z.strictObject({
   ...keptWorkflowMaterialFields(),
   launchFacts: z.omit(WorkflowMaterializationLaunchFactsSchema, { actionKeySeed: true, projectFilesCopySourceRecipient: true }),
   signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { startContent: true, startContentOmissions: true })),
 }));
+/** Named, because every trigger's grant can hold one: written out each time, the declarations grow past what the compiler can write. */
+export interface AutomationKeptStartPlainPartAV1 extends z.infer<typeof keptStartPlainPartASchema> {}
+export const AutomationKeptStartPlainPartAV1Schema: z.ZodMiniType<AutomationKeptStartPlainPartAV1> = keptStartPlainPartASchema;
 
 export const AutomationKeptStartEncryptedPartAV1Schema = lazyZodSchema(() => z.strictObject({
-  ...AutomationKeptStartPlainPartAV1Schema.shape,
+  ...keptStartPlainPartASchema.shape,
   runKeyCensus: armedWorkflowRunKeyCensusSchema,
   runKeySeed: armedWorkflowDataKeySchema,
 }).check(z.refine(({ scope, runKeyCensus }) => matchesArmedWorkflowRunKeyCensus(scope.accountId, runKeyCensus))));
 
 /** The selected content of the last explicit save, which can outlive a sign-in renewal. */
-export const AutomationKeptStartPartBV1Schema = lazyZodSchema(() => z.pick(WorkflowRunSignInsV1Schema, {
+const keptStartPartBSchema = lazyZodSchema(() => z.pick(WorkflowRunSignInsV1Schema, {
   startContent: true, startContentOmissions: true,
 }).check(z.refine(({ startContent }) => startContent === undefined || startContent.kind === 'workflow')));
+export interface AutomationKeptStartPartBV1 extends z.infer<typeof keptStartPartBSchema> {}
+export const AutomationKeptStartPartBV1Schema: z.ZodMiniType<AutomationKeptStartPartBV1> = keptStartPartBSchema;
