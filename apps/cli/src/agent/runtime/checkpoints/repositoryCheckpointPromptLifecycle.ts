@@ -314,6 +314,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
                 bindingsByMessageId.set(messageId, { ...binding, headReflogEnd });
                 return headReflogEnd;
             }
+            return undefined;
         },
         async publishTurnChangeSet(publication) {
             if (publication.hasToolActivity === false) {
