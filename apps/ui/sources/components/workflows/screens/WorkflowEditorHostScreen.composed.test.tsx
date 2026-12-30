@@ -7016,11 +7016,12 @@ describe('WorkflowEditorHostScreen composition', () => {
     });
 
     it.each([
-        { pushFirst: false, fromHistory: false, peerRefresh: false },
-        { pushFirst: true, fromHistory: false, peerRefresh: false },
-        { pushFirst: false, fromHistory: true, peerRefresh: false },
-        { pushFirst: true, fromHistory: false, peerRefresh: true },
-    ])('adopts a serialized MCP edit receipt (Home push first=$pushFirst, reopened from history=$fromHistory, then peer refresh=$peerRefresh)', async ({ pushFirst, fromHistory, peerRefresh }) => {
+        { pushFirst: false, fromHistory: false, peerRefresh: false, delayedReceipt: false },
+        { pushFirst: true, fromHistory: false, peerRefresh: false, delayedReceipt: false },
+        { pushFirst: false, fromHistory: true, peerRefresh: false, delayedReceipt: false },
+        { pushFirst: true, fromHistory: false, peerRefresh: true, delayedReceipt: false },
+        { pushFirst: true, fromHistory: false, peerRefresh: false, delayedReceipt: true },
+    ])('reconciles a serialized MCP edit receipt (Home push first=$pushFirst, reopened from history=$fromHistory, then peer refresh=$peerRefresh, delayed receipt=$delayedReceipt)', async ({ pushFirst, fromHistory, peerRefresh, delayedReceipt }) => {
         const boundary = await serveMountedDraftActionHome();
         const [{ registerHappierMcpBuiltInTools }, { createActionToolExecutorBridge },
             { createActionExecutor, createWorkflowDefinitionActions, createWorkflowActionExecutor, createRoleSourceReaderV1 },
@@ -7128,6 +7129,40 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(saved.revision).toEqual({ headerVersion: 2, bodyVersion: 2 });
         expect(saved.changedBlockIds).toEqual([editedBlockId]);
         expect(boundary.updates).toHaveLength(1);
+        if (delayedReceipt) {
+            const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            await act(async () => readBodyProps()!.onChange({ ...original, name: 'Local edit' }));
+            const publishPeerSave = async (expectedRevision: typeof saved.revision, title: string) => {
+                const peer = await updateWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID, expectedRevision,
+                    definition: saved.definition, metadata: { ...saved.metadata, title } });
+                await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
+                await vi.waitFor(() => expect(readBodyProps()!.saveConflict).toMatchObject({
+                    currentRevision: peer.revision, currentDraft: { name: title },
+                }));
+                return peer.revision;
+            };
+
+            const peerRevision = await publishPeerSave(saved.revision, 'Peer revision 3');
+            expect(peerRevision).toEqual({ headerVersion: 3, bodyVersion: 3 });
+            await screen.pressByTestIdAsync('workflow-editor-compare');
+            await screen.pressByTestIdAsync('workflow-editor-comparison-sheet-technical');
+            expect(screen.getTextContent()).toContain('h3 · b3');
+
+            await act(async () => publish(2, 'user', [{ type: 'tool_result', tool_use_id: callId,
+                content: receipt.content, is_error: receipt.isError }]));
+            expect(screen.getTextContent()).toContain('h3 · b3');
+            expect(screen.getTextContent()).toContain('Peer revision 3');
+            expect(readBodyProps()!.draftStore.get()!.name).toBe('Local edit');
+
+            await publishPeerSave(peerRevision, 'Peer revision 4');
+            expect(screen.getTextContent()).toContain('h4 · b4');
+            expect(screen.getTextContent()).toContain('Peer revision 4');
+            expect(readBodyProps()!.draftStore.get()!.name).toBe('Local edit');
+            account.dispose();
+            await screen.unmount();
+            return;
+        }
         if (pushFirst) {
             const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
             await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));

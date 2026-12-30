@@ -2311,8 +2311,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const acceptSavedRevision = useEventCallback((revision: Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>,
         'definitionId' | 'revision' | 'metadata' | 'definition' | 'editability' | 'savedBy' | 'savedAt'>, changedBlockIds: readonly string[] | null = null) => {
         const accepted = saved?.definitionId === revision.definitionId && contentScopeKey === accountScopeKey;
-        if (accepted && (revision.revision.headerVersion < saved.revision.headerVersion
-                || revision.revision.bodyVersion < saved.revision.bodyVersion)) return;
+        if (accepted) {
+            // A dirty draft keeps its saved baseline while Compare can show a newer version.
+            const comparedRevision = saveConflict?.currentRevision ?? saved.revision;
+            if (revision.revision.headerVersion < Math.max(saved.revision.headerVersion, comparedRevision.headerVersion)
+                || revision.revision.bodyVersion < Math.max(saved.revision.bodyVersion, comparedRevision.bodyVersion)) return;
+        }
         if (accepted && pluginJsonValuesEqual(revision.revision, saved.revision)) {
             // Home can publish the saved bytes before the Session receipt arrives.
             // Adoption already recorded their history; the receipt adds attribution only.
