@@ -2994,7 +2994,7 @@ describe('DocumentShareSheet', () => {
         host.cloudRecipientCensus = {
             contentEncryptionMode: 'e2ee',
             recipients: [{ account: { kind: 'account', accountId: CLOUD_ACCOUNT,
-                firstName: null, lastName: null, username: null, avatarUrl: null },
+                name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
                 readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
                 envelopeStatus: 'missing', ...projection }],
         };
@@ -3031,7 +3031,7 @@ describe('DocumentShareSheet', () => {
             host.cloudPublication = {
                 publicShare: { id: postCount === 1 ? 'committed-cloud-share' : 'replacement-cloud-share',
                     subject: { kind: 'artifact', id: request.artifactId }, expiresAt: request.expiresAt ?? null,
-                    maxUses: null, useCount: 0, isConsentRequired: false, keyDerivation: 'fragment_v1',
+                    maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, keyDerivation: 'fragment_v1',
                     commentMode: 'off', createdAt: 1, updatedAt: 1 },
                 viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: 1,
                 header: request.header, body: request.body, dataEncryptionKey: request.dataEncryptionKey,
