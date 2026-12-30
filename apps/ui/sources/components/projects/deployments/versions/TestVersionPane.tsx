@@ -65,7 +65,7 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
     if (!choice) return null;
     const original = choices.find((candidate) => candidate.original);
     const today = t(replaced ? 'visitorVersions.before' : 'visitorVersions.today'), letter = choice.original ? today : versionLetter(place);
-    const name = versionName(choice) || versionValueWords(choice.value);
+    const name = versionName(choice) || versionValueWords(choice.value) || t('visitorVersions.original');
     const main = reading && (over || reading.comparison.cohorts.length >= FIRST_LINE_DAY) ? reading.comparison.goals.find((goal) => goal.purpose === 'main') : undefined;
     const counted = main?.versions.find((version) => version.version === versionId);
     const kind = reading && main ? measureOf(reading, main.id).kind : 'rate';

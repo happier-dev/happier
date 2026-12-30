@@ -103,6 +103,10 @@ export function createVisitorVersionActions(answer: Awaited<ReturnType<Deploymen
     return { save: settle, saveDraft: settle, start: settle, pause: settle, stop: settle, keep: settle, turnOff: settle, setAudience: settle, keepOnPurpose: settle, ask: settle };
 }
 
+/** Changed pages before anybody has photographed them, as the page editor puts them online. */
+export const UNSEEN_PAGES: readonly DeploymentVersionChoiceView[] = [words('original', '', true),
+    ...['a', 'b'].map((id): DeploymentVersionChoiceView => ({ id, original: false, name: id === 'b' ? 'One field' : null, sentence: null, value: { kind: 'page', address: `/v1/page-files/7f3c0e52-${id}` }, picture: null }))];
+
 const DAY = 24 * HOUR;
 
 /** The four sign-up pages with their numbers: nine of 28 days in, or over. */
@@ -272,4 +276,16 @@ export function createManyVisitorTests(): Readonly<{ changes: readonly Deploymen
             ...(state === 'kept' ? { keptVersionId: 'a', endedAtMs: VISITOR_VERSIONS_NOW - 86_400_000 } : {}) } })] });
     });
     return { changes, readings };
+}
+
+/** The test is over and not one visitor came. */
+export function createUnvisitedReading(ids: readonly string[]): DeploymentTestReading {
+    const reading = createVisitorReading('too-few', ids), { comparison } = reading;
+    const nothing = (versions: readonly Readonly<{ version: string }>[]) => versions.map(({ version }) => ({ version, n: 0, value: null, range: null }));
+    return { ...reading, comparison: { ...comparison,
+        versions: comparison.versions.map((entry) => ({ ...entry, assigned: 0, displayed: 0, couldntShow: 0 })),
+        goals: comparison.goals.map((goal) => ({ ...goal, series: [], contrasts: goal.contrasts.map(({ version }) => ({ version, difference: null, range: null })), versions: nothing(goal.versions) })),
+        limits: comparison.limits.map((limit) => ({ ...limit, versions: nothing(limit.versions), contrasts: limit.contrasts.map(({ version }) => ({ version, judgment: 'uncertain' as const })) })),
+        cohorts: comparison.cohorts.map((cohort) => ({ ...cohort, versions: cohort.versions.map((entry) => ({ ...entry, assigned: 0, waiting: 0 })) })),
+    } };
 }

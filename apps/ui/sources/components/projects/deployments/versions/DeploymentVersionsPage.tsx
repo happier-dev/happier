@@ -159,10 +159,11 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     }
     if (lens === 'flags') {
-        return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version}>
+        const start = () => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval, onAddEvent });
+        return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version} onStart={start}>
             {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} pageAddress={live?.url ?? null} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
                 onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
-                onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval, onAddEvent })}
+                onTryWithVisitors={start}
                 onRemoveFromCode={() => removeFlags([changeKey])}
                 onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />}
         </TestMaking>;
@@ -181,10 +182,15 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
 }
 
 /** A draft, with the way back to the page its versions are made on. */
-function DraftPage({ lifetime, projectSourceId, ...view }: Omit<React.ComponentProps<typeof DeploymentDraftView>, 'onChangeOnPage'> & Readonly<{ lifetime: ServerAccountScopeLifetime; projectSourceId: string }>) {
+function DraftPage({ lifetime, projectSourceId, ...view }: Omit<React.ComponentProps<typeof DeploymentDraftView>, 'onChangeOnPage' | 'onSeeOnline'> & Readonly<{ lifetime: ServerAccountScopeLifetime; projectSourceId: string }>) {
     const { draft, onOpenApproval } = view;
     const onChangeOnPage = useChangeOnPage(lifetime, { projectSourceId, environmentId: draft.environmentId, key: draft.key, address: draft.pageAddress ?? null, onOpenApproval });
-    return <DeploymentDraftView {...view} {...(onChangeOnPage ? { onChangeOnPage } : {})} />;
+    const openEditor = useOpenPageEditor(lifetime);
+    const { environmentId, key, pageAddress: address } = draft;
+    const onSeeOnline = (versionId: string) => {
+        if (address) void openEditor({ projectSourceId, environmentId, address, key, look: { versionId, us: true, names: [], share: 0 } }).then((result) => presentPageEditorOpening(result, onOpenApproval));
+    };
+    return <DeploymentDraftView {...view} {...(onChangeOnPage ? { onChangeOnPage } : {})} {...(address ? { onSeeOnline } : {})} />;
 }
 
 function historicalVersion(version: DeploymentVersionView, result: NonNullable<DeploymentVersionView['countedRounds']>[number]): DeploymentVersionView {

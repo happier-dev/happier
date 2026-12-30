@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
@@ -11,13 +12,14 @@ import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView } from './deploymentVersionViews';
 import type { TestMakingFacts } from './TestMaking';
 import { TestLinks, VersionDesignLink } from './TestLinks';
-import { TestNextStepLine, testNextStepAction } from './TestNextStepLine';
+import { TestGoingOnline, testMakingLinks, TestNextStepLine, testNextStepAction, testNextStepSentence } from './TestNextStepLine';
 import { useVersionEffect } from './useVersionEffect';
 import { TestSteps, testSteps } from './TestSteps';
 import { VersionBadge } from './VersionBadge';
@@ -30,7 +32,7 @@ type DraftEdit = Readonly<{ baseline: Words; revision: number; words: Words }>;
 const wordsOf = ({ title, sentence, choices }: DeploymentVersionDraftView): Words => ({ title, sentence, choices });
 
 /** A change that is still being made: where it stands, its versions beside today's, and what comes next. Its words can be changed; nothing reaches a visitor. */
-export const DeploymentDraftView = React.memo(function DeploymentDraftView({ draft, making, actions, onBack, onOpenApproval, onChangeOnPage }: Readonly<{
+export const DeploymentDraftView = React.memo(function DeploymentDraftView({ draft, making, actions, onBack, onOpenApproval, onChangeOnPage, onSeeOnline }: Readonly<{
     draft: DeploymentVersionDraftView;
     making: TestMakingFacts;
     actions: Pick<DeploymentVersionActions, 'saveDraft'>;
@@ -38,6 +40,8 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
     onOpenApproval: (approvalId: string) => void;
     /** Its versions are made on the live page: goes on there. */
     onChangeOnPage?: () => void;
+    /** Opens the live page with one version, for this person alone. */
+    onSeeOnline?: (versionId: string) => void;
 }>) {
     const { environmentId, environmentName, key, revision } = draft;
     const phone = useDeviceType() === 'phone';
@@ -67,9 +71,13 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
             <FieldTextInput testID={`visitor-draft.${id}`} accessibilityLabel={label} accessibilityLabelledBy={`visitor-draft.${id}.label`} value={value} editable={busy === null} onChangeText={onChange} />
         </FieldItem>
     );
+    const { nextStep } = making;
+    const online = nextStep.kind === 'deployed';
+    const see = online ? onSeeOnline : undefined;
+    const going = nextStep.kind === 'running' ? <TestGoingOnline step={nextStep} /> : null;
     // The next step is the page's one button; while somebody writes, it is keeping the words.
-    const next = testNextStepAction(making.nextStep)
-        ?? (onChangeOnPage ? { title: t('visitorVersions.changeOnPage'), testID: 'visitor-draft.page', onPress: onChangeOnPage } : undefined);
+    const next = testNextStepAction(nextStep)
+        ?? (onChangeOnPage && !going ? { title: t('visitorVersions.changeOnPage'), testID: 'visitor-draft.page', onPress: onChangeOnPage } : undefined);
     const linked = (kind: TestMakingFacts['links'][number]['kind']) => making.links.some((link) => link.kind === kind);
     const steps = testSteps(making.links);
     const change = <RoundButton testID="visitor-draft.edit" display="secondary" {...(phone ? { size: 'sheet' as const } : {})} title={t('common.edit')} onPress={() => setWriting(true)} />;
@@ -78,11 +86,11 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
         <NavigationBackChromeProvider control={backControl}>
             <ItemList testID="visitor-draft" pageColumn="wide">
                 <PageHeader testID="visitor-draft.header" title={changeTitle(draft)} alwaysShowTitle alwaysShowBack
-                    titleStatement description={t('visitorVersions.draftPurpose', { environment: environmentName })} actionsPlacement="page"
+                    titleStatement description={testNextStepSentence(making) ?? t('visitorVersions.draftPurpose', { environment: environmentName })} actionsPlacement="page"
                     {...(writing ? {
                         actions: <RoundButton testID="visitor-draft.cancel" display="secondary" title={t('common.cancel')} disabled={busy !== null} onPress={() => { setEdit(null); setWriting(false); }} />,
                         primaryAction: { title: t('common.save'), testID: 'visitor-draft.save', disabled: edit === null, loading: busy === 'save', onPress: () => void save() },
-                    } : phone ? {} : { actions: change, primaryAction: next })} />
+                    } : phone ? {} : { actions: going ? <>{change}{going}</> : change, primaryAction: next })} />
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.page}>
                     <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                     {writing ? <>
@@ -100,15 +108,20 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
                         ))}
                     </View>
                     </> : <>
-                        {steps.includes('built') ? <TestSteps steps={steps} at={linked('design') && !linked('pullRequest') ? 'designs' : 'built'} /> : null}
+                        {steps.includes('built') ? <TestSteps steps={steps} at={online || going ? 'hidden' : linked('design') && !linked('pullRequest') ? 'designs' : 'built'} /> : null}
                         {saved.sentence ? <VersionNotes notes={[{ id: 'about', icon: 'info', text: saved.sentence }]} /> : null}
                         <VersionLanes testID="visitor-draft.versions" choices={choices} shares={choices.map(({ original }) => original ? 100 : 0)} active={false}
-                            line={({ original, sentence }) => ({ text: original ? t('visitorVersions.everybody') : sentence ?? t('visitorVersions.onlyBeforeStart') })}
-                            {...(linked('design') ? { foot: ({ id }, narrow) => <VersionDesignLink links={making.links} versionId={id} short={narrow} /> } : {})} />
-                        <TestNextStepLine step={making.nextStep} />
-                        {phone ? <View style={styles.phoneActions}>{next ? <RoundButton testID={next.testID} size="sheet" title={next.title} onPress={next.onPress} /> : null}{change}</View> : null}
+                            line={({ original, sentence }) => see && !original ? null : ({ text: original ? t(online ? 'visitorVersions.everybodySeesIt' : 'visitorVersions.everybody') : sentence ?? t('visitorVersions.onlyBeforeStart') })}
+                            {...(linked('design') || see ? { foot: ({ id, original }, narrow) => see && !original
+                                ? <View style={styles.see}>
+                                    {narrow ? null : <Text variant="body" style={styles.onlyYou}>{t('visitorVersions.onlyYouSee')}</Text>}
+                                    <TextLinkButton testID={`visitor-draft.see.${id}`} size="body" trailingIcon="arrow-square-out" label={t(narrow ? 'common.open' : 'visitorVersions.seeItOnline')} accessibilityLabel={t('visitorVersions.seeItOnline')} onPress={() => see(id)} />
+                                </View>
+                                : <VersionDesignLink links={making.links} versionId={id} short={narrow} /> } : {})} />
+                        <TestNextStepLine making={making} stated />
+                        {phone ? <View style={styles.phoneActions}>{next ? <RoundButton testID={next.testID} size="sheet" title={next.title} onPress={next.onPress} /> : null}{going ? <View style={styles.goingPhone}>{going}</View> : null}{change}</View> : null}
                     </>}
-                    <TestLinks links={making.links} />
+                    <TestLinks links={testMakingLinks(making)} />
                 </View></BareSectionContent></ItemGroup>
             </ItemList>
         </NavigationBackChromeProvider>
@@ -117,7 +130,11 @@ export const DeploymentDraftView = React.memo(function DeploymentDraftView({ dra
 
 const styles = StyleSheet.create((theme) => ({
     page: { gap: theme.space.s32, paddingTop: theme.space.s20, paddingBottom: theme.space.s40 },
+    see: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s10 },
+    onlyYou: { color: theme.colors.text.secondary },
     phoneActions: { gap: theme.space.s12 },
+    // As high as the button it stands for.
+    goingPhone: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
     about: { gap: theme.space.s16, maxWidth: 560 },
     choices: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
     choicesPhone: { flexDirection: 'column', flexWrap: 'nowrap' },

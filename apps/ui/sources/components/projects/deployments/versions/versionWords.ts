@@ -10,12 +10,13 @@ export function versionLetter(index: number): string {
     return String.fromCharCode(64 + index);
 }
 
+/** A page's address is a file of its own at the Home and says nothing to anybody, so an unnamed page is only new. */
 export function versionValueWords(value: DeploymentVersionChoiceView['value']): string {
     switch (value.kind) {
         case 'text': return value.text;
         case 'number': return formatWithCachedNumberFormatter(value.number);
         case 'branch': return value.name;
-        case 'page': return value.address;
+        case 'page': return t('visitorVersions.newOne');
     }
 }
 

@@ -11,6 +11,17 @@ export type VisitorVersionsCopy = Readonly<{
     putOnlineHidden: string;
     nextMergeFirst: string;
     nextMerged: string;
+    nextOnline: string;
+    nextOnlineRelease: string;
+    nextGoingOnline: string;
+    nextNotOnline: string;
+    nextFailed: string;
+    nextNewerFailed: string;
+    nextOnlineNotRead: string;
+    nextOnlineAsks: string;
+    seeWhatHappened: string;
+    onlyYouSee: string;
+    seeItOnline: string;
     startOnlyWhereOnline: string;
     nextClosed: string;
     nextNotRead: string;
@@ -153,6 +164,9 @@ export type VisitorVersionsCopy = Readonly<{
     resWinners: string;
     resClose: string;
     resFew: string;
+    resNobody: string;
+    descNobody: string;
+    descFewNone: string;
     resLimitOpen: string;
     resLimitBroken: string;
     resUneven: string;
@@ -633,6 +647,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             fromRange: fillTranslation<{ people: string; low: string; high: string }>(copy.fromRange),
             linkSessionNamed: fillTranslation<{ title: string }>(copy.linkSessionNamed),
             linkReleaseNamed: fillTranslation<{ title: string }>(copy.linkReleaseNamed),
+            nextOnlineRelease: fillTranslation<{ title: string }>(copy.nextOnlineRelease),
             resWinner: fillTranslation<{ version: string }>(copy.resWinner),
             resWinners: fillTranslation<{ versions: string }>(copy.resWinners),
             resLimitOpen: fillTranslation<{ version: string }>(copy.resLimitOpen),

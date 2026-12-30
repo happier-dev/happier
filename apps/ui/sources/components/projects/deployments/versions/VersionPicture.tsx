@@ -6,6 +6,8 @@ import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
+import { t } from '@/text';
+
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { versionValueWords } from './versionWords';
 
@@ -29,10 +31,11 @@ function wordSize(text: string, widthPx: number, heightPx: number): number {
 
 /**
  * One version as it is known: its real picture, or the text or number itself, or the name it has in the code.
+ * A page nobody has photographed yet says its name.
  * Nothing is drawn that somebody could take for a screenshot.
  */
 export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, tone, testID }: Readonly<{
-    version: Pick<DeploymentVersionChoiceView, 'value'> & Readonly<{ picture: Readonly<{ uri: string }> | null }>;
+    version: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'name' | 'original'>> & Readonly<{ picture: Readonly<{ uri: string }> | null }>;
     /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
     heightPx?: number;
     /** Every version in a page's proportions, also words, where pictures lie on each other or stand in rows. */
@@ -56,16 +59,18 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
             </View>
         );
     }
-    const code = value.kind === 'branch' || value.kind === 'page';
-    const words = versionValueWords(value);
+    // Beside changed pages, today's page is kept without any words.
+    const today = version.original && value.kind === 'text' && value.text === '';
+    const unseen = value.kind === 'page' || today, code = value.kind === 'branch', small = code || unseen;
+    const words = today ? t('visitorVersions.original') : value.kind === 'page' && version.name || versionValueWords(value);
     const fits = wordSize(words, width || 320, heightPx ?? (width || 320) / (page ? PICTURE_RATIO : WORDS_RATIO));
-    const size = code ? Math.min(16, Math.max(10, width / 18)) : tone && value.kind === 'text' ? Math.min(fits, Math.round(width * TILE_WORDS)) : fits;
+    const size = small ? Math.min(16, Math.max(10, width / 18)) : tone && value.kind === 'text' ? Math.min(fits, Math.round(width * TILE_WORDS)) : fits;
     return (
-        <View testID={testID} style={[styles.frame, styles.plain, code ? styles.code : null, page ? styles.page : null, tone ? { backgroundColor: tone.paper } : null, height]} onLayout={onLayout}>
+        <View testID={testID} style={[styles.frame, styles.plain, small ? styles.small : null, page ? styles.page : null, tone ? { backgroundColor: tone.paper } : null, height]} onLayout={onLayout}>
             <View style={[styles.center, footPx > 0 ? { paddingBottom: footPx } : null]}>
                 {width === 0 ? null : (
-                    <Text style={[code ? styles.codeWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: code ? 0 : -size * 0.025 }, tone ? { color: tone.ink } : null]}
-                        numberOfLines={code ? 2 : 5} disableUiFontScaling>{words}</Text>
+                    <Text style={[code ? styles.codeWords : unseen ? styles.unseenWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: small ? 0 : -size * 0.025 }, tone ? { color: tone.ink } : null]}
+                        numberOfLines={small ? 2 : 5} disableUiFontScaling>{words}</Text>
                 )}
             </View>
             <View style={styles.edge} pointerEvents="none" />
@@ -82,7 +87,7 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.edge.cardFill,
     },
     plain: { aspectRatio: WORDS_RATIO },
-    code: { maxHeight: CODE_HEIGHT_PX, aspectRatio: undefined, height: CODE_HEIGHT_PX, backgroundColor: theme.colors.surface.inset },
+    small: { maxHeight: CODE_HEIGHT_PX, aspectRatio: undefined, height: CODE_HEIGHT_PX, backgroundColor: theme.colors.surface.inset },
     page: { aspectRatio: PICTURE_RATIO, height: undefined, maxHeight: undefined },
     image: { width: '100%', height: '100%' },
     edge: {
@@ -93,5 +98,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: '7%' },
     words: { ...Typography.default('semiBold'), color: theme.colors.text.primary, textAlign: 'center' },
+    unseenWords: { ...Typography.default('semiBold'), color: theme.colors.text.secondary, textAlign: 'center' },
     codeWords: { ...Typography.mono(), color: theme.colors.text.secondary, textAlign: 'center' },
 }));

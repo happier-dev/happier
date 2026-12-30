@@ -32,7 +32,7 @@ import { flagTidy } from './flagTidy';
 import { servedChoice } from './servedChange';
 import { TestLinks, VersionDesignLink } from './TestLinks';
 import type { TestMakingFacts } from './TestMaking';
-import { TestNextStepLine, testNextStepAction } from './TestNextStepLine';
+import { testMakingLinks, TestNextStepLine, testNextStepAction } from './TestNextStepLine';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -53,7 +53,7 @@ const NO_CLOSED: readonly DeploymentClosedEnvironmentView[] = [];
 const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
 
 /** One flag: what it shows, who gets it in each Environment, and one line to move it on. */
-export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, making, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
+export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, making: made, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     environmentId: string;
     actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
@@ -103,6 +103,9 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const original = choices.find((choice) => choice.original) ?? choices[0]!;
     const changed = servedChoice(version) ?? original;
     const share = draft ? flagPlaceShare(draft) : version.off ? 0 : audience.share;
+    // Once visitors get it or a test was started, that it is online is no news and starting no longer comes next.
+    const making = made?.nextStep.kind === 'deployed' && (version.test || (!version.off && audience.share > 0)) ? { ...made, nextStep: { kind: 'none' as const } } : made;
+    const startsHere = making?.nextStep.kind === 'deployed' && Boolean(making.nextStep.start);
     const next = FLAG_PLACES.find((place, index) => index > position) ?? null;
     const target = draft ?? next;
 
@@ -166,7 +169,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const tidy = flagTidy(change, nowMs, complete);
     if (production && audienceWords(production) !== audienceWords(version)) menu.push({ id: 'copy', testID: 'visitor-flag.copy', title: t('visitorVersions.copyToProduction'), onSelect: () => void copyToProduction(production) });
 
-    if (onTryWithVisitors && !testRuns) menu.push({ id: 'try', testID: 'visitor-flag.try', title: `${t('visitorVersions.tryWithVisitors')}…`, subtitle: t('visitorVersions.tryHint'), onSelect: onTryWithVisitors });
+    if (onTryWithVisitors && !testRuns && !startsHere) menu.push({ id: 'try', testID: 'visitor-flag.try', title: `${t('visitorVersions.tryWithVisitors')}…`, subtitle: t('visitorVersions.tryHint'), onSelect: onTryWithVisitors });
     if (onRemoveFromCode && tidy === 'removable') menu.push({ id: 'remove', testID: 'visitor-flag.remove', title: t('visitorVersions.removeFromCode'), onSelect: onRemoveFromCode });
     const { keepOnPurpose } = actions;
     if (tidy || version.keptOnPurpose) menu.push({ id: 'keep', testID: 'visitor-flag.keep', title: t('visitorVersions.keepOnPurpose'), checked: version.keptOnPurpose,
@@ -232,7 +235,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                     <View style={styles.page}>
                         {phone && (environments || somebody) ? <View style={styles.headPhone}>{environments}{somebody}</View> : null}
                         <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
-                        {making ? <TestNextStepLine step={making.nextStep} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
+                        {making ? <TestNextStepLine making={making} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
                         <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: nameOf(choice), below: <>
                             {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
                             {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}
@@ -275,7 +278,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                             : onOpenPage && !draft && audience.us && !version.off ? <RoundButton testID="visitor-flag.openPage" style={grow} display="secondary" title={t('visitorVersions.openToLook')} onPress={onOpenPage} /> : null}
                                         {pageChange?.onMakePartOfCode && !draft && share >= 100 ? <RoundButton testID="visitor-flag.partOfCode" style={grow} display="secondary" title={t('visitorVersions.makePartOfCode')} onPress={pageChange.onMakePartOfCode} /> : null}
                                         {draft ? <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
-                                        {target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
+                                        {target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || making?.nextStep.kind === 'running' || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
                                     </View>}
                             </View>
                             {pageChange && !testRuns && !draft && share > 0 && share < 100 ? <View style={[styles.beyond, phone ? styles.beyondPhone : null]}>
@@ -284,7 +287,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                             </View> : null}
                             </View>
                         </FlagPanel>
-                        {making ? <TestLinks links={making.links} /> : null}
+                        {made ? <TestLinks links={testMakingLinks(made)} /> : null}
                         <VersionNotes notes={notes} />
                         <FlagAbout history={history} historyAgain={historyAgain} code={code} page={pageChange} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} />
                     </View>

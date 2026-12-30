@@ -195,7 +195,13 @@ export function testAnswer(reading: DeploymentTestReading, choices: readonly Dep
         case 'several-winners': return answer(t('visitorVersions.resWinners', { versions: comparison.qualifyingVersions.map(letter).sort().join(', ') }),
             [measured ? t(even ? 'visitorVersions.descBetter' : 'visitorVersions.descBetterLeast', measured) : '', t('visitorVersions.descWinners', { version: name })].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
         case 'too-close': return answer(t('visitorVersions.resClose'), measured ? t(even ? 'visitorVersions.descClose' : 'visitorVersions.descCloseLeast', { ...measured, now: measured.before, before: measured.now }) : '');
-        case 'too-few': return answer(t('visitorVersions.resFew'), t(even ? 'visitorVersions.descFew' : 'visitorVersions.descFewLeast', { people }));
+        case 'too-few': {
+            if (comparison.versions.length > 0 && comparison.versions.every(({ assigned }) => assigned === 0)) return answer(t('visitorVersions.resNobody'), t('visitorVersions.descNobody'));
+            // Without a figure to speak about, no version is the best one: then the least of them all counts.
+            const least = now && before ? Math.min(now.n, before.n) : Math.min(...goal?.versions.map(({ n }) => n) ?? [], Infinity);
+            return answer(t('visitorVersions.resFew'), least === 0 || least === Infinity ? t('visitorVersions.descFewNone')
+                : t(even ? 'visitorVersions.descFew' : 'visitorVersions.descFewLeast', { people: formatWithCachedNumberFormatter(least) }));
+        }
         case 'limit-uncertain': return answer(t('visitorVersions.resLimitOpen', { version: name }), t('visitorVersions.descLimitOpen', { limit: limit('uncertain') }), { keep: 'anyway' });
         case 'limit-exceeded': return answer(t('visitorVersions.resLimitBroken', { version: name }), t('visitorVersions.descLimitBroken', { limit: limit('worse') }), { keep: 'anyway' });
         case 'uneven': return answer(t('visitorVersions.resUneven'), t('visitorVersions.descUneven'));

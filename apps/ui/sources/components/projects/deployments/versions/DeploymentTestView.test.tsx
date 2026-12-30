@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DeploymentVersionKeepInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionStopInputV1Schema } from '@happier-dev/protocol';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createUnvisitedReading, createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import { setShare } from './ShareBoard';
 import { testDayWords, testDaysRun, versionNow } from './testNow';
@@ -221,6 +221,28 @@ describe('a test with visitors', () => {
         const screen = await page((versionId) => versionId === 'b' ? goOn : null);
         await screen.pressByTestIdAsync('visitor-test.round');
         expect(goOn).toHaveBeenCalledTimes(1);
+    });
+
+    it('says that nobody took part instead of counting to zero, and calls a page without a picture by its name', async () => {
+        const version: DeploymentVersionView = { ...over, choices: UNSEEN_PAGES, test: { ...over.test!, shares: UNSEEN_PAGES.map(({ id }, index) => ({ versionId: id, percent: index === 0 ? 34 : 33 })) } };
+        const screen = await renderScreen(<DeploymentTestView change={change} version={version} actions={createVisitorVersionActions()} counted reading={createUnvisitedReading(UNSEEN_PAGES.map(({ id }) => id))}
+            nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        for (const node of screen.root.findAll((candidate) => typeof candidate.props.onLayout === 'function')) await act(async () => { node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 300 } } }); });
+        const said = screen.getTextContent();
+        expect(said).toContain(t('visitorVersions.resNobody'));
+        expect(said).toContain(t('visitorVersions.descNobody'));
+        expect(said).not.toContain(t('visitorVersions.descFew', { people: '0' }));
+        expect(said).toContain('One field');
+        expect(said).toContain(t('visitorVersions.newOne'));
+        const spoken = screen.root.findAll((candidate) => typeof candidate.props.accessibilityLabel === 'string').map((node) => node.props.accessibilityLabel).join(' ');
+        expect(`${said} ${spoken}`).not.toContain('/v1/page-files/');
+    });
+
+    it('counts no zero either when only one version stayed without visitors', () => {
+        const reading = createVisitorReading('too-few'), goal = reading.comparison.goals[0]!;
+        const found = testAnswer({ ...reading, comparison: { ...reading.comparison, versions: reading.comparison.versions.map((entry, index) => index === 0 ? { ...entry, assigned: 0 } : entry),
+            goals: [{ ...goal, versions: goal.versions.map((entry, index) => index === 0 ? { ...entry, n: 0, value: null, range: null } : entry) }] } }, over.choices, String);
+        expect(found).toMatchObject({ title: t('visitorVersions.resFew'), description: t('visitorVersions.descFewNone') });
     });
 
     it.each(['too-close', 'too-few', 'uneven', 'display-gap', 'missing-evidence'] as const)('offers to keep nothing when the numbers say %s', async (found) => {

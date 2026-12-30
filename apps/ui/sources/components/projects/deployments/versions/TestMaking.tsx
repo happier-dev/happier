@@ -10,15 +10,16 @@ import { useTestNextStep, type TestNextStep } from './useTestNextStep';
 export type TestMakingFacts = Readonly<{ links: readonly DeploymentTestLink[]; nextStep: TestNextStep }>;
 
 /** Where a change is being made and what comes next, for each page that shows it. */
-export function TestMaking({ lifetime, projectSourceId, demand, made, children }: Readonly<{
+export function TestMaking({ lifetime, projectSourceId, demand, made, onStart, children }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
     demand: DeploymentReadDemandV1;
     made: Readonly<{ environmentId: string; key: string; links?: DeploymentVersionDraftLinksV1; choices: readonly Readonly<{ id: string; name: string | null }>[] }>;
+    onStart?: () => void;
     children: (facts: TestMakingFacts) => React.ReactNode;
 }>) {
     const address = { projectSourceId, environmentId: made.environmentId };
     const links = useDeploymentTestLinks(lifetime, address, made, demand);
-    const nextStep = useTestNextStep(lifetime, address, made, demand);
+    const nextStep = useTestNextStep(lifetime, address, made, demand, onStart);
     return children({ links, nextStep });
 }
