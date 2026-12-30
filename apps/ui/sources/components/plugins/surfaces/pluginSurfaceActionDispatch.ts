@@ -314,8 +314,8 @@ export type PluginSurfaceHostActionExecute = ((
 
 /** Branch 1 wiring: the canonical ActionExecutor plus the host front-door context. */
 export type PluginSurfaceActionExecutorContext = ActionExecutorContext & AdmittedAccountActionRequester & Readonly<{
-    /** The mounted Account Action owns the exact Artifact write until its child settles. */
-    mountedArtifactWriteApprovalIsCurrent?: () => boolean;
+    /** The mounted Account Action awaits this exact child write until it settles. */
+    mountedWriteApprovalIsCurrent?: () => boolean;
     /** The host's physical Action Control press, scoped to the request it prepared. */
     presentedActionControlRequestId?: string;
     /** Rebinds the mounted control to a new request issued for its accepted review. Never serialized. */
@@ -837,7 +837,7 @@ function nestedClientHostAction(
 ): DispatchPluginSurfaceActionInput['hostAction'] {
     if (!binding) return undefined;
     const { actionAutomationAdmission: _parentAutomation, prepareAdmittedExecutionOrigin: _parentExecutionOrigin,
-        mountedArtifactWriteApprovalIsCurrent: _parentArtifactWrite,
+        mountedWriteApprovalIsCurrent: _parentMountApproval,
         ...context } = binding.context ?? {};
     return { ...binding, context: { ...context,
         actionRequestId: randomUUID(),
@@ -2298,10 +2298,11 @@ async function executeClientContributedAction(
                         const presentUserArtifactUpdate = action === ARTIFACT_UPDATE_ACTION_ID_V1 && ownUiPress
                             && !hostContext.approvedActionReplay && !hostContext.foreignPage && !hostContext.callerSurface
                             && !hostContext.sessionInputSource && !hostContext.causalPermissionAuthority;
-                        const mountedArtifactWriteApprovalIsCurrent = activeOwnMountedUi
+                        const mountedArtifactWrite = activeOwnMountedUi
                             && (action === ARTIFACT_CREATE_ACTION_ID_V1
-                                || (action === ARTIFACT_UPDATE_ACTION_ID_V1 && !isArtifactHeaderOnlyUpdateV1(value)))
-                            ? isCurrentChild : undefined;
+                                || (action === ARTIFACT_UPDATE_ACTION_ID_V1 && !isArtifactHeaderOnlyUpdateV1(value)));
+                        const mountedSocialSchedule = socialSchedulePress && action === WORKFLOW_TRIGGER_ADD_ACTION_ID;
+                        const mountedWriteApprovalIsCurrent = mountedArtifactWrite || mountedSocialSchedule ? isCurrentChild : undefined;
                         let nestedInput: DispatchPluginSurfaceActionInput = {
                             actionRequestId: hostAction?.context?.actionRequestId ?? randomUUID(),
                             actionAccountLifetime: accountLifetime,
@@ -2317,11 +2318,11 @@ async function executeClientContributedAction(
                             ...(ownUiPress || pressedOnOwnPage ? { [startedByPersonPress]: true as const } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
-                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedArtifactWriteApprovalIsCurrent || presentUserArtifactUpdate
+                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedWriteApprovalIsCurrent || presentUserArtifactUpdate
                                 ? { ...hostAction, context: { ...hostAction.context, ...(artifactBinaryTransfer ? { artifactBinaryTransfer } : {}),
                                     ...(cloudSocialPost ? { cloudSocialPost } : {}),
                                     ...(presentUserArtifactUpdate ? { presentUserArtifactUpdate: true as const } : {}),
-                                    ...(mountedArtifactWriteApprovalIsCurrent ? { mountedArtifactWriteApprovalIsCurrent } : {}) } } : hostAction }),
+                                    ...(mountedWriteApprovalIsCurrent ? { mountedWriteApprovalIsCurrent } : {}) } } : hostAction }),
                             ...(input.contributedAction ? { contributedAction: input.contributedAction } : {}),
                             ...(input.isMachineAvailable ? { isMachineAvailable: input.isMachineAvailable } : {}),
                             // The Account Action is this invocation's caller.
@@ -2925,6 +2926,9 @@ async function executeHostAction(
     const pressedOnOwnPage = caller !== null && isPressOnOwnComputersPage(input, binding.context);
     const spec = getActionSpec(actionId);
     const mountedDirect = spec.approvalPolicy?.mountedHostedUiDirect;
+    if (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && input.hostAction?.context?.mountedWriteApprovalIsCurrent?.()) {
+        context = { ...context, mountedHostedUiEffect: true };
+    }
     // The Machine gives a pressed Action's own host effects the same answer.
     if (lifetime?.isCurrent() && (input[ownMountedActionEffect] || pressedOnOwnPage) && mountedDirect) {
         context = { ...context, mountedHostedUiEffect: true };

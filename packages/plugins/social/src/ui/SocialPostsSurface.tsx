@@ -578,6 +578,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`, { campaign }),
       renderMeasured: (campaign, render) => <CampaignSiteVisits key={campaign.tag} host={hostApi} campaign={campaign}>{render}</CampaignSiteVisits>,
     }}
+    scheduleApprovalPending={composerSchedule.pendingApproval !== null}
     composerFailure={<>
       <Action.Failure execution={openProjectAdder.execution} />
       {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'

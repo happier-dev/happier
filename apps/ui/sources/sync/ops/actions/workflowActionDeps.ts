@@ -48,6 +48,7 @@ import {
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionGoalGetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { isWorkflowHostAdmittedChildActionIdV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -254,10 +255,17 @@ export type UiWorkflowAction = WorkflowActionExecute
     turnOffPrivateProvisionWorkflows: (signal?: AbortSignal) => Promise<void>;
 }>;
 
+/** The exact live App invocation of a mounted Social schedule, including its private Cloud handoff. */
+export type MountedWorkflowSchedule = Readonly<{
+    signal: AbortSignal;
+    prepareSchedule?: NonNullable<WorkflowActionExecuteArgs['context']['cloudSocialPost']>['prepareSchedule'];
+}>;
+
 type UiWorkflowActionInput = Readonly<{
     account: LazyActionAccountContext;
     workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
     newWorkflowTriggerId?: AutomationTriggerId;
+    mountedWorkflowSchedule?: MountedWorkflowSchedule;
     readAdmittedSettings?: () => Awaited<ReturnType<LazyActionAccountContext['readSettings']>>;
     transport?: AccountActionTransport;
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
@@ -1236,6 +1244,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             || context.runtimeAccountId !== account.accountId) return null;
         return context.serverId === account.serverId ? context : { ...context, serverId: account.serverId };
     };
+    const mountedScheduleFor = (args: WorkflowActionExecuteArgs) =>
+        args.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && params.mountedWorkflowSchedule?.signal === args.context.signal
+            ? params.mountedWorkflowSchedule : undefined;
     const resolveExecutionPlacement = (args: WorkflowActionExecuteArgs) => {
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const directMachineInvocationGet = args.actionId === 'workflow.run.invocations.get'
@@ -1247,7 +1258,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             || coordinatorRunId !== undefined
             || directMachineInvocationGet
             || (args.actionId === 'workflow.trigger.run_now' && isWorkflowTriggerAgentCallerV1(args.context))
-            || (isWorkflowHostAdmittedChildActionIdV1(args.actionId) && args.context.authority !== 'present_user');
+            || (isWorkflowHostAdmittedChildActionIdV1(args.actionId) && args.context.authority !== 'present_user'
+                && !mountedScheduleFor(args));
         return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, coordinatorRunId, directMachineInvocationGet };
     };
     // The one owner of a start's effective target: an omitted Project comes from the admitted origin
@@ -1271,10 +1283,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const savedOccurrence = args.actionId === 'workflow.trigger.run_now';
         const startingRun = args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
-        // Prepared recovery publishes executor rows. A present user's trigger
-        // reads and writes are Account data served here; any other caller's
-        // trigger or definition write consumes the host's agent-start policy
-        // and materializer.
+        // The signed-in Account owns timer writes from its mounted App controls.
+        // Agent and Workflow writes use the host's agent-start policy and materializer.
         let result: unknown;
         let capacityOriginSessionId: string | undefined;
         try {
@@ -1400,8 +1410,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     callerSignal?.removeEventListener('abort', onCallerAbort);
                 }
             } else {
+                const prepareSchedule = mountedScheduleFor(args)?.prepareSchedule;
                 result = await (accountOperation
-                    ? executeAccount(args) : executeRelay(relayArgs));
+                    ? executeAccount(prepareSchedule ? { ...args, context: { ...args.context,
+                        cloudSocialPost: { prepareSchedule },
+                    } } : args) : executeRelay(relayArgs));
             }
         } catch (error) {
             try { account.assertCurrent(); } catch { return unavailable; }

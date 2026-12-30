@@ -18,6 +18,9 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 
 import { enrollMissingSiteTriggers } from '../../../../../../../packages/plugins/seo/src/siteTriggerEnrollment';
 import { sites, type SiteTriggers } from '../../../../../../../packages/plugins/seo/src/sites';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../../../../../../../packages/plugins/social/src/actionIds';
+import { scheduleInput } from '../../../../../../../packages/plugins/social/src/scheduleInputs';
+import { socialAccountActions } from '../../../../../../../packages/plugins/social/src/socialAccountActions';
 import { schedule } from '../../../../../../../packages/plugins/social/src/scheduled';
 import { account as socialAccount, harness as createSocialFixture, project as socialProject } from '../../../../../../../packages/plugins/social/src/scheduled.test-support';
 
@@ -30,9 +33,6 @@ import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps }
 import { createProductionPluginInvocationServiceOwners } from '../services/production';
 import { executeContributedAction } from './executeContributedAction';
 
-const pluginId = 'example.scheduler';
-const localId = 'schedule';
-const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
 const accountId = 'owner';
 const serverId = 'home';
 const approvalId = '22222222-2222-4222-8222-222222222222';
@@ -67,6 +67,12 @@ it.each([
     { name: 'mounted Delete whole set', effect: remove, caller: 'ui', input: { automationId } },
     { name: 'mounted Social Schedule with its plugin timer policy set to Ask', effect: add, caller: 'ui', ask: 'plugin', social: true },
     { name: 'mounted Social Schedule with its UI timer policy set to Ask', effect: add, caller: 'ui', ask: 'ui', social: true },
+    { name: 'first App Social Schedule with its timer set to Ask and declined', effect: add, caller: 'ui', ask: 'plugin', social: true, rejectTimer: true },
+    { name: 'App Social Schedule with default timer policy', effect: add, caller: 'ui', social: true },
+    { name: 'CLI Social Schedule after approving the parent with default timer policy', effect: add, caller: 'cli', social: true },
+    { name: 'CLI Social Schedule after approving the parent with its timer set to Ask', effect: add, caller: 'cli', savedTimerAsk: true, social: true },
+    { name: 'Agent Social Schedule after approving the parent with its timer set to Ask', effect: add, caller: 'agent', savedTimerAsk: true, social: true },
+    { name: 'CLI Social Schedule after declining the parent', effect: add, caller: 'cli', rejectParent: true, social: true },
     { name: 'mounted SEO daily sync with its plugin timer policy set to Ask', effect: add, caller: 'ui', ask: 'plugin', seo: true },
     { name: 'typed CLI Schedule', effect: add, caller: 'cli', writes: true },
     { name: 'Agent after a person approves Schedule', effect: add, caller: 'agent', writes: true },
@@ -76,23 +82,65 @@ it.each([
 ] as const)('uses the admitted requester and approval for $name', async scenario => {
     const { effect, caller } = scenario;
     const input = 'input' in scenario ? scenario.input : operands[effect];
+    const social = 'social' in scenario ? createSocialFixture() : undefined;
+    const pluginId = social ? SOCIAL_PLUGIN_ID : 'example.scheduler';
+    const localId = social ? SOCIAL_ACTIONS.schedule : 'schedule';
+    const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
     const qualifiedId = formatQualifiedPluginActionId({ pluginId, localId });
+    const computerAction = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.scheduleOnComputer };
+    const computerQualifiedId = formatQualifiedPluginActionId(computerAction);
+    const asksOnParent = caller === 'agent' || (caller === 'cli' && social !== undefined);
     const settings = normalizeActionsSettingsV1({ v: 1, actions: {
-        ...(caller === 'agent' ? { [qualifiedId]: { approvalRequiredSurfaces: ['agent'] } } : {}),
+        ...(asksOnParent ? { [qualifiedId]: { approvalRequiredSurfaces: [caller] } } : {}),
         ...('off' in scenario ? { [effect]: { enabled: false } } : {}),
         ...('ask' in scenario ? { [effect]: { approvalRequiredSurfaces: [scenario.ask] } } : {}),
-    }, ...(caller === 'plugin' ? { approvalWaivedSurfaces: { [qualifiedId]: ['plugin'] } } : {}) });
+        ...('savedTimerAsk' in scenario ? { [effect]: { approvalRequiredSurfaces: [caller, 'plugin'] } } : {}),
+    }, approvalWaivedSurfaces: {
+        ...(caller === 'plugin' ? { [qualifiedId]: ['plugin'] } : {}),
+        ...(social ? { [computerQualifiedId]: ['plugin'] } : {}),
+    } });
     const writes: unknown[] = [];
     const approvals: string[] = [];
-    const social = 'social' in scenario ? createSocialFixture() : undefined;
+    const socialInput = { account: socialAccount, project: socialProject, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000 };
+    const lifetime = new AbortController();
     const nativeApprovals = createBlockingApprovalCoordinator();
     onTestFinished(() => nativeApprovals.dispose());
     let childRequest: ApprovalRequest | null = null;
+    let timerSignal: AbortSignal | undefined;
+    let accountSignal: AbortSignal | undefined;
+    const cleanupSignals: Array<{ account: boolean | undefined; timer: boolean | undefined }> = [];
+    if (social && 'rejectTimer' in scenario) {
+        social.reopenCollection({ ...social.collection, delete: async (...args) => {
+            cleanupSignals.push({ account: accountSignal?.aborted, timer: timerSignal?.aborted });
+            accountSignal?.throwIfAborted();
+            return social.store.delete(...args);
+        } });
+    }
     let waiting: () => void = () => {};
     const childWaiting = new Promise<void>(resolve => { waiting = resolve; });
-    const hostDeps = {
+    const hostDeps: ActionExecutorDeps = {
         ...createUnavailableActionTransportDeps(),
         actionAutomations: createEmptyActionAutomationPort(accountId),
+        // Machine RPC is the boundary. Run the installed Computer handler
+        // under its ordinary child invocation context.
+        invokeContributedAction: async request => {
+            if (!computerRuntime || request.action.pluginId !== computerAction.pluginId
+                || request.action.localId !== computerAction.localId) {
+                throw new Error('Unexpected contributed Action');
+            }
+            expect(request.context.contributedActionMachineTarget).toMatchObject({ machineId: socialProject.machineId });
+            const forwarded = await executeContributedAction({
+                runtimeRegistry: computerRuntime, actionId: `${pluginId}/${computerAction.localId}`, input: request.input,
+                actionsSettings: settings, approvalContext: {
+                    surface: 'plugin', authority: 'account_automation', runtimeAccountId: accountId, serverId, serverIdentityId: serverId,
+                    actionCaller: request.context.actionCaller,
+                    ...(request.signal ? { signal: request.signal } : {}),
+                },
+                context: { surface: 'plugin', invocationSurface: 'plugin', signal: request.signal },
+            });
+            if (!forwarded.matched) throw new Error('Computer Action did not reach its installed handler');
+            return forwarded.result;
+        },
         readActionsSettings: () => settings,
         workflowAction: async ({ actionId, input, context }) => {
             writes.push({ actionId, input, accountId: context.runtimeAccountId, caller: context.actionCaller?.kind });
@@ -115,29 +163,52 @@ it.each([
         isApprovalExecutionOriginCurrent: async () => true,
         approvalsResolveBlockingDecision: args => nativeApprovals.resolveBlockingDecision(args),
         approvalsWaitForDecision: async args => {
+            timerSignal = args.signal;
             const decision = nativeApprovals.waitForDecision(args);
             waiting();
             return decision;
         },
         admitOpenApprovalDecision: ({ artifactId }) => nativeApprovals.getLiveWaiterCount(artifactId) > 0
             ? { kind: 'local' } : null,
-    } satisfies ActionExecutorDeps;
+    };
     const host = createActionExecutor(hostDeps);
+    const actionExecutor = { ...host, bindInvocation: (_signal: AbortSignal, hostActionApprovalLifetime: ActionExecutorDeps['hostActionApprovalLifetime']) =>
+        createActionExecutor({ ...hostDeps, hostActionApprovalLifetime }) };
     const owners = createProductionPluginInvocationServiceOwners({
-        actionExecutor: { ...host, bindInvocation: (_signal, hostActionApprovalLifetime) =>
-            createActionExecutor({ ...hostDeps, hostActionApprovalLifetime }) },
-        invokeContributedAction: async () => { throw new Error('Expected only the built-in trigger Action'); },
+        actionExecutor,
+        invokeContributedAction: async () => { throw new Error('Expected the ordinary Action executor route'); },
     });
+    const computerRuntime = social && createExternalActionRuntime('global', pluginId, undefined, undefined, undefined, undefined,
+        owners, 'safe', undefined, {
+            localId: computerAction.localId, surfaces: ['plugin'],
+            inputSchema: scheduleInput.jsonSchema,
+            readAccountScope: async () => ({ serverId, accountId }),
+            run: async (input, { services, signal }) => {
+                const context = social.context(1000);
+                return schedule(scheduleInput.parse(input), {
+                    ...context, services: { ...context.services,
+                        actions: { ...context.services.actions, execute: services.actions.execute } }, signal,
+                });
+            },
+        });
     const runtime = createExternalActionRuntime('global', pluginId, undefined, undefined, undefined, undefined,
         owners, 'writesRemote', undefined, {
             localId, occurrenceId, executionTarget: 'account', surfaces: ['ui', 'cli', 'agent', 'plugin'],
-            placementBindings: ['detailsPanel'], confirmationWhen: { presentUserUi: false, cli: false },
+            placementBindings: ['detailsPanel'],
+            confirmationWhen: social ? socialAccountActions[SOCIAL_ACTIONS.schedule].confirmationWhen : { presentUserUi: false, cli: false },
+            ...(social ? { inputSchema: scheduleInput.jsonSchema, confirmation: socialAccountActions[SOCIAL_ACTIONS.schedule].confirmation } : {}),
             readAccountScope: async () => ({ serverId, accountId }),
-            runAccount: async (_input, { services, signal }) => {
+            runAccount: async (rawInput, context) => {
+                const { services, signal } = context;
                 if (social) {
-                    const context = social.context(1000);
-                    return schedule({ account: socialAccount, project: socialProject, parts: [{ text: 'Ready to ship' }],
-                        scheduledAt: 2000 }, { ...context, services: { ...context.services, actions: { ...context.services.actions, execute: services.actions.execute } }, signal });
+                    accountSignal = signal;
+                    const boundary = social.context(1000);
+                    return socialAccountActions[SOCIAL_ACTIONS.schedule].run(scheduleInput.parse(rawInput), {
+                        ...context, invokedAtMs: 1000, services: { ...services,
+                            connectedAccounts: { ...services.connectedAccounts, getBinding: boundary.services.connectedAccounts.getBinding },
+                            storage: { account: boundary.services.storage.account },
+                        },
+                    });
                 }
                 if ('seo' in scenario) {
                     const site = sites.schema.parse({
@@ -155,11 +226,10 @@ it.each([
                 return services.actions.execute(effect, 'input' in scenario ? scenario.input : operands[remove], { signal });
             },
         });
-    const lifetime = new AbortController();
-    onTestFinished(() => { lifetime.abort(); return runtime.dispose(); });
+    onTestFinished(async () => { lifetime.abort(); await runtime.dispose(); await computerRuntime?.dispose(); });
     const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
     const envelope = { v: 1 as const, requestId: 'schedule', target: { kind: 'machine' as const, machineId: 'account-host' },
-        input: { action: { pluginId, localId }, input: {} } };
+        input: { action: { pluginId, localId }, input: social ? socialInput : {} } };
     const binding = caller === 'ui' || caller === 'cli' ? ExternalActionExecutionAuthorizationV1Schema.parse({
         v: 1, token: 'home-verified-root', binding: {
             accountId, custodianAccountId: accountId, authentication: { kind: caller === 'cli' ? 'terminal' : 'account', tokenEpoch: 1 },
@@ -228,25 +298,34 @@ it.each([
         subscribeChanges: () => { subscribed(); return { dispose() {} }; },
     });
     const pending = executeContributedAction({
-        runtimeRegistry: runtime, actionId: `${pluginId}/${localId}`, input: {}, actionsSettings: settings, approvalContext,
+        runtimeRegistry: runtime, actionId: `${pluginId}/${localId}`, input: social ? socialInput : {}, actionsSettings: settings, approvalContext,
         context: { surface: caller, invocationSurface: caller, approvalInputCustody: 'live_only' },
-        ...(caller === 'agent' ? { requestCurrentIntent } : {}),
+        ...(asksOnParent ? { requestCurrentIntent } : {}),
     });
-    if (caller === 'agent') {
+    if (asksOnParent) {
         await Promise.race([opened, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
         expect(request).toMatchObject({ status: 'open', qualifiedActionId: qualifiedId });
         expect(writes).toEqual([]);
         expect(approvals).toEqual([ACTION_INVOKE_ACTION_ID_V1]);
         const decider = createActionExecutor({ ...createUnavailableActionTransportDeps(),
             targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update: updateRequest }) });
-        expect(await decider.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' },
+        const decision = 'rejectParent' in scenario ? 'reject' : 'approve';
+        expect(await decider.execute('approval.request.decide', { artifactId: approvalId, decision },
             { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId })).toMatchObject({ ok: true });
+        if (decision === 'reject') {
+            expect(await pending).toMatchObject({ matched: true, result: { ok: false, errorCode: 'plugin_action_current_intent_rejected' } });
+            expect(approvals).toEqual([ACTION_INVOKE_ACTION_ID_V1]);
+            expect(writes).toEqual([]);
+            expect(social?.collection.put).not.toHaveBeenCalled();
+            return;
+        }
     }
     if ('ask' in scenario) {
         const beforeDecision = await Promise.race([
             childWaiting.then(() => ({ waiting: true as const })),
-            pending.then(() => ({ waiting: false as const })),
+            pending.then(result => ({ waiting: false as const, result, approvals, writes })),
         ]);
+        expect(beforeDecision.waiting, JSON.stringify(beforeDecision)).toBe(true);
         expect(childRequest).toMatchObject({ status: 'open', actionId: effect });
         expect(approvals).toEqual([effect]);
         expect(writes).toEqual([]);
@@ -254,10 +333,22 @@ it.each([
         const postId = typeof stagedId === 'string' ? stagedId : undefined;
         const savedBeforeDecision = postId && await social?.store.get(postId);
 
-        const decision = await host.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' },
+        const rejectTimer = 'rejectTimer' in scenario;
+        const decision = await host.execute('approval.request.decide', { artifactId: approvalId, decision: rejectTimer ? 'reject' : 'approve' },
             { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, serverId, serverIdentityId: serverId });
         const result = await pending;
         const savedAfterDecision = postId && await social?.store.get(postId);
+        if (rejectTimer) {
+            expect(decision).toMatchObject({ ok: true });
+            expect(result).toMatchObject({ matched: true, result: { ok: false, errorCode: 'approval_rejected' } });
+            expect(childRequest).toMatchObject({ status: 'rejected', decision: { kind: 'reject' } });
+            expect(cleanupSignals).toEqual([{ account: false, timer: false }]);
+            expect(savedBeforeDecision).toBeTruthy();
+            expect(savedAfterDecision).toBeNull();
+            expect(writes).toEqual([]);
+            expect(approvals).toEqual([effect]);
+            return;
+        }
         expect({
             waiting: beforeDecision.waiting,
             before: savedBeforeDecision ? 'present' : 'absent',
@@ -279,6 +370,19 @@ it.each([
         expect(result).toMatchObject({ matched: true, result: { ok: true,
             result: social ? { scheduledPostId: postId, automationId } : { daily: { automationId, triggerId, placementKind: 'machine' } } } });
         expect(childRequest).toMatchObject({ status: 'executed' });
+        return;
+    }
+    if (social) {
+        const result = await Promise.race([
+            pending,
+            childWaiting.then(() => { throw new Error('Unexpected timer approval after admitting the Social Schedule'); }),
+        ]);
+        const postId = social.collection.put.mock.calls[0]?.[0].id;
+        expect(approvals, JSON.stringify(result)).toEqual(asksOnParent ? [ACTION_INVOKE_ACTION_ID_V1] : []);
+        expect(result, JSON.stringify(result)).toMatchObject({ matched: true, result: { ok: true, result: { scheduledPostId: postId, automationId } } });
+        expect(writes).toEqual([{ actionId: add, accountId, caller: 'plugin',
+            input: expect.objectContaining({ project: socialProject, inputs: expect.objectContaining({ scheduledPostId: postId }) }) }]);
+        expect(await social.store.get(postId!)).toMatchObject({ value: { id: postId, automationId } });
         return;
     }
     const result = await pending;

@@ -17092,6 +17092,184 @@ it('preserves GitHub Settings caller and admitted source for Account Triage crea
     }
 });
 
+describe('mounted Social native Trigger approval', () => {
+    it.each([
+        { decision: 'default', cloud: false, stopWaiting: false },
+        { decision: 'approve', cloud: false, stopWaiting: false },
+        { decision: 'reject', cloud: false, stopWaiting: false },
+        { decision: 'approve', cloud: true, stopWaiting: false },
+        { decision: 'approve', cloud: false, stopWaiting: true },
+        { decision: 'reject', cloud: false, stopWaiting: true },
+    ] as const)('settles the mounted Social schedule with the Trigger policy ($decision, Cloud: $cloud, stopped waiter: $stopWaiting)', async ({ decision, cloud, stopWaiting }) => {
+        const [{ PLUGIN_MANIFEST }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
+            { installPortableAccountPluginReleaseForTest }, { scopedHomeActionExecutor },
+            { WORKFLOW_TRIGGER_ADD_ACTION_ID }, { isPluginActionApprovalRequestCreated }, { createWorkflowAutomationHttpBoundary },
+            { answerExternalActionAccountForHome },
+            { scheduledWorkflow }] = await Promise.all([
+            import('../../../../../../packages/plugins/social/src/manifest'),
+            import('@happier-dev/plugins-social/action-ids'),
+            import('../../../../../../packages/plugins/social/src/socialAccountActions'),
+            import('@/dev/testkit/harness/portableAccountPlugin'),
+            import('@/sync/ops/actions/scopedHomeActionExecutor'),
+            import('@happier-dev/protocol/actions/workflowTriggerActionIds'),
+            import('@happier-dev/plugin-sdk/actions'),
+            import('@/dev/testkit/harness/workflowAutomationHttpBoundary'),
+            import('@/dev/testkit/harness/externalActionAccountHttpBoundary'),
+            import('../../../../../../packages/plugins/social/src/scheduleAuthoring'),
+        ]);
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'test-account';
+        const serverId = await homes.addHome({ name: 'Social approval', serverUrl: 'https://social-approval.test',
+            serverIdentityId: 'srv_social_approval', accountId, currentAccount: true, accountEncryptionMode: 'plain', hostedEscrowEnabled: true });
+        const lifetime = clientAccountLifetime(serverId);
+        const action = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.schedule };
+        const project = { machineId: 'publisher-computer', directory: '/work/social' };
+        const scheduledAt = Date.now() + 60_000;
+        const automations = createWorkflowAutomationHttpBoundary();
+        const stagedSocialPostId = 'staged-social-post';
+        const handoffs: { slot: { automationId: string; triggerId: string; triggerRevision: number; scheduledAt: number };
+            timersAlreadyStored: number }[] = [];
+        for (const route of ['/v3/automations', '/v3/automations/query']) {
+            homes.answer(serverId, `POST ${route}`, { select: async (_raw, http) => {
+                const response = await automations.handle(new URL(http.url), http.init);
+                if (!response) throw new Error('Missing Automation HTTP boundary');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        const installationId = 'publisher-installation';
+        const machine = await answerExternalActionAccountForHome(homes, serverId, {
+            actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, machineId: project.machineId, installationId, tokenEpoch: 0,
+            execute() { throw new Error('The App timer reached the Machine Action boundary'); },
+        });
+        await publishManageMachine(lifetime.scope, project.machineId, { activeAt: Date.now(),
+            access: machine.machine.access, installationId, installationPublicKey: machine.machine.installationPublicKey });
+        if (decision !== 'default') await homes.requireUiApproval(serverId, WORKFLOW_TRIGGER_ADD_ACTION_ID);
+        // The plugin fixture reaches the same native child without needing a provider or Broker.
+        const schedule: PluginAccountActionHandler = async (_input, context) => {
+            const result = await context.services.actions.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {
+                target: { kind: 'inline', definition: scheduledWorkflow('contributedAccount') },
+                project, inputs: { scheduledPostId: stagedSocialPostId,
+                    contributedAccount: { service: { pluginId: 'fixture.publisher', localId: 'publish' }, accountId: 'publisher' } },
+                trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } },
+                ...(cloud ? { cloudGrowth: { siteId: 'social-site', teamId: null, jobKind: 'social_publish' as const,
+                    scheduledPostId: stagedSocialPostId } } : {}),
+            }, { signal: context.signal, ...(cloud ? { cloudSocialPost: {
+                prepareSchedule: async slot => { handoffs.push({ slot, timersAlreadyStored: automations.rows.size }); },
+            } } : {}) });
+            if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+            return { automationId: result.set.automationId, scheduledPostId: stagedSocialPostId };
+        };
+        let accountWork: Promise<ComposedSettlement> | undefined;
+        const run: PluginAccountActionHandler = (input, context) => {
+            const work = schedule(input, context);
+            accountWork = settleComposed(Promise.resolve(work));
+            return work;
+        };
+        const { activateAccount } = definePlugin({ id: SOCIAL_PLUGIN_ID, version: PLUGIN_MANIFEST.version, displayName: 'Social',
+            actions: { ...socialAccountActions, [action.localId]: { ...socialAccountActions[action.localId], run } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+            activate: activateAccount, accountLifetime: lifetime });
+        const projection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const resolveContributedAction = createPluginUiProjectedActionResolver(projection?.actionsById);
+        const declaration = resolveContributedAction(action);
+        if (!declaration?.available) throw new Error('Expected the installed Social schedule Action');
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: SOCIAL_PLUGIN_ID, contributionId: SOCIAL_POSTS_PAGE };
+        const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', mount: { kind: 'destination',
+            destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
+        const accountContext = { serverId, expectedAccountId: accountId, authority: 'present_user' as const,
+            surface: 'ui' as const, actionCaller: { kind: 'host' as const } };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: SOCIAL_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: declaration.occurrenceId, pluginVersion: PLUGIN_MANIFEST.version },
+            callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+            hostAction: { execute: scopedHomeActionExecutor(lifetime.scope, {}), context: accountContext },
+        });
+        const artifacts = homes.artifacts(serverId);
+        const questions = createDeferred<string>();
+        const stop = homes.subscribe(() => {
+            for (const artifact of artifacts.list()) {
+                const parsed = ApprovalRequestV2Schema.safeParse(JSON.parse(artifacts.readPlainBody(artifact.id) ?? 'null'));
+                if (parsed.success && parsed.data.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && parsed.data.status === 'open') {
+                    questions.resolve(artifact.id);
+                }
+            }
+        });
+        accountBrowserRelay.enabled = true;
+        nestedActionConfirmation.onShow = approve => approve();
+        const caller = new AbortController();
+        try {
+            const mount = stopWaiting ? 'hosted-web' : 'react-native';
+            const carrier = await physicalHostApiCarrier(mount, host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            try {
+                let settled = false;
+                const pending = settleComposed(carrier.api.executeAction(action, {
+                    project, scheduledAt, parts: [{ text: 'Publish the saved post' }],
+                }, { signal: caller.signal })).then(result => { settled = true; return result; });
+                const initial = await Promise.race([questions.promise.then(id => ({ id })), pending]);
+                const requests = () => homes.requests.map(request => [request.method, request.path]);
+                const expectTimer = (outcome: unknown) => {
+                    expect(automations.creates, JSON.stringify({ outcome, requests: requests() })).toMatchObject([{
+                        triggers: [{ trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt } } }],
+                    }]);
+                    const [automation] = automations.creates;
+                    expect(outcome).toMatchObject({ settled: 'fulfilled',
+                        result: { automationId: automation.automationId, scheduledPostId: stagedSocialPostId } });
+                    expect(automations.rows.size).toBe(1);
+                    if (cloud) {
+                        expect(automation).toMatchObject({ cloudGrowth: { scheduledPostId: stagedSocialPostId }, assignments: [] });
+                        expect(handoffs).toEqual([{ slot: { automationId: automation.automationId, triggerId: automation.triggers[0].triggerId,
+                            triggerRevision: 0, scheduledAt }, timersAlreadyStored: 0 }]);
+                    } else {
+                        expect(automation.assignments).toMatchObject([{ machineId: project.machineId }]);
+                        expect(handoffs).toHaveLength(0);
+                    }
+                };
+                if (decision === 'default') {
+                    expectTimer(initial);
+                    expect(artifacts.list()).toHaveLength(0);
+                    return;
+                }
+                if (!('id' in initial)) throw new Error(`Social settled before the Trigger Ask: ${JSON.stringify({ initial, requests: requests() })}`);
+                const approvalId = initial.id;
+                const stored = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(approvalId)!));
+                expect(stored).toMatchObject({ actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, status: 'open', approval: { flow: 'blocking' },
+                    executionOriginV1: { accountId, caller: { kind: 'plugin', pluginId: SOCIAL_PLUGIN_ID } } });
+                expect(artifacts.list()).toHaveLength(1);
+                expect(settled).toBe(false);
+                expect(automations.creates).toHaveLength(0);
+                expect(handoffs).toHaveLength(0);
+                if (stopWaiting) {
+                    caller.abort();
+                    expect(await pending).toMatchObject({ settled: 'rejected' });
+                    expect(ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(approvalId)!)))
+                        .toMatchObject({ status: 'open' });
+                    expect(automations.creates).toHaveLength(0);
+                }
+                // The Inbox belongs to the Account, independent of the mounted Social executor.
+                const decide = scopedHomeActionExecutor(lifetime.scope);
+                expect(await decide('approval.request.decide', { artifactId: approvalId, decision }, accountContext)).toMatchObject({ ok: true });
+                if (!accountWork) throw new Error('Expected the mounted Account handler to start');
+                const outcome = await (stopWaiting ? accountWork : pending);
+                const answered = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(approvalId)!));
+                if (decision === 'approve') {
+                    expectTimer(outcome);
+                    expect(['approved', 'executed']).toContain(answered.status);
+                } else {
+                    expect(outcome).toMatchObject({ settled: 'rejected', code: 'approval_rejected' });
+                    expect(automations.creates).toHaveLength(0);
+                    expect(answered.status).toBe('rejected');
+                }
+                expect(artifacts.list()).toHaveLength(1);
+            } finally { caller.abort(); await carrier.dispose(); }
+        } finally {
+            stop(); accountBrowserRelay.enabled = false; nestedActionConfirmation.onShow = null;
+            host.dispose?.(); await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset();
+        }
+    });
+});
+
 describe('mounted Design browser Account placement', () => {
     it.each(['plain', 'e2ee'] as const)('sends a reply from the Design comment card as the person (%s)', async mode => {
         const { JSDOM } = await import('jsdom');

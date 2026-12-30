@@ -13,7 +13,7 @@ import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plu
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from '../actionIds.js';
 import germanTexts from '../i18n/de.json' with { type: 'json' };
 import { socialDrafts } from '../drafts.js';
 import * as social from '../manifest.js';
@@ -2500,15 +2500,16 @@ describe('Growth → Social → New post', () => {
     const pending = Promise.withResolvers<{ coverage: 'complete'; truncated: false; items: [typeof item] }>();
     const list = vi.fn(() => pending.promise);
     const openSideChat = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
-    const schedule = vi.fn(() => ({ targets: [{ account: accountFor('x'),
-      outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-1' } }] }));
+    const settlement = Promise.withResolvers<JsonValue>();
+    const schedule = vi.fn(() => settlement.promise);
+    const surfaceContext = createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain',
+      accountScope: { serverId: 'home', accountId: 'happier-account' },
+    });
     const page = await liveComposer(['x'], () => null, { openSideChat }, {
       'projects.list': list,
       [SOCIAL_ACTIONS.schedule]: schedule,
-    }, undefined, createSurfaceContextFixture({
-      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain',
-      accountScope: { serverId: 'home', accountId: 'happier-account' },
-    }));
+    }, undefined, surfaceContext);
 
     expect(list).not.toHaveBeenCalled();
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
@@ -2522,6 +2523,21 @@ describe('Growth → Social → New post', () => {
       project, scheduledAt: expect.any(Number), targets: [{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }] }],
     }));
     expect(openSideChat).not.toHaveBeenCalled();
+
+    const targetLine = () => byTestId('social.compose.target.x')?.textContent;
+    expect(targetLine()).toBeDefined();
+    expect(targetLine()).not.toContain('Awaiting approval');
+    await act(async () => { await page.updateSurface({ ...surfaceContext,
+      pendingApproval: { artifactId: 'schedule-review', href: '/inbox/approvals/schedule-review?serverId=home' },
+    }); });
+    expect(targetLine()).toContain('Awaiting approval');
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    expect(byTestId('social.posted')).toBeNull();
+
+    await act(async () => { await page.updateSurface(surfaceContext); });
+    expect(targetLine()).not.toContain('Awaiting approval');
+    await act(async () => settlement.resolve({ targets: [{ account: accountFor('x'),
+      outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-1' } }] }));
     expect(byTestId('social.posted')?.textContent).toContain('Scheduled 1 post.');
   });
 
@@ -3307,9 +3323,12 @@ describe('Growth → Social → New post', () => {
 
     const postRows = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
     const automation = { automationId: 'campaign-run', revision: 1, enabled: true, missedSchedules: [], project: lumenProject };
-    const queue = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+    const queue: Awaited<ReturnType<typeof createPluginTestkit>> = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
       storage: { account: { collection: () => postRows } },
-      actions: { async execute(id: string, _input: unknown, options?: ActionExecutionOptions) {
+      actions: { async execute(id: string | { pluginId: string; localId: string }, input: unknown, options?: ActionExecutionOptions): Promise<unknown> {
+        if (typeof id !== 'string' && id.pluginId === SOCIAL_PLUGIN_ID && id.localId === SOCIAL_ACTIONS.scheduleOnComputer) {
+          return queue.invokeAction(id.localId, input as JsonValue, { ...scheduleOptions, surface: 'plugin', signal: options?.signal });
+        }
         if (id === 'workflow.trigger.add') return { set: automation };
         if (id === 'workflow.trigger.list') return { sets: [automation] };
         if (id === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
@@ -3318,9 +3337,12 @@ describe('Growth → Social → New post', () => {
         }
         throw new PluginError({ code: 'action_unavailable' });
       } },
-      connectedAccounts: { async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
-        token: 'test-token', scopes: [], identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
-      }) } }; } },
+      connectedAccounts: {
+        async getBinding() { return { account: accountFor('x'), service: accountFor('x').service, purpose: 'social' }; },
+        async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+          token: 'test-token', scopes: [], identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
+        }) } }; },
+      },
       http: { async request() { throw new Error('Scheduling must not contact the provider'); } },
     } as never });
     mediaHosts.push(queue);
@@ -3348,7 +3370,7 @@ describe('Growth → Social → New post', () => {
     expect(approvalInputs).toEqual([expect.objectContaining({ campaign: 'new-campaign', keywordListIds: [saved.list.id] })]);
     await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
       .resolves.toMatchObject({ items: [] });
-    await queue.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, approvalInputs[0]!, { ...scheduleOptions, surface: 'plugin' });
+    await queue.invokeAction(SOCIAL_ACTIONS.schedule, approvalInputs[0]!, scheduleOptions);
     await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
       .resolves.toMatchObject({ items: [{ campaign: 'new-campaign', keywordListIds: [saved.list.id] }] });
     await library.invokeAction(SEO_ACTION_IDS.keywordsSave, { listId: saved.list.id, name: 'Updated phrasing', terms: [] }, seoOptions);
@@ -3386,7 +3408,10 @@ describe('Growth → Social → New post', () => {
     const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
     const query = vi.fn((request: Parameters<typeof collection.query>[0]) => collection.query({ ...request, limit: 1 }));
     const cloud = new Map<string, { value: JsonValue; revision: number }>();
-    const execute = vi.fn(async (id: string, _input: unknown, options?: ActionExecutionOptions) => {
+    const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, input: unknown, options?: ActionExecutionOptions): Promise<unknown> => {
+      if (typeof id !== 'string' && id.pluginId === SOCIAL_PLUGIN_ID && id.localId === SOCIAL_ACTIONS.scheduleOnComputer) {
+        return actionHost.invokeAction(id.localId, input as JsonValue, { ...invokeOptions, surface: 'plugin', signal: options?.signal });
+      }
       switch (id) {
         case addTrigger: {
           const set = { automationId: `scheduled-${automations.length}`, enabled: true, revision: 1, project, triggers: [] };
@@ -3400,6 +3425,12 @@ describe('Growth → Social → New post', () => {
           const revision = (cloud.get(value.id)?.revision ?? 0) + 1;
           cloud.set(value.id, { value, revision });
           return { scheduledPostId: value.id, revision };
+        }
+        case SOCIAL_SCHEDULED_POST_ACTION_V1.get: {
+          const { scheduledPostId } = getActionSpec(id).inputSchema.parse(input);
+          const row = cloud.get(scheduledPostId);
+          options?.cloudSocialPost?.opened?.(row ?? null);
+          return { found: row !== undefined };
         }
         case SOCIAL_SCHEDULED_POST_ACTION_V1.list:
           options?.cloudSocialPost?.openedPage?.({ rows: [...cloud.values()] });
@@ -3419,10 +3450,10 @@ describe('Growth → Social → New post', () => {
     mediaHosts.push(actionHost);
     const invokeOptions = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' },
       chosenMachine: { machineId: project.machineId, installationId: 'installation' } };
-    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
+    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.schedule, {
       account: nativeAccount, project, campaign, parts: [{ text }], scheduledAt: Date.now() + 86_400_000,
       ...(onCloud ? { siteId: 'site-1', cloudCredential: { resourceId: 'social-secret', revision: 1 } } : {}),
-    }, { ...invokeOptions, surface: 'plugin' }) as Promise<{ scheduledPostId: string; automationId: string }>;
+    }, invokeOptions) as Promise<{ scheduledPostId: string; automationId: string }>;
     const local = await schedule('Machine continuation copy', 'release');
     const filtered = await schedule('Different campaign copy', 'other');
     const hosted = await schedule('Cloud continuation copy', 'release', true);

@@ -96,6 +96,7 @@ export type SocialPostsPageProps = Readonly<{
   feedback?: ReactNode;
   /** What failed for a draft or a slot search: beside the open composer's send button, otherwise with the feedback. */
   composerFailure?: ReactNode;
+  scheduleApprovalPending?: boolean;
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
@@ -1180,6 +1181,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         <SocialComposer
           notices={<>{props.feedback}{connectionNotice}</>}
           submitFailure={props.composerFailure}
+          scheduleApprovalPending={props.scheduleApprovalPending}
           accounts={props.accounts}
           campaigns={projectSocialCampaigns({ queue: props.queue, published: props.published, now: props.clock.now })}
           clock={props.clock}

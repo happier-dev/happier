@@ -171,6 +171,7 @@ export type SocialComposerProps = Readonly<{
   notices?: ReactNode;
   /** Why the last thing asked of this draft failed, beside its send button; the page's other notices stay on top. */
   submitFailure?: ReactNode;
+  scheduleApprovalPending?: boolean;
   design: SocialOptionalPlugin;
   /** Whether Happier SEO is present, so the composer can offer to track links for one of its Sites. */
   seo: SocialOptionalPlugin;
@@ -617,6 +618,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       count: formatLocalizedNumber(refusedCount, clock.locale),
     });
   const footerNote = refusal ?? hint;
+  const pendingSettlement = props.scheduleApprovalPending ? 'approvalRequested' : undefined;
   const primary =
     when === 'now' && settled.size > 0 && chosen.length === 0
       ? null
@@ -956,7 +958,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             selected.includes(key) && canSubmitTarget(lastSettlement) &&
             !target.account.reconnectRequired;
           // The refusal of the last try says nothing about the one running now.
-          const settlement = busy && on ? undefined : lastSettlement;
+          const settlement = busy && on ? pendingSettlement : lastSettlement;
           return (
             <Item
               key={key}

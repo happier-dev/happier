@@ -74,6 +74,16 @@ export function withSecondaryFailure(error: unknown, code: string, details: { co
     }, { cause: error });
 }
 
+export async function discardPreparedSchedules(
+    rows: readonly Pick<SavedPost, 'rowId' | 'revision'>[], siteId: string | undefined, context: ScheduleAccountContext,
+) {
+    if (context.signal.aborted) return;
+    const store = postStore(context, { siteId });
+    const cleaned = await Promise.allSettled(rows.map(({ rowId, revision }) => store.delete(rowId, revision)));
+    const failed = cleaned.find(row => row.status === 'rejected');
+    if (failed) throw failed.reason;
+}
+
 export async function savePreparedSchedule({ value }: PreparedScheduleTarget,
     teamId: string | null, context: ScheduleAccountContext) {
     return value.siteId === undefined
@@ -126,16 +136,25 @@ export async function activateSchedule({ saved, pending, mediaHandoffs, schedule
         ...(siteId === undefined ? {} : { cloudGrowth: { siteId, teamId, jobKind: 'social_publish' as const, scheduledPostId, mediaHandoffs,
             ...(additionalScheduledPostIds.length ? { additionalScheduledPostIds } : {}) } }),
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } },
-    }, { signal, ...(prepareSchedule ? { cloudSocialPost: { prepareSchedule } } : {}) }).then(result => {
-        if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
-        return result;
-    }).catch(async error => {
-        // An indeterminate trigger creation may still own this row.
-        if (!isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code) || signal.aborted) throw error;
-        const cleaned = await Promise.allSettled(saved.map(row => postStore(context, row.value).delete(row.rowId, row.revision)));
-        const failed = cleaned.find(row => row.status === 'rejected');
-        throw failed ? withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(failed.reason)) : error;
+    }, { signal, ...(prepareSchedule ? { cloudSocialPost: { prepareSchedule } } : {}) }).catch(async error => {
+        // The timer approval can still be open when its waiter stops.
+        if (signal.aborted || (isPluginError(error) && error.code === 'cancelled')) throw error;
+        if (isPluginError(error) && !isActionOutcomeUnknownErrorCodeV1(error.code)) {
+            try {
+                await discardPreparedSchedules(saved, siteId, context);
+            } catch (cleanup) {
+                throw withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(cleanup));
+            }
+        } else {
+            // A live waiter can report uncertainty once its timer call has settled.
+            const recorded = await Promise.allSettled(saved.map(row => postStore(context, row.value).put(
+                { ...row.value, outcome: { status: 'outcome_unknown' } }, row.revision)));
+            const failed = recorded.find(row => row.status === 'rejected');
+            if (failed) throw withSecondaryFailure(error, 'social_history_write_failed', historyError(failed.reason));
+        }
+        throw error;
     });
+    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
     const { automationId, revision } = result.set;
     try {
         if (pending && saved.length !== pending.length) throw refusal('broker_signer_unavailable');

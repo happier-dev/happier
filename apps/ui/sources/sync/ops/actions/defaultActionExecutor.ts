@@ -647,7 +647,7 @@ import { recordStoreCommunityUseV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@h
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
 import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority, readSharedSessionMachineId, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
-import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks, readUiWorkflowRoleSelection } from './workflowActionDeps';
+import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks, readUiWorkflowRoleSelection, type MountedWorkflowSchedule } from './workflowActionDeps';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { getAutomationDefinition } from '@/sync/api/automations/apiAutomations';
@@ -1070,6 +1070,7 @@ function deferActionPort<T>(create: () => T): () => T {
   onMachinePoolCreatePrepared?: (input: MachinePoolCreateInputV1, lifetime: LazyActionAccountContext['accountOnlyLifetime']) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */
   hostActionApprovalLifetime?: Extract<NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>, { actionId: ActionId }>;
+  mountedWorkflowSchedule?: MountedWorkflowSchedule;
   /** Exact mounted view command target; policy and raw terminal remain canonical. */
   scopeActionOwner?: import('./scopeActionFamily').MountedScopeActionOwner;
   /** Original mounted Pending editor; retained with this executor, never serialized for approval replay. */
@@ -2297,6 +2298,7 @@ function deferActionPort<T>(create: () => T): () => T {
     readAdmittedSettings: readAccountSettingsSnapshot,
     workflowTriggerArmingPreset: opts?.workflowTriggerArmingPreset,
     newWorkflowTriggerId: opts?.newWorkflowTriggerId,
+    mountedWorkflowSchedule: opts?.mountedWorkflowSchedule,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
     resolveDefaultAgentTarget: resolveDefaultSessionAgentTarget,
     homeDomainAction,

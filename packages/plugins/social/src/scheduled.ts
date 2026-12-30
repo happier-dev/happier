@@ -22,15 +22,15 @@ import { asObject, refusal, type Adapter, type Part, type Post } from './provide
 import type { SavedPost, SavedPostValue, StoredPart } from './postRecords.js';
 import {
     activeScheduledPost, cloudStore, disableSchedule, isQueuedScheduleTarget, oneShotSchedule, postStore,
-    prepareCloudMediaHandoffs, readSchedule, scheduleRows, scheduledTargetsSchema,
+    prepareCloudMediaHandoffs, readSchedule, scheduleRows, scheduledTargetsSchema, type ScheduledMediaHandoff,
 } from './scheduleState.js';
 export { cancelScheduled } from './scheduleState.js';
 import { nativeProvider } from './providerRegistry.js';
 
 import { selectedRowAccount, selectedTeamId } from './accountSelection.js';
-import { publishInput, updateInput, type ComposeScheduleInput, type ComposeScheduleResult, type ScheduleResult, type SingleScheduleInput, type TargetFailure } from './scheduleInputs.js';
+import { publishInput, updateInput, type ComposeScheduleInput, type SingleScheduleInput, type TargetFailure } from './scheduleInputs.js';
 export { publishInput, scheduleInput, updateInput } from './scheduleInputs.js';
-import { activateSchedule, currentPublication, participatesInScheduleMove, readPublicationPress, runCloudPublication, savePreparedSchedule, updateScheduleDraft, withSecondaryFailure } from './scheduleAuthoring.js';
+import { currentPublication, participatesInScheduleMove, readPublicationPress, runCloudPublication, savePreparedSchedule, updateScheduleDraft, withSecondaryFailure } from './scheduleAuthoring.js';
 export { canEditFailedScheduledPost, publishScheduled, PUBLISH_SCHEDULED, scheduledWorkflow } from './scheduleAuthoring.js';
 
 const singleFireInput = defineProtocolObject({ scheduledPostId: text, ...providerOperand }, closed);
@@ -106,19 +106,19 @@ function scheduleTargetFailure(error: unknown): TargetFailure {
     return { status: 'failed', cause: { code: 'action_failed' } };
 }
 
-export function schedule(request: SingleScheduleInput, context: PluginInvocationContext): Promise<ScheduleResult>;
-export function schedule(request: SingleScheduleInput | ComposeScheduleInput, context: PluginInvocationContext): Promise<ScheduleResult | ComposeScheduleResult>;
-export async function schedule(request: SingleScheduleInput | ComposeScheduleInput, context: PluginInvocationContext) {
+export type PreparedComputerSchedule = {
+    rows: Pick<SavedPost, 'rowId' | 'revision'>[];
+    mediaHandoffs: ScheduledMediaHandoff[];
+};
+
+export async function schedule(request: SingleScheduleInput | ComposeScheduleInput, context: PluginInvocationContext): Promise<PreparedComputerSchedule> {
     assertScheduleRequest(request, context);
-    const { project, scheduledAt, siteId } = request;
     if (!('targets' in request)) {
         const teamId = selectedTeamId(request);
         const account = await selectedAccount(context, request);
         const prepared = await prepareScheduleTarget(request, account, teamId, context);
-        const saved = [await savePreparedSchedule(prepared, teamId, context)];
-        const automationId = await activateSchedule({ saved,
-            mediaHandoffs: prepared.mediaHandoffs, project, scheduledAt, siteId, teamId, grouped: false }, context);
-        return { scheduledPostId: prepared.value.id, automationId };
+        const { rowId, revision } = await savePreparedSchedule(prepared, teamId, context);
+        return { rows: [{ rowId, revision }], mediaHandoffs: prepared.mediaHandoffs };
     }
     const { targets: requested, teamId: team, ...shared } = request;
     const teamId = team ?? null;
@@ -144,13 +144,10 @@ export async function schedule(request: SingleScheduleInput | ComposeScheduleInp
         const failed = cleaned.find(row => row.status === 'rejected');
         throw failed ? withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(failed.reason)) : error;
     }
-    const [first, ...others] = saved;
-    if (!first) throw refusal('invalid_input');
-    const automationId = await activateSchedule({ saved: [first, ...others],
-        mediaHandoffs: preparedRows.flatMap(row => row.mediaHandoffs), project, scheduledAt, siteId, teamId, grouped: true }, context);
-    return { targets: saved.map(({ value, rowId }) => ({
-        account: value.account, outcome: { status: 'scheduled', scheduledPostId: rowId, automationId },
-    })) } satisfies ComposeScheduleResult;
+    return {
+        rows: saved.map(({ rowId, revision }) => ({ rowId, revision })),
+        mediaHandoffs: preparedRows.flatMap(row => row.mediaHandoffs),
+    };
 }
 
 export function assertScheduledProject(
@@ -516,6 +513,7 @@ export async function listScheduled({ cursor, campaign, summary, calendar }: {
     const items = rows.flatMap(({ value, revision }) => {
         const automation = value.automationId === null ? undefined : automations.get(value.automationId);
         const row = value.approvedDrafts ? activeScheduledPost(value, oneShotSchedule(automation)?.revision) : value;
+        if (row.automationId === null && row.outcome === null) return [];
         if (scheduleRange) {
             const at = recordedPublicationTime(row.outcome) ??
                 (isSocialQueuePost(row.outcome === null ? null : asObject(row.outcome), automation?.enabled ?? false)

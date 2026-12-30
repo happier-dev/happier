@@ -140,7 +140,6 @@ describe('Social performance cost contracts', () => {
             token: 'access',
             identity: { id: 'x-1', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
         });
-        let capturedHandoffs: unknown[] = [];
         const context = {
             signal: new AbortController().signal,
             invokedAtMs: NOW,
@@ -173,17 +172,13 @@ describe('Social performance cost contracts', () => {
                             opts?.artifactBinaryTransfer?.opened?.(String(input.artifactId), png);
                             return { artifact: { revision: { headerVersion: 1, bodyVersion: 1 } } };
                         }
-                        if (actionId === 'workflow.trigger.add') {
-                            capturedHandoffs = (input.cloudGrowth as { mediaHandoffs: unknown[] }).mediaHandoffs;
-                            return { set: { automationId: 'auto-1', revision: 1 } };
-                        }
                         return { revision: 1 };
                     },
                 },
             },
         } as unknown as PluginInvocationContext;
 
-        await schedule({
+        const { mediaHandoffs } = await schedule({
             parts: [
                 { text: 'Carousel 1', media: media.slice(0, 3) },
                 { text: 'Carousel 2', media: media.slice(3, 6) },
@@ -194,7 +189,7 @@ describe('Social performance cost contracts', () => {
             cloudCredential: { resourceId: 'cred-1', revision: 1 },
         }, context);
 
-        expect(capturedHandoffs).toEqual(media.map(m => ({ artifactId: m.artifactId })));
+        expect(mediaHandoffs).toEqual(media.map(m => ({ artifactId: m.artifactId })));
         expect(tracker.maxInFlight).toBeGreaterThanOrEqual(4);
         expect(tracker.maxInFlight).toBeLessThanOrEqual(8);
     });

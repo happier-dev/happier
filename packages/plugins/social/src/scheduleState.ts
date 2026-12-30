@@ -50,7 +50,7 @@ export function cloudStore(context: ScheduleAccountContext) {
     };
 }
 
-export function postStore(context: ScheduleAccountContext, value: SavedPostValue) {
+export function postStore(context: ScheduleAccountContext, value: Pick<SavedPostValue, 'siteId'>) {
     if (value.siteId !== undefined) return cloudStore(context);
     const store = collection(context);
     return {

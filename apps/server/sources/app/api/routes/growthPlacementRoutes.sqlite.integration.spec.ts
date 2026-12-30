@@ -6,8 +6,8 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { encodeBase64 } from 'privacy-kit';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as seo from '@happier-dev/plugins-seo';
@@ -21,6 +21,7 @@ import { activate as activateBing, bingAccount } from '../../../../../../package
 import { activateAccount } from '../../../../../../packages/plugins/seo/src/accountRuntime';
 import { keywordLists } from '../../../../../../packages/plugins/seo/src/keywords';
 import { scheduledPosts } from '../../../../../../packages/plugins/social/src/postRecords';
+import { socialAccountActions } from '../../../../../../packages/plugins/social/src/socialAccountActions';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
@@ -781,13 +782,33 @@ it('publishes a scheduled X post from Home using the linked credential grant wit
     const scheduledAt = Date.now() + 60_000;
     const parts = [{ text: 'An approved post from Home' }];
     const project = { machineId: 'offline-social-machine', directory: '/repo' };
-    const socialHost = await createPluginTestkit({ manifest: social.manifest, module: social, services: {
-        connectedAccounts: { async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
-            token: 'fixture-x-access', scopes: ['tweet.write'],
-            identity: { id: ref.accountId, handle: 'author', displayName: 'Author', profileUrl: 'https://x.com/author' },
-        }) } }; } },
-        actions: { async execute(action: string, input: unknown, options?: ActionExecutionOptions) {
+    const collection = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
+    const signal = new AbortController().signal;
+    const chosenMachine = { machineId: project.machineId, installationId: 'offline-installation' };
+    const services = {
+        storage: { account: { collection: () => collection } },
+        connectedAccounts: {
+            async getBinding() { return null; },
+            async materialize() { return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+                token: 'fixture-x-access', scopes: ['tweet.write'],
+                identity: { id: ref.accountId, handle: 'author', displayName: 'Author', profileUrl: 'https://x.com/author' },
+            }) } }; },
+        },
+        actions: { async execute(action: string | { pluginId: string; localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
+            if (typeof action !== 'string') {
+                expect(action).toEqual({ pluginId: social.manifest.id, localId: social.SOCIAL_ACTIONS.scheduleOnComputer });
+                expect(options?.machineId).toBe(project.machineId);
+                return socialHost.invokeAction(action.localId, input, {
+                    surface: 'plugin', requesterAccount: { accountId: owner.id }, chosenMachine, signal: options?.signal,
+                });
+            }
             if (action === 'workflow.trigger.add') return submitGrowthSchedule(token, input);
+            if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.get) {
+                const { scheduledPostId } = SocialScheduledPostActionInputSchemasV1[SOCIAL_SCHEDULED_POST_ACTION_V1.get].parse(input);
+                const row = await store.readScheduledSocialPost(scheduledPostId);
+                options?.cloudSocialPost?.opened?.(row);
+                return row ? { found: true, revision: row.revision } : { found: false };
+            }
             const value = scheduledPosts.schema.parse(options?.cloudSocialPost?.value);
             if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.create) {
                 const result = await store.createScheduledSocialPost(value);
@@ -800,12 +821,17 @@ it('publishes a scheduled X post from Home using the linked credential grant wit
             expect(result.ok).toBe(true);
             return result;
         } },
-    } as unknown as PluginInvocationContext['services'] });
-    const scheduled = await socialHost.invokeAction(social.SOCIAL_ACTIONS.scheduleOnComputer,
-        { targets: [{ account: ref, parts, cloudCredential }], project, siteId, scheduledAt },
-        { surface: 'ui', requesterAccount: { accountId: owner.id },
-            chosenMachine: { machineId: project.machineId, installationId: 'offline-installation' } },
-    ) as { targets: { outcome: { status: string; scheduledPostId: string; automationId: string } }[] };
+    } as unknown as PluginAccountActionContext['services'];
+    const socialHost = await createPluginTestkit({ manifest: social.manifest, module: social, services });
+    const action = socialAccountActions[social.SOCIAL_ACTIONS.schedule];
+    const scheduled = await action.run(action.inputSchema.parse({
+        targets: [{ account: ref, parts, cloudCredential }], project, siteId, scheduledAt,
+    }), {
+        plugin: { id: social.manifest.id, version: social.manifest.version },
+        contribution: { id: social.SOCIAL_ACTIONS.schedule, qualifiedId: `${social.manifest.id}/actions/${social.SOCIAL_ACTIONS.schedule}` },
+        surface: 'ui', invokedAtMs: Date.now(), signal, services,
+    });
+    if (!('targets' in scheduled)) throw new Error('Expected the composed Social schedule');
     const { status, scheduledPostId, automationId } = scheduled.targets[0]!.outcome;
     expect(status).toBe('scheduled');
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {

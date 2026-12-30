@@ -17,6 +17,8 @@ type TargetedContributionsService = PluginInvocationContext['services']['targete
 import { SOCIAL_ACTIONS } from './actionIds.js';
 import { executeHostedScheduledPost } from './scheduled.js';
 import { provider } from './posting.js';
+import { countSocialNeedsYou, projectSocialCampaigns, projectSocialPublished, projectSocialQueue } from './ui/model.js';
+import type { HistoryRow } from './ui/surfaceData.js';
 import { account, harness, photo, project, scheduledCause, schedulePost } from './scheduled.test-support.js';
 
 const cloudCredential = { resourceId: 'social-secret', revision: 1 };
@@ -1795,16 +1797,148 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
+    it.each(['approve', 'decline', 'unknown'] as const)(
+        'shows the right Posts list and attention count after a timer decision: %s',
+        async decision => {
+            const fixture = harness();
+            const entered = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            const add = fixture.trigger.getMockImplementation()!;
+            const unknown = new PluginError({ code: 'outcome_unknown' });
+            const declined = new PluginError({ code: 'approval_rejected' });
+            fixture.trigger.mockImplementationOnce(async (...args) => {
+                entered.resolve();
+                await release.promise;
+                if (decision === 'decline') throw declined;
+                if (decision === 'unknown') {
+                    await add(...args);
+                    throw unknown;
+                }
+                return add(...args);
+            });
+            const schedule = social.actions[SOCIAL_ACTIONS.schedule].run({
+                account, project, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
+            }, fixture.context(1000));
+            const settled = schedule.then(value => ({ value }), error => ({ error }));
+            const list = () => social.actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(1100));
+            const summary = () => social.actions[SOCIAL_ACTIONS.scheduledList].run({ summary: true }, fixture.context(1100));
+            await entered.promise;
+            const stagedId = fixture.collection.put.mock.calls[0]![0].id;
+            try {
+                expect((await fixture.store.get(stagedId))?.value).toMatchObject({ automationId: null, outcome: null });
+                await expect(list()).resolves.toMatchObject({ items: [] });
+                await expect(summary()).resolves.toEqual({ needYou: 0 });
+                expect(fixture.automations.size).toBe(0);
+            } finally { release.resolve(); }
+
+            if (decision === 'approve') {
+                await expect(settled).resolves.toMatchObject({ value: { scheduledPostId: stagedId, automationId: 'automation-1' } });
+                await expect(list()).resolves.toMatchObject({ items: [{ id: stagedId, outcome: null,
+                    automationId: 'automation-1', automation: { enabled: true } }] });
+            } else if (decision === 'decline') {
+                await expect(settled).resolves.toEqual({ error: declined });
+                expect(await fixture.store.get(stagedId)).toBeNull();
+                await expect(list()).resolves.toMatchObject({ items: [] });
+                expect(fixture.automations.size).toBe(0);
+            } else {
+                await expect(settled).resolves.toEqual({ error: unknown });
+                const outcome = { status: 'outcome_unknown' };
+                expect((await fixture.store.get(stagedId))?.value.outcome).toEqual(outcome);
+                await expect(list()).resolves.toMatchObject({ items: [{ id: stagedId, automationId: null, outcome }] });
+            }
+            await expect(summary()).resolves.toEqual({ needYou: decision === 'unknown' ? 1 : 0 });
+        },
+    );
+
+    it.each(['Computer', 'Home'] as const)('leaves an aborted %s draft inert across Social', async placement => {
+        const fixture = harness();
+        const abort = new AbortController();
+        const cancelled = new PluginError({ code: 'approval_canceled' });
+        const add = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation(async (id, input, options) => {
+            if (id !== 'workflow.trigger.add') return add(id, input, options);
+            abort.abort(cancelled);
+            throw cancelled;
+        });
+        const now = Date.parse('2026-03-07T12:00:00Z');
+        const scheduledAt = Date.parse('2026-03-07T14:00:00Z');
+        const campaign = 'launch';
+        const actions = social.actions;
+        const home = placement === 'Home';
+        const context = fixture.context(now);
+        const draft = { account, project, campaign, parts: [{ text: 'Cancelled' }], scheduledAt };
+        await expect(actions[SOCIAL_ACTIONS.schedule].run({
+            ...draft, ...(home ? { siteId: 'site-1', cloudCredential } : {}),
+        }, { ...context, signal: abort.signal })).rejects.toBe(cancelled);
+        const stagedId = home ? [...fixture.cloudPosts.keys()][0]! : fixture.collection.put.mock.calls[0]![0].id;
+        const readStaged = async (id: string) => {
+            if (!home) return fixture.store.get(id);
+            const row = fixture.cloudPosts.get(id);
+            return row ? { rowId: id, ...row } : null;
+        };
+        expect(await readStaged(stagedId)).toMatchObject({ value: {
+            automationId: null, outcome: null, scheduledAt, campaign,
+        } });
+        expect(fixture.automations.size).toBe(0);
+
+        fixture.trigger.mockImplementation(add);
+        const controlTime = Date.parse('2026-03-07T15:00:00Z');
+        const control = await actions[SOCIAL_ACTIONS.schedule].run({
+            ...draft, parts: [{ text: 'Armed' }], scheduledAt: controlTime,
+        }, context);
+        const list = actions[SOCIAL_ACTIONS.scheduledList];
+        const calendar = { fromDay: '2026-03-07', throughDay: '2026-03-07', timeZone: 'America/New_York' };
+        const { items } = await list.run({ campaign }, context) as { items: HistoryRow[] };
+        expect(items.map(row => row.id)).toEqual([control.scheduledPostId]);
+        await expect(list.run({ calendar }, context)).resolves.toMatchObject({ items: [{ id: control.scheduledPostId }] });
+        await expect(list.run({ summary: true, campaign }, context)).resolves.toEqual({ needYou: 0 });
+        const queue = projectSocialQueue({ accounts: [], now, timeZone: calendar.timeZone, posts: items.map(row => ({
+            ...row, accountId: row.account.accountId, service: row.account.service,
+            machineName: '', automationEnabled: row.automation?.enabled ?? false,
+        })) });
+        expect(queue.map(row => row.id)).toEqual([control.scheduledPostId]);
+        expect(countSocialNeedsYou(queue)).toBe(0);
+        const published = projectSocialPublished({ posts: items, accounts: [] });
+        expect(projectSocialCampaigns({ queue, published, now })).toMatchObject([{
+            tag: campaign, first: controlTime, last: controlTime,
+            scheduled: [{ id: control.scheduledPostId }], published: [],
+        }]);
+        await expect(actions[SOCIAL_ACTIONS.nextSlot].run({
+            targets: [{ account }], timeZone: calendar.timeZone, preferredTimes: ['09:00'],
+        }, context)).resolves.toEqual({ scheduledAt });
+
+        const due = fixture.context(scheduledAt, true, 0, scheduledAt);
+        const fire = home
+            ? executeHostedScheduledPost({ scheduledPostId: stagedId, automationId: control.automationId, siteId: 'site-1',
+                scheduledFor: scheduledAt, occurrenceKey: 'orphan', teamId: null }, {
+                invokedAtMs: scheduledAt, signal: due.signal, store: { read: readStaged, put: fixture.store.put },
+                prepareParts: async parts => parts.map(({ text }) => ({ text })),
+                acquireProvider: selected => provider(due, selected),
+            })
+            : actions[SOCIAL_ACTIONS.scheduledPublish].run({ scheduledPostId: stagedId, account }, due);
+        await expect(fire).rejects.toMatchObject({ code: 'scheduled_automation_required' });
+        expect(fixture.calls).toHaveLength(0);
+        expect(await readStaged(stagedId)).toMatchObject({ value: { outcome: null, automationId: null } });
+    });
+
     it('cancels the row left by an indeterminate trigger creation and refuses its orphan fire', async () => {
         const fixture = harness();
         const add = fixture.trigger.getMockImplementation()!;
+        const abort = new AbortController();
         fixture.trigger.mockImplementationOnce(async (...args) => {
             await add(...args);
+            abort.abort();
             throw new PluginError({ code: 'outcome_unknown' });
         });
-        await expect(schedulePost(fixture)).rejects.toMatchObject({ code: 'outcome_unknown' });
-        const { items } = await social.actions['scheduled-list'].run({}, fixture.context(1001)) as { items: { id: string }[] };
-        const scheduledPostId = items[0]!.id;
+        await expect(social.actions[SOCIAL_ACTIONS.schedule].run({
+            account, project, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
+        }, { ...fixture.context(1000), signal: abort.signal })).rejects.toMatchObject({ code: 'outcome_unknown' });
+        await expect(social.actions['scheduled-list'].run({}, fixture.context(1001)))
+            .resolves.toMatchObject({ items: [] });
+        await expect(social.actions['scheduled-list'].run({ summary: true }, fixture.context(1001)))
+            .resolves.toEqual({ needYou: 0 });
+        const scheduledPostId = fixture.collection.put.mock.calls[0]![0].id;
+        expect((await fixture.store.get(scheduledPostId))?.value.outcome).toBeNull();
         await expect(social.actions['scheduled-cancel'].run({ scheduledPostId }, fixture.context(1002)))
             .resolves.toMatchObject({ cancelled: true });
         expect(await fixture.store.get(scheduledPostId)).toBeNull();
@@ -2250,7 +2384,7 @@ describe('Social scheduled publication', () => {
         await expect(social.actions['scheduled-list'].run({}, fixture.context(1001))).resolves.toMatchObject({ items: [] });
     });
 
-    it('deletes the unpublished draft when trigger creation requires approval', async () => {
+    it('keeps the staged row out of Posts when the trigger call returns a pending approval', async () => {
         const fixture = harness();
         fixture.trigger.mockResolvedValueOnce({
             kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'workflow.trigger.add',
@@ -2258,7 +2392,11 @@ describe('Social scheduled publication', () => {
         await expect(social.actions['post-schedule'].run({
             account, project, parts: [{ text: 'Needs approval' }], scheduledAt: 2000,
         }, fixture.context(1000))).rejects.toMatchObject({ code: 'approval_required' });
+        const stagedId = fixture.collection.put.mock.calls[0]![0].id;
+        expect((await fixture.store.get(stagedId))?.value).toMatchObject({ automationId: null, outcome: null });
         await expect(social.actions['scheduled-list'].run({}, fixture.context(1001))).resolves.toMatchObject({ items: [] });
+        await expect(social.actions['scheduled-list'].run({ summary: true }, fixture.context(1001)))
+            .resolves.toEqual({ needYou: 0 });
     });
 
     it('disables the created Automation when linking it to the draft fails', async () => {
@@ -2524,9 +2662,21 @@ describe('Social v2 Actions', () => {
             await expect(host.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                 contributedAccount: { ...target, accountId: 'other' }, parts: [{ text: 'Do not send' }],
             }, options)).rejects.toMatchObject({ code: 'connected_account_not_authorized' });
-            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
+            const context = fixture.context(1000);
+            const execute = context.services.actions.execute;
+            const scheduled = await social.actions[SOCIAL_ACTIONS.schedule].run({
                 contributedAccount: target, parts: [{ text: 'Approved copy' }], project, scheduledAt: 2000, campaign: 'launch',
-            }, options) as { scheduledPostId: string };
+            }, {
+                ...context, services: { ...context.services, actions: {
+                    ...context.services.actions,
+                    execute: ((action: unknown, input: unknown, executionOptions?: { signal?: AbortSignal }) => {
+                        if (typeof action === 'object' && action !== null && 'localId' in action && action.localId === SOCIAL_ACTIONS.scheduleOnComputer) {
+                            return host.invokeAction(action.localId, input as JsonValue, { ...options, signal: executionOptions?.signal });
+                        }
+                        return (execute as (...args: unknown[]) => Promise<unknown>)(action, input, executionOptions);
+                    }) as typeof execute,
+                } },
+            });
             expect(send).not.toHaveBeenCalled();
             const fire = { contributedAccount: target, scheduledPostId: scheduled.scheduledPostId };
             clock.mockReturnValue(2000);

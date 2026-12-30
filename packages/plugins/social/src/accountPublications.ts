@@ -13,13 +13,13 @@ import {
     brokerTextPublicationOutcome, collection, historyError, jsonValue, mimeType, recordPublication, savedPost, sha256, timestamp,
     type SavedPost, type SavedPostValue, type StoredAttachment, type StoredPart,
 } from './postRecords.js';
-import { activateSchedule, readPublicationPress, runCloudPublication, updateScheduleDraft, withSecondaryFailure } from './scheduleAuthoring.js';
+import { activateSchedule, discardPreparedSchedules, readPublicationPress, runCloudPublication, updateScheduleDraft, withSecondaryFailure } from './scheduleAuthoring.js';
 import type { ComposeScheduleInput, ComposeScheduleResult, publishInput, ScheduleResult, SingleScheduleInput, updateInput } from './scheduleInputs.js';
-import { prepareCloudMediaHandoffs, readSchedule, cloudStore, disableSchedule } from './scheduleState.js';
+import { cloudStore, prepareCloudMediaHandoffs, readSchedule, disableSchedule } from './scheduleState.js';
 import { nativeProvider } from './providerRegistry.js';
 import { asObject, refusal } from './providers/contract.js';
 import type { prepareMedia } from './media.js';
-import type { publish as publishOnComputer, updateScheduled as updateOnComputer } from './scheduled.js';
+import type { PreparedComputerSchedule, publish as publishOnComputer, updateScheduled as updateOnComputer } from './scheduled.js';
 
 type Context = PluginAccountActionContext;
 type PublishInput = ReturnType<typeof publishInput.parse>;
@@ -31,7 +31,7 @@ const child = {
     publish: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publishOnComputer },
     capture: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.mediaPrepare },
 } as {
-    schedule: ActionContract<SingleScheduleInput | ComposeScheduleInput, ScheduleResult | ComposeScheduleResult>;
+    schedule: ActionContract<SingleScheduleInput | ComposeScheduleInput, PreparedComputerSchedule>;
     update: ActionContract<UpdateInput, Awaited<ReturnType<typeof updateOnComputer>>>;
     publish: ActionContract<PublishInput, Awaited<ReturnType<typeof publishOnComputer>>>;
     capture: ActionContract<Parameters<typeof prepareMedia>[0], Awaited<ReturnType<typeof prepareMedia>>>;
@@ -148,15 +148,44 @@ async function rollbackSchedule(result: ComposeScheduleResult, context: Context)
     if (failed) throw failed.reason;
 }
 
+async function activateComputerSchedule(request: SingleScheduleInput | ComposeScheduleInput, context: Context) {
+    const { project, scheduledAt, siteId } = request;
+    const { signal, services: { actions } } = context;
+    const prepared = await actions.execute(child.schedule, request, { signal, machineId: project.machineId });
+    if (isPluginActionApprovalRequestCreated(prepared)) throw refusal('approval_required');
+    let saved: SavedPost[];
+    try {
+        signal.throwIfAborted();
+        saved = await Promise.all(prepared.rows.map(({ rowId }) => savedPost(rowId, context)));
+        signal.throwIfAborted();
+    } catch (error) {
+        try {
+            await discardPreparedSchedules(prepared.rows, siteId, context);
+        } catch (cleanup) {
+            throw withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(cleanup));
+        }
+        throw error;
+    }
+    const grouped = 'targets' in request;
+    const automationId = await activateSchedule({ saved, mediaHandoffs: prepared.mediaHandoffs,
+        project, scheduledAt, siteId, teamId: grouped ? request.teamId ?? null : selectedTeamId(request), grouped }, context);
+    return saved.map(({ value, rowId }) => ({
+        account: value.account, outcome: { status: 'scheduled' as const, scheduledPostId: rowId, automationId },
+    }));
+}
+
 export function scheduleFromAccount(request: SingleScheduleInput, context: Context): Promise<ScheduleResult>;
 export function scheduleFromAccount(request: SingleScheduleInput | ComposeScheduleInput, context: Context): Promise<ScheduleResult | ComposeScheduleResult>;
 export async function scheduleFromAccount(request: SingleScheduleInput | ComposeScheduleInput, context: Context) {
     const { project, scheduledAt, siteId } = request;
-    const { actions } = context.services;
-    const childOptions = { signal: context.signal, machineId: project.machineId };
     if (!('targets' in request)) {
         const account = request.contributedAccount ? null : await brokerTarget(context);
-        if (!account) return actions.execute(child.schedule, request, childOptions);
+        if (!account) {
+            const [scheduled] = await activateComputerSchedule(request, context);
+            if (!scheduled) throw refusal('action_failed');
+            const { scheduledPostId, automationId } = scheduled.outcome;
+            return { scheduledPostId, automationId };
+        }
         if (!siteId) throw refusal('cloud_credential_missing');
         if (scheduledAt <= context.invokedAtMs) throw refusal('invalid_input');
         const teamId = selectedTeamId(request);
@@ -171,28 +200,23 @@ export async function scheduleFromAccount(request: SingleScheduleInput | Compose
         throw refusal('invalid_input');
     }
     const placements = await Promise.all(accounts.map(account => brokerTarget(context, account)));
-    if (!placements.some(Boolean)) return actions.execute(child.schedule, request, childOptions);
+    if (!placements.some(Boolean)) return { targets: await activateComputerSchedule(request, context) };
     if (!siteId) throw refusal('cloud_credential_missing');
     if (scheduledAt <= context.invokedAtMs) throw refusal('invalid_input');
     const teamId = request.teamId ?? null;
     const pending = await Promise.all(targets.flatMap((target, index) => placements[index] ?
         [brokerDraft({ ...shared, ...target }, accounts[index]!, teamId, pressId(context, `schedule:${index}`), context)] : []));
     const ordinaryTargets = targets.filter((_, index) => !placements[index]);
-    let ordinary: ComposeScheduleResult | undefined;
-    if (ordinaryTargets.length) {
-        const result = await actions.execute(child.schedule, { ...shared, targets: ordinaryTargets }, childOptions);
-        if (!('targets' in result)) throw refusal('action_failed');
-        ordinary = result;
-    }
+    const ordinary = ordinaryTargets.length ? await activateComputerSchedule({ ...shared, targets: ordinaryTargets }, context) : [];
     const saved: SavedPost[] = [];
     let automationId: string;
     try {
         automationId = await activateSchedule({ saved, pending, mediaHandoffs: pending.flatMap(row => row.mediaHandoffs),
             project, scheduledAt, siteId, teamId, grouped: true }, context);
     } catch (error) {
-        if (!ordinary || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code) || context.signal.aborted) throw error;
+        if (!ordinary.length || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code) || context.signal.aborted) throw error;
         try {
-            await rollbackSchedule(ordinary, context);
+            await rollbackSchedule({ targets: ordinary }, context);
         } catch (cleanup) {
             throw withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(cleanup));
         }
@@ -203,7 +227,7 @@ export async function scheduleFromAccount(request: SingleScheduleInput | Compose
     }));
     let brokerIndex = 0;
     let ordinaryIndex = 0;
-    return { targets: placements.map(broker => broker ? brokerResults[brokerIndex++]! : ordinary!.targets[ordinaryIndex++]!) };
+    return { targets: placements.map(broker => broker ? brokerResults[brokerIndex++]! : ordinary[ordinaryIndex++]!) };
 }
 
 export async function updateFromAccount(request: UpdateInput, context: Context) {

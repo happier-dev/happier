@@ -316,6 +316,68 @@ it('carries a person’s signed press through the existing Publish now Action', 
     expect(fixture.materialize).not.toHaveBeenCalled();
 });
 
+it('disables the ordinary timer and removes its draft when the second mixed timer is declined', async () => {
+    const fixture = harness();
+    const context = fixture.context(1000);
+    const ordinary = { ...account, accountId: 'ordinary' };
+    const parts = [{ text: 'Ready to ship' }];
+    const timerOwners: string[] = [];
+    let ordinaryRowId: string | undefined;
+    const native = async (owner: 'account' | 'computer', id: string, value: Record<string, unknown>, options: ActionExecutionOptions) => {
+        if (id === 'workflow.trigger.add') {
+            timerOwners.push(owner);
+            if (options.cloudSocialPost?.prepareSchedule) {
+                expect(fixture.isEnabled()).toBe(true);
+                expect([...fixture.cloudPosts.values()].map(({ value }) => value)).toEqual([
+                    expect.objectContaining({ account: ordinary, automationId: 'automation-1' }),
+                ]);
+                throw new PluginError({ code: 'approval_rejected' });
+            }
+            const [staged] = fixture.cloudPosts.values();
+            ordinaryRowId = staged?.value.id;
+        }
+        if (id === 'growth.social.post.delete') {
+            expect(value).toEqual({ scheduledPostId: ordinaryRowId, expectedRevision: 2 });
+            expect(fixture.cloudPosts.delete(String(value.scheduledPostId))).toBe(true);
+            return { ok: true };
+        }
+        return fixture.execute(id, value, options);
+    };
+    const execute = async (id: string | { localId: string }, value: Record<string, unknown>, options: ActionExecutionOptions): Promise<unknown> => {
+        if (typeof id === 'string') return native('account', id, value, options);
+        expect(id.localId).toBe(SOCIAL_ACTIONS.scheduleOnComputer);
+        const child = actions[SOCIAL_ACTIONS.scheduleOnComputer];
+        return child.run(child.inputSchema.parse(value), {
+            ...context, surface: 'plugin',
+            services: {
+                ...context.services,
+                connectedAccounts: {
+                    ...context.services.connectedAccounts,
+                    async materialize() {
+                        return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+                            token: 'test-token', scopes: [], identity: { id: ordinary.accountId, handle: 'ordinary', displayName: 'Ordinary' },
+                        }) } };
+                    },
+                },
+                actions: { execute: (action: string, input: Record<string, unknown>, options: ActionExecutionOptions) =>
+                    native('computer', action, input, options) },
+            },
+        } as unknown as PluginInvocationContext);
+    };
+    const press = { ...context, services: { ...context.services, actions: {
+        execute, cloudSocialSchedule: { review: vi.fn(), withdraw: vi.fn() },
+    } } } as unknown as PluginAccountActionContext;
+    await expect(actions[SOCIAL_ACTIONS.schedule].run({
+        project, siteId: 'site-1', scheduledAt: 2000, targets: [
+            { account, parts }, { account: ordinary, parts, cloudCredential: { resourceId: 'resource-1', revision: 1 } },
+        ],
+    }, press)).rejects.toMatchObject({ code: 'approval_rejected' });
+    expect(timerOwners).toEqual(['account', 'account']);
+    expect(ordinaryRowId).toBeDefined();
+    expect(fixture.isEnabled()).toBe(false);
+    expect(fixture.cloudPosts.size).toBe(0);
+});
+
 it('stages a group without its stopped member and reuses the replacement when a withdrawal response is lost', async () => {
     const fixture = harness();
     const context = fixture.context(1000);
