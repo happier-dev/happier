@@ -24096,6 +24096,7 @@ const zhHans: WorkflowBuiltinTranslations = {
             "evaluate-compared": "比较已有版本",
             "baseline-rule": "用什么衡量现在的状态",
             "baseline-repeats": "测量现在的状态",
+            "read-baseline": "现在的状态是否量得出来",
             "baseline": "测量现在的状态",
             "trials": "尝试变更",
             "what-counts-now": "当前的评判标准",

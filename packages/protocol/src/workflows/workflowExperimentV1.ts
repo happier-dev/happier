@@ -173,6 +173,7 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
     baseline: rows, measurements: z.optional(rows),
     build: z.optional(build),
   }),
+  z.strictObject({ phase: z.literal('read_baseline'), baseline: rows }),
   z.strictObject({ phase: z.literal('select'), trials: z.optional(rows), baseline: z.optional(rows),
     compared: z.optional(StrictJsonValueSchema), compareRule: z.optional(StrictJsonValueSchema) }),
   z.strictObject({ phase: z.literal('prepare_compare'), ...recipe(), versions: z.array(existingVersion) }),
@@ -185,6 +186,7 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ phase: z.literal('collect_compared_check'), index: count }),
   z.strictObject({ phase: z.literal('compare_index'), index: count, revision: WorkflowCommittedRevisionV1Schema }),
   z.strictObject({ phase: z.literal('finish'), mode: z.string(), outcome: z.optional(StrictJsonValueSchema),
+    baselineReason: z.optional(z.string()),
     keptVersion: z.optional(WorkflowExperimentKeepDecisionV1Schema), confirmationCommand: z.optional(z.nullable(z.string())), confirmationReason: z.optional(z.string()) }),
   z.strictObject({ phase: z.literal('sample'),
     reading1: z.optional(WorkflowAddressedReadingV1Schema), reading2: z.optional(WorkflowAddressedReadingV1Schema),
@@ -302,6 +304,15 @@ export async function executeWorkflowExperimentV1(
     return check ? { index: input.index, check } : null;
   }
   if (input.phase === 'sample') return input.reading1 ?? input.reading2 ?? input.reading3 ?? input.reading4 ?? null;
+  if (input.phase === 'read_baseline') {
+    const reports = readings(input.baseline, 'baseline').map(report => report.reading);
+    if (reports.some(reading => reading.kind !== 'unavailable')) return { hasValue: true };
+    const first = reports[0];
+    if (first?.kind === 'unavailable') return { hasValue: false, reason: first.reason };
+    const failed = input.baseline.find(row => isObject(row) && row.status === 'failed');
+    if (isObject(failed) && typeof failed.reason === 'string') return { hasValue: false, reason: failed.reason };
+    return { hasValue: false };
+  }
   if (input.phase === 'finish') {
     const { phase: _phase, keptVersion, ...result } = input;
     return { ...result, keptVersion: keptVersion ?? { status: 'none' } };

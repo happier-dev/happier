@@ -24295,6 +24295,7 @@ const fr: WorkflowBuiltinTranslations = {
             "evaluate-compared": "Comparer les versions existantes",
             "baseline-rule": "Comment l’état actuel est mesuré",
             "baseline-repeats": "Mesurer l’état actuel",
+            "read-baseline": "Si l’état actuel a pu être mesuré",
             "baseline": "Mesurer l’état actuel",
             "trials": "Essayer des changements",
             "what-counts-now": "Ce qui compte maintenant",

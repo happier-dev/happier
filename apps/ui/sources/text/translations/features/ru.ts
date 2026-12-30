@@ -24259,6 +24259,7 @@ const ru: WorkflowBuiltinTranslations = {
             "evaluate-compared": "Сравнить существующие версии",
             "baseline-rule": "Чем измеряется нынешнее состояние",
             "baseline-repeats": "Измерить нынешнее состояние",
+            "read-baseline": "Удалось ли измерить нынешнее состояние",
             "baseline": "Измерить нынешнее состояние",
             "trials": "Попробовать изменения",
             "what-counts-now": "Что важно сейчас",

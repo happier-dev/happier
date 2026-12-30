@@ -24156,6 +24156,7 @@ const ja: WorkflowBuiltinTranslations = {
             "evaluate-compared": "既存のバージョンを比較する",
             "baseline-rule": "現在の状態の測り方",
             "baseline-repeats": "現在の状態を測定する",
+            "read-baseline": "現在の状態を測れたかどうか",
             "baseline": "現在の状態を測定する",
             "trials": "変更を試す",
             "what-counts-now": "いま重視すること",

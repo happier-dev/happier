@@ -24235,6 +24235,7 @@ const ca: WorkflowBuiltinTranslations = {
             "evaluate-compared": "Compara les versions existents",
             "baseline-rule": "Amb què es mesura l’estat d’avui",
             "baseline-repeats": "Mesura l’estat d’avui",
+            "read-baseline": "Si s’ha pogut mesurar l’estat d’avui",
             "baseline": "Mesura l’estat d’avui",
             "trials": "Prova canvis",
             "what-counts-now": "Què compta ara",

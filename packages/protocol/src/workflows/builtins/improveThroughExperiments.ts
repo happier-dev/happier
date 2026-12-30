@@ -93,6 +93,7 @@ const recipe = {
 };
 const comparing = equals(input('mode'), 'compare');
 const improving = not(comparing);
+const hasBaseline = equals(result('read-baseline', ['hasValue']), true);
 const keepVersion = input('keepVersion');
 const comparedInputs = { conditions: result('compare-rule', ['conditions']), repeats: result('compare-rule', ['repeats']),
   versions: result('compare-rule', ['versions']), measured: optional(result('compare-trials')), keepVersion };
@@ -158,7 +159,10 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { kind: 'action', id: 'baseline-rule', name: 'Baseline rule', actionId, onlyWhen: improving,
       input: { phase: literal('rule'), ...recipe, misses: literal(0) } },
     { ...repeatMeasure('baseline-repeats', 'Repeat baseline measurements', result('baseline-rule', ['samples']),
-      measure('baseline', 'Baseline', input('measurement'), original)), onlyWhen: improving },
+      // A failed command ends this item so the loop retains its reason and runs the remaining measurements.
+      { ...measure('baseline', 'Baseline', input('measurement'), original), onFailure: { then: 'stop' } }), onlyWhen: improving },
+    { kind: 'action', id: 'read-baseline', name: 'Check for a baseline reading', actionId, onlyWhen: improving,
+      input: { phase: literal('read_baseline'), baseline: result('baseline-repeats') } },
     {
       kind: 'loop', id: 'trials', name: 'Try changes', runWhen: 'always',
       repetition: {
@@ -174,7 +178,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           ] },
         ] },
       },
-      onlyWhen: { kind: 'not', condition: equals(input('mode'), 'compare') },
+      onlyWhen: { kind: 'all', conditions: [improving, hasBaseline] },
       body: [
         {
           kind: 'action', id: 'what-counts-now', name: 'What counts now', actionId: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
@@ -205,6 +209,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
       ],
     },
     { kind: 'action', id: 'select-for-confirmation', name: 'Read the kept version', actionId,
+      onlyWhen: { kind: 'any', conditions: [comparing, hasBaseline] },
       input: { phase: literal('select'), trials: optional(result('trials')), baseline: optional(result('baseline-repeats')),
         compared: optional(result('evaluate-compared')), compareRule: optional(result('compare-rule')) } },
     { ...repeat('confirmation-repeats', 'Repeat confirmation measurements', result('select-for-confirmation', ['selection', 'samples']), [
@@ -227,6 +232,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
       onlyWhen: exists(confirmationInputs.selection), input: { phase: literal('confirm'), ...confirmationInputs } },
     { kind: 'action', id: 'experiment-result', name: 'Retain the experiment outcome', actionId, runWhen: 'always',
       input: { phase: literal('finish'), mode: input('mode'), outcome: optional(result('trials', ['outcome'])),
+        baselineReason: optional(result('read-baseline', ['reason'])),
         keptVersion: optional(result('confirm', ['keptVersion'])),
         confirmationCommand: optional(result('confirm', ['command'])), confirmationReason: optional(result('confirm', ['reason'])) } },
   ],

@@ -21,6 +21,7 @@ import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.te
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { isAcceptedCommandExitCodeV1, parseWorkflowReadingReportV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createRecoveredWorkflowInvocationProgress } from '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -66,6 +67,7 @@ async function runExperimentCorrection(options: {
   inputs?: Record<string, WorkflowJsonValue>;
   runId?: string;
   samples: readonly ExperimentSample[];
+  baselineCommand?: { exitCode: number; stdout: string };
   resetFailure?: boolean;
   unsafeChecker?: 'write-capable' | 'shared-conversation';
   heldRun?: WorkflowRunGetResultV1;
@@ -101,6 +103,7 @@ async function runExperimentCorrection(options: {
   const commands: unknown[] = [];
   const invocations: Array<{ command: string; directory?: string }> = [];
   const samples = [...options.samples];
+  const agentTurns: string[] = [];
   const workspaces: unknown[] = [];
   const checked: Array<{ revision?: string; conversation?: unknown; permissionMode: unknown }> = [];
   const checks = [...options.checks ?? []];
@@ -154,6 +157,15 @@ async function runExperimentCorrection(options: {
           : { exitCode: 0, stdout: '', stderr: '' };
       }
       commands.push(command.env);
+      if (commands.length === 1 && options.baselineCommand) {
+        const { exitCode, stdout } = options.baselineCommand;
+        const reading = isAcceptedCommandExitCodeV1(exitCode, command.successExitCodes)
+          ? parseWorkflowReadingReportV1(stdout)
+          : { kind: 'unavailable' as const, reason: 'command_failed' as const };
+        return { exitCode, stdout, stderr: '', ...(command.report ? {
+          report: { reading, revision: originalRevision, environment: 'bench', runner: 'runner' },
+        } : {}) };
+      }
       const measure = command.env?.HAPPIER_EXPERIMENT_MEASURE ?? latencyCondition.measure;
       const index = samples.findIndex(sample => (sample.condition ?? latencyCondition).measure === measure);
       if (index < 0) return { exitCode: 38, stdout: '', stderr: 'unexpected measurement request' };
@@ -164,6 +176,7 @@ async function runExperimentCorrection(options: {
   const result = await createWorkflowCoordinator({
     ...deps(store, async params => {
       await params.beforeInputAdmission();
+      agentTurns.push(params.step.id);
       if (params.step.id !== 'build') {
         await params.onInputAccepted({ kind: 'detached_run', runId: `check-${params.invocationRecordId}`,
           localInputId: `input-${params.invocationRecordId}`,
@@ -192,7 +205,7 @@ async function runExperimentCorrection(options: {
   const retained = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
   const projected = projectExperimentRun(createWorkflowRunSummaryFixture({ id: runId, state: 'succeeded' }),
     retained.flatMap(row => row?.progress ? [{ index: row.index, progress: row.progress }] : []));
-  return { result, projected, commands, invocations, workspaces, checked, retained, opened: openedRun, records: store.list() };
+  return { result, projected, agentTurns, commands, invocations, workspaces, checked, retained, opened: openedRun, records: store.list() };
 }
 
 describe('workflow loop outcomes', () => {
@@ -251,6 +264,42 @@ describe('workflow loop outcomes', () => {
     expect(commands).toEqual(Array.from({ length: 4 }, () => [latencyCondition, paymentsCondition]).flat()
       .map(condition => expect.objectContaining({ HAPPIER_EXPERIMENT_MEASURE: condition.measure,
         HAPPIER_EXPERIMENT_UNIT: condition.unit, HAPPIER_EXPERIMENT_SUBJECT: condition.subject })));
+  });
+
+  it.each([
+    { reason: 'malformed_report', exitCode: 0, stdout: 'Latency was 3.4 seconds' },
+    { reason: 'command_failed', exitCode: 1, stdout: '' },
+    { reason: 'missing_report', exitCode: 0, stdout: '' },
+  ])('ends without agent turns when today’s reading is $reason', async ({ reason, exitCode, stdout }) => {
+    const { result, projected, agentTurns, commands } = await runExperimentCorrection({
+      inputs: { conditions: [latencyCondition, cardCondition] },
+      baselineCommand: { exitCode, stdout },
+      samples: [{ revision: candidateRevision, value: 1.8 }, { revision: candidateRevision, value: 1.7 }],
+    });
+
+    expect(projected.baselineReadings.map(row => row.reading)).toEqual([{ kind: 'unavailable', reason }]);
+    expect(agentTurns).toEqual([]);
+    expect(commands).toHaveLength(1);
+    expect(projected.attempts).toEqual([]);
+    expect(projected.keptVersion).toEqual({ status: 'none' });
+    expect(result).toMatchObject({ state: 'succeeded', finalOutput: { baselineReason: reason, keptVersion: { status: 'none' } } });
+  });
+
+  it('tries a change when a later baseline repeat produces a value after a command failure', async () => {
+    const { projected, agentTurns } = await runExperimentCorrection({
+      inputs: { repeats: 2, maxTries: 1 },
+      baselineCommand: { exitCode: 1, stdout: '' },
+      samples: [
+        { revision: originalRevision, value: 3.4 },
+        { revision: candidateRevision, value: 1.8 },
+        { revision: candidateRevision, value: 1.7 },
+      ],
+    });
+
+    expect(projected.baselineReadings.map(row => row.reading)).toMatchObject([
+      { kind: 'unavailable', reason: 'command_failed' }, { kind: 'value', value: 3.4 },
+    ]);
+    expect(agentTurns).toEqual(['build']);
   });
 
   it('ignores a wrong proposed now when measuring the baseline and choosing and confirming a winner', async () => {

@@ -26,6 +26,7 @@ export const en = {
             "evaluate-compared": "Compare the existing versions",
             "baseline-rule": "What today is measured by",
             "baseline-repeats": "Measure today",
+            "read-baseline": "Whether today could be measured",
             "baseline": "Measure today",
             "trials": "Try changes",
             "what-counts-now": "What counts now",

@@ -24117,6 +24117,7 @@ const zhHant: WorkflowBuiltinTranslations = {
             "evaluate-compared": "比較現有版本",
             "baseline-rule": "用什麼衡量現在的狀態",
             "baseline-repeats": "測量現在的狀態",
+            "read-baseline": "現在的狀態是否量得出來",
             "baseline": "測量現在的狀態",
             "trials": "試驗變更",
             "what-counts-now": "目前的評估標準",

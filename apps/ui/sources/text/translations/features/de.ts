@@ -23728,6 +23728,7 @@ const de: WorkflowBuiltinTranslations = {
             "evaluate-compared": "Vorhandene Versionen vergleichen",
             "baseline-rule": "Woran der heutige Stand gemessen wird",
             "baseline-repeats": "Den heutigen Stand messen",
+            "read-baseline": "Ob der heutige Stand messbar war",
             "baseline": "Den heutigen Stand messen",
             "trials": "Änderungen ausprobieren",
             "what-counts-now": "Was jetzt zählt",
