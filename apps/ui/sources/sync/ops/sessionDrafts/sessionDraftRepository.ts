@@ -29,17 +29,21 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentDraftV1Schema, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
 import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { log } from '@/log';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeKeyPrefix, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { forgetSessionDraftPersistence, getSessionDraftPersistenceStorage, SessionDraftChangedInAnotherTabError } from './sessionDraftPersistenceStorage';
 import { isSessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { isSessionDraftEpochUnavailableError } from './sessionDraftEpochError';
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import { findLastIndex } from '@/utils/findLast';
-import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { readServerUnreachableFetchCode, shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { NewSessionDraftLocalState } from './newSessionDraftLocalState';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { getSessionDraftDocumentField as getField, getSessionDraftDocumentFieldValue, type DraftFieldPathV1 } from './sessionDraftDocumentFields';
@@ -48,6 +52,7 @@ import {
     migrateLegacySessionDraftScope,
     parseSessionDraftScopeEnvelope,
     serializeSessionDraftReplica,
+    SESSION_DRAFT_STORAGE_PREFIX,
     sessionDraftRowKey,
 } from './sessionDraftSerializedScope';
 import { clearNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
@@ -480,6 +485,20 @@ export type SessionDraftRepositoryScopedRuntime = Readonly<{
     onFlushRetryRequested?: (error?: unknown) => void;
 }>;
 
+type DraftSaveTarget = Readonly<{
+    scope: SessionDraftRepositoryScope;
+    address: SessionDraftAddressV2;
+    lifetime?: ServerAccountScopeLifetime;
+    onTransportError?: (error: unknown) => void;
+}>;
+
+type DraftSaveRuntime = Readonly<{
+    runtime: SessionDraftRepositoryScopedRuntime;
+    isCurrent: () => boolean;
+    onTransportError?: (error: unknown) => void;
+    retryOnReconnect?: true;
+}>;
+
 export type ExistingSessionDraftProjection = Readonly<{
     /** The draft holds a message (or its routing), not only the Git pane's drafts: the session list marks it. */
     listed: boolean;
@@ -557,6 +576,8 @@ type PersistedReplica = {
      */
     unansweredFieldIds?: readonly (string | null)[];
     status: SessionDraftStatus;
+    /** The last save was kept on this device. An explicit save can try the Home again. */
+    keepLocal?: true;
     errorReason?: SessionDraftReplicaErrorReason;
     conflict: SessionDraftConflict | null;
     createdAt: number;
@@ -605,6 +626,7 @@ type RepositoryOptions = Readonly<{
 type RepositoryRuntime = Readonly<{
     epoch: number;
     scopeKey: string | null;
+    isCurrent?: () => boolean;
     transport?: SessionDraftRepositoryTransport;
     cipher: SessionDraftRepositoryCipher;
     syncEnabled: boolean;
@@ -631,7 +653,6 @@ type SessionDraftCensusProgress = {
     readonly unopened: Map<string, SessionDraftAddressV2>;
 };
 
-const STORAGE_PREFIX = 'session-drafts-repository-v1';
 
 function isIntrinsicDraftFieldDefault(path: DraftFieldPathV1, value: StrictJsonValue): boolean {
     if (path.kind === 'composer' && path.field === 'text') {
@@ -1210,6 +1231,11 @@ export class SessionDraftRepository {
     private readonly scopeStates = new Map<string, ScopeState>();
     private readonly listeners = new Map<string, Set<Listener>>();
     private readonly listListeners = new Map<string, Set<Listener>>();
+    private readonly pendingHomeDrafts = new Map<string, {
+        addresses: Map<string, SessionDraftAddressV2>;
+        dispose: () => void;
+    }>();
+    private checkedStoredHomeDrafts = false;
     private readonly flushInFlight = new Map<string, Promise<SessionDraftFlushResult>>();
     /**
      * Drafts whose writer asked for a flush while one was already on the wire. Only those make the in-flight flush
@@ -1278,6 +1304,7 @@ export class SessionDraftRepository {
 
     configure(options: Readonly<{
         scope?: SessionDraftRepositoryScope;
+        isCurrent?: () => boolean;
         transport?: SessionDraftRepositoryTransport;
         cipher?: SessionDraftRepositoryCipher;
         syncEnabled: boolean;
@@ -1287,6 +1314,7 @@ export class SessionDraftRepository {
         this.runtime = {
             epoch: this.runtime.epoch + 1,
             scopeKey: options.scope ? serverAccountScopeKeySuffix(options.scope) : null,
+            isCurrent: options.isCurrent,
             transport: options.transport,
             cipher: options.cipher ?? this.runtime.cipher,
             syncEnabled: options.syncEnabled,
@@ -1303,26 +1331,154 @@ export class SessionDraftRepository {
     }
 
     private isCurrentRuntime(runtime: RepositoryRuntime): boolean {
-        return runtime.epoch === this.runtime.epoch;
+        return runtime.epoch === this.runtime.epoch && runtime.isCurrent?.() !== false;
     }
 
-    private isSyncEnabledForScope(scope: SessionDraftRepositoryScope): boolean {
-        return this.syncRuntime(scope) !== null;
+    private scopedHomeProfile(scope: SessionDraftRepositoryScope) {
+        if (this.runtime.scopeKey === this.scopeKey(scope) || isEmbedWindowContext()) return null;
+        return getServerProfileById(scope.serverId);
+    }
+
+    private canQueueHomeSave(scope: SessionDraftRepositoryScope): boolean {
+        return this.syncRuntime(scope) !== null || this.scopedHomeProfile(scope) !== null;
+    }
+
+    /** Restore demand after device storage opens, even for Homes with no mounted readers. */
+    async recoverStoredHomeDrafts(): Promise<void> {
+        if (this.checkedStoredHomeDrafts || isEmbedWindowContext()) return;
+        await this.storage.prepare?.();
+        if (this.checkedStoredHomeDrafts) return;
+        this.checkedStoredHomeDrafts = true;
+        const bindings: Promise<void>[] = [];
+        const restore = (scope: SessionDraftRepositoryScope, replica: PersistedReplica) => {
+            const binding = this.observePendingHomeDraft(scope, replica.address, replica, true);
+            if (binding) bindings.push(binding);
+        };
+        for (const key of this.storage.getAllKeys()) {
+            if (!key.startsWith(SESSION_DRAFT_STORAGE_PREFIX)) continue;
+            const suffix = key.slice(SESSION_DRAFT_STORAGE_PREFIX.length);
+            const parsed = readServerAccountScopeKeyPrefix(suffix);
+            if (!parsed) continue;
+            const { scope, length } = parsed;
+            const raw = this.storage.getString(key);
+            if (length === suffix.length && isLegacySessionDraftScopeRecord(raw)) {
+                for (const replica of this.getScopeStateWithAllReplicas(scope).replicas.values()) {
+                    restore(scope, replica);
+                }
+            } else if (suffix[length] === '/') {
+                const addressKey = suffix.slice(length + 1);
+                const restored = this.readStoredReplica(addressKey, raw);
+                if (typeof restored !== 'string') restore(scope, restored);
+            }
+        }
+        await Promise.all(bindings);
+    }
+
+    private observePendingHomeDraft(
+        scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2, replica: PersistedReplica | null, startup = false,
+    ): Promise<void> | undefined {
+        if (!this.needsHomeDraftRetry(replica) || isEmbedWindowContext() || !getServerProfileById(scope.serverId)) return;
+        const scopeKey = this.scopeKey(scope);
+        const key = canonicalSessionDraftAddressV2(address);
+        const pending = this.pendingHomeDrafts.get(scopeKey);
+        if (pending) {
+            pending.addresses.set(key, address);
+            return;
+        }
+
+        const addresses = new Map([[key, address]]);
+        let stopObserving: (() => void) | undefined;
+        const observe = (lifetime: ServerAccountScopeLifetime | null, replay: boolean) => {
+            if (stopObserving || !addresses.size || !lifetime?.isCurrent()) return;
+            let retrying: Promise<void> | undefined;
+            const wake = () => {
+                const active = this.syncRuntime(scope);
+                if (retrying || !lifetime.isCurrent() || (active && this.isCurrentRuntime(active))) return;
+                retrying = this.replayPendingHomeDrafts(lifetime, addresses).finally(() => { retrying = undefined; });
+                fireAndForget(retrying, { tag: 'sessionDraftRepository.replayPendingHomeDrafts' });
+            };
+            const unsubscribe = subscribeHomeAccountChange(event => {
+                if (event.source === 'connected') wake();
+            }, { serverIds: [scope.serverId], reconnect: { readNotCurrent: () => addresses.size > 0 } });
+            const stop = () => {
+                stopObserving = undefined;
+                unsubscribe();
+            };
+            const retirement = lifetime.onRetire(stop);
+            if (!lifetime.isCurrent()) return;
+            stopObserving = () => {
+                retirement.dispose();
+                stop();
+            };
+            if (replay) wake();
+        };
+        const bind = (replay: boolean) => this.resolveDraftHomeLifetime(scope).then(lifetime => observe(lifetime, replay));
+        const unsubscribeCredentials = subscribeHomeCredentialChange((event, { accountLeft }) => {
+            if (areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)
+                && event.kind === 'credentials_set' && (accountLeft || !event.previousCredentials)) {
+                fireAndForget(bind(true), { tag: 'sessionDraftRepository.bindPendingHomeDrafts' });
+            }
+        });
+        this.pendingHomeDrafts.set(scopeKey, { addresses, dispose: () => {
+            addresses.clear();
+            stopObserving?.();
+            unsubscribeCredentials();
+        } });
+
+        if (startup) return bind(true);
+        const known = readCurrentServerCredentialAccountScopeLifetime(scope.serverId);
+        if (known) {
+            if (areServerAccountScopesEqual(known.scope, scope)) observe(known, false);
+        } else {
+            fireAndForget(bind(false), { tag: 'sessionDraftRepository.bindPendingHomeDrafts' });
+        }
+    }
+
+    private async replayPendingHomeDrafts(lifetime: ServerAccountScopeLifetime, addresses: ReadonlyMap<string, SessionDraftAddressV2>): Promise<void> {
+        const { scope } = lifetime;
+        for (const address of addresses.values()) {
+            await this.flushInFlight.get(this.replicaListenerKey(scope, address));
+            if (!lifetime.isCurrent()) return;
+            if (this.needsHomeDraftRetry(this.readReplica(scope, address))) {
+                await this.flushSessionDraft({ scope, address, lifetime });
+            } else {
+                this.forgetPendingHomeDraft(scope, address);
+            }
+        }
+    }
+
+    private forgetPendingHomeDraft(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): void {
+        const key = this.scopeKey(scope);
+        const pending = this.pendingHomeDrafts.get(key);
+        if (pending?.addresses.delete(canonicalSessionDraftAddressV2(address)) && pending.addresses.size === 0) {
+            this.releasePendingHomeDrafts(key);
+        }
+    }
+
+    private releasePendingHomeDrafts(scopeKey: string): void {
+        const pending = this.pendingHomeDrafts.get(scopeKey);
+        this.pendingHomeDrafts.delete(scopeKey);
+        pending?.dispose();
     }
 
     /** Drops the drafts held in memory for the Accounts whose scope matches. */
     forgetScopes(matches: (scopeKey: string) => boolean): void {
         for (const scopeKey of this.scopeStates.keys()) if (matches(scopeKey)) this.scopeStates.delete(scopeKey);
+        for (const scopeKey of this.pendingHomeDrafts.keys()) {
+            if (matches(scopeKey)) this.releasePendingHomeDrafts(scopeKey);
+        }
         this.newListProjectionCache.clear();
         this.lastNewListProjection.clear();
     }
 
     resetForTests(): void {
+        this.checkedStoredHomeDrafts = false;
         this.submittedByThisPage.clear();
         this.scopeStates.clear();
         this.listeners.clear();
         this.listListeners.clear();
         this.flushInFlight.clear();
+        for (const scopeKey of this.pendingHomeDrafts.keys()) this.releasePendingHomeDrafts(scopeKey);
         this.flushRequestedDuringFlight.clear();
         this.exactReadInFlight.clear();
         this.observedTombstoneRevisions.clear();
@@ -1339,7 +1495,7 @@ export class SessionDraftRepository {
     }
 
     private storageKey(scope: SessionDraftRepositoryScope): string {
-        return `${STORAGE_PREFIX}:${this.scopeKey(scope)}`;
+        return `${SESSION_DRAFT_STORAGE_PREFIX}${this.scopeKey(scope)}`;
     }
 
     private replicaListenerKey(scope: SessionDraftRepositoryScope, address: SessionDraftAddressV2): string {
@@ -1441,6 +1597,7 @@ export class SessionDraftRepository {
             ...replica,
             address,
             localRawDocument,
+            keepLocal: replica.keepLocal === true ? true : undefined,
             errorReason: SESSION_DRAFT_REPLICA_ERROR_REASONS.find(reason => reason === replica.errorReason),
             // Records omit only exact duplicates (v2 compaction).
             baseRawDocument: !Object.prototype.hasOwnProperty.call(replica, 'baseRawDocument')
@@ -1562,7 +1719,11 @@ export class SessionDraftRepository {
 
     private notifyBatch(scope: SessionDraftRepositoryScope, addresses: Iterable<SessionDraftAddressV2>): void {
         let newSessionListChanged = false;
+        const pending = this.pendingHomeDrafts.get(this.scopeKey(scope));
         for (const address of addresses) {
+            if (pending && !this.needsHomeDraftRetry(this.readReplica(scope, address))) {
+                this.forgetPendingHomeDraft(scope, address);
+            }
             const listenerKey = this.replicaListenerKey(scope, address);
             for (const listener of this.listeners.get(listenerKey) ?? []) listener();
             newSessionListChanged ||= isNewSessionListAddress(address);
@@ -1862,7 +2023,7 @@ export class SessionDraftRepository {
         const entryContext = !materialized && address.kind === 'newSession';
         if (entryContext && !existing && materializationIntent !== 'seededContext') return false;
         const meaningfulContent = hasMeaningfulContent(document, address, { localSupplement: existing?.localSupplement });
-        const shouldSync = !entryContext && this.isSyncEnabledForScope(scope);
+        const shouldSync = !entryContext && this.canQueueHomeSave(scope);
         this.writeReplica(scope, {
             address,
             baseRevision: existing?.baseRevision ?? 'absent',
@@ -1871,6 +2032,7 @@ export class SessionDraftRepository {
             documentRevision: (existing?.documentRevision ?? 0) + (changed ? 1 : 0),
             pendingFieldMutations: pending,
             unansweredFieldIds: existing?.unansweredFieldIds,
+            keepLocal: existing?.keepLocal,
             status: conflict ? 'conflict' : shouldSync && (!existing?.conflict || pending.length > 0) ? 'pending' : 'clean',
             conflict,
             createdAt: existing?.createdAt ?? now,
@@ -2151,30 +2313,20 @@ export class SessionDraftRepository {
         }
         if (isNewSessionListAddress(params.address)) this.newListProjectionCache.delete(this.scopeKey(params.scope));
         this.notify(params.scope, params.address);
+        this.observePendingHomeDraft(params.scope, params.address, this.readReplica(params.scope, params.address));
     }
 
     /** Only a `clean` save admits an Open effect; every other status keeps the choices and says why it can't. */
-    async flushProjectOpenDraftForAdmission(params: Readonly<{
+    flushProjectOpenDraftForAdmission(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         draftId: string;
         lifetime?: ServerAccountScopeLifetime;
     }>): Promise<SessionDraftFlushResult> {
-        const { scope, draftId, lifetime } = params;
-        const address = { kind: 'projectOpen', draftId } as const;
-        if (lifetime && !areServerAccountScopesEqual(lifetime.scope, scope)) return { status: 'pending' };
-        if (!lifetime || this.runtime.scopeKey === this.scopeKey(scope) || this.syncRuntime(scope)) {
-            return this.flushSessionDraft({ scope, address });
-        }
-        const profile = getServerProfileById(lifetime.scope.serverId);
-        if (!profile) return { status: 'pending' };
-        const { runWithSessionDraftRepositoryScopedRuntime } = await import('./runWithSessionDraftRepositoryScopedRuntime');
-        const result = await runWithSessionDraftRepositoryScopedRuntime({
-            binding: lifetime,
-            activeRequest: createServerFetchAtEndpoint({ endpointUrl: profile.serverUrl, serverId: lifetime.scope.serverId }),
-            operation: ({ runtime, isCurrent }) =>
-                this.flushSessionDraft({ scope, address, scoped: { runtime, isCurrent } }),
+        return this.flushSessionDraft({
+            scope: params.scope,
+            address: { kind: 'projectOpen', draftId: params.draftId },
+            lifetime: params.lifetime,
         });
-        return result ?? { status: 'pending' };
     }
 
     captureSessionDraftCurrentness(params: Readonly<{
@@ -2682,7 +2834,7 @@ export class SessionDraftRepository {
             documentRevision: (replica.documentRevision ?? 0) + 1,
             pendingFieldMutations: pending,
             updatedAt: this.now(),
-            status: this.isSyncEnabledForScope(params.scope) ? 'pending' : 'clean',
+            status: this.canQueueHomeSave(params.scope) ? 'pending' : 'clean',
             conflict: null,
             materialized: meaningfulContent && !isUnauthoredNewSessionContext(replica),
             deleteWhenEmpty: !meaningfulContent,
@@ -2721,19 +2873,16 @@ export class SessionDraftRepository {
             : params.expectedSnapshot;
         if (!expectedSnapshot || !addressesEqual(expectedSnapshot.address, params.address)
             || !matchesDraftDeletionSnapshot(params.scope, expectedSnapshot, replica)) return false;
-        const runtime = this.syncRuntime(params.scope);
-        if (!runtime) {
-            if (this.runtime.syncEnabled) return false;
-            this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
-            await this.awaitDraftRemovalCleanup(params.scope, params.address);
-            if (this.storage.flush) await this.flushStorage(params.scope, params.address);
-            return true;
-        }
-        return this.deleteSessionDraftWithScopedRuntime({
-            ...params,
-            expectedSnapshot,
-            runtime,
-            isCurrent: () => this.isCurrentRuntime(runtime),
+        return this.withDraftSaveRuntime<boolean>(params, undefined, {
+            run: runtime => this.deleteSessionDraftWithScopedRuntime({ ...params, expectedSnapshot, ...runtime }),
+            unavailable: async status => {
+                const current = this.readReplica(params.scope, params.address);
+                if (status === 'pending' || !current || !matchesDraftDeletionSnapshot(params.scope, expectedSnapshot, current)) return false;
+                this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
+                await this.awaitDraftRemovalCleanup(params.scope, params.address);
+                if (this.storage.flush) await this.flushStorage(params.scope, params.address);
+                return true;
+            },
         });
     }
 
@@ -3009,38 +3158,31 @@ export class SessionDraftRepository {
         if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
 
-    flushSessionDraft(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2;
-        scoped?: Readonly<{ runtime: SessionDraftRepositoryScopedRuntime; isCurrent: () => boolean }>;
-    }>): Promise<SessionDraftFlushResult> {
-        if (params.scoped) return this.flushSessionDraftWithScopedRuntime({ scope: params.scope,
-            address: params.address, ...params.scoped });
+    flushSessionDraft(params: DraftSaveTarget & Readonly<{ scoped?: DraftSaveRuntime }>): Promise<SessionDraftFlushResult> {
         const key = this.replicaListenerKey(params.scope, params.address);
         const existing = this.flushInFlight.get(key);
         if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
-        const promise = this.flushUntilRequestsSaved(params);
+        const promise = this.flushUntilRequestsSaved(params, params.scoped);
         this.flushInFlight.set(key, promise);
         return promise;
     }
 
-    /** Retry only the current runtime's recoverable outbox, sharing normal flush custody. */
+    /** Retry recoverable replicas through normal flush custody. */
     async retryPendingSessionDrafts(scope: SessionDraftRepositoryScope): Promise<void> {
         const runtime = this.syncRuntime(scope);
         if (!runtime) return;
-        if (this.storage.prepare) await this.storage.prepare();
         const isCurrent = () => this.isCurrentRuntime(runtime);
+        if (this.storage.prepare) await this.storage.prepare();
         if (!isCurrent()) return;
         const addresses = [...this.getScopeStateWithAllReplicas(scope).replicas.values()].map(replica => replica.address);
         let firstFailure: { error: unknown } | undefined;
         for (const address of addresses) {
             await this.flushInFlight.get(this.replicaListenerKey(scope, address));
             while (isCurrent()) {
-                const replica = this.readReplica(scope, address);
-                if (!replica || replica.conflict || (replica.status !== 'pending' && replica.status !== 'offline')) break;
-                // A sent message without an answer: its handover or return saves the draft, a retry has nothing to send.
-                if (replica.localSupplement.submittedComposers) break;
+                if (!this.needsHomeDraftRetry(this.readReplica(scope, address))) break;
                 let failure: { error: unknown } | undefined;
-                const result = await this.flushSessionDraftWithScopedRuntime({
-                    scope, address, runtime, isCurrent,
+                const result = await this.flushSessionDraft({
+                    scope, address,
                     onTransportError: error => { failure = { error }; },
                 });
                 if (failure) {
@@ -3060,18 +3202,13 @@ export class SessionDraftRepository {
         isCurrent: () => boolean;
         onTransportError?: (error: unknown) => void;
     }>): Promise<SessionDraftFlushResult> {
-        const key = this.replicaListenerKey(params.scope, params.address);
-        const existing = this.flushInFlight.get(key);
-        if (existing) { this.flushRequestedDuringFlight.add(key); return existing; }
-        const promise = this.flushUntilRequestsSaved(params, { runtime: params.runtime, isCurrent: params.isCurrent, onTransportError: params.onTransportError });
-        this.flushInFlight.set(key, promise);
-        return promise;
+        return this.flushSessionDraft({ scope: params.scope, address: params.address, scoped: params });
     }
 
     /** One flush in flight. A flush asked for after its last save, while it stored locally, saves again. */
     private async flushUntilRequestsSaved(
-        params: Parameters<SessionDraftRepository['flushLoop']>[0],
-        scoped?: Parameters<SessionDraftRepository['flushLoop']>[1],
+        params: DraftSaveTarget,
+        scoped?: DraftSaveRuntime,
         firstWrite?: Promise<SessionDraftFlushResult>,
     ): Promise<SessionDraftFlushResult> {
         const { scope, address } = params;
@@ -3085,10 +3222,15 @@ export class SessionDraftRepository {
                     firstWrite = undefined;
                     if (result.status === 'conflict' || !scoped?.isCurrent()) return result;
                 } else {
-                    result = await this.flushLoop(params, scoped);
+                    result = await this.flushWithAvailableRuntime(params, scoped);
                     await this.awaitDraftRemovalCleanup(scope, address);
                     if (this.storage.flush) await (result.status === 'local-only' && !scoped
                         ? this.flushStorage(scope, address) : this.flushStorageForHomeSave(scope, address));
+                }
+                if (result.status === 'offline' || result.status === 'pending') {
+                    this.observePendingHomeDraft(scope, address, this.readReplica(scope, address));
+                } else {
+                    this.forgetPendingHomeDraft(scope, address);
                 }
                 if (!this.flushRequestedDuringFlight.delete(key)) return result;
                 const status = this.readReplica(scope, address)?.status;
@@ -3100,31 +3242,125 @@ export class SessionDraftRepository {
         }
     }
 
-    private async flushLoop(
-        params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>,
-        scoped?: Readonly<{ runtime: SessionDraftRepositoryScopedRuntime; isCurrent: () => boolean; onTransportError?: (error: unknown) => void }>,
-    ): Promise<SessionDraftFlushResult> {
+    private async flushWithAvailableRuntime(params: DraftSaveTarget, scoped?: DraftSaveRuntime): Promise<SessionDraftFlushResult> {
         if (this.storage.prepare) await this.storage.prepare();
-        const runtime = scoped?.runtime ?? this.syncRuntime(params.scope);
-        if (!runtime) {
-            if (this.runtime.syncEnabled) return { status: 'pending' };
-            const replica = this.readReplica(params.scope, params.address);
-            if (replica?.deleteWhenEmpty) this.deleteReplica(params.scope, params.address);
-            else if (replica) this.writeReplica(params.scope, { ...replica, status: 'clean' });
-            return { status: 'local-only' };
+        const { scope, address } = params;
+        return this.withDraftSaveRuntime<SessionDraftFlushResult>(params, scoped, {
+            run: runtime => this.flushLoop(params, runtime),
+            continueAfterRetirement: result => result.status === 'pending',
+            beforeScopedOpen: () => this.readDraftFlushDisposition(this.readReplica(scope, address)),
+            unavailable: status => {
+                if (status === 'local-only') {
+                    const replica = this.readReplica(scope, address);
+                    if (replica?.deleteWhenEmpty) this.deleteReplica(scope, address);
+                    else if (replica) this.writeReplica(scope, { ...replica, status: 'clean', keepLocal: true });
+                }
+                return { status };
+            },
+            onOpenError: error => {
+                if (readServerUnreachableFetchCode(error) || shouldRetryError(error)) {
+                    this.writeLatestReplicaStatus(scope, address, { status: 'offline' });
+                    return { status: 'offline', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
+                }
+                this.writeLatestReplicaStatus(scope, address, { status: 'error', errorReason: 'transport' });
+                return { status: 'error', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
+            },
+        });
+    }
+
+    private async withDraftSaveRuntime<TResult>(
+        { scope, address, lifetime, onTransportError }: DraftSaveTarget,
+        scoped: DraftSaveRuntime | undefined,
+        operation: Readonly<{
+            run: (source: DraftSaveRuntime) => Promise<TResult>;
+            unavailable: (status: 'pending' | 'local-only') => TResult | Promise<TResult>;
+            beforeScopedOpen?: () => TResult | undefined;
+            continueAfterRetirement?: (result: TResult) => boolean;
+            onOpenError?: (error: unknown) => TResult;
+        }>,
+    ): Promise<TResult> {
+        if (lifetime && (!lifetime.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, scope))) {
+            return operation.unavailable('pending');
         }
-        const isCurrent = scoped?.isCurrent ?? (() => this.isCurrentRuntime(runtime as SyncRepositoryRuntime));
+        if (scoped) return operation.run(scoped);
+        const activeRuntime = this.syncRuntime(scope);
+        const active = activeRuntime && {
+            runtime: activeRuntime,
+            isCurrent: () => this.isCurrentRuntime(activeRuntime) && (lifetime?.isCurrent() ?? true),
+            onTransportError,
+        };
+        if (active) {
+            const result = await operation.run(active);
+            if (active.isCurrent() || !operation.continueAfterRetirement?.(result)) return result;
+        }
+
+        const profile = active && !isEmbedWindowContext() ? getServerProfileById(scope.serverId) : this.scopedHomeProfile(scope);
+        if (!profile) return operation.unavailable(this.runtime.syncEnabled ? 'pending' : 'local-only');
+        const earlyResult = operation.beforeScopedOpen?.();
+        if (earlyResult !== undefined) return earlyResult;
+        const binding = lifetime ?? await this.resolveDraftHomeLifetime(scope);
+        if (!binding?.isCurrent()) return operation.unavailable('pending');
+
+        const { runWithSessionDraftRepositoryScopedRuntime } = await import('./runWithSessionDraftRepositoryScopedRuntime');
+        let opened = false;
+        try {
+            const result = await runWithSessionDraftRepositoryScopedRuntime({
+                binding,
+                activeRequest: createServerFetchAtEndpoint({ endpointUrl: profile.serverUrl, serverId: scope.serverId }),
+                sessionContextId: address.kind === 'session' ? address.sessionId : undefined,
+                onSyncDisabled: async () => {
+                    opened = true;
+                    return operation.unavailable('local-only');
+                },
+                operation: async ({ runtime, isCurrent }) => {
+                    opened = true;
+                    return operation.run({ runtime, isCurrent, retryOnReconnect: true });
+                },
+            });
+            return result ?? operation.unavailable('pending');
+        } catch (error) {
+            if (opened || !operation.onOpenError) throw error;
+            if (!binding.isCurrent()) return operation.unavailable('pending');
+            return operation.onOpenError(error);
+        }
+    }
+
+    private needsHomeDraftRetry(replica: PersistedReplica | null): boolean {
+        return !!replica && !replica.keepLocal
+            && (replica.status === 'pending' || replica.status === 'offline' || replica.status === 'clean')
+            && this.readDraftFlushDisposition(replica) === undefined;
+    }
+
+    private readDraftFlushDisposition(replica: PersistedReplica | null): SessionDraftFlushResult | undefined {
+        if (!replica?.localRawDocument && !replica?.deleteWhenEmpty) return { status: 'clean' };
+        if (replica.conflict) return { status: 'conflict' };
+        // The Home keeps the saved draft as it was until the sent message is handed over or comes back.
+        if (replica.localSupplement.submittedComposers) return { status: 'pending' };
+        // Unauthored New Session context never reaches the Account; its first authored edit sends it all.
+        if (isUnauthoredNewSessionContext(replica)) return { status: 'local-only' };
+        if (replica.status === 'clean' && replica.pendingFieldMutations.length === 0 && !replica.deleteWhenEmpty) return { status: 'clean' };
+        return undefined;
+    }
+
+    private async resolveDraftHomeLifetime(scope: SessionDraftRepositoryScope): Promise<ServerAccountScopeLifetime | null> {
+        const resolution = await resolveServerCredentialAccountScope(scope.serverId);
+        return resolution.kind === 'bound' && areServerAccountScopesEqual(resolution.scope, scope)
+            ? captureServerCredentialAccountScopeLifetime(resolution) : null;
+    }
+
+    private async flushLoop(
+        params: DraftSaveTarget,
+        scoped: DraftSaveRuntime,
+    ): Promise<SessionDraftFlushResult> {
+        const { runtime, isCurrent } = scoped;
+        const isRecoverable = (error: unknown) => shouldRetryError(error)
+            || (scoped.retryOnReconnect === true && readServerUnreachableFetchCode(error) !== null);
+        if (!isCurrent()) return { status: 'pending' };
         for (let attempt = 0; attempt < 2; attempt += 1) {
             const replica = this.readReplica(params.scope, params.address);
-            if (!replica?.localRawDocument && !replica?.deleteWhenEmpty) return { status: 'clean' };
-            if (replica.conflict) return { status: 'conflict' };
-            // The Home keeps the saved draft as it was until the sent message is handed over or comes back.
-            if (replica.localSupplement.submittedComposers) return { status: 'pending' };
-            // Unauthored New Session context never reaches the Account; its first authored edit sends it all.
-            if (isUnauthoredNewSessionContext(replica)) return { status: 'local-only' };
-            if (replica.status === 'clean' && replica.pendingFieldMutations.length === 0 && !replica.deleteWhenEmpty) {
-                return { status: 'clean' };
-            }
+            if (!replica) return { status: 'clean' };
+            const disposition = this.readDraftFlushDisposition(replica);
+            if (disposition) return disposition;
             const submittedDocument = replica.localRawDocument ? cloneDocument(replica.localRawDocument) : null;
             const submittedMutations = [...replica.pendingFieldMutations];
             const shouldTombstone = replica.deleteWhenEmpty
@@ -3135,6 +3371,7 @@ export class SessionDraftRepository {
             // Nothing shown changes, so no subscriber is told.
             this.getScopeState(params.scope).replicas.set(canonicalSessionDraftAddressV2(params.address), {
                 ...replica,
+                keepLocal: undefined,
                 unansweredFieldIds: [...new Set([...replica.unansweredFieldIds ?? [], ...(shouldTombstone ? [null]
                     : listFieldPaths(submittedDocument!).map((path) => getField(submittedDocument, path)?.mutationId ?? null))])],
             });
@@ -3156,9 +3393,9 @@ export class SessionDraftRepository {
                         this.writeLatestReplicaStatus(params.scope, params.address, { status: 'unsupported' });
                         return { status: 'error', code: 'session_draft_epoch_unavailable' };
                     }
-                    if (error.reason === 'unreachable' && shouldRetryError(error.cause)) {
+                    if (error.reason === 'unreachable' && isRecoverable(error.cause)) {
                         this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
-                        scoped?.onTransportError?.(error.cause);
+                        scoped.onTransportError?.(error.cause);
                         runtime.onFlushRetryRequested?.(error.cause);
                         return { status: 'offline', failureCause: projectActionFailureCauseV1(error.cause, 'session_draft.seal') };
                     }
@@ -3180,12 +3417,12 @@ export class SessionDraftRepository {
                     this.writeLatestReplicaStatus(params.scope, params.address, { status: 'unsupported' });
                     return { status: 'error', code: 'session_draft_epoch_unavailable' };
                 }
-                if (!shouldRetryError(error)) {
+                if (!isRecoverable(error)) {
                     this.writeLatestReplicaStatus(params.scope, params.address, { status: 'error', errorReason: 'transport' });
                     return { status: 'error', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
                 }
                 this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
-                scoped?.onTransportError?.(error);
+                scoped.onTransportError?.(error);
                 runtime.onFlushRetryRequested?.(error);
                 return { status: 'offline', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
             }
@@ -4094,6 +4331,7 @@ const singleton = createSessionDraftRepository({
 
 export function configureSessionDraftRepository(options: Readonly<{
     scope?: SessionDraftRepositoryScope;
+    isCurrent?: () => boolean;
     transport?: SessionDraftRepositoryTransport;
     cipher?: SessionDraftRepositoryCipher;
     syncEnabled: boolean;
@@ -4159,6 +4397,7 @@ export const moveNewSessionDraftToScope = singleton.moveNewSessionDraftToScope.b
 export const purgeSessionDraftPresentation = singleton.purgeSessionDraftPresentation.bind(singleton);
 export const flushSessionDraft = singleton.flushSessionDraft.bind(singleton);
 export const retryPendingSessionDrafts = singleton.retryPendingSessionDrafts.bind(singleton);
+export const recoverStoredHomeDrafts = singleton.recoverStoredHomeDrafts.bind(singleton);
 export const resolveSessionDraftConflict = singleton.resolveSessionDraftConflict.bind(singleton);
 export const retireDeletedSessionDraft = singleton.retireDeletedSessionDraft.bind(singleton);
 export const forgetHeldSessionDraft = singleton.forgetHeldSessionDraft.bind(singleton);

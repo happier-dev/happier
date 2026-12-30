@@ -739,6 +739,7 @@ import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/fe
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
 import { createSessionDraftCipher, type SessionDraftContext } from '@/sync/encryption/sessionDraftEncryption';
+import { readSessionDraftContext } from '@/sync/ops/sessionDrafts/readSessionDraftContext';
 import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createApiProjectAccountRowsTransport, createUiProjectAccountRowsCodec } from '@/sync/api/account/apiProjectAccountRows';
@@ -759,6 +760,7 @@ import {
     ensureSessionDraftRepositoryHydrated,
     materializeExactSessionDraft,
     materializeExactSessionDraftWithScopedRuntime,
+    recoverStoredHomeDrafts,
     retryPendingSessionDrafts,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -3737,22 +3739,8 @@ class Sync {
         this.sessionDraftRepositoryConfiguration = { credentials, accountMode, syncEnabled: this.sessionDraftSyncEnabled, isCurrent: isDraftScopeCurrent };
         const draftRequest = createServerRequestForServerAccountScope({ scope, activeRequest: this.requestViaConfiguredSocket });
         const draftReadTransport = this.createAppliedReadTransport(appliedTarget);
-        const readContext = (sessionId: string, resolvedMode?: 'plain' | 'e2ee', contextEncryption = draftEncryption): SessionDraftContext => {
-            if (!isDraftScopeCurrent()) return null;
-            const state = storage.getState();
-            const retained = state.sessions[sessionId];
-            const session = retained && areServerProfileIdentifiersEquivalent(retained.serverId, scope.serverId)
-                ? retained
-                : readSessionListRowForServerId(state.sessionListRowsByServerId, scope.serverId, sessionId);
-            const mode = resolvedMode ?? session?.encryptionMode;
-            if (!mode) return null;
-            assertUiSessionEncryptionModeAllowed({
-                mode,
-                requirement: resolveUiClientEncryptionRequirement({ syncedSettings: state.settings, localSettings: state.settings }),
-            });
-            return mode === 'plain' ? { mode: 'plain' }
-                : { mode: 'e2ee', encryption: contextEncryption?.getSessionEncryption(sessionId) ?? null };
-        };
+        const readContext = (sessionId: string, resolvedMode?: 'plain' | 'e2ee', contextEncryption = draftEncryption) =>
+            isDraftScopeCurrent() ? readSessionDraftContext(scope, sessionId, contextEncryption, resolvedMode) : null;
         this.sessionDraftFlushSync?.stop();
         const draftFlushSync = this.sessionDraftSyncEnabled ? new InvalidateSync(async () => {
             if (isDraftScopeCurrent()) await retryPendingSessionDrafts(scope);
@@ -3768,6 +3756,7 @@ class Sync {
         this.sessionDraftFlushSync = draftFlushSync;
         configureSessionDraftRepository({
             scope,
+            isCurrent: isDraftScopeCurrent,
             onFlushRetryRequested: error => {
                 if (isDraftScopeCurrent() && (error === undefined || shouldRetrySyncInvalidation(error))) {
                     draftFlushSync?.invalidate();
@@ -10500,6 +10489,7 @@ class Sync {
 
           // Draft writes retry through their local outbox. Pending messages have their
           // own durable address index. Neither needs an Account draft collection read.
+          fireAndForget(whenLaunchUsable().then(recoverStoredHomeDrafts), { tag: 'Sync.recoverStoredHomeDrafts' });
           fireAndForget(whenLaunchUsable().then(async () => {
               if (isCurrent()) await this.rearmSessionDraftWrites();
           }), { tag: 'Sync.rearmSessionDraftWrites' });

@@ -12297,6 +12297,15 @@ local-only behavior; it does not send draft records through generic Account KV r
 server reserves the draft KV prefix so old generic-KV clients cannot read or overwrite typed draft
 rows.
 
+In 0.3 development source, Session, new Session, Discussion and Project Open draft saves use the
+draft's Home and Account even while another Home has focus. Pending draft content stays on this
+device during an outage or Home sign-out. After launch is usable, the draft repository restores
+observation for waiting drafts whose original Account is signed in. Signing out or replacing that
+Account releases observation. Reconnect and sign-in retry pending and offline drafts, including
+older replicas marked clean that still have pending edits. Errors and unsupported drafts wait for
+an explicit save. With draft sync disabled on a Home, edits and deletion stay on the device and
+do not keep the Home observed.
+
 In 0.3 development source, unsent child-conversation, Plan, Review and Delegate launchers use that
 same repository. Their text, references, attachments and explicit launch selection occupy separate
 `happier` extension fields on the parent Session draft, keyed by launch intent and role or Discussion origin.

@@ -297,7 +297,7 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                         ...(isCurrent() ? { result: 'kind' in result ? result : null }
                             : 'kind' in result ? { retiredAttempt: { input, result } } : {}) });
                     await repository.flushSessionDraftLocally({ scope, address });
-                    // The chosen Home already holds the started mark; an inactive one is never saved later by itself.
+                    // Settle the admitted attempt on the Home that saved the started mark.
                     if (issued) void repository.flushProjectOpenDraftForAdmission({ scope, draftId, lifetime }).catch(() => undefined);
                 } catch {
                     if (issued) {

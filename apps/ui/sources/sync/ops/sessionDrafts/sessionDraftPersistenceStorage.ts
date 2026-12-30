@@ -7,12 +7,11 @@ import {
     migrateLegacySessionDraftScope,
     parseSessionDraftScopeEnvelope,
     SESSION_DRAFT_RECORD_UNREAD,
+    SESSION_DRAFT_STORAGE_PREFIX,
     sessionDraftHasWithheldLocalEdits,
     sessionDraftRecordReplaces,
     sessionDraftStoredRecordsEqual,
 } from './sessionDraftSerializedScope';
-
-const PREFIX = 'session-drafts-repository-v1:';
 
 type RecordsUpdate<T> = (current: ReadonlyMap<string, string | undefined>) => {
     values: ReadonlyMap<string, string | undefined>;
@@ -112,7 +111,7 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                 await migrateScopeRecord(key, value, 'records');
                 migrated = true;
             }
-            for (const key of legacy.getAllKeys().filter((key) => key.startsWith(PREFIX))) {
+            for (const key of legacy.getAllKeys().filter((key) => key.startsWith(SESSION_DRAFT_STORAGE_PREFIX))) {
                 const previous = legacy.getString(key);
                 if (previous === undefined) continue;
                 if (!isLegacySessionDraftScopeRecord(previous)) {
@@ -250,7 +249,7 @@ export function getSessionDraftPersistenceStorage() {
         legacy: getPersistenceStorage(),
         records: {
             available: typeof indexedDB !== 'undefined',
-            list: () => listBrowserRecords(PREFIX),
+            list: () => listBrowserRecords(SESSION_DRAFT_STORAGE_PREFIX),
             read: readBrowserRecord,
             updateMany: updateBrowserRecords,
         },
