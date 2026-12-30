@@ -22404,7 +22404,7 @@ settingsSession: {
       menuEdit: "環境を編集",
       menuDeployProduction: "本番環境にデプロイ",
         whoMayDeploy: "デプロイできる人",
-        whoMayDeployDescription: "ここでデプロイ、ロールバック、リクエストの承認ができる人。プロジェクトの全員が閲覧できます。",
+        whoMayDeployDescription: "ここでデプロイ、ロールバック、リクエストの承認ができる人。A/Bテストと機能フラグを見られるのはこの人たちだけです。それ以外はプロジェクトの全員が閲覧できます。",
         deployers: "デプロイ担当",
         deployersManagers: "プロジェクトの管理者",
         deployersMembers: "プロジェクトの全員",

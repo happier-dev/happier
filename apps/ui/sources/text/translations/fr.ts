@@ -22366,7 +22366,7 @@ settingsSession: {
       menuEdit: "Modifier l’environnement",
       menuDeployProduction: "Déployer en production",
         whoMayDeploy: "Qui peut déployer",
-        whoMayDeployDescription: "Les personnes qui peuvent déployer, revenir en arrière et approuver les demandes ici. Tout le projet peut le voir.",
+        whoMayDeployDescription: "Les personnes qui peuvent déployer, revenir en arrière et approuver les demandes ici. Elles seules voient ses tests A/B et feature flags ; tout le projet voit le reste.",
         deployers: "Déployeurs",
         deployersManagers: "Responsables du projet",
         deployersMembers: "Tout le projet",

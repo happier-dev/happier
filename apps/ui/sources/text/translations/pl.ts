@@ -22303,7 +22303,7 @@ settingsSession: {
       menuEdit: "Edytuj środowisko",
       menuDeployProduction: "Wdróż na produkcję",
         whoMayDeploy: "Kto może wdrażać",
-        whoMayDeployDescription: "Osoby, które mogą tu wdrażać, wycofywać i zatwierdzać prośby. Cały projekt może to zobaczyć.",
+        whoMayDeployDescription: "Osoby, które mogą tu wdrażać, wycofywać i zatwierdzać prośby. Tylko one widzą testy A/B i flagi funkcji; resztę widzi cały projekt.",
         deployers: "Wdrażający",
         deployersManagers: "Menedżerowie projektu",
         deployersMembers: "Cały projekt",

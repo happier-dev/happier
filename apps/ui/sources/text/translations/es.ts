@@ -22484,7 +22484,7 @@ settingsSession: {
       menuEdit: "Editar entorno",
       menuDeployProduction: "Desplegar en producción",
         whoMayDeploy: "Quién puede desplegar",
-        whoMayDeployDescription: "Personas que pueden desplegar, revertir y aprobar solicitudes aquí. Todo el proyecto puede verlo.",
+        whoMayDeployDescription: "Personas que pueden desplegar, revertir y aprobar solicitudes aquí. Solo ellas ven sus pruebas A/B y feature flags; el resto lo ve todo el proyecto.",
         deployers: "Despliegan",
         deployersManagers: "Administradores del proyecto",
         deployersMembers: "Todo el proyecto",

@@ -22584,7 +22584,7 @@ settingsSession: {
       menuEdit: "Editar ambiente",
       menuDeployProduction: "Implantar em produção",
         whoMayDeploy: "Quem pode implantar",
-        whoMayDeployDescription: "Pessoas que podem implantar, reverter e aprovar pedidos aqui. Todo o projeto pode ver.",
+        whoMayDeployDescription: "Pessoas que podem implantar, reverter e aprovar pedidos aqui. Só elas veem os testes A/B e as feature flags; o resto, todo o projeto vê.",
         deployers: "Quem implanta",
         deployersManagers: "Gestores do projeto",
         deployersMembers: "Todo o projeto",

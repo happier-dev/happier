@@ -22609,7 +22609,7 @@ settingsSession: {
       menuEdit: "Umgebung bearbeiten",
       menuDeployProduction: "In Produktion bereitstellen",
             whoMayDeploy: "Wer deployen darf",
-            whoMayDeployDescription: "Personen, die hier deployen, zurückrollen und Anfragen genehmigen dürfen. Das ganze Projekt kann es sehen.",
+            whoMayDeployDescription: "Personen, die hier deployen, zurückrollen und Anfragen genehmigen dürfen. Nur sie sehen die A/B-Tests und Feature-Flags; den Rest sieht das ganze Projekt.",
             deployers: "Deployer",
             deployersManagers: "Projektverwaltung",
             deployersMembers: "Das ganze Projekt",

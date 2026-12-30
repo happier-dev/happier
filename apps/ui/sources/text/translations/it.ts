@@ -22489,7 +22489,7 @@ settingsSession: {
       menuEdit: "Modifica ambiente",
       menuDeployProduction: "Distribuisci in produzione",
         whoMayDeploy: "Chi può distribuire",
-        whoMayDeployDescription: "Persone che possono distribuire, ripristinare e approvare richieste qui. Tutto il progetto può vederlo.",
+        whoMayDeployDescription: "Persone che possono distribuire, ripristinare e approvare richieste qui. Solo loro vedono i test A/B e i feature flag; il resto lo vede tutto il progetto.",
         deployers: "Chi distribuisce",
         deployersManagers: "Gestori del progetto",
         deployersMembers: "Tutto il progetto",

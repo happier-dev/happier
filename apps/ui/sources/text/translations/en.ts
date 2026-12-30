@@ -24916,7 +24916,7 @@ const enProjects = {
       menuEdit: "Edit environment",
       menuDeployProduction: "Deploy to Production",
       whoMayDeploy: "Who may deploy",
-      whoMayDeployDescription: "People who may deploy, roll back and approve requests here. Everyone in the project can see it.",
+      whoMayDeployDescription: "People who may deploy, roll back and approve requests here. Only they see its A/B tests and feature flags; everyone in the project sees the rest.",
       deployers: "Deployers",
       deployersManagers: "Project managers",
       deployersMembers: "Everyone in the project",
