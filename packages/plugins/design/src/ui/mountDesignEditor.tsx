@@ -3890,8 +3890,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function savedWork({ leaveRetryVisible = false } = {}) {
     const waiting = offlineRetry;
     if (waiting) await retrySave(waiting);
-    const [queuedRefusal, backgroundRefusal] = await Promise.all([waiting ? pending : activeEditSettlement(), backgroundRemoval]);
-    const refusal = queuedRefusal ?? backgroundRefusal;
+    const settlingEdits = waiting || writes > 0;
+    const [queuedRefusal, backgroundRefusal] = await Promise.all([pending, backgroundRemoval]);
+    // The receipt can be ahead of the scene until its Work reopens, even after the queue settles.
+    const reopening = queuedRefusal?.retry?.writes[0]?.write.reopenSaved;
+    const refusal = (settlingEdits || reopening ? queuedRefusal : undefined) ?? backgroundRefusal;
     if (!root || input.signal.aborted) return undefined;
     if (restoredCheckoutDraft()) {
       if (!repo?.failure) offerSaveRestoredDraft();
@@ -4162,7 +4165,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     writes++;
     const settled = previous.then(async prior => {
       if (!root || input.signal.aborted) return;
-      if ((ongoing || prior?.retry?.offline) && prior?.retry && write && !onFailure) {
+      if (prior?.retry && write && !onFailure && (ongoing || prior.retry.offline || prior.retry.writes[0]?.write.reopenSaved)) {
         // The waiting edit was made against the optimistic scene. Its frame number
         // can match the reopened scene even though the layers came from another writer.
         prior.retry.writes.push({ write, savesRestoredDraft });

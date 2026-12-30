@@ -1037,10 +1037,16 @@ it('does not send a revision while background removal is still saving', async ()
     expect(handoffs).toHaveLength(1);
 });
 
-it.each(['new', 'existing'] as const)('hands the personal viewport shown in Design to the %s Session', async target => {
+it.each([
+    ['new', 'loaded'], ['existing', 'loaded'], ['new', 'recovered'], ['existing', 'recovered'],
+] as const)('hands the personal viewport to the %s Session from the %s scene', async (target, scene) => {
     const { root, context, work, artifact, discussions } = studioFixture(1440);
     const frame = Object.values(work.frames)[0]!;
     frame.layerTree = importDesignHtml('<h1>Autumn sale</h1>');
+    const heading = frame.layerTree.roots[0]!;
+    const headingText = (frame.layerTree.nodes[heading] as { children: string[] }).children[0]!;
+    const otherFrame = work.frames.checkout!;
+    const otherText = Object.keys(otherFrame.layerTree.nodes).find(id => otherFrame.layerTree.nodes[id]?.kind === 'text')!;
     work.nodes[frame.frameId]!.title = 'Product page';
     artifact.body = JSON.stringify(work);
     const sessionId = 'receiving-session';
@@ -1049,6 +1055,16 @@ it.each(['new', 'existing'] as const)('hands the personal viewport shown in Desi
     home.rows.set(artifact.artifactId, work);
     home.revisions.set(artifact.artifactId, artifact.revision);
     const openNewSession = vi.fn(async (_request: Parameters<PluginUiHostApi['openNewSession']>[0]) => ({ kind: 'opened' as const }));
+    let failReopen = false;
+    const handoff = vi.fn((input: JsonValue) => home.invoke(DESIGN_ACTION_IDS.mixHandoff, input));
+    const edit = vi.fn(async (input: JsonValue) => {
+        const result = await home.invoke(DESIGN_ACTION_IDS.edit, input);
+        failReopen = true;
+        return result;
+    });
+    const advanceOther = (text: string, bodyVersion: number) => home.advance('work', editDesignWorkLayers(
+        home.rows.get('work')!, otherFrame.frameId, [{ op: 'set_text', nodeId: otherText, text }], bodyVersion,
+    ).work);
     await act(() => mountDesignPageFixture({
         ...context,
         ...(target === 'existing' ? {
@@ -1061,20 +1077,61 @@ it.each(['new', 'existing'] as const)('hands the personal viewport shown in Desi
             async watchResource() { return { dispose() {} }; },
             async readResource() { throw new PluginError({ code: 'plugin_resource_unavailable' }); },
             async executeAction(id: string, input: JsonValue) {
-                if (id === 'artifact.get') return home.executeNative(id, input);
+                if (id === 'artifact.get') {
+                    if (failReopen) {
+                        failReopen = false;
+                        throw new PluginError({ code: 'design_content_unavailable' });
+                    }
+                    return home.executeNative(id, input);
+                }
+                if (id === DESIGN_ACTION_IDS.edit) return edit(input);
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [640], alwaysIncludePersonalBreakpoints: true } };
                 if (id === 'discussion.list') return discussions;
                 if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main />' };
-                if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, input);
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return handoff(input);
                 throw new Error(id);
             },
         },
     }));
     const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
     await vi.waitFor(() => expect(root.querySelector('[aria-label="Design canvas"]')?.textContent).toContain('Tablet640'));
-    if (target === 'new') await act(async () => button('Export / Code')!.click());
-    expect(button('Build this')).toBeDefined();
-    await act(async () => button('Build this')!.click());
+    const build = async () => {
+        if (!button('Build this')) await act(async () => button('Export / Code')!.click());
+        expect(button('Build this')).toBeDefined();
+        await act(async () => button('Build this')!.click());
+    };
+    if (scene === 'recovered') {
+        advanceOther('Peer checkout at 2', 2);
+        const layer = [...root.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${heading}"]`))
+            .find(item => item?.textContent === 'Autumn sale')!;
+        await act(async () => {
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
+            layer.textContent = 'Winter sale';
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(home.revisions.get('work')?.bodyVersion).toBe(3);
+        expect(root.querySelector<HTMLButtonElement>('#retry')?.hidden).toBe(false);
+        await build();
+        expect(openNewSession).not.toHaveBeenCalled();
+        expect(handoff).not.toHaveBeenCalled();
+        const retry = root.querySelector<HTMLButtonElement>('#retry')!;
+        expect(retry.hidden).toBe(false);
+        advanceOther('Peer checkout at 4', 4);
+        await act(async () => retry.click());
+        expect(edit).toHaveBeenCalledOnce();
+    }
+    await build();
+    const savedFrame = home.rows.get('work')!.frames[frame.frameId]!;
+    const savedRevision = home.revisions.get('work')!;
+    expect(savedFrame.layerTree.nodes[headingText]).toMatchObject({
+        text: scene === 'recovered' ? 'Winter sale' : 'Autumn sale',
+    });
+    if (scene === 'recovered') {
+        expect(savedFrame.frameRevision).toBe(3);
+        expect(savedRevision.bodyVersion).toBe(4);
+    }
     const authored = openNewSession.mock.calls[0]?.[0];
     const sent = home.sends[0];
     if (target === 'new') {
@@ -1087,16 +1144,16 @@ it.each(['new', 'existing'] as const)('hands the personal viewport shown in Desi
         .toBe('Build the attached design in this project’s code. The design is the reference, so leave it as it is.');
     const attachment = (target === 'new' ? authored?.attachments : sent?.input.attachments)?.[0];
     expect(attachment?.value.presentation)
-        .toMatchObject({ label: 'Design selection', description: 'Product page · version 1' });
+        .toMatchObject({ label: 'Design selection', description: `Product page · version ${savedRevision.bodyVersion}` });
     const delivered = await home.resolveAttachment(attachment!);
     expect(delivered.attachments).toMatchObject([{ status: 'ready', instruction: DESIGN_BUILD_INSTRUCTION }]);
     expect(delivered.attachments[0]).toMatchObject({ context: expect.not.stringContaining('workingInstruction') });
     expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
         {
             intent: 'automatic_design_build',
-            destination: { ref: { artifactId: 'work' }, revision: artifact.revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
+            destination: { ref: { artifactId: 'work' }, revision: savedRevision, frameId: frame.frameId, frameRevision: savedFrame.frameRevision },
             bundle: { destination: {
-                frame: { layerTree: frame.layerTree },
+                frame: { layerTree: savedFrame.layerTree },
                 modeIds: ['light', 'dark'],
                 viewports: [
                     ...work.viewports.map(({ id, width, height }) => ({ id, width, height })),
