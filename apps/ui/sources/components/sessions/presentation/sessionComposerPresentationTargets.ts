@@ -143,6 +143,10 @@ export type ComposerPresentationTransactionApplier = Readonly<{
         ref: ComposerRefV1;
         admittedContributor: ComposerPresentationAdmittedContributor;
         transaction: unknown;
+        mountedTarget?: Readonly<{
+            target: ComposerPresentationTarget;
+            isTargetCurrent: (target: ComposerPresentationTarget) => boolean;
+        }>;
         executionTarget?: SessionExecutionTargetV1;
         signal?: AbortSignal;
         isCurrent?: () => boolean;
@@ -1461,8 +1465,6 @@ function prepareComposerPresentationTransactionApply(input: Readonly<{
     | Readonly<{ ok: true; prepared: PreparedComposerPresentationTransactionApply }>
     | Readonly<{ ok: false; result: ComposerTransactionResultV1 }> {
     const { request } = input;
-    const targetKey = composerRefV1Key(request.ref);
-    const registeredTarget = resolveRegisteredTarget(targetKey);
     const target = input.target === undefined ? readTarget(request.ref) : input.target;
     if (!isCommittableComposerPresentationTarget(target)) {
         return { ok: false, result: { status: 'composerUnavailable' } };
@@ -1558,7 +1560,8 @@ function prepareComposerPresentationTransactionApply(input: Readonly<{
         ok: true,
         prepared: Object.freeze({
             target,
-            requiresRegisteredTargetCurrent: registeredTarget === target,
+            requiresRegisteredTargetCurrent: input.target === undefined
+                && resolveRegisteredTarget(composerRefV1Key(request.ref)) === target,
             snapshot,
             expectedRevision: transaction.data.expectedRevision,
             text: cleanedText.text,
@@ -1883,7 +1886,7 @@ export function createComposerPresentationTransactionApplier(input: Readonly<{
             });
         },
         applyWithAttachmentCustody: (request) => {
-            const exactOwner = resolveExactOwner(request.ref);
+            const exactOwner = request.mountedTarget ?? resolveExactOwner(request.ref);
             return applyComposerPresentationTransactionWithAttachmentCustody({
                 request,
                 attachmentAuthorityResolver: createAttachmentAuthorityResolver(input),
@@ -2849,16 +2852,18 @@ export function createComposerPresentationHostHandlers(
             if (refusal) return Promise.resolve(refusal);
             const parsed = PluginUiApplyComposerRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return Promise.resolve(composerHostInvalidPayload('composer_apply_payload_invalid'));
-            if (input.mountedComposer && !readHostTarget(parsed.data.ref)) {
+            const ref = parsed.data.ref;
+            const target = ref.kind === 'discussion' || input.mountedComposer ? readHostTarget(ref) : null;
+            if (input.mountedComposer && !target) {
                 return Promise.resolve({ status: 'composerUnavailable' });
             }
+            const isCurrent = () => requestRefusal(options, 'composer_apply_cancelled') === null;
+            const isTargetCurrent = (candidate: ComposerPresentationTarget) => readHostTarget(ref) === candidate;
             const apply = async (): Promise<PluginUiJsonValueV1> => {
-                const ref = parsed.data.ref;
-                const target = ref.kind === 'discussion' || input.mountedComposer ? readHostTarget(ref) : null;
                 const result = ref.kind === 'discussion' || (input.mountedComposer && !input.transactionApplier)
                     ? target ? applyComposerPresentationTransactionAtOwner({
                         request: parsed.data, target, attachmentAuthorityResolver: null, admittedContributor,
-                        isTargetCurrent: candidate => requestRefusal(options, 'composer_apply_cancelled') === null && readHostTarget(ref) === candidate,
+                        isTargetCurrent: candidate => isCurrent() && isTargetCurrent(candidate),
                     }) : { status: 'composerUnavailable' as const }
                     : input.transactionApplier
                     ? await input.transactionApplier.applyWithAttachmentCustody({
@@ -2869,8 +2874,8 @@ export function createComposerPresentationHostHandlers(
                             ? { executionTarget: composerMediaExecutionTarget }
                             : {}),
                         ...(options?.signal ? { signal: options.signal } : {}),
-                        isCurrent: () => requestRefusal(options, 'composer_apply_cancelled') === null
-                            && (!input.mountedComposer || readHostTarget(ref) === target),
+                        ...(target ? { mountedTarget: { target, isTargetCurrent } } : {}),
+                        isCurrent,
                     })
                     : applyComposerPresentationTransaction(parsed.data);
                 const lateRefusal = requestRefusal(options, 'composer_apply_cancelled');

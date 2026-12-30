@@ -7,9 +7,10 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { PLUGIN_MANIFEST } from '../src/manifest.js';
 import { readOfficeFile } from '../src/office/page/readOfficeFile.js';
+import type { OfficeSelection } from '../src/office/viewer/adapter.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
 import { createSurfaceContextFixture } from '../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
-import type { RenderContext, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiHostApi, RenderContext, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 const createHostedContext = vi.hoisted(() => vi.fn<() => Promise<RenderContext>>());
 vi.mock('@happier-dev/plugin-sdk/ui/client', async importOriginal => ({
@@ -156,9 +157,10 @@ async function setup() {
     });
     const goTo = vi.fn(async (_place: typeof places[number]) => {});
     const dispose = vi.fn();
+    let select: ((selection: OfficeSelection | null) => void) | undefined;
     const loadAdapter = vi.fn<OfficeDocumentOptions['loadAdapter']>(async () => () => ({
         open, goTo, dispose,
-        onSelect: () => () => {}, onParts: () => () => {}, showPart: async () => {},
+        onSelect(listener) { select = listener; return () => { select = undefined; }; }, onParts: () => () => {}, showPart: async () => {},
         mark() {},
         async read() { return { ok: true, input: 'text', typed: cell, shown: cell }; },
         async following() { return []; },
@@ -186,6 +188,7 @@ async function setup() {
     return {
         options, stat, read, action, open, goTo, dispose, loadAdapter, save,
         view: () => current,
+        select: (selection: OfficeSelection) => act(async () => { select?.(selection); }),
         async mount() {
             root = createRoot(document.createElement('div'));
             mounted.push(root);
@@ -228,6 +231,34 @@ it('keeps the workbook cells readable in the hosted quick preview when the inter
         expect(preview?.hasAttribute('sandbox')).toBe(true);
         expect(new window.DOMParser().parseFromString(preview!.srcdoc, 'text/html').body.textContent).toContain('12');
     });
+});
+
+it('opens the chooser from the Project workbook even with a Session composer open elsewhere', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({
+        matches: false, addEventListener() {}, removeEventListener() {},
+    }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const activeComposer = async () => ({ kind: 'session' as const, sessionId: 'other-session' });
+    const readResource = vi.fn<PluginUiHostApi['readResource']>();
+    const readComposer = vi.fn<PluginUiHostApi['readComposer']>(async () => ({ status: 'composerUnavailable' }));
+    const updateEntityDragDrop = vi.fn<PluginUiHostApi['updateEntityDragDrop']>(async command =>
+        command.kind === 'mentionInComposer' ? { accepted: true, outcome: { status: 'applied' } } : { accepted: true });
+    await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal,
+        hostApi: { ...page.options.host, activeComposer, readResource, readComposer, updateEntityDragDrop } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    await page.select({ kind: 'cells', place: places[0], rects: [], cells: [{ ref: 'B4', value: 12, text: '12' }] });
+    const add = container.querySelector<HTMLButtonElement>('[data-testid="office-add-to-message"]');
+    expect(add).not.toBeNull();
+    await act(async () => { add!.click(); });
+    expect(updateEntityDragDrop).toHaveBeenCalledWith(expect.objectContaining({ kind: 'mentionInComposer' }));
+    expect(readComposer).not.toHaveBeenCalled();
 });
 
 it('opens the preview and viewer from one returned body and follows a new edition only while open', async () => {
