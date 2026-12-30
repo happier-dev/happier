@@ -63,6 +63,8 @@ it('updates the hosted document theme and language while the page is open', asyn
 it.each([
     [undefined, false, 'Choose a file in Files'],
     [{ ref: { kind: 'workspaceFile', handle: 'opaque' }, workspaceFile: { workspaceId: 'ws', machineId: 'machine', path: 'report.doc' } }, false, 'Choose a file in Files'],
+    // The file is chosen; only its Project's address is still missing.
+    [{ kind: 'workspaceFile', handle: 'opaque' }, false, 'Reading file'],
     [undefined, true, 'Preview unavailable'],
 ] as const)('shows a hosted page fallback when it cannot open %j', async (input, failure, text) => {
     const page = await openHostedPage(input, failure);

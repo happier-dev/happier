@@ -1,8 +1,8 @@
 import { createElement, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { applyPluginUiThemeCssVariables, createPluginUiRenderContext } from '@happier-dev/plugin-sdk/ui/client';
-import type { RenderContext, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
-import { defineUiSurface, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { OpenableContentRefV1Schema, type RenderContext, type SurfaceContext } from '@happier-dev/plugin-sdk/ui';
+import { defineUiSurface, LoadingState, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import english from '../../i18n/en.json' with { type: 'json' };
 import { readOfficeFile, watchOfficeFile, type HostedOfficeFormat } from '../../office/page/readOfficeFile.js';
@@ -16,6 +16,12 @@ import './typing.css';
 function OfficeUnavailable({ message }: { message: 'chooseFile' | 'unavailable' }) {
     const copy = useDocumentPreviewCopy();
     return createElement('p', { role: message === 'chooseFile' ? 'status' : 'alert' }, copy(message));
+}
+
+/** Files names a file before its Project's address is known, and opens this page again with the address. */
+function OfficeOnItsWay() {
+    const copy = useDocumentPreviewCopy();
+    return createElement(LoadingState, { title: copy('reading'), testID: 'document-preview-loading' });
 }
 
 function applyPageTheme(surface: SurfaceContext) {
@@ -44,6 +50,7 @@ export function createOfficePageEntry(format: HostedOfficeFormat, loadAdapter: (
                 makeTrackedCopy,
                 watchFile,
             })
+            : OpenableContentRefV1Schema.safeParse(context.launchInput).data?.kind === 'workspaceFile' ? createElement(OfficeOnItsWay)
             : createElement(OfficeUnavailable, { message: file ? 'unavailable' : 'chooseFile' });
     });
 
