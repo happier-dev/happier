@@ -59,11 +59,11 @@ function setValue(sheetId: string, ref: string, value: string | number | boolean
 export function xlsxTyping(editor: () => Editor) {
     let edition: { bytes: Uint8Array; signal: AbortSignal } | undefined;
     let macroCheck: Promise<boolean> | undefined;
-    let baseline: WorkbookHandle | undefined;
+    let baseline: Promise<WorkbookHandle> | undefined;
     const changed = new Map<string, ChangedAddress>();
 
     function dispose() {
-        baseline?.dispose();
+        void baseline?.then(workbook => workbook.dispose(), () => {});
         baseline = undefined;
         edition = undefined;
         macroCheck = undefined;
@@ -81,6 +81,16 @@ export function xlsxTyping(editor: () => Editor) {
             if (error instanceof PluginError && error.code === 'office_macros') return true;
             throw error;
         });
+    }
+
+    /** The workbook as it was opened. It is made when a field opens, so the first digit doesn't wait for it. */
+    function original(source: { bytes: Uint8Array; signal: AbortSignal }) {
+        return baseline ??= (async () => {
+            const { initWasm, openWorkbook } = await import('@betteroffice/xlsx');
+            await initWasm();
+            source.signal.throwIfAborted();
+            return openWorkbook(source.bytes);
+        })();
     }
 
     async function readCells(ranges: readonly Target[] = []) {
@@ -121,6 +131,8 @@ export function xlsxTyping(editor: () => Editor) {
             if (cell.value.kind === 'error') return { ok: false, reason: 'unsupported' };
             const cellValue = cell.value.kind === 'empty' ? null : cell.value.value;
             const typed = date ? cell.displayText : String(cellValue ?? '');
+            // A failure shows itself when the consequences are read.
+            if (edition) void original(edition).catch(() => {});
             return { ok: true, input: typeof cellValue === 'number' && !date ? 'number' : 'text', typed, shown: cell.displayText,
                 name, numberFormat, cellValue, date1904: structured.content.dateSystem === '1904' };
         },
@@ -174,29 +186,23 @@ export function xlsxTyping(editor: () => Editor) {
         },
         async following() {
             if (!changed.size || !edition) return [];
-            const source = edition;
-            if (!baseline) {
-                const { initWasm, openWorkbook } = await import('@betteroffice/xlsx');
-                await initWasm();
-                source.signal.throwIfAborted();
-                baseline = openWorkbook(source.bytes);
-            }
+            const opened = await original(edition);
             const entries = [...changed];
             const ranges = entries.map(([, address]) => target(address.sheetId, address.a1));
-            const original = baseline.readCells({ ranges });
-            if (!original.ok) throw new PluginError({ code: original.failure.code });
+            const before = opened.readCells({ ranges });
+            if (!before.ok) throw new PluginError({ code: before.failure.code });
             const current = await readCells(ranges);
             const sheets = new Map(current.sheets.map(sheet => [sheet.sheetId, sheet.name]));
             const effects = entries.flatMap(([key, address], index) => {
-                const before = original.ranges[index]?.cells[0]?.[0];
+                const was = before.ranges[index]?.cells[0]?.[0];
                 const after = current.ranges[index]?.cells[0]?.[0];
                 const sheet = sheets.get(address.sheetId);
-                if (!before || !after?.formula || !sheet || before.displayText === after.displayText) {
-                    if (before && after && before.displayText === after.displayText) changed.delete(key);
+                if (!was || !after?.formula || !sheet || was.displayText === after.displayText) {
+                    if (was && after && was.displayText === after.displayText) changed.delete(key);
                     return [];
                 }
-                return [{ formula: after.formula, sheet, ref: address.a1, before: before.displayText, after: after.displayText,
-                    broken: before.value.kind !== 'error' && after.value.kind === 'error' }];
+                return [{ formula: after.formula, sheet, ref: address.a1, before: was.displayText, after: after.displayText,
+                    broken: was.value.kind !== 'error' && after.value.kind === 'error' }];
             });
             return consequenceOrder(effects).map(index => {
                 const { formula, sheet, ref, before, after, broken } = effects[index];

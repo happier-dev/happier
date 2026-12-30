@@ -286,7 +286,7 @@ it('routes an outside revision to typing without reading or reopening over a dra
     const typing = page.view().typing!;
     await act(async () => { await typing.begin(places[0]); typing.type('mine'); });
     await page.changeFile();
-    expect(typing.get()).toMatchObject({ phase: { kind: 'changed' }, drafts: [{ typed: 'mine' }] });
+    expect(typing.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [{ typed: 'mine' }] });
     expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1' });
     expect(page.stat).toHaveBeenCalledTimes(2);
     expect(page.read).toHaveBeenCalledTimes(1);
@@ -336,7 +336,8 @@ it.each([
     expect(page.view().typing).toBe(typing);
     expect(typing.get().drafts).toMatchObject([{ before: '12', typed: '19' }]);
     expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1' });
-    expect(page.read).toHaveBeenCalledTimes(1);
+    // A refused draft is shown beside the newer file; an unsettled save waits for its own answer.
+    expect(page.read).toHaveBeenCalledTimes(result.status === 'refused' ? 2 : 1);
 });
 
 it.each(['refusal', 'exception'] as const)('shows a workbook review after an inspection %s only when a change was requested', async failure => {

@@ -146,8 +146,7 @@ it('keeps a second writer, reapplies only to the reviewed revision, and copies t
     expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: false });
     expect(viewer().cells.B6).toBe(19);
     expect(file().cells.B7).toBe(25);
-    await typing.reviewLatest();
-    expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true, places: [{ now: '9' }] });
+    await vi.waitFor(() => expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true, places: [{ now: '9' }] }));
     expect(host.statOpenableContent).toHaveBeenCalledTimes(1);
     expect(host.readOpenableContent).toHaveBeenCalledTimes(1);
     external({ ...blank, cells: { B6: 11, C6: 16, B7: 30 } });
@@ -160,6 +159,78 @@ it('keeps a second writer, reapplies only to the reviewed revision, and copies t
     expect(file().cells).toEqual({ B6: 11, C6: 16, B7: 30 });
 });
 
+it('lets the person finish typing when somebody saves first, and shows both values at Save', async () => {
+    const { typing, external, file, viewer } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('1');
+    expect(typing.fileChanged(external({ ...blank, cells: { B6: 9, C6: 14, B7: 25 } }))).toBe(true);
+    typing.type('19');
+    expect(typing.get()).toMatchObject({ phase: { kind: 'ready' }, editing: { place: cell('B6') } });
+    await typing.save();
+    await vi.waitFor(() => expect(typing.get().phase).toMatchObject({ reviewing: true, places: [{ draft: { typed: '19' }, now: '9' }] }));
+    expect(file().cells.B6).toBe(9);
+    expect(viewer().cells.B6).toBe(9);
+});
+
+it('opens the version somebody saved meanwhile when the person cancels', async () => {
+    const { typing, external, viewer, publish } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    const revision = external({ ...blank, cells: { B6: 9, C6: 14, B7: 25 } });
+    typing.fileChanged(revision);
+    await typing.cancel();
+    expect(viewer().cells.B6).toBe(9);
+    expect(typing.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [], editing: null });
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ revision }));
+});
+
+it('closes the field at Save, so nothing typed afterwards is dropped silently', async () => {
+    const { typing, file } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    const saved = typing.save();
+    typing.type('195');
+    expect(typing.get().editing).toMatchObject({ editable: { typed: '19' } });
+    await saved;
+    expect(file().cells.B6).toBe(19);
+    expect(typing.get().phase).toEqual({ kind: 'saved' });
+});
+
+it('never writes an answer over a third version the person has not seen', async () => {
+    const { typing, external, file } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    external({ ...blank, cells: { B6: 9, C6: 14, B7: 25 } });
+    await typing.save();
+    await vi.waitFor(() => expect(typing.get().phase).toMatchObject({ reviewing: true, places: [{ now: '9' }] }));
+    const answered = typing.fileChanged(external({ ...blank, cells: { B6: 11, C6: 16, B7: 25 } }));
+    expect(answered).toBe(true);
+    // The press still belongs to the values shown before the third version arrived.
+    await typing.useMine();
+    expect(file().cells.B6).toBe(11);
+    expect(typing.get().phase).toMatchObject({ reviewing: true, places: [{ draft: { typed: '19' }, now: '11' }] });
+});
+
+it('opens the newest version after a cancel or a saved copy, not the one read for comparing', async () => {
+    const compared = await setup();
+    await compared.typing.begin(cell('B6'));
+    compared.typing.type('19');
+    compared.external({ ...blank, cells: { B6: 9, C6: 14, B7: 25 } });
+    await compared.typing.save();
+    await vi.waitFor(() => expect(compared.typing.get().phase).toMatchObject({ reviewing: true }));
+    compared.external({ ...blank, cells: { B6: 11, C6: 16, B7: 25 } });
+    await compared.typing.cancel();
+    expect(compared.viewer().cells.B6).toBe(11);
+
+    const copied = await setup();
+    await copied.typing.begin(cell('B6'));
+    copied.typing.type('19');
+    const copy = copied.typing.saveCopy();
+    copied.typing.fileChanged(copied.external({ ...blank, cells: { B6: 11, C6: 16, B7: 25 } }));
+    await copy;
+    expect(copied.viewer().cells.B6).toBe(11);
+});
+
 it('reviews and saves through the new kept-file handle while the original still reads its old edition', async () => {
     const { typing, host, external, file, openedRef, latest, savedRef, publish } = await setup(blank, true);
     await typing.begin(cell('B6'));
@@ -167,8 +238,7 @@ it('reviews and saves through the new kept-file handle while the original still 
     const revision = external({ ...blank, cells: { B6: 9, C6: 14, B7: 25 } });
     await typing.save();
     expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: false });
-    await typing.reviewLatest();
-    expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true, places: [{ now: '9' }] });
+    await vi.waitFor(() => expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true, places: [{ now: '9' }] }));
     expect(host.statOpenableContent.mock.calls.map(([bound]) => bound)).toEqual([latest]);
     expect(host.readOpenableContent.mock.calls.map(([request]) => request.ref)).toEqual([latest]);
     await typing.useMine();
@@ -191,6 +261,7 @@ it('takes the existing file refresh into review and rebases Word only at an unam
     typing.type('my duplicate correction');
     const changed = external({ ...blank, paragraphs: ['inserted', 'old duplicate', 'other', 'target', 'old duplicate'] });
     expect(typing.fileChanged(changed)).toBe(true);
+    await typing.save();
     await typing.reviewLatest();
     expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true,
         places: [{ now: 'target' }, { now: null }] });

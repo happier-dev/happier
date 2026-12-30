@@ -121,7 +121,24 @@ function useHint(state: OfficeTypingState, narrow: boolean): { text: ReactNode; 
     const broken = state.following.filter(item => item.broken);
     if (broken.length > 0) return { text: copy(broken.some(item => item.total) ? 'typing.breaksTotal' : 'typing.breaks'), need: true };
     const total = state.following.find(item => item.total);
-    return total ? { text: copy('typing.totalBecomes', { value: total.after }) } : null;
+    if (!total) return null;
+    const [before, after] = copy('typing.totalBecomes', { value: '\n' }).split('\n');
+    return { text: <>{before}<b>{total.after}</b>{after}</> };
+}
+
+const whyGlyph = { locked: 'lock', formula: 'info', macros: 'info', layout: 'info', unsupported: 'info' } as const;
+
+/** The one line under the file's head. The host draws it; it knows Download, this page doesn't. */
+export function officeTypingNotice(copy: ReturnType<typeof useDocumentPreviewCopy>, state: OfficeTypingState | null): Readonly<{
+    tone: 'quiet' | 'warning'; glyph: 'info' | 'lock' | 'users'; text: string; emphasis?: string; download?: true;
+}> | null {
+    if (state?.phase.kind === 'changed') {
+        const emphasis = copy('typing.changed');
+        return { tone: 'warning', glyph: 'users', emphasis, text: `${emphasis} ${copy('typing.kept')}` };
+    }
+    const editable = state?.editing?.editable;
+    if (!editable || editable.ok) return null;
+    return { tone: 'quiet', glyph: whyGlyph[editable.reason], text: copy(why[editable.reason]), ...(editable.reason === 'macros' ? { download: true } : {}) };
 }
 
 function Card({ kind, line, small, children }: Readonly<{ kind: string; line: ReactNode; small?: ReactNode; children?: ReactNode }>) {

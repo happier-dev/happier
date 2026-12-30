@@ -124,8 +124,50 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         pending = undefined;
         refused = undefined;
         conflictRef = latest;
-        // Keep the last comparison bytes until Review latest replaces them or the person leaves.
+        // Keep the last comparison bytes until the latest file replaces them or the person leaves.
         publish({ phase: changed });
+        void reviewLatest();
+    }
+
+    /** What somebody else saved meanwhile; undefined when it can't be read right now. */
+    async function readEdition(latest: OpenableContentRef): Promise<Edition | undefined> {
+        const current = await readDocumentBytes(host, latest, signal);
+        return current.status === 'ready' ? { ...current, ref: latest } : undefined;
+    }
+
+    /** The file as it is now when somebody else saved; undefined while the opened version is still the newest known. */
+    async function newestEdition() {
+        return (conflictRef && await readEdition(conflictRef)) ?? comparison?.edition;
+    }
+
+    function reviewLatest() {
+        return enqueue(async () => {
+            if (state.phase.kind !== 'changed') return;
+            const latest = conflictRef ?? opened.ref;
+            const current = await readDocumentBytes(host, latest, signal);
+            if (current.status !== 'ready') {
+                if (current.status !== 'changed') {
+                    publish({ phase: { kind: 'refused', result: { status: 'refused', errorCode:
+                        current.status === 'unchanged' ? 'office_latest_unavailable' : 'code' in current ? current.code ?? current.status : current.status } } });
+                }
+                return;
+            }
+            originalDraftBytes ??= await adapter.save();
+            await adapter.open(current.bytes);
+            const places = new Map<string, OfficePlace | null>();
+            const results = [];
+            const paragraphs = await adapter.paragraphs?.();
+            for (const [key, { draft, base }] of entries) {
+                const place = draft.place.format === 'docx'
+                    ? rebaseParagraph(draft.place, base.typed, paragraphs ?? [])
+                    : adapter.relocate ? await adapter.relocate(draft.place, base) : draft.place;
+                const editable = place ? await adapter.read(place) : undefined;
+                places.set(key, editable?.ok ? place : null);
+                results.push({ draft, now: editable?.ok ? editable.shown : null });
+            }
+            comparison = { edition: { ...current, ref: latest }, places };
+            publish({ phase: { kind: 'changed', reviewing: true, places: results }, editing: null, following: [] });
+        });
     }
 
     async function keepEditsAfterApproval(attempt: Attempt) {
@@ -158,9 +200,9 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
     async function finished(attempt: Attempt, revision: string, latest?: OpenableContentRef, copyName?: string, approved = false) {
         const { comparison: usedComparison } = attempt;
         if (attempt.request.as === 'copy') {
-            const edition = comparison?.edition ?? opened;
-            await adapter.open(edition.bytes);
-            if (comparison) adopt(edition);
+            const newest = await newestEdition();
+            await adapter.open((newest ?? opened).bytes);
+            if (newest) adopt(newest);
             reset({ kind: 'saved', ...(copyName ? { copyName } : {}) });
             return;
         }
@@ -241,6 +283,13 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
 
     function editablePhase() {
         return !['changed', 'saving', 'unconfirmed'].includes(state.phase.kind) && !comparison;
+    }
+
+    /** The field closes at the press, before earlier work is through: a later keystroke would miss the saved bytes. */
+    function closeField() {
+        const typed = editablePhase() && entries.size > 0;
+        if (typed) publish({ phase: { kind: 'saving' } });
+        return typed;
     }
 
     function displayPhase() {
@@ -336,18 +385,23 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         cancel() {
             return enqueue(async () => {
                 if (pending) return;
-                if (comparison || entries.size || active) await adapter.open((comparison?.edition ?? opened).bytes);
-                if (comparison) adopt(comparison.edition);
+                const latest = await newestEdition();
+                if (latest || entries.size || active) await adapter.open((latest ?? opened).bytes);
+                if (latest) adopt(latest);
                 reset(ready);
             });
         },
         save() {
+            const typed = closeField();
             return enqueue(async () => {
                 if (pending && state.phase.kind === 'unconfirmed' && state.phase.current === 'original' && !state.phase.canApplyAgain) {
                     if (pending.request.as === 'replace') await submit(pending);
                     return;
                 }
-                if (!entries.size) return;
+                if (!entries.size) {
+                    if (typed && state.phase.kind === 'saving') publish({ phase: ready });
+                    return;
+                }
                 if (refused) {
                     if (state.phase.kind === 'changed') return;
                     const { attempt } = refused;
@@ -357,13 +411,17 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                     else await saveDraft(attempt.request.as);
                     return;
                 }
-                if (!editablePhase()) return;
+                if (!typed && !editablePhase()) return;
                 await saveDraft('replace');
             });
         },
         saveCopy() {
+            const typed = closeField();
             return enqueue(async () => {
-                if (!entries.size) return;
+                if (!entries.size) {
+                    if (typed && state.phase.kind === 'saving') publish({ phase: ready });
+                    return;
+                }
                 if (pending) {
                     if (pending.request.as === 'copy') await submit(pending);
                     return;
@@ -371,38 +429,12 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 await saveDraft('copy');
             });
         },
-        reviewLatest() {
-            return enqueue(async () => {
-                if (state.phase.kind !== 'changed' || state.phase.reviewing) return;
-                const latest = conflictRef ?? opened.ref;
-                const current = await readDocumentBytes(host, latest, signal);
-                if (current.status !== 'ready') {
-                    if (current.status !== 'changed') {
-                        publish({ phase: { kind: 'refused', result: { status: 'refused', errorCode:
-                            current.status === 'unchanged' ? 'office_latest_unavailable' : 'code' in current ? current.code ?? current.status : current.status } } });
-                    }
-                    return;
-                }
-                originalDraftBytes ??= await adapter.save();
-                await adapter.open(current.bytes);
-                const places = new Map<string, OfficePlace | null>();
-                const results = [];
-                const paragraphs = await adapter.paragraphs?.();
-                for (const [key, { draft, base }] of entries) {
-                    const place = draft.place.format === 'docx'
-                        ? rebaseParagraph(draft.place, base.typed, paragraphs ?? [])
-                        : adapter.relocate ? await adapter.relocate(draft.place, base) : draft.place;
-                    const editable = place ? await adapter.read(place) : undefined;
-                    places.set(key, editable?.ok ? place : null);
-                    results.push({ draft, now: editable?.ok ? editable.shown : null });
-                }
-                comparison = { edition: { ...current, ref: latest }, places };
-                publish({ phase: { kind: 'changed', reviewing: true, places: results }, editing: null, following: [] });
-            });
-        },
+        reviewLatest,
         useMine() {
+            const shown = comparison;
             return enqueue(async () => {
-                if (state.phase.kind !== 'changed' || !state.phase.reviewing || !comparison) return;
+                // The press answers the values it was shown beside, never a version that arrived since.
+                if (state.phase.kind !== 'changed' || !state.phase.reviewing || !comparison || comparison !== shown) return;
                 const edits = [];
                 const savedEntries = [];
                 for (const [key, entry] of entries) {
@@ -467,8 +499,10 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 return true;
             }
             if (!entries.size) return false;
-            if (nextRevision !== (comparison?.edition ?? opened).revision && state.phase.kind !== 'saving' && !pending) {
-                showConflict(conflictRef ?? opened.ref);
+            if (nextRevision !== (comparison?.edition ?? opened).revision && !pending) {
+                // Nobody loses the field in the middle of a word: Save meets the newer version, Cancel opens it.
+                if (state.phase.kind === 'ready' || state.phase.kind === 'saving') conflictRef ??= opened.ref;
+                else showConflict(conflictRef ?? opened.ref);
             }
             return true;
         },
