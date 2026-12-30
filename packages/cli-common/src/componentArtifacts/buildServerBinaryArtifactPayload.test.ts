@@ -14,6 +14,37 @@ afterEach(() => {
 });
 
 describe('buildServerBinaryArtifactPayload', () => {
+  it.each([
+    { releaseChannel: 'preview', origin: 'https://release-relay.example.test', expected: '"https://release-relay.example.test"' },
+    { releaseChannel: 'preview', origin: '', expected: undefined },
+    { releaseChannel: 'alpha', origin: 'https://release-relay.example.test', expected: '"https://release-relay.example.test"' },
+    { releaseChannel: 'alpha', origin: undefined, expected: undefined },
+    { releaseChannel: 'publicdev', origin: 'https://release-relay.example.test', expected: undefined },
+  ] as const)('compiles only the distributed Personal Home relay input ($releaseChannel, $origin)', async ({ releaseChannel, origin, expected }) => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'server-binary-relay-default-'));
+    tempRoots.push(tempRoot);
+    const entrypoint = join(tempRoot, 'apps', 'server', 'sources', 'main.light.ts');
+    mkdirSync(resolve(entrypoint, '..'), { recursive: true });
+    writeFileSync(entrypoint, 'export {};\n', 'utf8');
+    let buildRelayOrigin: string | undefined;
+    await buildServerBinaryArtifactPayload({
+      repoRoot: tempRoot,
+      releaseChannel,
+      releaseVersion: '0.3.9',
+      personalHomeReleaseRelayOrigin: origin,
+      payloadDir: join(tempRoot, 'payload'),
+      buildDbProviders: 'sqlite',
+      includeRuntimeSupport: false,
+      commandProbe: () => true,
+      compileBinary: async ({ outfile, defines }) => {
+        buildRelayOrigin = defines?.__HAPPIER_PERSONAL_HOME_RELEASE_RELAY_ORIGIN__;
+        writeFileSync(outfile, '#!/bin/sh\n');
+      },
+      readPublicProfileAssetFiles: async () => [],
+    });
+    expect(buildRelayOrigin).toBe(expected);
+  });
+
   // A Bun-compiled executable's import.meta.url is the virtual /$bunfs root, so the server reads
   // public-profile faces beside the executable. The payload must stage every face there.
   it('stages every public-profile face beside the server executable', async () => {

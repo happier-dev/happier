@@ -143,6 +143,7 @@ export async function buildServerRuntimeSupportPayload({
 export async function buildServerBinaryArtifactPayload({
   releaseChannel = 'publicdev',
   releaseVersion,
+  personalHomeReleaseRelayOrigin,
   repoRoot,
   payloadDir,
   uiWebDistPath,
@@ -164,6 +165,7 @@ export async function buildServerBinaryArtifactPayload({
   releaseChannel?: PublicReleaseRingId;
   /** The exact release, such as 0.3.0-alpha.7; the packaged manifest keeps only its base version. */
   releaseVersion?: string;
+  personalHomeReleaseRelayOrigin?: string;
   repoRoot: string;
   payloadDir: string;
   uiWebDistPath?: string;
@@ -227,6 +229,9 @@ export async function buildServerBinaryArtifactPayload({
     defines: {
       __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify(releaseChannel),
       ...(releaseVersion ? { __HAPPIER_SERVER_RELEASE_VERSION__: JSON.stringify(releaseVersion) } : {}),
+      ...(releaseChannel !== 'publicdev' && personalHomeReleaseRelayOrigin
+        ? { __HAPPIER_PERSONAL_HOME_RELEASE_RELAY_ORIGIN__: JSON.stringify(personalHomeReleaseRelayOrigin) }
+        : {}),
     },
   });
 

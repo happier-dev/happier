@@ -19,6 +19,9 @@ function readBuildDefaultProfileEnv(): string | undefined {
   return process.env.EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON ?? process.env.HAPPIER_BUILD_DEFAULT_PROFILE_JSON;
 }
 
+// Baked into distributed Personal Home server binaries by the release build.
+export const PERSONAL_HOME_RELEASE_RELAY_ORIGIN = '';
+
 const ALPHA_API_URL = 'https://api-alpha.happier.dev';
 const ALPHA_WEBAPP_URL = 'https://alpha.happier.dev';
 

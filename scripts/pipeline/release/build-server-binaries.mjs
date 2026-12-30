@@ -23,6 +23,8 @@ import {
 } from './lib/binary-release.mjs';
 import { resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 
+const { PERSONAL_HOME_RELEASE_RELAY_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
+
 async function main() {
   const repoRoot = resolveRepoRoot();
   const { kv } = parseArgs(process.argv.slice(2));
@@ -76,6 +78,7 @@ async function main() {
     await buildServerBinaryArtifactPayload({
       releaseChannel: channel,
       releaseVersion: version,
+      personalHomeReleaseRelayOrigin: PERSONAL_HOME_RELEASE_RELAY_ORIGIN,
       repoRoot,
       payloadDir: stageDir,
       uiWebDistPath,
