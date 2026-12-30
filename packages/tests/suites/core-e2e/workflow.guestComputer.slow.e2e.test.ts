@@ -793,53 +793,6 @@ it.each(modes)('runs a kept guest schedule on a Restricted computer and reopens 
       expect(JSON.stringify(keyRows.all(runId)) === JSON.stringify(keysBefore)).toBe(true);
       await expectSavedSignIn();
       return runId;
-    }).catch(async error => {
-      const automation = database.prepare(`SELECT a.enabled, a.deletedAt, a.lastRunAt, a.templateVersion,
-        t.kind AS triggerKind, t.enabled AS triggerEnabled, t.nextRunAt, t.scheduledAt,
-        json_extract(a.armedWorkflowGrant, '$.issuerMode') AS grantKind,
-        (SELECT r.errorCode FROM AutomationRun r WHERE r.automationId = a.id ORDER BY r.createdAt DESC LIMIT 1) AS lastErrorCode
-        FROM Automation a LEFT JOIN AutomationTrigger t ON t.id = ? WHERE a.id = ?`).get(saved.triggerId, saved.automationId);
-      const assignments = database.prepare(`SELECT machineId, enabled, priority FROM AutomationAssignment
-        WHERE automationId = ?`).all(saved.automationId);
-      const runs = database.prepare(`SELECT id, state, workflowCustodyState, dueAt, claimedAt, claimedByMachineId,
-        (claimedByWorkerId IS NOT NULL) AS hasWorker, attempt, errorCode FROM AutomationRun
-        WHERE automationId = ? ORDER BY createdAt`).all(saved.automationId);
-      const refusals = database.prepare(`SELECT disposition, reasonCode FROM AutomationTriggerDisposition
-        WHERE automationId = ? ORDER BY observedAt`).all(saved.automationId);
-      console.info('5B HOME', JSON.stringify({ mode, now: Date.now(), automation, assignments, runs, refusals }));
-      try {
-        await guest.withPersonActionClient(async execute => {
-          const input = { automationId: saved.automationId };
-          const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
-          const account = await execute('workflow.run.list', input);
-          const scoped = await execute('workflow.run.list', input, { executionRunTargetMachineId: project.machineId,
-            externalActionTarget: { kind: 'machine', machineId: project.machineId, project } });
-          for (const [view, outcome] of [['account', account], ['project', scoped]] as const) {
-            const status = outcome.ok ? WorkflowRunListResultV1Schema.safeParse(outcome.result).data?.runs.map(
-              ({ id, state, attempt, errorCode }) => ({ id, state, attempt, errorCode })) : { errorCode: outcome.errorCode };
-            console.info('5B LIST', JSON.stringify({ mode, view, status }));
-          }
-        });
-      } catch { console.info('5B LIST', JSON.stringify({ mode, error: 'diagnostic_unavailable' })); }
-      const logPaths = [machine.daemon.state.daemonLogPath, machine.daemon.proc.stdoutPath, machine.daemon.proc.stderrPath];
-      const topics = /automation|claim|kept|grant|workflow|Scoped Session launch refused/giu;
-      const lines = (await Promise.all(logPaths.map(path => path ? readFile(path, 'utf8').catch(() => '') : '')))
-        .flatMap((log, source) => log.split(/\r?\n/u).filter(line => /automation|claim|kept|grant|workflow|Scoped Session launch refused/iu.test(line)).map(line => ({ line, source })))
-        .slice(-60);
-      for (const { line, source } of lines) {
-        const labels = [...new Set((line.match(topics) ?? []).map(topic => topic.toLowerCase()))];
-        const marker = /\[(?:AUTOMATION(?: WORKER)?|WORKFLOW|DAEMON RUN)\]/iu.exec(line)?.[0];
-        const event = /workflow_run_phase|workflow_conversation_refused|target_unavailable|automation_rearm_required|automation_start_unavailable|automation_claim_failed|machine_access_unavailable|content_unavailable|connected_account_missing|requesting_claim|claiming|claimed|paused|settled|Failed to claim|Failed to start|The Home kept the Run|The Run's start failed on this computer|This computer refused the Run's start|The Run's start broke off on this computer|Trigger admission refused before initialization|A Run could not start|Automation Run execution failed before a proven terminal outcome|invalid_input|credential_scope_denied|permission_denied|run_access_denied|server_unreachable|workflow_storage_response_invalid/giu;
-        const signals = [...new Set(line.match(event) ?? [])];
-        const http = /\b(?:HTTP|status[=:])\s*(400|401|403|404|409|429|500|502|503)\b/u.exec(line)?.[1];
-        const stage = /["']?(?:stage|phase)["']?\s*:\s*["'](claim|definition_payload|source|materialization_host|materialization|run_key|home_admission|coordinator_dispatch|session_spawn_start|machine_start_capacity|start_authorization|home_authorization|secret_selection|connected_service_selection|team_selection|birth|grants(?:\.(?:read|installation|connected_account_missing))?|attach\.(?:snapshot|socket_proof|detail_proof))["']/u.exec(line)?.[1];
-        const operation = /["']?operation["']?\s*:\s*["'](accepted-snapshot\.resolve|invocations\.record_admission|invocations\.read_admission|run-key\.census|initialize|get)["']/u.exec(line)?.[1];
-        const fault = /["']?errorName["']?\s*:\s*["'](AxiosError|TypeError|ZodError|ReferenceError|SyntaxError|WorkflowInputResolutionError)["']/u.exec(line)?.[1];
-        const status = /["']?httpStatus["']?\s*:\s*(400|401|403|404|409|429|500|502|503)\b/u.exec(line)?.[1];
-        const grantRefusal = /["']?grantRefusal["']?\s*:\s*["'](target_unavailable|credential_scope_denied|permission_denied|session_not_found|invalid_token|stale_request|not_found)["']/u.exec(line)?.[1];
-        console.info('5B DAEMON', JSON.stringify({ mode, source, marker, labels, signals, http: http ?? status, stage, operation, fault, grantRefusal }));
-      }
-      throw error;
     });
     // Each App client owns the active sync connection; sign in as the other Account after the guest disconnects.
     expect(await owner.executeAsPerson('workflow.run.get', { runId })).toMatchObject({ ok: false });
