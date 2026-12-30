@@ -22,7 +22,7 @@ import {
     SESSION_TRANSCRIPT_PUBLICATION_SELECT,
 } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { parseStoredSessionLatestTurnStatus, readLatestTurnStatusObservedAt } from '@/app/session/listing/rows';
-import { AUTOMATION_RUN_TERMINAL_STATES } from '@/app/automations/automationTypes';
+import { AUTOMATION_RUN_NON_TERMINAL_STATES } from '@/app/automations/automationTypes';
 import { readAccountFollowRuleReceiverCountsInTx } from '@/app/session/follow/accountFollowRuleService';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { attachSessionPendingFromOthersInTx, createSessionPersonalAttentionProjectionSelect, loadSessionLatestFailureSequencesInTx, projectSessionViewerAttention } from '@/app/session/personal/projection';
@@ -52,13 +52,13 @@ export async function readSessionPendingReviewRunCountsInTx(tx: Tx, sessionIds: 
     for (const chunk of portableQueryChunks({
         values: uniqueSessionIds,
         bindingsPerValue: 1,
-        fixedBindings: 4 + AUTOMATION_RUN_TERMINAL_STATES.length,
+        fixedBindings: 4 + AUTOMATION_RUN_NON_TERMINAL_STATES.length,
     })) {
         const runs = await tx.automationRun.groupBy({
             by: ['causeSourceSessionId'],
             where: { causeSourceSessionId: { in: [...chunk] }, causeTriggerKind: 'sessionLifecycle',
                 causeSessionLifecycleEvent: { in: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'] },
-                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+                state: { in: [...AUTOMATION_RUN_NON_TERMINAL_STATES] } },
             _count: { _all: true },
         });
         for (const run of runs) {

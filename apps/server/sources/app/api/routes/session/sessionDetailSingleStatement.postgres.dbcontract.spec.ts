@@ -10,9 +10,11 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/ar
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { decodeBase64 } from 'privacy-kit';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -180,6 +182,24 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             await db.sessionPendingMessage.create({ data: { sessionId: e2eeSession.id, localId: 'waiting-answer', position: 4, authorAccountId: viewer.id,
                 content: { t: 'encrypted', c: 'ciphertext' }, requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued' } });
             await db.session.update({ where: { id: e2eeSession.id }, data: { pendingCount: 4 } });
+            const reviewAutomation = await db.automation.create({
+                data: { accountId: owner.id, name: 'Review', templateCiphertext: '{}' },
+            });
+            const reviewTime = new Date();
+            await db.automationRun.createMany({ data: (['interrupted', 'cancelled'] as const).map(state => ({
+                accountId: owner.id,
+                linkedAccountId: owner.id,
+                automationId: reviewAutomation.id,
+                state,
+                ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
+                    kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId: randomUUID(), triggerRevision: 1,
+                    occurredAt: reviewTime.getTime(), occurrenceKey: randomBytes(32).toString('base64url'),
+                    evidence: { event: 'parentTurnCompleted', sourceSessionId: e2eeSession.id, sourceTurnId: randomUUID(),
+                        policy: { kind: 'everyMatch' } },
+                })),
+                scheduledAt: reviewTime,
+                dueAt: reviewTime,
+            })) });
 
             const plainSession = await db.session.create({
                 data: {
@@ -240,7 +260,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                             responsibleAccountId: viewer.id,
                             responsibleAccount: { accountId: viewer.id, name: 'Viewer User' },
                             receivedRuleCount: 0,
-                            pendingReviewRuns: 0,
+                            pendingReviewRuns: 1,
                             viewer: {
                                 relevance: {
                                     relevant: true,

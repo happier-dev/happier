@@ -43,7 +43,7 @@ import {
 } from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
-import { AUTOMATION_RUN_TERMINAL_STATES } from '@/app/automations/automationTypes';
+import { AUTOMATION_RUN_NON_TERMINAL_STATES } from '@/app/automations/automationTypes';
 import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
 import { resolveSessionRollbackEligibleTurnRelationLimit } from '@/app/session/listing/readLimits';
 import { isSessionTranscriptShareable } from '@/app/session/sessionTranscriptPublicationPolicy';
@@ -631,7 +631,7 @@ LEFT JOIN (
           'parentTurnFailed'::"AutomationSessionLifecycleEvent",
           'parentTurnCancelled'::"AutomationSessionLifecycleEvent"
       )
-      AND CAST(ar."state" AS TEXT) <> ALL($4::text[])
+      AND ar."state" = ANY($4::"AutomationRunState"[])
     GROUP BY ar."causeSourceSessionId"
 ) ar_cnt ON ar_cnt."causeSourceSessionId" = s."id"
 LEFT JOIN LATERAL (
@@ -944,7 +944,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
         [...batch],
         userId,
         resolveSessionRollbackEligibleTurnRelationLimit(),
-        [...AUTOMATION_RUN_TERMINAL_STATES],
+        [...AUTOMATION_RUN_NON_TERMINAL_STATES],
         PROVIDER_MODEL_SLOT_KEY_BYTES,
         includeTurns,
         checkFollowRules,

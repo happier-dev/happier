@@ -1,4 +1,5 @@
 import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
+import { AutomationRunState as StoredAutomationRunState } from '@/storage/prisma';
 import { type AutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { AutomationStoredActionDefinitionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -50,6 +51,10 @@ export function isTerminalAutomationRunState(
 ): state is AutomationRunTerminalState {
     return isTerminalAutomationRunStateV3(state);
 }
+
+export const AUTOMATION_RUN_NON_TERMINAL_STATES = Object.freeze(
+    Object.values(StoredAutomationRunState).filter(state => !isTerminalAutomationRunState(state)),
+);
 
 /** States in which a Run holds back neither its trigger's next Run nor its computer: it ended, or it stopped part way until somebody continues it. */
 export const AUTOMATION_RUN_RELEASED_STATES = [...AUTOMATION_RUN_TERMINAL_STATES, 'interrupted'] as const;
