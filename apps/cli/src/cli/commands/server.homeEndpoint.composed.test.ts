@@ -59,13 +59,15 @@ vi.mock('child_process', async importOriginal => {
 
 const certificateHomeIdentity = 'srv_certificate_home';
 
+type SavedGatewayFailure = 'reset' | 'terminal refusal' | 401 | 403;
+
 async function withCertificateHome(run: (home: Readonly<{
   saved: string;
   announced: string;
   profileId: string;
   output: ReturnType<typeof captureConsoleLogAndMuteStdout>;
   requests: ReadonlyArray<Readonly<{ route: string; path: string | undefined; certificate: string }>>;
-  failSavedGateway(failure: 'reset' | 'terminal refusal'): void;
+  failSavedGateway(failure: SavedGatewayFailure | undefined): void;
   interruptSavedCertificate(failure: 'missing' | 'refused'): Promise<() => Promise<void>>;
   replaceCertificate(): Promise<void>;
   closeSavedGateway(): Promise<void>;
@@ -93,7 +95,7 @@ async function withCertificateHome(run: (home: Readonly<{
     const replacementFingerprint = new X509Certificate(replacementCert).fingerprint256;
     let announced: string;
     let refuseSavedCertificate = false;
-    let savedGatewayFailure: 'reset' | 'terminal refusal' | undefined;
+    let savedGatewayFailure: SavedGatewayFailure | undefined;
     const requests: Array<{ route: string; path: string | undefined; certificate: string }> = [];
     const gateways = (['announced', 'saved'] as const).map(route => createHttpsServer({
       key, cert, ca: [originalCA, replacementCA], requestCert: true, rejectUnauthorized: false,
@@ -110,6 +112,12 @@ async function withCertificateHome(run: (home: Readonly<{
       }
       if (route === 'saved' && savedGatewayFailure === 'terminal refusal') {
         response.writeHead(403).end(JSON.stringify({ error: 'forbidden' }));
+        return;
+      }
+      if (route === 'saved' && request.url === '/v1/auth/ping' && typeof savedGatewayFailure === 'number') {
+        response.writeHead(savedGatewayFailure).end(JSON.stringify({
+          error: savedGatewayFailure === 401 ? 'account_access_revoked' : 'forbidden',
+        }));
         return;
       }
       if (route === 'saved' && refuseSavedCertificate) {
@@ -338,12 +346,22 @@ describe('certificate Home saved at a second HTTPS address', () => {
           const repair = await interruptSavedCertificate(failure);
           try {
             reloadConfiguration();
-            const restarted = await start();
-            try {
-              expect(resolveServerHttpBaseUrl()).toBe(announced);
-            } finally {
-              await restarted.release();
-            }
+            const cancellation = new AbortController();
+            const observeUnavailable = vi.fn<NonNullable<Parameters<typeof prepareDaemonHomeIrohTransport>[0]['observeUnavailable']>>(
+              readiness => { if (readiness.status === 'server_unreachable') cancellation.abort(); },
+            );
+            const before = requests.length;
+            const restarted = prepareDaemonHomeIrohTransport({
+              runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token,
+              signal: cancellation.signal, observeUnavailable,
+            });
+            await expect(restarted.then(async running => {
+              await running.release();
+            })).rejects.toThrow('Home transport is released');
+            expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+              failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+            }));
+            expect(requests.length - before).toBe(0);
           } finally {
             await repair();
           }
@@ -352,8 +370,8 @@ describe('certificate Home saved at a second HTTPS address', () => {
     },
   );
 
-  it.each(['reset', 'terminal refusal'] as const)(
-    'reconnects through the announced address after the saved gateway returns a %s',
+  it.each(['reset', 'terminal refusal', 401, 403] as const)(
+    'handles saved gateway failure %s without confusing refusal with an outage',
     async failure => {
       await withCertificateHome(async ({ saved, announced, profileId, requests, failSavedGateway }) => {
         const token = 'fixture-daemon-sign-in';
@@ -361,18 +379,42 @@ describe('certificate Home saved at a second HTTPS address', () => {
         await adoptServerProfileHomeConnectionDescriptor({
           expectedProfileId: profileId, observation: 'exact',
           descriptor: { v: 1, revision: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
-            endpoints: [{ kind: 'https', url: announced }] },
+            endpoints: [{ kind: 'https', url: announced }, { kind: 'iroh', endpointId: 'a'.repeat(64) }] },
         });
         reloadConfiguration();
-        const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token });
+        const ensureHomeTunnel = vi.fn(async () => { throw new Error('Unexpected peer acquisition'); });
+        const transport = await prepareDaemonHomeIrohTransport({
+          runtime: { ensureHomeTunnel }, applicationCarrierEligibility: 'automatic',
+          profile: await resolveCurrentDaemonHomeProfile(), token,
+        });
         try {
           expect(resolveServerHttpBaseUrl()).toBe(saved);
           const before = requests.length;
           failSavedGateway(failure);
-          await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
-          expect(resolveServerHttpBaseUrl()).toBe(announced);
-          expect(requests.slice(before).filter(request => request.path?.startsWith('/v1/features')).map(request => request.route))
-            .toEqual(['saved', 'announced']);
+          if (failure === 'reset') {
+            await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+            expect(resolveServerHttpBaseUrl()).toBe(announced);
+            expect(requests.slice(before).filter(request => request.path?.startsWith('/v1/features')).map(request => request.route))
+              .toEqual(['saved', 'announced']);
+          } else {
+            const refusal = failure === 'terminal refusal'
+              ? { status: 'server_unreachable', failure: { code: 'home_readiness_refused', status: 403, retryable: false } }
+              : { status: 'auth_failed', statusCode: failure, ...(failure === 401 ? { reasonCode: 'account_access_revoked' } : {}) };
+            for (let attempt = 0; attempt < 2; attempt++) {
+              await expect(transport.reacquire()).resolves.toMatchObject(refusal);
+              expect(resolveServerHttpBaseUrl()).toBe(saved);
+            }
+            const refusedRequests = failure === 'terminal refusal' ? ['saved:/v1/features'] : ['saved:/v1/features', 'saved:/v1/auth/ping'];
+            expect(requests.slice(before).map(request => `${request.route}:${request.path?.split('?')[0]}`))
+              .toEqual([...refusedRequests, ...refusedRequests]);
+
+            failSavedGateway(undefined);
+            await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+            expect(resolveServerHttpBaseUrl()).toBe(saved);
+            expect(requests.slice(before + 2 * refusedRequests.length).map(request => request.route))
+              .toEqual(['saved', 'saved']);
+          }
+          expect(ensureHomeTunnel.mock.calls.length).toBe(0);
         } finally {
           await transport.release();
         }

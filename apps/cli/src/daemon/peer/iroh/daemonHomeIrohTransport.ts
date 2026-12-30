@@ -23,7 +23,7 @@ import {
   HOME_IDENTITY_MISMATCH_FAILURE_CODE,
 } from '@/api/connection/createLoopbackReadinessProbe';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
-import { publishServerHttpRuntimeOrigin, readPublishedDirectHomeOrigin } from '@/api/client/serverHttpBaseUrl';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { matchesServerProfileAddress, readActiveServerFromSettingsFile, resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
@@ -260,8 +260,7 @@ function withReacquisition(
           },
           currentProfile,
           { relayOnlyRecovery, selectedMissingCertificatePeer: active.selectedMissingCertificatePeer,
-            awaitDeclaredOrigin: lastAttemptReady,
-            previousDirectOrigin: readPublishedDirectHomeOrigin(currentProfile.id ?? configuration.activeServerId) },
+            awaitDeclaredOrigin: lastAttemptReady },
         );
         if (closing || released) {
           pendingReleases.add(replacement.release);
@@ -371,8 +370,6 @@ async function prepareDaemonHomeIrohTransportOnce(
     superviseReadiness?: boolean;
     /** The first try of an outage: a restarting Home is usually back before an Iroh dial gives up. */
     awaitDeclaredOrigin?: boolean;
-    /** The verified HTTPS address still published by this daemon during reconnect. */
-    previousDirectOrigin?: string;
   }> = {},
 ): Promise<ActiveDaemonHomeTransport> {
   assertDaemonHomeCertificateProcessAccess(resolveServerProfileApiUrl(profile));
@@ -508,21 +505,7 @@ async function prepareDaemonHomeIrohTransportOnce(
       await verifyDirectOrigin(savedOrigin);
       return true;
     } catch (error) {
-      const wasInUse = options.previousDirectOrigin
-        && createServerAddressComparableKey(options.previousDirectOrigin) === createServerAddressComparableKey(savedOrigin);
-      const failure = error instanceof DaemonHomeReadinessError && error.probe.status === 'server_unreachable'
-        ? error.probe.failure : undefined;
-      const retriesHere = failure?.retryable === true && failure.reason !== 'handshake_closed'
-        && (failure.code === 'client_certificate_unavailable' || failure.code === 'home_readiness_refused');
-      const identityMismatch = error instanceof DaemonHomeReadinessError
-        && ((error.probe.status === 'auth_failed' && error.probe.reasonCode === HOME_IDENTITY_MISMATCH_FAILURE_CODE)
-          || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE);
-      const requiresSavedCertificateRepair = failure?.code === 'client_certificate_unavailable'
-        && (failure.reason === 'rejected' || failure.reason === 'expired' || failure.reason === 'key_mismatch');
-      if (certificateConfigured && (failure?.code === 'home_readiness_refused' || identityMismatch)) throw error;
-      if (!named && !(wasInUse && retriesHere) && !requiresSavedCertificateRepair) return false;
-      if (identityMismatch) return false;
-      if (classifyDaemonHomeCarrierFailure(error).fallbackAllowed) return false;
+      if (classifyDaemonHomeCarrierFailure(error, { named, certificateConfigured }).fallbackAllowed) return false;
       throw error;
     }
   };

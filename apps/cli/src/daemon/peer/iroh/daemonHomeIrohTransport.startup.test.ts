@@ -326,7 +326,7 @@ describe('daemon saved sign-in route', () => {
     }
   });
 
-  it.each(['different Home', 'missing'] as const)(
+  it.each(['different Home', 'offline'] as const)(
     'uses Iroh when bare startup finds the announced route down and the saved route fails with %s',
     async failure => {
       const address = failure === 'different Home' ? saved : 'https://saved.example.test';
@@ -335,7 +335,7 @@ describe('daemon saved sign-in route', () => {
         if (String(url) === announced + '/v1/features') return new Response('', { status: 503 });
         if (String(url) === address + '/v1/features') {
           if (failure === 'different Home') return features('srv_wrong');
-          throw new HomeClientCertificateUnavailableError(failure);
+          throw new TypeError('Connection refused');
         }
         expect(String(url)).toBe(nativeOrigin + '/v1/features');
         return features();
@@ -471,11 +471,7 @@ describe('daemon saved sign-in route', () => {
     },
   );
 
-  it.each([
-    { route: 'bare with announced HTTPS available', named: false, announcedUp: true, carrier: 'standard' },
-    { route: 'bare with announced HTTPS unavailable', named: false, announcedUp: false, carrier: 'iroh' },
-    { route: 'explicitly named', named: true, announcedUp: true, carrier: null },
-  ] as const)('handles a missing saved certificate at startup ($route)', async ({ named, announcedUp, carrier }) => {
+  it.each([false, true])('stays at a saved HTTPS address with missing files on startup (explicit: %s)', async named => {
     const address = 'https://saved.example.test';
     await signInAt(address, true, {
       origin: address, certificatePath: join(homeDir, 'missing.crt'), keyPath: join(homeDir, 'missing.key'),
@@ -484,10 +480,7 @@ describe('daemon saved sign-in route', () => {
       await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
     }
 
-    const fetchBoundary = vi.fn<typeof fetch>(async url => {
-      if (String(url) === announced + '/v1/features' && !announcedUp) return new Response('', { status: 503 });
-      return features();
-    });
+    const fetchBoundary = vi.fn<typeof fetch>(async () => features());
     vi.stubGlobal('fetch', fetchBoundary);
     axiosGet.mockResolvedValue({ status: 200 });
     const ensureHomeTunnel = vi.fn(async () => ({
@@ -502,30 +495,13 @@ describe('daemon saved sign-in route', () => {
       runtime: { ensureHomeTunnel }, signal: cancellation.signal, observeUnavailable,
     });
 
-    if (named) {
-      await expect(starting).rejects.toThrow('Home transport is released');
-      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
-        failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
-      }));
-      expect(fetchBoundary).not.toHaveBeenCalled();
-      expect(ensureHomeTunnel).not.toHaveBeenCalled();
-      expect(axiosGet).not.toHaveBeenCalled();
-      return;
-    }
-
-    const transport = await starting;
-    try {
-      expect(transport.carrier).toBe(carrier);
-      expect(observeUnavailable).not.toHaveBeenCalled();
-      expect(fetchBoundary.mock.calls[0]?.[0]).toBe(announced + '/v1/features');
-      if (announcedUp) expect(ensureHomeTunnel).not.toHaveBeenCalled();
-      else expect(ensureHomeTunnel).toHaveBeenCalledOnce();
-      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([
-        (announcedUp ? announced : nativeOrigin) + '/v1/auth/ping',
-      ]);
-    } finally {
-      await transport.release();
-    }
+    await expect(starting.then(running => running.release())).rejects.toThrow('Home transport is released');
+    expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+      failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+    }));
+    expect(fetchBoundary.mock.calls.length).toBe(0);
+    expect(ensureHomeTunnel.mock.calls.length).toBe(0);
+    expect(axiosGet.mock.calls.length).toBe(0);
   });
 
   it('waits for named HTTPS certificate files at startup even when the announced address and peer are available', async () => {
