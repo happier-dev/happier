@@ -251,8 +251,9 @@ it.each(['e2ee', 'plain'] as const)('queues a completed Follow once for a guest 
       let turnId: string | null = null;
       await waitForApi(async () => {
         const row = await fetchSessionV2(baseUrl, token, sourceSessionId);
-        if (!row.latestTurnId || row.latestTurnId === prior || row.latestTurnStatus !== 'completed') return false;
-        turnId = row.latestTurnId;
+        const latestTurnId = row.latestTurnId;
+        if (typeof latestTurnId !== 'string' || !latestTurnId || latestTurnId === prior || row.latestTurnStatus !== 'completed') return false;
+        turnId = latestTurnId;
         return true;
       }, { context: 'Home commits a new completed source turn', timeoutMs: 90_000 });
       if (!turnId) throw new Error('Home did not identify the completed turn');

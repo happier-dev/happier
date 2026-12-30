@@ -582,7 +582,7 @@ describe('native email and recovery CLI commands', () => {
     const bootstrapBearers: (string | null)[] = [];
     vi.stubGlobal('fetch', async (...args: ConstructorParameters<typeof Request>) => {
       const request = new Request(...args);
-      if (new URL(request.url).pathname !== '/v1/auth/refresh/bootstrap') return await featureFetch(...args);
+      if (new URL(request.url).pathname !== '/v1/auth/refresh/bootstrap') return await featureFetch(request);
       bootstrapBearers.push(request.headers.get('authorization'));
       return renewal === 'issued' ? Response.json({ token: renewedToken, refreshCredential }) : new Response(null, { status: 503 });
     });

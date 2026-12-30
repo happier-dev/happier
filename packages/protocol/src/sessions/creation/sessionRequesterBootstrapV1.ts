@@ -552,7 +552,7 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowRunBirthV1 = Readonly<z.infer<typeof WorkflowRunBirthV1Schema>>;
 
-export function readWorkflowRunLaunchProfileV1(birth: WorkflowRunBirthV1 | undefined, profileId: string) {
+export function readWorkflowRunLaunchProfileV1(birth: Pick<WorkflowRunBirthV1, 'launchProfiles'> | undefined, profileId: string) {
   return birth?.launchProfiles?.find(profile => profile.id === profileId) ?? null;
 }
 

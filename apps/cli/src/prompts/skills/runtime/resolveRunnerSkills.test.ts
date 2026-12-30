@@ -586,7 +586,7 @@ describe('runner skill resolution', () => {
     };
     const listSkills = vi.fn(async () => ({ supported: true, skills: [] }));
     const prepare = (ref: string) => prepareSessionInputForProviderDispatch({
-      prompt: { text: '$sample review', structuredInput: { v: 1, mentions: [{ ...skillMention, ref }] } },
+      prompt: { text: '$sample review', localId: 'first-input', structuredInput: { v: 1, mentions: [{ ...skillMention, ref }] } },
       transformedUserText: '$sample review',
       providerNativeCommand: false,
       signal: new AbortController().signal,

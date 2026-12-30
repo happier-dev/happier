@@ -5,12 +5,12 @@ import type { ArmedWorkflowRunFrozenInputsV1 } from '@happier-dev/protocol/autom
 
 import { bindHeldWorkflowRun, preserveStoredCredentialsHostContext, type StoredCredentials } from '@/persistence';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import type { openManagedControllerActionCodecV1, RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { openManagedControllerActionCodecV1 as openManagedControllerActionCodec, RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import type { WorkflowRunSavedSourceV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
-import type { sealWorkflowStartEnvironmentsV1, WorkflowRunProviderSignInsV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { sealWorkflowStartEnvironmentsV1 as sealWorkflowStartEnvironments, WorkflowRunProviderSignInsV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { PressedRestrictedWorkflowStart } from './runInstalledRestrictedWorkflowFirstStart';
 
 type PressedWorkflowMaterial = Readonly<{
@@ -29,7 +29,7 @@ export function readPressedWorkflowMaterial(authorization: ExternalActionExecuti
   return authorization && admittedWorkflowMaterial.get(authorization);
 }
 
-type WorkflowCodecOpening = Omit<Parameters<typeof openManagedControllerActionCodecV1>[0], 'installationXWing'>
+type WorkflowCodecOpening = Omit<Parameters<typeof openManagedControllerActionCodec>[0], 'installationXWing'>
   & Readonly<{ loadInstallationXWingSeed: () => Promise<Uint8Array> }>;
 
 async function openClaimedWorkflowCodec({ loadInstallationXWingSeed, ...opening }: WorkflowCodecOpening) {
@@ -93,7 +93,7 @@ function bindScopedWorkflowRun(credentials: StoredCredentials, scope: NonNullabl
 
 /** A saved launch environment gets the Run's scope before a Session reads it. */
 export async function sealKeptRunStartEnvironments(signIns: WorkflowRunSignInsV1 | undefined, installationXWingSeed: Uint8Array,
-  scope: Parameters<typeof sealWorkflowStartEnvironmentsV1>[0]['scope'],
+  scope: Parameters<typeof sealWorkflowStartEnvironments>[0]['scope'],
   randomBytes: (length: number) => Uint8Array): Promise<WorkflowRunSignInsV1 | undefined> {
   if (!signIns || !Array.isArray(signIns.startEnvironments)) return signIns;
   const [{ createXWingDraft11Recipient }, { sealWorkflowStartEnvironmentsV1 }] = await Promise.all([

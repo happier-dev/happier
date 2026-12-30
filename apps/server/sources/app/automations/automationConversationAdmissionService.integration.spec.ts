@@ -13,6 +13,7 @@ import {
     AutomationConversationAdmitInputV1Schema,
     AutomationConversationOccurrenceEvidenceV1Schema,
     AutomationStoredContentEnvelopeV1Schema,
+    AutomationStoredWorkflowDefinitionV2ReadSchema,
     AutomationTriggerIdSchema,
     AutomationV3WorkerClaimResponseSchema,
     DEFAULT_ACTIONS_SETTINGS_V1,
@@ -850,7 +851,7 @@ describe("Automation Conversation admission database boundary", () => {
             computer: { homeId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID, machineId, installationId },
             settings: { sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 2,
                 sessionAgentStartAllowListsV1: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, actionsSettingsV1: DEFAULT_ACTIONS_SETTINGS_V1 },
-            start: { automationId: AUTOMATION_ID, templateVersion: 4, content: recipe.workflow.v, workflowCopy: { children: {} },
+            start: { automationId: AUTOMATION_ID, templateVersion: 4, content: AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v), workflowCopy: { children: {} },
                 signIns: { accounts: [], defaultsByAgentTargetKey: {} } },
         });
         await updateAutomation({ accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, expectedTemplateVersion: 3, input: {
@@ -875,7 +876,8 @@ describe("Automation Conversation admission database boundary", () => {
                 resultDelivery: { kind: "finalResult", accountId: ACCOUNT_ID, handoffId: expect.any(String) } },
             keptStart: { actorAccountId: ACCOUNT_ID, custodianAccountId: custodian.id, keptMaterial: { mode: "plain" } },
         });
-        expect(JSON.stringify(claim.run?.automationEvidenceEnvelope)).toContain(input.text);
+        if (!claim.run || claim.run.automationId === null) throw new Error("Expected an Automation Run claim");
+        expect(JSON.stringify(claim.run.automationEvidenceEnvelope)).toContain(input.text);
         await expect(db.automationRun.findUniqueOrThrow({ where: { id: admitted.runId }, select: {
             replyHandoffState: true, replyHandoffTargetMachineId: true, replyHandoffTargetMachineInstallationId: true,
         } })).resolves.toEqual({

@@ -27,6 +27,8 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+
 import { createCliActionExecutor } from './createCliActionExecutor';
 
 beforeAll(async () => {
@@ -108,14 +110,15 @@ it('carries an admitted encrypted guest Workflow through the CLI requester proje
       features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true }, automations: { enabled: true } },
         capabilities: { serverIdentity: { serverIdentityId } } }) }),
   });
-  const prepared = await executor.prepare(actionId, input, { ...person, actionCaller: { kind: 'host' },
+  const context: RpcActionExecutorContext = { ...person, actionCaller: { kind: 'host' },
     actionRequestId: requestId, defaultSessionMachineId: target.machineId, externalActionTarget: target,
     externalActionExecutionAuthorization: admitted, verifyMachineAdmissionCurrent: async () => true,
     interactivePresentation: 'unavailable', callerPermissionMode: 'default', bypassApprovals: true,
     runtimeAccountId: 'guest', serverId, serverIdentityId, presentUserConfirmation: confirmation,
     externalActionContinuation: true, externalRequesterPolicy: { actionId, requestId, approvalRequired: false },
     verifiedExternalActionRequester: { authorization: admitted, isCurrent: async () => true },
-  });
+  };
+  const prepared = await executor.prepare(actionId, input, context);
   const outcome = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared;
   expect(currentness.mock.calls.map(([url]) => new URL(String(url)).pathname), JSON.stringify(outcome))
     .toContain('/v1/account/encryption/currentness');
