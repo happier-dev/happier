@@ -72,6 +72,7 @@ export type TeamsActionInputById = {
     } | {
         teamIds: string[];
         includeAccountShares?: true | undefined;
+        includeOwnBrokeredTeamShares?: true | undefined;
         resourceIds?: string[] | undefined;
         executionMachineId?: string | undefined;
         plannedSession?: ActionDtoShape_8a7c43b16b13b90f;

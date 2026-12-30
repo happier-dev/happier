@@ -53,6 +53,13 @@ export type SessionReadStateActionResultById = {
                 readState: ActionDtoShape_ceb551a0568e47e0;
             }[] | undefined;
             tagIds?: readonly string[] | undefined;
+            remainingNativeRequestCountsV1?: undefined | {
+                permission: number;
+                userAction: number;
+                sharedActionConfirmation: number;
+                agentStateVersion: number;
+                pendingVersion: number;
+            };
         };
     };
 };

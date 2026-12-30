@@ -11899,6 +11899,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `artifactId` (text, required): Notice id
+- `operation` (text): Operation
 - `expectedRevision` (json): Displayed notice revision
 
 ## `inbox.notice.reminder.set`
@@ -24044,6 +24045,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sessionId` (text, required): Session id
 - `subject` (json, required): Subject
+- `onlyUnapprovedView` (boolean): Only unapproved view
 
 ## `session.access.grant.set`
 
@@ -28741,6 +28743,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `limit` (json): Limit
 - `teamIds` (json): Team ids
 - `includeAccountShares` (json): Include account shares
+- `includeOwnBrokeredTeamShares` (json): Include own brokered team shares
 - `resourceIds` (json): Resource ids
 - `plannedSession` (json): Planned session
 - `applications` (json): Applications
