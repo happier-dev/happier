@@ -709,6 +709,14 @@ describe('createSessionTurnLifecycle', () => {
             ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
             ['vitest run b.test.ts', 'Tests  1 passed (1)', 0],
         ], failed: true },
+        { name: 'ordered joined tests: a standalone retry clears the first sequential failure in the same directory', calls: [
+            ['cd x && vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
+            ['cd x && vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: a standalone retry in a different directory leaves the sequential failure', calls: [
+            ['cd x && vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
+            ['cd y && vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
         { name: 'ordered joined tests: a partial report proves a failure that a standalone retry cannot clear', calls: [
             ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)', 0],
             ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],

@@ -369,7 +369,9 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     if (!ownsOutput && !sharesOutput) return null;
     const order = firstWithSuccess === 0 && parts.every(({ words }, index) => candidates[index] || words[0] === 'cd')
         ? 'conditional'
-        : candidates.every(Boolean) && parts.every(({ followedBy }) => followedBy === undefined || /^[;\n]+$/.test(followedBy))
+        : parts.every(({ words, followedBy }, index) => index < firstRunner
+            ? words[0] === 'cd' && followedBy === '&&'
+            : candidates[index] !== undefined && (followedBy === undefined || /^[;\n]+$/.test(followedBy)))
             ? 'sequential' : undefined;
     return { command, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
 }
