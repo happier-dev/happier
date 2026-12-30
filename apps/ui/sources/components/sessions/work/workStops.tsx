@@ -192,6 +192,20 @@ export function readWorkSessionActionTarget(lead: SelectedWorkStopLead, item: Wo
     return session ? createSessionActionTarget({ session, serverId: lead.serverId }) : null;
 }
 
+/** The Stop by a person its Session keeps until it goes on: what stands here again after a reload. */
+function readStoredStop(lead: SelectedWorkStopLead, item: WorkItem | undefined): WorkStopRecord | null {
+    if (item?.status.state !== 'stopped' || item.open.kind !== 'session') return null;
+    const session = readWorkSession(lead, item);
+    const hold = session ? readSessionExplicitStopV1FromMetadata(readSessionOwnerMetadataView(session)) : null;
+    if (!session || !hold || 'status' in hold || hold.managerSessionId) return null;
+    const { serverId, expectedAccountId } = lead;
+    return {
+        target: { key: item.key, kind: 'session', sessionId: item.open.sessionId, serverId, expectedAccountId }, status: 'done',
+        atMs: hold.requestedAtMs, leadSessionId: lead.sessionId, stopTurnId: session.latestTurnId ?? undefined,
+        continuation: session.latestTurnStatus === 'cancelled' ? { localId: randomUUID(), message: t('stepIn.goOnMessage') } : undefined,
+    };
+}
+
 function readStoppedHelper(record: WorkStopRecord, lead: SelectedWorkStopLead, item: WorkItem | undefined, resumeCapabilityOptions: ResumeCapabilityOptions | undefined) {
     const target = record.target;
     if (record.status === 'pending' || record.leadSessionId !== lead.sessionId || target.kind !== 'session'
@@ -244,7 +258,7 @@ function readWorkStandstill(input: Readonly<{
     });
     if (!standsStill && silent.length === 0 && waiting.length === 0) return null;
     return {
-        stoppedAtMs: Math.min(...members.map(({ record }) => record.unansweredSinceMs ?? record.atMs)), standsStill, keys: new Set(keys),
+        stoppedAtMs: leadRecord ? leadRecord.unansweredSinceMs ?? leadRecord.atMs : Math.min(...members.map(({ record }) => record.atMs)), standsStill, keys: new Set(keys),
         stoppedCount: members.filter(({ item }) => item.status.state === 'stopped').length,
         silent, waiting, failures: [...new Set(waiting.flatMap(({ key }) => describeGoOnFailure(goOnOutcomes.get(key)) ?? []))],
     };
@@ -284,7 +298,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         return row ? new Map(props.rows).set(row.key, row) : props.rows;
     }, [lead, leadCanStop, leadStatus, props.rows]);
     const [stoppedTogether, setStoppedTogether] = React.useState<readonly string[]>([]);
-    const [records, setRecords] = React.useState<ReadonlyMap<string, WorkStopRecord>>(NO_STOPS.records);
+    const [ownRecords, setRecords] = React.useState<ReadonlyMap<string, WorkStopRecord>>(NO_STOPS.records);
     const [goOnOutcomes, setGoOnOutcomes] = React.useState<ReadonlyMap<string, WorkGoOnOutcome>>(NO_STOPS.goOnOutcomes);
     const [resumeFacts, setResumeFacts] = React.useState<ReadonlyMap<string, ResumeCapabilityOptions>>(new Map());
     const onResumeFacts = React.useCallback((key: string, facts: ResumeCapabilityOptions) => {
@@ -292,7 +306,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     }, []);
     const currentRows = React.useRef(rows);
     currentRows.current = rows;
-    const latest = React.useRef(records);
+    const latest = React.useRef(ownRecords);
     const latestGoOn = React.useRef(goOnOutcomes);
     const readCurrent = React.useCallback((key: string) => {
         const row = currentRows.current.get(key);
@@ -346,6 +360,14 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         setStoppedTogether(targets.map(target => target.key));
         stop(targets);
     };
+    // What was answered here comes first; a Stop from before a reload is read from the Session it stopped.
+    const storedStops = lead ? [...rows.values()].flatMap(item => ownRecords.has(item.key) ? [] : readStoredStop(lead, item) ?? []) : [];
+    const records = storedStops.length === 0 ? ownRecords : new Map([...storedStops.map(record => [record.target.key, record] as const), ...ownRecords]);
+    const leadKey = lead ? readWorkSessionKey(lead.sessionId) : null;
+    const standing = [...records.keys()].filter(key => rows.get(key)?.status.state === 'stopped');
+    // A lead that was stopped alone is its own chat's matter; with helpers it is a Stop all.
+    const stoppedKeys = leadKey !== null && standing.includes(leadKey) && standing.length > 1
+        ? [...new Set([...stoppedTogether, ...standing])] : stoppedTogether;
     const retryable = (keys: readonly string[]) => retrySelectedWorkStopTargets(
         keys.flatMap(key => latest.current.get(key) ?? []), target => readCurrent(target.key),
     );
@@ -355,7 +377,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         return outcome?.status !== 'pending' && outcome?.status !== 'done' && readStoppedHelper(record, lead, rows.get(key), resumeFacts.get(key))
             ? [{ key, stoppedAtMs: record.atMs }] : [];
     }) : [];
-    const standstill = lead ? readWorkStandstill({ lead, keys: stoppedTogether, records, rows, stoppedHelpers, goOnOutcomes }) : null;
+    const standstill = lead ? readWorkStandstill({ lead, keys: stoppedKeys, records, rows, stoppedHelpers, goOnOutcomes }) : null;
     const stoppingAll = standstill === null && stoppedTogether.some(key => isBeingStopped(records.get(key)));
     const goOn = async (keys: readonly string[]) => {
         if (!binding?.isCurrent() || !lead) return [];
@@ -365,6 +387,13 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             setGoOnOutcomes(latestGoOn.current);
         };
         return await Promise.all([...new Set(keys)].flatMap(key => {
+            if (!latest.current.has(key)) {
+                const stored = readStoredStop(lead, currentRows.current.get(key));
+                if (stored) {
+                    latest.current = new Map(latest.current).set(key, stored);
+                    setRecords(latest.current);
+                }
+            }
             const record = latest.current.get(key);
             const previous = latestGoOn.current.get(key);
             if (!record || previous?.status === 'pending' || previous?.status === 'done') return [];

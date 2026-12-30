@@ -209,3 +209,29 @@ it('names on the message field the one that never answered, and asks only that o
     await crew.screen.pressByTestIdAsync('session-work-standstill-again');
     expect(stopped().map(([, id]) => id)).toEqual(['writer']);
 });
+
+const heldBy = (managerSessionId?: string): Partial<Session> => ({ metadata: { ...RESUMABLE.metadata!, sessionExplicitStopV1: {
+    v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 1_700_000_000_000, ...(managerSessionId ? { managerSessionId } : {}) } } });
+
+it('goes on with everyone a person stopped, also after the App was opened again', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working', session: heldBy('lead') }], heldBy());
+    await crew.end(['lead', 'builder', 'writer']);
+    expect(crew.screen.findHostByTestId('session-crew-standstill')).not.toBeNull();
+    await crew.screen.pressByTestIdAsync('session-crew-go-on');
+    // The lead itself stopped the writer, so whether it goes on stays the lead's decision.
+    expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead']);
+});
+
+it('offers one helper a person stopped earlier to go on while the others work', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working' }]);
+    await crew.end(['builder']);
+    expect(crew.screen.findHostByTestId('session-crew-standstill')).toBeNull();
+    await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
+    expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId)).toEqual(['builder']);
+});
+
+it('leaves a lead that was stopped alone to its own chat', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'recent' }], heldBy());
+    await crew.end(['lead']);
+    expect(crew.screen.findHostByTestId('session-work-standstill')).toBeNull();
+});
