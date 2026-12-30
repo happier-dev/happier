@@ -59,7 +59,7 @@ it('writes and focuses one mention in the existing Task Activity draft while wai
     const anchor = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskRef.taskId, taskRef.ownerAccountId) };
     const address = itemDiscussionDraftAddress(anchor);
     const props: TaskPersonTopProps = { taskRef, title: 'Running job', state: 'started', done: false,
-        version: 1, responsible: scope.accountId, hasAgentClaim: false, canEdit: true };
+        version: 1, responsible: scope.accountId, hasAgentClaim: false, canEdit: true, onFoot: vi.fn() };
     const hook = await renderHook((input: TaskPersonTopProps) => ({
         top: useTaskPersonTop(input),
         activity: useItemDiscussion(lifetime, anchor),
@@ -154,7 +154,7 @@ it('reuses the posted line ID when Take retries a newer Task version and gives a
     };
     const props: TaskPersonTopProps = { taskRef: { scope, ownerAccountId, taskId: 'deploy' },
         ask, title: 'Review deploy', state: 'backlog', done: false, version: 1, responsible: scope.accountId,
-        hasAgentClaim: false, canEdit: true };
+        hasAgentClaim: false, canEdit: true, onFoot: vi.fn() };
     const hook = await renderHook(useTaskPersonTop, { initialProps: props, wrapper: runtime.Wrapper });
     const take = async () => {
         const input = { by: 'hand', line: 'I can run the checks.' } as const;
