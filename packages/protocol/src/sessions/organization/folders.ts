@@ -349,7 +349,7 @@ export const SessionFolderAssignmentSchema = lazyZodSchema(() => z.strictObject(
   }));
 export type SessionFolderAssignment = z.infer<typeof SessionFolderAssignmentSchema>;
 
-export const OrganizationFolderEntityKindV1Schema = lazyZodSchema(() => z.enum(['session', 'workflow']));
+export { OrganizationFolderEntityKindV1Schema } from './folderAssignmentInputV1.js';
 
 export const OrganizationEntityFolderAssignmentV1Schema = lazyZodSchema(() => z.strictObject({
   entityKind: z.literal('workflow'),

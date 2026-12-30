@@ -6,7 +6,6 @@ import {
   SESSION_ORGANIZATION_FOLDER_DELETE_ASSIGNMENTS_DEFAULT,
   SESSION_ORGANIZATION_MAX_ASSIGNMENTS_PER_MUTATION,
   SESSION_ORGANIZATION_MAX_FOLDERS,
-  SESSION_ORGANIZATION_MAX_ID_LENGTH,
   SESSION_ORGANIZATION_MAX_KEY_LENGTH,
   SESSION_ORGANIZATION_MAX_LABELS,
   SESSION_ORGANIZATION_MAX_ORDER_ENTRIES_PER_SCOPE,
@@ -16,9 +15,10 @@ import {
   SESSION_ORGANIZATION_TAG_DELETE_ASSIGNMENT_BEHAVIORS,
   SESSION_ORGANIZATION_TAG_DELETE_ASSIGNMENTS_DEFAULT,
 } from './constants.js';
+import { SessionOrganizationIdSchema, SetSessionFolderAssignmentRequestSchema } from './folderAssignmentInputV1.js';
+export { SetSessionFolderAssignmentRequestSchema } from './folderAssignmentInputV1.js';
 import { SessionOrganizationContentEnvelopeSchema } from './contentSchemas.js';
 import {
-  OrganizationFolderEntityKindV1Schema,
   SessionFolderAssignmentMutationResultSchema,
   SessionFolderAssignmentSchema,
   SessionOrganizationFolderSchema,
@@ -28,7 +28,6 @@ import { SessionOrganizationLabelKindSchema, SessionOrganizationLabelSchema } fr
 import { SessionOrganizationPinSchema, SessionOrganizationPinSurfaceSchema } from './pins.js';
 import { SessionOrganizationTagSchema, SessionTagAssignmentSchema, type SessionOrganizationTag } from './tags.js';
 
-const SessionOrganizationIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)));
 const SessionOrganizationKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_KEY_LENGTH)));
 const SessionOrganizationSortKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_SORT_KEY_LENGTH)));
 
@@ -105,10 +104,6 @@ export const DeleteSessionOrganizationFolderResponseSchema = lazyZodSchema(() =>
   }));
 export type DeleteSessionOrganizationFolderResponse = z.infer<typeof DeleteSessionOrganizationFolderResponseSchema>;
 
-export const SetSessionFolderAssignmentRequestSchema = lazyZodSchema(() => z.strictObject({
-    folderId: z.nullable(SessionOrganizationIdSchema),
-    entityKind: z.optional(OrganizationFolderEntityKindV1Schema),
-  }));
 export type SetSessionFolderAssignmentRequest = z.infer<typeof SetSessionFolderAssignmentRequestSchema>;
 
 export const SetSessionFolderAssignmentResponseSchema = SessionFolderAssignmentMutationResultSchema;

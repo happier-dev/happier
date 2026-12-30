@@ -58,7 +58,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionCapabilitySelectionV1Schema, setSessionCapabilitySelectionItemV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { isCrewRowPresetEligibleV1 } from '../crews/openCrewStartDocumentsV1.js';
 import type { RunStartContentOmissionsV1 } from '../messages/sessionCapabilityNoticeV1.js';
-import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
+import { FIRST_PARTY_SKILL_METADATA_V1 } from '../../prompts/library/skills/firstPartySkillReachV1.js';
 import { isPluginSkillIdV1, readSkillLockV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 
 type ProfileEnvironmentVariable = Readonly<{ name: string; value: string; isSecret?: boolean | undefined }>;
@@ -455,7 +455,7 @@ async function prepareStartSkills(input: Pick<Parameters<typeof prepareRestricte
   'spawnInput' | 'readSkillRules' | 'readSkillArtifact'>) {
   const { selected, incomplete: skillsIncomplete } = await selectStartSkills(input);
   const packed = await Promise.all(selected.map(async ({ skillId, ...origin }) => {
-    const builtIn = FIRST_PARTY_SKILLS_V1.find(skill => skill.skillId === skillId);
+    const builtIn = FIRST_PARTY_SKILL_METADATA_V1.find(skill => skill.skillId === skillId);
     if (builtIn) return { skillId, name: builtIn.name, skill: undefined, ...origin };
     try {
       const stored = isPluginSkillIdV1(skillId) ? null : await input.readSkillArtifact(skillId);
@@ -550,7 +550,7 @@ export async function prepareRestrictedStartContentOmissionsV1(starts: readonly 
           readProjectKey, capabilitySelection),
         lateFolder || (session && cwd && folder && ports.readProjectContent ? folder.content ??= ports.readProjectContent(cwd).catch(() => true) : false),
       ]);
-      return { skill: skills.incomplete || skills.selected.some(({ skillId }) => !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === skillId)),
+      return { skill: skills.incomplete || skills.selected.some(({ skillId }) => !FIRST_PARTY_SKILL_METADATA_V1.some(skill => skill.skillId === skillId)),
         prompts, tools, project };
     })),
     ports.readGitIdentity().then(() => false, () => true),
@@ -613,7 +613,7 @@ async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySe
     cwd ? ports.readStartProject?.(cwd).catch(() => null) : undefined,
   ]);
   const omissions: RunStartContentOmissionsV1 = [];
-  if (skills.skillsIncomplete || skills.skills.some(skill => !('digest' in skill) && !FIRST_PARTY_SKILLS_V1.some(first => first.skillId === skill.skillId))) omissions.push('skill');
+  if (skills.skillsIncomplete || skills.skills.some(skill => !('digest' in skill) && !FIRST_PARTY_SKILL_METADATA_V1.some(first => first.skillId === skill.skillId))) omissions.push('skill');
   if (prompts?.incomplete) omissions.push('prompt_library');
   if (tools.mcp && ('unreadable' in tools.mcp || tools.mcp.servers.some(server => !server.entry))) omissions.push('mcp_server');
   if (unreadableGit) omissions.push('git_identity');
