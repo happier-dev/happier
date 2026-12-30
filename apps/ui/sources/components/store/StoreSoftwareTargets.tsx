@@ -24,6 +24,18 @@ export type SoftwareMachineTarget = Readonly<{
   target: StoreSoftwareTarget;
 }>;
 
+/** Choose a live transport for the exact selection. The receiving Plan decides where Apply runs. */
+export function selectSoftwarePlanningMachine(
+  machines: SoftwareMachines,
+  chosen: Pick<ReadonlySet<string>, 'has'>,
+  preferredMachineId?: string,
+) {
+  const reachable = ({ machine }: SoftwareMachineTarget) => machine.online === true && chosen.has(machine.machineId);
+  const preferred = preferredMachineId === undefined ? undefined
+    : machines.targets.find(entry => entry.machine.machineId === preferredMachineId && reachable(entry));
+  return (preferred ?? machines.targets.find(reachable))?.target.machine ?? null;
+}
+
 export function softwareMachineName(machine: ReachMachine): string {
   return machine.name ?? t('storeInstalled.machineFallback');
 }

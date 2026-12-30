@@ -334,8 +334,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       const facts = await host.readHostFacts(request.context, input.selectedMachineId, input.targets.map(target => target.machineId));
       if (request.signal?.aborted || request.context.signal?.aborted) return failure('cancelled');
       const offline = new Set(facts.offlineMachineIds ?? []);
-      // Distinct Machines can start their read-only plans together. Consume them
-      // in the requested order so a refusal can settle before later plans.
+      // Start independent reads together and keep the result in selection order.
       const observations = input.targets.map(target =>
         offline.has(target.machineId) ? undefined : targetPlan({ ...request, input: target }));
       const targets: MachineSetupCombinedPlanResultV1['targets'] = [];
@@ -354,7 +353,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
           const { errorCode } = refused.data;
           if (errorCode === 'machine_offline') targets.push({ ...unavailable, reason: 'offline', errorCode });
           else if (errorCode === 'machine_recipe_unavailable') targets.push({ ...unavailable, reason: 'recipe_unavailable', errorCode });
-          else return refused.data;
+          else targets.push({ ...unavailable, reason: 'refused', errorCode, failure: refused.data });
           continue;
         }
         const plan = MachineSetupPlanResultV1Schema.safeParse(result);

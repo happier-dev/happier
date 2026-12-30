@@ -1,6 +1,9 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { MachineTargetNotCurrentReasonV1 } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
+import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { machineSetupPlanNeedsHomeSources } from '@/machines/setup/machineSetupPlanHomeSources';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { readAdmittedSessionStopRpcV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
@@ -78,6 +81,7 @@ import {
   requiresDeploymentChildSourceProof,
   isReviewedSessionActionCreationChild,
   dispatchOriginalAccountAction,
+  projectChildExternalActionRequesterInvocation,
   readExternalActionRequesterInvocation,
   readRecipientMachineExecutorKeyPin,
   type ExternalActionMachineRequestSigningKey,
@@ -928,6 +932,38 @@ export async function callExactMachineRpc(call: Readonly<{
           actionId: params.externalAction.effectActionId, machineId, params: params.request, method: params.method,
           target: stopChildTarget, reviewedChild, onRefused: reason => { derivationReason = reason; } }))) {
           throw new MachineRpcTargetNotCurrentError(machineId, 'child_not_derived', derivationReason);
+        }
+        const { binding } = reviewedMove;
+        if (setupPlanChild && 'authentication' in binding && binding.authentication.kind === 'account'
+          && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation
+          && binding.machineId !== machineId && machineTarget.access?.custodian.accountId === binding.accountId) {
+          const plan = MachineSetupPlanInputV1Schema.parse(params.request);
+          if (machineSetupPlanNeedsHomeSources(plan)) {
+            // The installed target opens Home sources with its own signature.
+            // Deliver the exact reviewed child through ordinary Account Plan admission.
+            const { context, invocation } = params.externalAction;
+            const result = await dispatchOriginalAccountAction({
+              credentials: requester.credentials,
+              serverHttpBaseUrl: requester.serverHttpBaseUrl,
+              serverIdentityId: binding.serverIdentityId,
+              actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1,
+              input: plan,
+              target: { kind: 'machine', machineId },
+              requestId: randomUUID(),
+              authority: context.authority,
+              invocation: projectChildExternalActionRequesterInvocation({
+                retainedInvocation: readRequesterAccountActionContext(reviewedMove)?.invocation ?? invocation,
+                fallbackContext: context,
+              }),
+              signal: attemptSignal,
+              withMachineDelivery: (authorization, deliver) =>
+                authorization.binding.custodianAccountId === binding.accountId
+                  && authorization.binding.installationId === machineTarget.installationId
+                  ? deliver()
+                  : Promise.resolve(new MachineRpcTargetNotCurrentError(machineId, 'installation_mismatch').cause),
+            });
+            return result?.ok ? result.result : result ?? new MachineRpcTargetNotCurrentError(machineId, 'requester_unavailable').cause;
+          }
         }
       }
       const machineCodec = machineTarget.codec;

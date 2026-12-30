@@ -193,7 +193,12 @@ describe('Machine setup current-copy plan entry', () => {
     } });
     native.set('a', refused);
     expect(await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'b', targets }, { surface: 'cli', authority: 'present_user' }))
-      .toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+      .toMatchObject({ ok: true, result: { targets: [
+        { homeId: 'home', machineId: 'a', status: 'unavailable', reason: 'refused',
+          errorCode: 'target_mismatch', failure: { ok: false, errorCode: 'target_mismatch' } },
+        { homeId: 'home', machineId: 'b', plan: { desiredRevision: 0 } },
+        { homeId: 'home', machineId: 'c', plan: { desiredRevision: 0 } },
+      ], review: { machineId: 'b' } } });
     expect(snapshotReads).toEqual(['b', 'c', 'b', 'c']);
   });
   it('retains target-owned sibling facts through Plan without copying them into managed creation input', async () => {

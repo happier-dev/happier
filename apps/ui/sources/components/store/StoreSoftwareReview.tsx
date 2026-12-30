@@ -16,6 +16,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { openMachineSetupAddItems } from '@/components/settings/machines/managed/MachineSetupAddItems';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -26,19 +27,19 @@ import { useMachineDisplaysByServerId } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import type { StoreSoftwareEntryState } from './StoreSoftwareEntry';
-import { SoftwareMachineSelect, useSoftwareMachines, type SoftwareMachines } from './StoreSoftwareTargets';
+import { selectSoftwarePlanningMachine, SoftwareMachineSelect, useSoftwareMachines, type SoftwareMachines } from './StoreSoftwareTargets';
 import type { InstalledSoftwareRow } from './catalog/storeSoftwareInstalled';
 import { prepareMachineSetupSoftwareRemoveInput, removeMachineSetupSoftware } from '@/components/settings/machines/managed/machineSetupSoftware';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
-import { prepareMachineSetupPresetApplyInput, prepareMachineSetupSourcesAdditionApplyInput, type MachineSetupPresetInput } from '@/components/settings/machines/managed/machineSetupApply';
+import { prepareMachineSetupPresetApplyInput, prepareMachineSetupSourcesAdditionApplyInput, type MachineSetupAdmittedPresetApply, type MachineSetupPresetInput } from '@/components/settings/machines/managed/machineSetupApply';
 import { reviewMachineSetupRecipeInputs } from '@/components/settings/machines/managed/MachineSetupRecipeInputs';
 
 const execute = createFrontDoorActionExecute();
 
-type Prepared = Extract<MachineSetupPreparedApply | MachineSetupPreparedRemove, { ok: true }>;
+type Prepared = MachineSetupAdmittedPresetApply | Extract<MachineSetupPreparedRemove, { ok: true }>;
 type InstallReviewProps = Readonly<{
   intent?: 'install';
   name: string;
@@ -188,7 +189,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [onClose, props.scope.serverId, props.intent],
   );
   const install = React.useCallback(async () => {
-    if (pending || !prepared || setupUnavailableReason) return;
+    if (pending || replanning || !prepared || setupUnavailableReason) return;
     setPending(true);
     setError(null);
     const input = prepared.input;
@@ -232,7 +233,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       return;
     }
     if (outcome.kind === 'completed') opened(outcome.result);
-  }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, requestApproval, serverId, setupUnavailableReason]);
+  }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, replanning, requestApproval, serverId, setupUnavailableReason]);
   const failPlan = React.useCallback((plan: ActionExecuteFailure, retry: () => void) => {
     setPrepared(null);
     setError({ plan, retry });
@@ -252,8 +253,11 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       setReplanning(false);
     }
   }, [failPlan, hostUnavailableReason, prepareOn, replanning, retargetOnHostChange]);
+  const selectPresetPlanningMachine = useEventCallback((machineIds: ReadonlySet<string>, preferredMachineId: string) =>
+    selectSoftwarePlanningMachine(machines, machineIds, preferredMachineId));
   const reviewSelection = React.useCallback(async (
     machineId: string, removeItemKeys?: string[], selectedHost?: string, reviewedSetup?: MachineSetupV1,
+    retryTarget?: MachineSetupAdmittedPresetApply['retryTarget'],
   ): Promise<void> => {
     if ((!row && !pickingSetupMachine) || !binding?.isCurrent() || binding.accountId !== props.scope.accountId) return;
     const homeId = getServerProfileById(props.scope.serverId)?.serverIdentityId;
@@ -275,18 +279,19 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           context: request.context, isCurrent: request.isCurrent, target: { machineId, executeAction: execute } });
         draft = setup ?? undefined;
       }
-      const previousTargets = prepared && 'targets' in prepared.input ? prepared.input.targets : [];
-      const next = effectivePreset ? await prepareMachineSetupPresetApplyInput({
+      const previousTargets = prepared && 'requestedTargets' in prepared ? prepared.requestedTargets : undefined;
+      const next = retryTarget ? await retryTarget(machineId, request)
+        : effectivePreset ? await prepareMachineSetupPresetApplyInput({
           ...request,
           preset: effectivePreset,
           draft,
           onRecipeInputsReviewed: (setup) => { draft = setup; setComposedSetup(setup); },
           ...(selectedId !== undefined && selectedIds.size > 1 ? {
-            machineId: selectedId,
+            machineId: selectPresetPlanningMachine(selectedIds, selectedId)?.machineId ?? selectedId,
             targets: [...selectedIds].map(id => ({
               machineId: id,
               removeItemKeys: id === machineId && removeItemKeys !== undefined
-                ? removeItemKeys : previousTargets.find(target => target.machineId === id)?.removeItemKeys,
+                ? removeItemKeys : previousTargets?.find(target => target.machineId === id)?.removeItemKeys,
             })),
             selectedMachineId: selectedHost,
           } : {
@@ -304,16 +309,18 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         return;
       }
       if (next.ok) setPrepared(next);
+      else if (retryTarget) setError(next);
       else failPlan(next, retry);
     } catch {
       if (!controller.signal.aborted && binding.isCurrent()) {
-        failPlan({ ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' }, retry);
+        if (retryTarget) setError('managed_request_failed');
+        else failPlan({ ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' }, retry);
       }
     } finally {
       if (preparation.current === controller) { preparation.current = null; setReplanning(false); }
     }
   }, [binding, composedSetup, effectivePreset, failPlan, hasComposedApp, onClose, pickingSetupMachine, prepared,
-    props.scope.accountId, props.scope.serverId, recipe, recipeMachineId, row, selectedId, selectedIds]);
+    props.scope.accountId, props.scope.serverId, recipe, recipeMachineId, row, selectedId, selectedIds, selectPresetPlanningMachine]);
   React.useEffect(() => {
     if ((row || recipe) && selectedId) void reviewSelection(selectedId);
   }, [row, recipe, selectedId, binding]);
@@ -364,6 +371,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   useModalCardChrome(props.setChrome, chrome);
   const actionFailure = typedFailure && ('plan' in typedFailure ? typedFailure.plan : typedFailure);
   const failurePresentation = actionFailure ? presentActionExecutionFailure(actionFailure, '') : null;
+  const retryTarget = prepared && 'retryTarget' in prepared ? prepared.retryTarget : undefined;
   return (
     <ItemList presentation="grouped" keyboardShouldPersistTaps="handled">
       {waiting ? (
@@ -435,6 +443,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         prepared={prepared}
         nameOf={nameOf}
         disabled={pending || waiting || replanning}
+        onRetryTarget={retryTarget ? machineId => { void reviewSelection(machineId, undefined, undefined, undefined, retryTarget); } : undefined}
         onReplan={(removeItemKeys) => {
           if (prepareOn) void changeHost(prepared.input.machineId);
           else if (selectedId) void reviewSelection(selectedId, removeItemKeys, effectivePreset ? prepared.review?.machineId ?? undefined : undefined);

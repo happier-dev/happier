@@ -68,6 +68,7 @@ import {
   SoftwareMachineMark,
   SoftwareMachineSelect,
   foldOfflineSoftwareTargets,
+  selectSoftwarePlanningMachine,
   type SoftwareMachineTarget,
   SoftwareTargetsDraftProvider,
   softwareMachineFacts,
@@ -362,7 +363,7 @@ function SoftwareListingBody(
         : props.machines.targets.find(({ machine }) => machine.machineId === machineId)?.target;
       const planningMachine = singleTarget || machineId !== undefined
         ? selected?.machine ?? null
-        : props.machines.targets.find(({ machine }) => machine.online === true && chosen.has(machine.machineId))?.target.machine ?? null;
+        : selectSoftwarePlanningMachine(props.machines, chosen);
       return state.prepare({
         inputs: toolchain ? config : packageInputs,
         targets: singleTarget && selected ? [selected] : selectedTargets,

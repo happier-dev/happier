@@ -10043,6 +10043,171 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('reviews an opaque Setup preset on two owned Machines through their own Home signing identities', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const homeId = await getOrCreateServerIdentityId();
+        const accountId = fixture.account.id;
+        const token = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const credentials = { token, encryption: null } as const;
+        const capabilities = { operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+            requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 };
+        const peerKey = tweetnacl.sign.keyPair();
+        const peer = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, active: true,
+            metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(peerKey.publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(peerKey.publicKey), ...capabilities } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true, ...capabilities } });
+        const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions/externalActionApi');
+        const { ExternalActionHttpErrorSchema } = await import('@happier-dev/protocol/actions/externalActionHttpError');
+        const { storeOpaquePresetLaunch } = await import('@/app/machines/managed/managedRows');
+        const { createMachineSetupPlanAction } = await import('../../../../../../cli/src/machines/setup/machineSetupAction');
+        const { MachineSetupCombinedPlanInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { MACHINE_SETUP_PLAN_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/machines/managed/actionIdsV1');
+        const { getMachineSetupDesiredV1 } = await import('@happier-dev/protocol/machines/setup/machineSetupSourcesV1');
+        const script = { body: 'printf reviewed', affects: 'none' as const };
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: accountId,
+            controllerMachineId: fixture.machine.id, controllerInstallationId: fixture.machine.installationId,
+            name: '', launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+                content: { t: 'plain', v: { v: 1, name: 'Reviewed Setup',
+                    launch: { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                    setup: { scripts: [script] } } } }) } });
+        const presetSource = { kind: 'accountPresetOpaque' as const, presetId: preset.id,
+            presetRevision: preset.revision, contentEncryptionMode: 'plain' as const };
+        const directSource = { kind: 'direct' as const, setup: {} };
+        const sources = [presetSource, directSource];
+        const input = MachineSetupCombinedPlanInputV1Schema.parse({ homeId, machineId: fixture.machine.id,
+            selectedMachineId: fixture.machine.id, targets: [fixture.machine, peer].map(machine =>
+                ({ homeId, machineId: machine.id, mode: 'effects', sources })) });
+        const network = await createRequesterCurrentnessSocketHarness();
+        const localInstallation = new AsyncLocalStorage<ReturnType<typeof installationStore.readInstallationIdentityIfExistsSync>>();
+        const installationRead = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync')
+            .mockImplementation(() => localInstallation.getStore() ?? null);
+        const receivers = new Map<string, {
+            receive: (request: ExternalActionDaemonDispatchRequest,
+                admission: Parameters<typeof executeExternalAction>[0]['machineAdmission']) => ReturnType<typeof executeExternalAction>;
+        }>();
+        const dispatcher = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
+            forwardRpc: async ({ callParams, machineAdmission }) => {
+                const request = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+                const receiver = receivers.get(request.placement.machineId);
+                if (!receiver) throw new Error('Expected the Home to choose an installed Setup receiver');
+                const result = await receiver.receive(request, machineAdmission);
+                return { ok: true, result: result.kind === 'response' ? createExternalActionDaemonDispatchResponse(result.prepared) : result };
+            } });
+        const homeResolutions: Array<{ status: number; requester?: string; target?: unknown; installationId?: string }> = [];
+        const homeRefusals: Array<{ code: string; phase: string | undefined }> = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, dispatcher, false, routes => {
+            registerAutomationActionIndexRoutes(routes);
+            routes.addHook('onSend', async (request, reply, payload) => {
+                if (request.url !== '/v1/machines/setup/resolve') return payload;
+                const proof = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+                const binding = typeof proof === 'string' ? await auth.verifyExternalActionExecutionAuthorization(proof) : null;
+                homeResolutions.push({ status: reply.statusCode, requester: request.userId,
+                    target: request.externalActionExecutionTarget, installationId: binding?.installationId });
+                if (reply.statusCode >= 400 && typeof payload === 'string') {
+                    const refusal = ExternalActionHttpErrorSchema.safeParse(JSON.parse(payload));
+                    if (refusal.success && 'authorizationRefusal' in refusal.data) {
+                        homeRefusals.push({ code: refusal.data.error, phase: refusal.data.authorizationRefusal });
+                    }
+                }
+                return payload;
+            });
+        }, true);
+        let restoreHttp: (() => void) | undefined;
+        try {
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            restoreHttp = installAxiosFastifyAdapter({ app, origin });
+            const members = [{ machine: fixture.machine, keys: fixture.keyPair, revision: 3 },
+                { machine: peer, keys: peerKey, revision: 7 }];
+            const sockets = members.map(({ machine, keys, revision }) => {
+                const installationId = machine.installationId!;
+                const identity = { version: 1 as const, installationId, createdAt: 1,
+                    publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+                const plan = createMachineSetupPlanAction({ machineId: machine.id, homeId, installation: { installationId, privateKey: keys.secretKey },
+                    // Each native Machine has its own captured metadata and installed credential lifetime.
+                    apiMachine: { getMachineSetupDesiredSnapshot: () => getMachineSetupDesiredV1({
+                        read: async () => ({ status: 'ready', metadataVersion: 1, metadata: { setup: {
+                            version: 1, revision, sources: [{ kind: 'direct', setup: {} }], exclusions: [],
+                        } } }),
+                        compareAndSwap: async () => { throw new Error('Review must not write setup metadata'); },
+                    }),
+                    resolveMachineSetupRuntime: async () => ({ credentials, accountId, serverId: homeId, machineId: machine.id,
+                        serverHttpBaseUrl: origin, isCurrent: async () => true, isCustodyCurrent: async () => true }) } });
+                let rpc: RpcHandlerManager;
+                const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
+                    serverId: homeId, serverIdentityId: homeId, serverApiUrl: origin, machineId: machine.id,
+                    externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: installationId,
+                    pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({}) },
+                    machineActionDirectTargetTransport: { machineId: machine.id,
+                        invoke: (method, input, options) => rpc.invokeLocal(method, input, options) },
+                    receivingMachineSetupPlan: { machineId: machine.id, plan } });
+                const prepareRequester: NonNullable<Parameters<typeof executeExternalAction>[0]['prepareRequesterAccountContext']> =
+                    request => prepareInstalledRequesterAccountActionContext({ ...request,
+                        purpose: request.purpose ?? { kind: 'external_action' },
+                        machineId: machine.id, serverId: homeId, serverHttpBaseUrl: origin, ownCredentials: credentials,
+                        resolveAuthenticatedOwnAccountId: async () => accountId,
+                        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: machine.id, serverIdentityId: homeId }),
+                        createExecutor: () => executor,
+                    });
+                rpc = new RpcHandlerManager({ scopePrefix: machine.id, localMachineId: machine.id, encryptionMode: 'plain',
+                    authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: machine.id,
+                        resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => installationId,
+                        verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({ ...admission, privateKey: keys.secretKey,
+                            daemonToken: token, serverHttpBaseUrl: origin }) }),
+                    prepareRequesterAccountContext: prepareRequester,
+                });
+                registerActionSpecRpcHandlers({ rpcHandlerManager: rpc, actionIds: [actionId],
+                    targetMachineId: machine.id, defaultMachineTarget: true, actionExecutor: executor });
+                receivers.set(machine.id, { receive: (request, machineAdmission) => localInstallation.run(identity, () => executeExternalAction({
+                    ...request, machineAdmission, currentMachineId: machine.id, currentAccountId: accountId,
+                    currentInstallationId: installationId, currentServerId: homeId, currentServerHttpBaseUrl: origin,
+                    externalActionMachineRequestPrivateKey: keys.secretKey, isInstallationCurrent: () => true, receivingFullMachine: true,
+                    receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: async () => credentials },
+                    verifyExecutionAuthorization: verification => verifyExternalActionExecutionAuthorizationCurrent({
+                        ...verification, installationId, privateKey: keys.secretKey, serverHttpBaseUrl: origin }),
+                    resolveTarget: async ({ target }) => target?.kind === 'machine' && target.machineId === machine.id ? target : null,
+                    prepareRequesterAccountContext: prepareRequester, executor,
+                })) });
+                const socket = { id: `setup-receiver-${machine.id}`, data: { clientType: 'machine-scoped', machineId: machine.id,
+                    verifiedMachineInstallationId: installationId }, timeout: () => ({
+                    emitWithAck: (_event: string, packet: SocketRpcRequestPayload) =>
+                        localInstallation.run(identity, () => rpc.handleRequest(packet)),
+                }) };
+                qualifyCurrentAccountStoredContentSocket(socket);
+                return { machine, socket };
+            });
+            const io = createSocketRoomDiscoveryHarness(async room => sockets.filter(({ machine, socket }) =>
+                room === socket.id || room.startsWith(`rpc:${accountId}:${machine.id}:`)).map(({ socket }) => socket));
+            network.server.use((socket, next) => {
+                void auth.verifyToken(String(socket.handshake.auth.token)).then(verified => {
+                    if (!verified || verified.userId !== accountId) return next(new Error('invalid-token'));
+                    socket.data = { clientType: 'user-scoped', userId: verified.userId, authTokenKind: verified.authTokenKind,
+                        authAuthority: verified.authority, authOtherComputer: verified.otherComputer };
+                    next();
+                }, next);
+            });
+            network.server.on('connection', socket => {
+                qualifyCurrentAccountStoredContentSocket(socket);
+                registerSocketRpcHandlers({ userId: accountId, socket, io });
+            });
+            const result = await dispatchOriginalAccountAction({ actionId, input, requestId: crypto.randomUUID(),
+                target: { kind: 'machine', machineId: fixture.machine.id }, credentials, serverHttpBaseUrl: origin, serverIdentityId: homeId,
+                authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' } });
+            expect(result, JSON.stringify({ result, homeResolutions, homeRefusals })).toMatchObject({ ok: true, result: { targets: members.map(({ machine, revision }) =>
+                ({ homeId, machineId: machine.id, plan: { desiredRevision: revision, sources,
+                    resolvedSources: [{ ...presetSource, presetContent: { content: { t: 'plain', v: { setup: { scripts: [script] } } } } }, directSource],
+                    review: { target: { homeId, machineId: machine.id }, steps: [expect.objectContaining({ stepId: 'script:0' })] } } })) } });
+            expect(homeResolutions).toEqual(expect.arrayContaining(members.map(({ machine }) => ({
+                status: 200, requester: accountId, target: { kind: 'machine', machineId: machine.id }, installationId: machine.installationId,
+            }))));
+        } finally {
+            restoreHttp?.();
+            installationRead.mockRestore();
+            await network.close();
+            await app.close();
+        }
+    });
+
     it.each(['machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove'] as const)(
         'admits exact setup Plan target reads under %s only with current Manage and the original source signature', async actionId => {
         const fixture = await createFixture({ qualifiedPat: false });

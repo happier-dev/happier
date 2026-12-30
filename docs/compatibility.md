@@ -1894,6 +1894,11 @@ and UI in 0.3 development because earlier strict Plan readers can refuse the
 optional `retry` field. Updated readers accept earlier Plan results, and the
 stored Setup and Workflow records keep their existing shapes.
 
+Combined Machine Setup Plan may return a per-Machine `refused` row carrying the
+Action failure. Updated readers still accept ready, offline and recipe-unavailable
+rows. Use matching CLI, Protocol and UI in 0.3 development because older strict
+readers cannot decode the new row. No persistence or authorization format changes.
+
 ## Pending reply refusal cause (unreleased 0.3)
 
 Pending delivery/block and admission rejection accept optional `runtimeIssueV1`.

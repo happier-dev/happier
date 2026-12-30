@@ -46,14 +46,15 @@ export type MachineSetupTargetSourcePresentations = Readonly<{
     /** Exactly the scripts Apply runs on this target, in run order. */
     scripts?: readonly MachineSetupReviewScript[];
 }>;
-export type MachineSetupPreparedApply = Readonly<{
+export type MachineSetupAdmittedApply = Readonly<{
     ok: true; input: MachineSetupApplyInputV1; review?: MachineSetupCombinedPlanResultV1['review'];
     facts: readonly MachineSetupTargetReviewFacts[];
     /** Native Plan dispositions retained in the same review, never executable or queued targets. */
     unavailableTargets?: readonly MachineSetupPlanUnavailableTargetV1[];
     /** Exact locally opened Plan copies for presentation only; Action input remains opaque. */
     sourcePresentations?: readonly MachineSetupTargetSourcePresentations[];
-}> | ActionExecuteFailure;
+}>;
+export type MachineSetupPreparedApply = MachineSetupAdmittedApply | ActionExecuteFailure;
 
 /** The same review facts, with only the exact native removal continuation executable. */
 export type MachineSetupPreparedRemove = (Omit<Extract<MachineSetupPreparedApply, { ok: true }>, 'input'> & Readonly<{
@@ -150,12 +151,32 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
     executeAction: ReturnType<typeof createDefaultActionExecutor>['execute']; context: ActionExecutorContext; homeId: string; machineId: string;
     targets: readonly MachineSetupReviewTarget[]; selectedMachineId?: string; combined: boolean; isCurrent: () => boolean;
     unavailableTargets?: readonly MachineSetupPlanUnavailableTargetV1[];
+    retry?: Readonly<{ previous: MachineSetupAdmittedApply; machineId: string; targetOrder: readonly string[] }>;
 }>): Promise<MachineSetupPreparedApply> {
     const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
     if (!current()) return fail('continuation_retired');
+    const previous = params.retry?.previous;
+    const admitted = [...previous?.input.targets ?? []];
+    const facts = [...previous?.facts ?? []];
+    const sourcePresentations = [...previous?.sourcePresentations ?? []];
+    const unavailableTargets = [
+        ...previous?.unavailableTargets?.filter(target =>
+            target.homeId !== params.homeId || target.machineId !== params.retry?.machineId) ?? [],
+        ...params.unavailableTargets ?? [],
+    ];
+    const finish = (review: MachineSetupAdmittedApply['review']): MachineSetupPreparedApply => {
+        if (!admitted.length) return unavailableMachineSetupTargets(unavailableTargets);
+        const machineId = review ? review.machineId : params.machineId.trim();
+        if (machineId === null) return fail('machine_unavailable');
+        return { ok: true, ...(review ? { review } : {}), facts,
+            ...(sourcePresentations.length ? { sourcePresentations } : {}),
+            ...(unavailableTargets.length ? { unavailableTargets } : {}), input: {
+                homeId: params.homeId.trim(), machineId, targets: admitted,
+            } };
+    };
     if (!params.targets.length) return params.unavailableTargets?.length
-        ? unavailableMachineSetupTargets(params.unavailableTargets) : fail('invalid_parameters');
+        ? finish(previous?.review) : fail('invalid_parameters');
     const targets = params.targets.map(target => ({ homeId: target.homeId, machineId: target.machineId,
         ...(target.candidatePreset ? { candidatePreset: target.candidatePreset } : { sources: target.sources }),
         ...(target.preset ? { preset: { id: target.preset.id, revision: target.preset.revision } } : {}),
@@ -185,10 +206,6 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
     if (outcome.kind !== 'completed') return fail('approval_required');
     const combined = params.combined ? MachineSetupCombinedPlanResultV1Schema.safeParse(outcome.result) : undefined;
     if (combined && (!combined.success || combined.data.targets.length !== targets.length)) return fail('managed_response_invalid');
-    const admitted = [];
-    const facts: MachineSetupTargetReviewFacts[] = [];
-    const sourcePresentations: MachineSetupTargetSourcePresentations[] = [];
-    const unavailableTargets = [...params.unavailableTargets ?? []];
     const combinedByTargetKey = combined?.success
         ? new Map(combined.data.targets.map(target => [`${target.homeId}\0${target.machineId}`, target] as const))
         : null;
@@ -245,12 +262,9 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
             ...(effects.removalOffers === undefined ? {} : { removalOffers: effects.removalOffers }) });
         sourcePresentations.push({ homeId: expected.homeId, machineId: expected.machineId, sources: presentations, ...(reviewedScripts ? { scripts: reviewedScripts } : {}) });
     }
-    if (!admitted.length) return unavailableMachineSetupTargets(unavailableTargets);
-    const machineId = combined?.success ? combined.data.review.machineId : params.machineId.trim();
-    if (machineId === null) return fail('machine_unavailable');
-    return { ok: true, ...(combined?.success ? { review: combined.data.review } : {}), facts,
-        ...(sourcePresentations.length ? { sourcePresentations } : {}),
-        ...(unavailableTargets.length ? { unavailableTargets } : {}), input: {
-        homeId: params.homeId.trim(), machineId, targets: admitted,
-    } };
+    const order = params.retry?.targetOrder;
+    if (order) admitted.sort((left, right) => order.indexOf(left.machineId) - order.indexOf(right.machineId));
+    const review = combined?.success ? combined.data.review : undefined;
+    // A retry with no newly admitted target has no host of its own. The earlier admitted host still owns this review.
+    return finish(review?.machineId === null && previous ? previous.review : review);
 }

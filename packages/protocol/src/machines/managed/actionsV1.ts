@@ -552,6 +552,10 @@ export const MachineSetupPlanUnavailableTargetV1Schema = lazyZodSchema(() => z.d
     homeId: id(), machineId: id(), status: z.literal('unavailable'),
     reason: z.literal('recipe_unavailable'), errorCode: z.literal('machine_recipe_unavailable'),
   }),
+  z.strictObject({
+    homeId: id(), machineId: id(), status: z.literal('unavailable'),
+    reason: z.literal('refused'), errorCode: id(), failure: ActionExecuteFailureSchema,
+  }),
 ]));
 export type MachineSetupPlanUnavailableTargetV1 = z.infer<typeof MachineSetupPlanUnavailableTargetV1Schema>;
 export const MachineSetupCombinedPlanResultV1Schema: z.ZodMiniObject<{
