@@ -25,13 +25,15 @@ export type SurfaceProps = Readonly<{
   testID?: string;
   /** Read out when it appears: `alert` at once, `status` when the person's own words are through. */
   announce?: 'status' | 'alert';
+  /** Observe pointer or keyboard engagement with an announced notice. */
+  onNoticeInteraction?: Readonly<{ setFocused: (focused: boolean) => void; setHovered: (hovered: boolean) => void }>;
   onPress?: () => unknown;
   disabled?: boolean;
   /** Required for an actionable surface whose visible content is not its name. */
   accessibilityLabel?: string;
 }>;
 
-export type CardProps = Omit<SurfaceProps, 'announce'>;
+export type CardProps = Omit<SurfaceProps, 'announce' | 'onNoticeInteraction'>;
 
 const ANNOUNCED_STYLE = { width: '100%', minWidth: 0 } as const;
 const boundedHeightStyle: HappierPortableStyle = { flexShrink: 1 };
@@ -85,10 +87,16 @@ export function SurfaceChrome({
 }
 
 /** A semantic content surface with no implicit interior spacing. */
-export function Surface({ announce, ...props }: SurfaceProps): ReactElement {
+export function Surface({ announce, onNoticeInteraction, ...props }: SurfaceProps): ReactElement {
   const surface = <SurfaceChrome {...props} />;
+  const interaction = onNoticeInteraction === undefined ? undefined : {
+    onMouseEnter: () => onNoticeInteraction.setHovered(true),
+    onMouseLeave: () => onNoticeInteraction.setHovered(false),
+    onFocus: () => onNoticeInteraction.setFocused(true),
+    onBlur: () => onNoticeInteraction.setFocused(false),
+  };
   return announce === undefined ? surface
-    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={ANNOUNCED_STYLE}>{surface}</View>;
+    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={ANNOUNCED_STYLE} {...interaction}>{surface}</View>;
 }
 
 /** An in-flow card surface with the standard inset. */

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, Icon, IconButton, Row, Stack, Surface, Text, usePluginHostApi, type PluginTranslate } from '@happier-dev/plugin-ui';
+import { Button, Icon, IconButton, Row, Stack, Surface, Text, usePluginHostApi, usePresentationNoticeRetirement, type PluginTranslate } from '@happier-dev/plugin-ui';
 import { isHomeUnreachable, taskWriteNoticeMessage, type TaskWritePresentationResult } from '../../taskWriteMessage.js';
 import { TaskWriteFailureDetails } from '../TaskWriteNotice.js';
 
@@ -7,7 +7,7 @@ export const TRIAGE_JOB_NOTICE_TEST_ID_V1 = 'triage-job-notice';
 
 type Stopped = Exclude<TaskWritePresentationResult, { kind: 'applied' }>;
 /** What a change of the job did, or what did not happen and why, with the one press that answers it. */
-export type TriageJobNotice = Readonly<{ title: string; detail?: string; stopped?: Stopped; press?: Readonly<{ kind: 'undo' | 'again'; run: () => void }> }>;
+export type TriageJobNotice = Readonly<{ title: string; detail?: string; /** Stands until it is closed. */ persistent?: true; stopped?: Stopped; press?: Readonly<{ kind: 'undo' | 'again'; run: () => void }> }>;
 
 type Seat = (notice: React.ReactNode) => void;
 const SeatContext = React.createContext<Seat | null>(null);
@@ -17,7 +17,7 @@ export function TriageJobNoticeSeat(props: Readonly<{ children: React.ReactNode;
   const [notice, setNotice] = React.useState<React.ReactNode>(null);
   return <SeatContext.Provider value={setNotice}>
     {props.children}
-    {notice === null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={CARD_PLACE_STYLE}>{notice}</Stack></Stack>}
+    {notice === null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={CARD_PLACE_STYLE}><Stack style={CARD_STYLE}>{notice}</Stack></Stack></Stack>}
     {props.foot}
   </SeatContext.Provider>;
 }
@@ -32,14 +32,17 @@ export function useTriageJobNoticeSeat(notice: React.ReactNode): void {
 export function TriageJobNoticeCard(props: Readonly<{ text: PluginTranslate; notice: TriageJobNotice; busy: boolean; onClose: () => void }>): React.ReactElement {
   const { text, notice } = props;
   const { stopped, press } = notice;
+  const engagement = usePresentationNoticeRetirement(notice,
+    stopped !== undefined || notice.persistent ? null : press?.kind === 'undo' ? 'undo' : 'plain', props.onClose);
   const reason = useStoppedReason(text, stopped);
   const detail = stopped === undefined ? notice.detail : reason;
-  return <Surface announce={stopped === undefined ? 'status' : 'alert'} materialRole="floating" floatingRole="panel" padding="small" testID={TRIAGE_JOB_NOTICE_TEST_ID_V1}>
+  return <Surface onNoticeInteraction={engagement} announce={stopped === undefined ? 'status' : 'alert'} materialRole="floating" floatingRole="panel" padding="small" testID={TRIAGE_JOB_NOTICE_TEST_ID_V1}>
     <Row gap="medium" align="center">
       <Stack grow gap="none" style={WORDS_STYLE}>
         <Text variant="label" value={notice.title} />
         {detail === undefined ? null : <Text variant="meta" tone="secondary" value={detail} />}
-        {stopped === undefined || isHomeUnreachable(stopped) ? null : <TaskWriteFailureDetails result={stopped} showReason={false} />}
+        {/* A refusal's sentence is all there is to it; its code would only repeat it. */}
+        {stopped === undefined || stopped.kind === 'refused' || isHomeUnreachable(stopped) ? null : <TaskWriteFailureDetails result={stopped} showReason={false} />}
       </Stack>
       <Row gap="xsmall" align="center">
         {press === undefined ? null : <Button size="small" variant="secondary" busy={props.busy} disabled={props.busy} onPress={press.run}
@@ -65,5 +68,8 @@ function useStoppedReason(text: PluginTranslate, stopped: Stopped | undefined): 
 
 /** The seat takes no room of its own: the card stands over the end of the story. */
 const SEAT_STYLE = Object.freeze({ height: 0, zIndex: 2 });
-const CARD_PLACE_STYLE = Object.freeze({ position: 'absolute' as const, left: 12, right: 12, bottom: 12 });
-const WORDS_STYLE = Object.freeze({ minWidth: 0, maxWidth: 420 });
+/** Past the page's own margins, so the card keeps 12 from the screen's edges on a phone. */
+const CARD_PLACE_STYLE = Object.freeze({ position: 'absolute' as const, left: -8, right: -8, bottom: 12 });
+/** The width of a phone, and no wider beside a list: one compact card in the middle. */
+const CARD_STYLE = Object.freeze({ width: '100%' as const, maxWidth: 420 });
+const WORDS_STYLE = Object.freeze({ minWidth: 0 });

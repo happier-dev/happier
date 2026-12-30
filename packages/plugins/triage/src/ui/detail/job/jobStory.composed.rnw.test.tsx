@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import type { PluginUiActionExecutionOptions, PluginUiActionInputFor, PluginUiActionReference, PluginUiActionResultFor, PluginUiHeldAction } from '@happier-dev/plugin-sdk/ui';
 import { PluginError, PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/plugin-sdk/errors';
 import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
@@ -44,19 +45,46 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   const onJobMenu: NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']> = items => { jobMenu = items; };
   let refuseEdit = false;
   let offline = false;
+  let failingLater: Promise<void> | undefined;
   const opens: unknown[] = [];
   const edits: Writes = [];
   const accepts: Writes = [];
   const creates: Writes = [];
   const notifications: string[] = [];
+  const presentActionFailure: PluginUiHeldAction['presentActionFailure'] = async failure => ({
+    reason: failure.errorCode === 'server_unreachable' ? 'Can’t reach this Home' : null,
+    nextStep: null, technicalDetails: [],
+  });
   const reorders: Array<ReturnType<typeof TodoReorderInputV1Schema.parse>> = [];
   let undoneOrder = inventory.filter(item => !item.done).map(item => item.id);
-  const deletions: Array<{ action: unknown; input: unknown }> = [];
   let cancelDelete = false;
   let refuseAccept = false;
+  let refuseDelete: 'task_graph_changed' | 'task_content_unavailable' | null = null;
+  let refuseDeleteOf: string | undefined;
+  let answering: Promise<void> | undefined;
+  const settleDeletion = { current: async (): Promise<unknown> => undefined };
+  let sendOnDeparture: (() => void) | undefined;
+  const sends: unknown[] = [];
   const expected = { children: 1, released: [], revision: 'phase-preview', group: true,
     parent: { taskId: job.id, title: job.title } } as const;
+  const decline = () => new PluginError({ code: 'denied', message: 'The person declined. Nothing changed.',
+    diagnostics: [{ severity: 'error', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE }] });
   const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: items, undoneOrder, completedOrder: [] });
+  function sendDeletion(input: unknown) {
+    const taskId = (input as { taskId: string }).taskId;
+    sends.push(input);
+    if (offline) return { status: 'failed', reason: 'server_unreachable' } as const;
+    if (refuseDelete !== null && (refuseDeleteOf ?? taskId) === taskId) return { status: 'refused', reason: refuseDelete } as const;
+    const parentId = todos.find(todo => todo.id === taskId)?.parentId;
+    todos = todos.filter(todo => todo.id !== taskId).map(todo => {
+      if (todo.parentId !== taskId) return todo;
+      const { parentId: _removed, ...child } = todo;
+      // The Home rewrites every Task it moves out.
+      const version = (child.version ?? 0) + 1;
+      return parentId === undefined ? { ...child, version } : { ...child, version, parentId };
+    });
+    return { status: 'deleted', scope, taskId } as const;
+  }
   async function observe(item: Task) {
     const ref = internalTaskRef(item.id, item.ownerAccountId ?? viewer, viewer);
     const { source: _source, ...localRef } = ref;
@@ -76,7 +104,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageJobNoticeSeat foot={null}><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu}
+    return <TriageJobNoticeSeat foot={null}><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
@@ -94,13 +122,29 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   await act(async () => { fixture = await createPluginUiTestkit({
     identity: { instanceId: 'job-story', mountNonce: 'job-story-composed' },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-    surface: context => React.cloneElement(surface({ ...context, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+    surface: context => React.cloneElement(surface({ ...context, activity: { active: true }, hostApi: {
+      ...context.hostApi,
+      async executeAction<TAction extends PluginUiActionReference>(action: TAction, input?: NoInfer<PluginUiActionInputFor<TAction>>, options?: PluginUiActionExecutionOptions) {
+        if (action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 && options?.onHeld && !cancelDelete) {
+          let finish!: (value: 'sent' | 'dropped') => void;
+          const decision = new Promise<'sent' | 'dropped'>(resolve => { finish = resolve; });
+          sendOnDeparture = () => finish('sent');
+          options.onHeld({ send: sendOnDeparture, drop: () => finish('dropped'), decision, presentActionFailure,
+            notify: message => { notifications.push(message); } });
+          const outcome = await decision;
+          sendOnDeparture = undefined;
+          if (outcome === 'dropped') throw decline();
+          // An admitted mutation reaches the Home even if the surface has disposed.
+          await answering;
+          return sendDeletion(input) as PluginUiActionResultFor<TAction>;
+        }
+        return context.hostApi.executeAction(action, input, options);
+      },
+    } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-    handlers: { presentActionFailure: async ({ failure }) => ({
-      reason: failure.errorCode === 'server_unreachable' ? 'Can’t reach this Home' : null, nextStep: null, technicalDetails: [],
-    }), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
+    handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
       if (action === 'tasks.internal.list') {
         lists += 1;
         if (failFirstList && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
@@ -119,15 +163,22 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
         return { status: 'applied' };
       }
       if (action === 'tasks.internal.delete' || action === 'tasks.internal.read' || action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1) {
-        deletions.push({ action, input });
         if (offline) return { status: 'failed', reason: 'server_unreachable' };
         if (action === 'tasks.internal.delete') return { kind: 'approval_request_created', artifactId: 'review', actionId: action };
-        if (action === 'tasks.internal.read') return { status: 'applied', scope, todo: build, preview: expected };
+        const taskId = (input as { taskId: string }).taskId;
+        if (action === 'tasks.internal.read') {
+          const todo = todos.find(item => item.id === taskId);
+          if (!todo) throw new Error('Expected to read a Task from the inventory');
+          const preview = taskId === job.id ? {
+            children: todos.filter(child => child.parentId === taskId).length, released: [], revision: 'job-preview', group: true,
+          } : taskId === build.id ? expected : {
+            children: 0, released: [], revision: 'task-preview', parent: { taskId: job.id, title: job.title },
+          };
+          return { status: 'applied', scope, todo, preview };
+        }
         // The App answers a declined question with a plain refusal and names the decline in its diagnostics.
-        if (cancelDelete) throw new PluginError({ code: 'denied', message: 'The person declined. Nothing changed.',
-          diagnostics: [{ severity: 'error', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE }] });
-        todos = todos.filter(todo => todo.id !== build.id).map(todo => todo.parentId === build.id ? { ...todo, parentId: job.id } : todo);
-        return { status: 'deleted', scope, taskId: build.id };
+        if (cancelDelete) throw decline();
+        return sendDeletion(input);
       }
       if (action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
         const request = TriageTransitionTaskActionInputV1Schema.parse(input);
@@ -144,7 +195,10 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
             return { status: 'applied', scope, todo };
           } } } } as unknown as TriageDataActionContext);
       }
-      if (offline) {
+      if (offline || failingLater !== undefined) {
+        const late = failingLater;
+        failingLater = undefined;
+        await late;
         const unreachable = { status: 'failed', reason: 'server_unreachable' };
         if (action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) return unreachable;
         const { entryRef: { source: _source, ...localRef }, fields } = TriageEditTaskActionInputV1Schema.parse(input);
@@ -184,8 +238,11 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, edits, accepts, creates, deletions, expected, notifications, reorders, getMenu: () => jobMenu,
-    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; }, comeBack: () => { offline = false; },
+  return { listReads: () => lists, opens, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
+    holdAnswer: () => { let answer!: () => void; answering = new Promise<void>(resolve => { answer = resolve; }); return () => act(async () => { answer(); }); }, settleDeletion,
+    leave: () => act(async () => { await fixture.dispose(); sendOnDeparture?.(); }), getMenu: () => jobMenu,
+    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
+    failNextLater: () => { let fail!: () => void; failingLater = new Promise<void>(resolve => { fail = resolve; }); return () => act(async () => { fail(); }); }, comeBack: () => { offline = false; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
 
@@ -403,36 +460,243 @@ it('describes the visible work without claiming the shared phase is done or show
   } finally { await ui.dispose(); }
 });
 
-it.each([true, false])('asks to delete a phase from its job row and leaves a decline silent (%s)', async cancelled => {
+it('keeps the phase and the card unchanged when the question is declined', async () => {
   const ui = await openStory(job, [job, build, review, empty]);
   try {
-    if (cancelled) ui.declineDelete();
-    const before = ui.listReads();
-    await pressLabel(`More for ${build.title}`);
-    const remove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => /Delete the phase/.test(node.textContent ?? ''))!;
-    await act(async () => { remove.click(); });
-    expect(ui.deletions).toEqual([
-      { action: 'tasks.internal.read', input: { taskId: build.id, preview: { kind: 'delete' } } },
-      { action: TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, input: { v: 1, taskId: build.id, expected: ui.expected } },
-    ]);
-    if (cancelled) {
-      expect(ui.listReads()).toBe(before);
-      expect(ui.notifications).toEqual([]);
-      const tasks = section('triage-job-sub-tasks');
-      expect(tasks.textContent).toContain(build.title);
-      expect(tasks.querySelector('[role="alert"]')).toBeNull();
-      expect(tasks.textContent).not.toMatch(/could not save|couldn’t be saved|cancelled|declined|not available/i);
-      expect(tasks.textContent).toContain('Add a phase');
-    } else {
-      expect(ui.listReads()).toBeGreaterThan(before);
-      expect(section('triage-job-sub-tasks').textContent).not.toContain(build.title);
-      expect(section('triage-job-notice').textContent).toContain(`“${build.title}” is deleted`);
-      expect(section('triage-job-notice').textContent).toContain('Its Task stands directly in the job.');
-      // The job's own page says it; the App's notice for a page that closes would say it twice.
-      expect(ui.notifications).toEqual([]);
-    }
+    ui.declineDelete();
+    await deletePhase(build.title);
+    expect(ui.sends).toEqual([]);
+    expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
+    expect(document.querySelector('[data-testid="triage-job-notice"]')).toBeNull();
   } finally { await ui.dispose(); }
 });
+
+it('shows the child directly in the job and Undo restores the phase without sending', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    await deletePhase(build.title);
+    expect(ui.sends).toEqual([]);
+    expect(section('triage-job-sub-tasks').textContent).not.toContain(build.title);
+    expect(section('triage-job-sub-tasks').textContent).toMatch(/No phase.*1 ready for review/s);
+    expect(section('triage-job-notice').textContent).toContain('Its Task stands directly in the job.');
+    await pressLabel('Undo');
+    expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
+    expect(ui.sends).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it.each(['Close', 'replacement', 'departure'])('sends the reviewed deletion exactly once on %s', async cause => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    await deletePhase(build.title);
+    expect(ui.sends).toEqual([]);
+    if (cause === 'Close') await pressLabel('Close');
+    if (cause === 'replacement') {
+      await pressLabel(`More for ${empty.title}`);
+      await pressMenuItem('Rename');
+    }
+    if (cause !== 'departure') expect(ui.sends).toEqual([{ v: 1, taskId: build.id, expected: ui.expected }]);
+    await ui.leave();
+    expect(ui.sends).toEqual([{ v: 1, taskId: build.id, expected: ui.expected }]);
+  } finally { await ui.dispose(); }
+});
+
+it.each([1, 2])('names the Tasks that no longer wait for a held leaf and restores it on Undo (%i)', async count => {
+  const leaf = task('leaf', 'Paint a sign', { parentId: job.id });
+  const waiters = Array.from({ length: count }, (_, index) =>
+    task(`waiter-${index}`, `Waiter ${index}`, { parentId: job.id, blockedBy: [leaf.id] }));
+  const ui = await openStory(job, [job, leaf, ...waiters]);
+  try {
+    await pressLabel(`More for ${leaf.title}`);
+    await pressMenuItem('Delete');
+    expect(section('triage-job-notice').textContent).toContain(count === 1
+      ? 'One Task doesn’t wait for it any more.' : '2 Tasks don’t wait for it any more.');
+    expect(section('triage-job-sub-tasks').textContent).not.toContain(leaf.title);
+    await pressLabel('Undo');
+    expect(section('triage-job-sub-tasks').textContent).toContain(leaf.title);
+    expect(ui.sends).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it('keeps the deletion while its card is hovered, then sends it once when the notice expires', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  vi.useFakeTimers();
+  try {
+    await deletePhase(build.title);
+    const card = section('triage-job-notice');
+    await act(async () => { card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(ui.sends).toEqual([]);
+    await act(async () => { card.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+    expect(ui.sends).toHaveLength(1);
+    expect(document.querySelector('[data-testid="triage-job-notice"]')).toBeNull();
+  } finally { vi.useRealTimers(); await ui.dispose(); }
+});
+
+it('offers the job without the deleted phase as a place to move to, and waits for the deletion before it moves', async () => {
+  const other = task('other-phase', 'Order the hangers', { parentId: job.id, group: true });
+  const ui = await openStory(job, [job, build, review, empty, other]);
+  try {
+    await deletePhase(empty.title);
+    await pressLabel(`More for ${build.title}`);
+    expect(ui.sends).toEqual([]);
+    await pressMenuItem(`Move after ${other.title}`);
+    expect(ui.sends).toHaveLength(1);
+    expect(ui.reorders).toHaveLength(1);
+    expect(section('triage-job-notice').textContent).toContain(`“${build.title}” moved`);
+    expect(section('triage-job-sub-tasks').textContent).not.toContain(empty.title);
+  } finally { await ui.dispose(); }
+});
+
+it('moves a Task out of the deleted phase although the deletion rewrote it', async () => {
+  const other = task('other-phase', 'Order the hangers', { parentId: job.id, group: true });
+  const ui = await openStory(job, [job, build, { ...review, version: 3 }, other, ...EXTRA_WORK]);
+  try {
+    await deletePhase(build.title);
+    await findTask(review.title);
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Move to another phase');
+    const to = [...section('triage-job-move').querySelectorAll<HTMLElement>('[role="button"], button')].find(node => node.textContent?.startsWith(other.title))!;
+    await act(async () => { to.click(); });
+    expect(ui.sends).toHaveLength(1);
+    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” is in ${other.title} now`);
+  } finally { await ui.dispose(); }
+});
+
+it('doesn’t move a Task that was chosen outside a phase the Home then kept', async () => {
+  const other = task('other-phase', 'Order the hangers', { parentId: job.id, group: true });
+  const ui = await openStory(job, [job, build, { ...review, version: 3 }, empty, other, ...EXTRA_WORK]);
+  try {
+    ui.refuseDelete('task_graph_changed', build.id);
+    const answer = ui.holdAnswer();
+    await deletePhase(build.title);
+    await findTask(review.title);
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Move to another phase');
+    const to = [...section('triage-job-move').querySelectorAll<HTMLElement>('[role="button"], button')].find(node => node.textContent?.startsWith(other.title))!;
+    await act(async () => { to.click(); });
+    await answer();
+    expect(ui.sends).toHaveLength(1);
+    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” didn’t move`);
+    expect(ui.notifications.join(' ')).toContain(`“${build.title}” is still there`);
+    expect(ui.edits).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it('offers no second try into a phase that was deleted while the first was on its way', async () => {
+  const ui = await openStory(job, [job, build, { ...review, version: 3 }, empty, ...EXTRA_WORK]);
+  try {
+    const fail = ui.failNextLater();
+    await findTask(review.title);
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Move to another phase');
+    const to = [...section('triage-job-move').querySelectorAll<HTMLElement>('[role="button"], button')].find(node => node.textContent?.startsWith(empty.title))!;
+    await act(async () => { to.click(); });
+    await findTask('');
+    await deletePhase(empty.title);
+    await fail();
+    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” didn’t move`);
+    expect(section('triage-job-notice').textContent).not.toContain('Try again');
+  } finally { await ui.dispose(); }
+});
+
+it('takes no further change while a deletion still waits for the one before it', async () => {
+  const other = task('other-phase', 'Order the hangers', { parentId: job.id, group: true });
+  const ui = await openStory(job, [job, build, { ...review, version: 3 }, empty, other, ...EXTRA_WORK]);
+  try {
+    const answer = ui.holdAnswer();
+    await deletePhase(empty.title);
+    await deletePhase(other.title);
+    await findTask(review.title);
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Move to another phase');
+    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” didn’t move`);
+    await findTask('');
+    await deletePhase(other.title);
+    expect(section('triage-job-notice').textContent).toContain(`“${other.title}” is still there`);
+    await answer();
+    expect(section('triage-job-notice').textContent).toContain(`“${other.title}” is deleted`);
+    expect(ui.edits).toEqual([]);
+  } finally { await ui.dispose(); }
+});
+
+it('still moves a Task out of its phase after the deletion question was declined', async () => {
+  const other = task('other-phase', 'Order the hangers', { parentId: job.id, group: true });
+  const ui = await openStory(build, [job, build, { ...review, version: 3 }, other]);
+  try {
+    ui.declineDelete();
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Delete');
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Move to another phase');
+    const to = [...section('triage-job-move').querySelectorAll<HTMLElement>('[role="button"], button')].find(node => node.textContent?.startsWith(other.title))!;
+    await act(async () => { to.click(); });
+    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” is in ${other.title} now`);
+  } finally { await ui.dispose(); }
+});
+
+it('keeps the reason of a refused deletion when the change after it succeeds', async () => {
+  const other = task('other-phase', 'Order the hangers', { parentId: job.id, group: true });
+  const ui = await openStory(job, [job, build, review, empty, other]);
+  try {
+    ui.refuseDelete('task_content_unavailable');
+    await deletePhase(empty.title);
+    await pressLabel(`More for ${build.title}`);
+    await pressMenuItem(`Move after ${other.title}`);
+    expect(section('triage-job-notice').textContent).toContain(`“${build.title}” moved`);
+    expect(ui.notifications).toEqual([`“${empty.title}” is still there\nOne of the Tasks involved can’t be read on this device.`]);
+    expect(section('triage-job-sub-tasks').textContent).toContain(empty.title);
+  } finally { await ui.dispose(); }
+});
+
+it('sends the deletion before the page writes something else about the job', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    await deletePhase(build.title);
+    expect(ui.sends).toEqual([]);
+    await act(async () => { await ui.settleDeletion.current(); });
+    expect(ui.sends).toHaveLength(1);
+    expect(document.querySelector('[data-testid="triage-job-notice"]')).toBeNull();
+  } finally { await ui.dispose(); }
+});
+
+it.each([true, false])('carries a graph refusal without another send when leaving is %s', async leaving => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    ui.refuseDelete();
+    await deletePhase(build.title);
+    if (leaving) {
+      await ui.leave();
+      expect(ui.notifications.join(' ')).toContain('is still there');
+      expect(ui.notifications.join(' ')).toContain('Something about it changed in the meantime.');
+    } else {
+      await pressLabel('Close');
+      expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
+      expect(section('triage-job-notice').textContent).toContain('is still there');
+      expect(section('triage-job-notice').textContent).toContain('Something about it changed in the meantime.');
+    }
+    expect(ui.sends).toHaveLength(1);
+  } finally { await ui.dispose(); }
+});
+
+it('carries the Home reachability reason after leaving with a held deletion', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    await deletePhase(build.title);
+    ui.goOffline();
+    await ui.leave();
+    expect(ui.sends).toHaveLength(1);
+    expect(ui.notifications).toEqual([`“${build.title}” is still there\nCan’t reach this Home`]);
+  } finally { await ui.dispose(); }
+});
+
+/** Enough work that the job offers its search: a phase's card doesn't list its Tasks, so they are found. */
+const EXTRA_WORK = Array.from({ length: 7 }, (_, index) => task(`extra-${index}`, `Extra work ${index}`, { parentId: build.id }));
+
+async function findTask(title: string) {
+  await typeIn(section('triage-job-sub-tasks').querySelector<HTMLInputElement>('input[placeholder="Find a Task"]')!, title);
+}
 
 async function deletePhase(title: string) {
   await pressLabel(`More for ${title}`);

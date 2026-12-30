@@ -261,7 +261,7 @@ export type { PluginUiMountContextV1 } from './hostApi.js';
 export type { PluginUiActionTransportResult } from './hostApi.js';
 export type { PluginUiActionReference } from './hostApi.js';
 export type { PluginUiActionInputFor } from './hostApi.js';
-export type { PluginUiActionExecutionOptions } from './hostApi.js';
+export type { PluginUiActionExecutionOptions, PluginUiHeldAction } from './hostApi.js';
 export type { PluginUiActionResultFor } from './hostApi.js';
 export type { SelectActionInputRequest } from './hostApi.js';
 export type { SelectActionInputResult } from './hostApi.js';

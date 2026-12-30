@@ -4,7 +4,7 @@ import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabase
 import { FileUploadSourceV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1, isCloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -203,6 +203,7 @@ import {
 } from './pluginSurfaceOpenableContent';
 import { createAttachOpenableContentToSessionHandler } from './attachOpenableContentToSession';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
+import { holdPluginSurfaceAction } from './holdPluginSurfaceAction';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { executePreparedPluginSurfaceAction, type PluginSurfaceSpokenActionRequest } from './pluginSurfaceActionPreparation';
 import { settlePluginAccountExecution, type PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
@@ -401,6 +402,7 @@ export type PluginSurfaceClientActionBinding = Readonly<{
 /** The incumbent UI confirmation lifecycle, bound to one presenting owner. */
 export type PluginSurfaceActionCurrentIntentPresenter = (
     request: PluginActionCurrentIntentRequest<PluginUiActionProjection>,
+    options?: Readonly<{ heldWithUndo?: true }>,
 ) => Promise<PluginActionCurrentIntentResult>;
 
 const claimPressedSessionSend = Symbol('claimPressedSessionSend');
@@ -443,6 +445,8 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     managedBootstrapCredential?: import('@happier-dev/protocol/actions/executor/types').ManagedBootstrapCredentialInvocationBinding;
     /** Trusted mounted renderer activity, carried only by this finite request. */
     activeMountedUi?: true;
+    onHeld?: PluginUiActionExecutionOptions['onHeld'];
+    mountedDepartureSignal?: AbortSignal;
     /** The native selection outlives its finite Action and owns the shared detail snapshot. */
     mountedSelectionSignal?: AbortSignal;
     /** The installed web bridge admitted this finite request from the active guest. */
@@ -2064,7 +2068,9 @@ async function executeClientContributedAction(
     const requestCurrentIntent: PluginSurfaceActionCurrentIntentPresenter = async request => {
         const decision = input.hostAction?.context?.interactivePresentation === 'unavailable'
             ? { status: 'unavailable' as const, code: 'action_interactive_review_required' }
-            : await resolveCurrentIntentPresenter(input, projectedAction, invocationSurface)(request);
+            : await resolveCurrentIntentPresenter(input, projectedAction, invocationSurface)(
+                request, input.onHeld ? { heldWithUndo: true } : undefined,
+            );
         if (decision.status === 'approved' && decision.fingerprint === request.fingerprint) {
             const wrapper = { action: identity, ...(request.input === undefined ? {} : { input: request.input }) };
             const inputDigest = fingerprintPluginAccountActionConfirmation({ input: wrapper, pluginId: identity.pluginId });
@@ -2626,6 +2632,28 @@ async function executeClientContributedAction(
                     executeLocal: () => executeHandler(messageAction) });
             };
             const reference = current.binding.messageActionReference;
+            if (input.onHeld && input.mountedDepartureSignal && accountExecutionLifetime) {
+                const accountLifetime = current.registration.accountLifetime;
+                if (!accountLifetime || reference) {
+                    accountExecutionRetirement?.dispose();
+                    accountExecutionLifetime.dispose();
+                    throw new PluginError({ code: 'plugin_surface_held_action_unavailable' });
+                }
+                return holdPluginSurfaceAction({
+                    requestId: input.actionRequestId!,
+                    pluginId: identity.pluginId,
+                    onHeld: input.onHeld,
+                    departureSignals: input.signal ? [input.mountedDepartureSignal, input.signal] : [input.mountedDepartureSignal],
+                    accountSignal: accountExecutionLifetime.signal,
+                    accountIsCurrent: () => accountLifetime.isCurrent(),
+                }).then(decision => {
+                    if (decision === 'sent') return invokeHandler();
+                    throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE });
+                }).finally(() => {
+                    accountExecutionRetirement?.dispose();
+                    accountExecutionLifetime.dispose();
+                });
+            }
             if (!reference) return invokeHandler();
             const accountOrigin = readPluginUiAccountExecutableOrigin(current.action);
             const messageInvocation = input.invocation?.kind === 'hostPresentedMessage' ? input.invocation
@@ -2833,6 +2861,7 @@ export async function dispatchPluginSurfaceAction(
         ? PluginInvocableActionIdSchema.safeParse(input.action)
         : null;
     if (hostActionId?.success) {
+        if (input.onHeld) return failure('unavailable', 'plugin_surface_held_action_unavailable');
         if (input.requiredReadOnly || input.readObservation) return failure('denied', 'plugin_action_read_only_required');
         if (input.admissionOnly) return failure('invalid_payload', 'plugin_surface_admission_contributed_action_required');
         if (input.targetedOperation || input.selectedActionInput) {
@@ -3171,6 +3200,15 @@ async function executeContributedAction(
 ): Promise<PluginSurfaceActionDispatchOutcome> {
     const identity = resolveContributedActionIdentity(input);
     if (!identity) return failure('invalid_payload', 'plugin_surface_action_reference_invalid');
+    if (input.onHeld && (identity.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+        || identity.localId !== TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 || !input.actionRequestId
+        || !input.mountedDepartureSignal || input.mountedDepartureSignal.aborted
+        || input.invocation || input.admissionOnly || input.readObservation || input.sessionAddress
+        || input.targetedOperation || input.actionFile
+        || input.hostAction?.context?.approvedActionReplay || input.hostAction?.context?.externalActionTarget
+        || !isOwnActivePage(input, identity, input.hostAction?.context))) {
+        return failure('unavailable', 'plugin_surface_held_action_unavailable');
+    }
     const foreignPage = readString(input.callerContributionLocalId)
         ? readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) : undefined;
     if (!foreignPage && input.environmentDatabaseTarget && input.hostAction && identity.pluginId === input.callerPluginId) {
@@ -3376,6 +3414,9 @@ async function executeContributedAction(
     if (accountExecution && input.readPluginUiProjection) {
         input = { ...input, pluginUiProjection: input.readPluginUiProjection() };
     }
+    if (input.onHeld && projectedAction?.execution.target !== 'account') {
+        return failure('unavailable', 'plugin_surface_held_action_unavailable');
+    }
     if (!projectedAction) {
         if (declaredAction?.execution.target === 'client' && input.expectedContributorOccurrenceId !== undefined
             && declaredAction.occurrenceId !== input.expectedContributorOccurrenceId) {
@@ -3474,6 +3515,7 @@ async function executeContributedAction(
                 && !resolveClientContributedActionSelection(input, identity, projectedAction))
             && !await resolvesAccountActionLocally({ accountScope: accountOrigin, action: identity,
                 execution: projectedAction.execution, input: settlement.input, context: input.hostAction?.context ?? {} }))) {
+        if (input.onHeld) return failure('unavailable', 'plugin_surface_held_action_unavailable');
         if (input.resourceCaller?.sessionId && isActionSessionReadSetV1(projectedAction.sessionTarget)) {
             return failure('unavailable', 'plugin_action_resource_placement_unavailable');
         }
@@ -3850,7 +3892,8 @@ export function createPluginSurfaceActionDispatchHandler(
         let connectionPendingEligible = false;
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
-            ...(!targetedOperation && !addressed && input.environmentDatabaseTarget
+            ...(options?.onHeld ? { onHeld: options.onHeld, mountedDepartureSignal: options.mountedDepartureSignal } : {}),
+            ...(!options?.onHeld && !targetedOperation && !addressed && input.environmentDatabaseTarget
                 ? { environmentDatabaseTarget: input.environmentDatabaseTarget } : {}),
             ...(source && options?.actionFile ? { actionFile: { source, file: options.actionFile } } : {}),
             ...(options?.activeMountedUi ? { activeMountedUi: true as const } : {}),

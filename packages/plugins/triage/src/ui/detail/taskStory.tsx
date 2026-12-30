@@ -70,6 +70,7 @@ export function TriageTaskStory(
     /** The detail is the page (a phone's column). */
     narrow?: boolean;
     onJobMenu?: React.ComponentProps<typeof TriageJobStory>['onMenu'];
+    settleJobDeletion?: React.ComponentProps<typeof TriageJobStory>['settleDeletion'];
   }>,
 ): React.ReactElement {
   const { entryRef, sourceInstanceId } = props;
@@ -77,7 +78,8 @@ export function TriageTaskStory(
   return (
     <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} read={props.jobRead}
       narrow={props.narrow === true} canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH}
-      {...(props.onJobMenu === undefined ? {} : { onMenu: props.onJobMenu })}>
+      {...(props.onJobMenu === undefined ? {} : { onMenu: props.onJobMenu })}
+      {...(props.settleJobDeletion === undefined ? {} : { settleDeletion: props.settleJobDeletion })}>
       {job => <TaskStoryBody {...props} job={job} />}
     </TriageJobStory>
   );

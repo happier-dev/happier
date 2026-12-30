@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceDataSet, usePresentationNoticeRetirement } from '@happier-dev/plugin-ui';
 import { Animated, Platform, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -281,26 +281,18 @@ function NoticeStack({ notices, visible, position, web, onLayout }: StackProps &
 
 function NoticeCard({ notice, leaving }: Readonly<{ notice: PresentationNotice; leaving: boolean }>) {
     const styles = stylesheet;
-    // Holding the existing lifetime open while one of its controls is focused or
-    // hovered keeps it from disappearing mid-use. This is the same one host
-    // lifecycle, not a second scheduler.
-    const [controlFocused, setControlFocused] = React.useState(false);
-    const [controlHovered, setControlHovered] = React.useState(false);
-    const controlEngaged = controlFocused || controlHovered;
     const { undo, action } = notice;
     const hasControl = undo !== undefined || action !== undefined;
+    const { setFocused: setControlFocused, setHovered: setControlHovered } = usePresentationNoticeRetirement(
+        notice, leaving || !shouldSchedulePresentationNoticeRetirement(notice) ? null : undo ? 'undo' : 'plain',
+        () => retirePresentationNotice(notice.key),
+    );
     React.useEffect(() => {
         if (!hasControl) {
             setControlFocused(false);
             setControlHovered(false);
         }
-    }, [hasControl]);
-
-    React.useEffect(() => {
-        if (leaving || !shouldSchedulePresentationNoticeRetirement(notice, controlEngaged)) return;
-        const timeout = setTimeout(() => retirePresentationNotice(notice.key), notice.undo ? 9_000 : 4_000);
-        return () => clearTimeout(timeout);
-    }, [notice, controlEngaged, leaving]);
+    }, [hasControl, setControlFocused, setControlHovered]);
 
     const press = (control: PresentationNoticeControl) => {
         if (leaving) return;

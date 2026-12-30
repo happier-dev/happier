@@ -6,7 +6,7 @@ import { isPersonalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
 import { buildTriageTaskTransitionV1 } from '../../../projection/taskTransitions.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { deleteTriageTask } from '../taskGraphActions.js';
+import { deleteTriageTask, type OnTriageTaskDeletionHeld } from '../taskGraphActions.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
 
@@ -44,8 +44,8 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     if (result.kind !== 'failed') refresh();
     return result;
   }
-  async function remove(task: TriageJobTask) {
-    const result = await deleteTriageTask(host, task.ref);
+  async function remove(task: TriageJobTask, onHeld: OnTriageTaskDeletionHeld) {
+    const result = await deleteTriageTask(host, task.ref, onHeld);
     if (result.kind === 'deleted' || result.kind === 'uncertain') refresh();
     return result;
   }

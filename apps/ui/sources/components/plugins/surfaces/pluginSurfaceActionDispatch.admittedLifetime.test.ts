@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { dispatchAppPageAction as dispatchPluginSurfaceAction, prepareAppPageHostRead as preparePluginSurfaceHostRead } from '@/dev/testkit/harness/appPluginPage';
@@ -172,4 +172,78 @@ it('admits a mounted Workflow history read through the Workflow Action owner', a
     const detail = await read('workflow.run.invocations.get');
     expect(detail).toMatchObject({ ok: false, reason: 'plugin_action_caller_forbidden' });
     expect(prepared).toHaveLength(1);
+});
+
+describe('held Task deletion lifetime', () => {
+    it('sends on a hidden tab and ignores a subsequent Close or departure', async () => {
+        const { Platform } = await import('react-native');
+        const { holdPluginSurfaceAction } = await import('./holdPluginSurfaceAction');
+        const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+        const departure = new AbortController();
+        const account = new AbortController();
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        vi.stubGlobal('document', document);
+        try {
+            const onHeld = vi.fn<Parameters<typeof holdPluginSurfaceAction>[0]['onHeld']>();
+            const outcome = holdPluginSurfaceAction({ requestId: 'delete', pluginId: 'happier.triage', onHeld, departureSignals: [departure.signal],
+                accountSignal: account.signal, accountIsCurrent: () => true });
+            const held = onHeld.mock.calls[0]![0];
+            const sent = vi.fn();
+            void outcome.then(result => { if (result === 'sent') sent(); });
+            document.dispatchEvent(new Event('visibilitychange'));
+            await Promise.resolve();
+            expect(sent).not.toHaveBeenCalled();
+            document.visibilityState = 'hidden';
+            document.dispatchEvent(new Event('visibilitychange'));
+            await expect(outcome).resolves.toBe('sent');
+            held.send();
+            departure.abort();
+            expect(sent).toHaveBeenCalledOnce();
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('holds through native inactivity and sends on background', async () => {
+        const { AppState, Platform } = await import('react-native');
+        const { holdPluginSurfaceAction } = await import('./holdPluginSurfaceAction');
+        const { createReactNativeAppStateEmitter } = await import('@/dev/testkit/runtime/reactNativeRuntime');
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        const appState = createReactNativeAppStateEmitter('inactive');
+        const restoreAppState = appState.install(AppState);
+        try {
+            const onHeld = vi.fn<Parameters<typeof holdPluginSurfaceAction>[0]['onHeld']>();
+            const outcome = holdPluginSurfaceAction({ requestId: 'delete', pluginId: 'happier.triage', onHeld, departureSignals: [],
+                accountSignal: new AbortController().signal, accountIsCurrent: () => true });
+            const held = onHeld.mock.calls[0]![0];
+            const sent = vi.fn();
+            void outcome.then(result => { if (result === 'sent') sent(); });
+            appState.emit('inactive');
+            await Promise.resolve();
+            expect(sent).not.toHaveBeenCalled();
+            appState.emit('background');
+            await expect(outcome).resolves.toBe('sent');
+            held.send();
+            expect(sent).toHaveBeenCalledOnce();
+        } finally {
+            restoreAppState();
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
+    });
+
+    it('drops the deletion when its original Account retires before departure', async () => {
+        const { holdPluginSurfaceAction } = await import('./holdPluginSurfaceAction');
+        const account = new AbortController();
+        const departure = new AbortController();
+        const onHeld = vi.fn<Parameters<typeof holdPluginSurfaceAction>[0]['onHeld']>();
+        const outcome = holdPluginSurfaceAction({ requestId: 'delete', pluginId: 'happier.triage', onHeld, departureSignals: [departure.signal],
+            accountSignal: account.signal, accountIsCurrent: () => !account.signal.aborted });
+        account.abort();
+        departure.abort();
+        onHeld.mock.calls[0]![0].send();
+        await expect(outcome).resolves.toBe('dropped');
+    });
 });

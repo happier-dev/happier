@@ -1167,10 +1167,11 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const custody = selectedInputs.settle(action, options?.selectedActionInput, consumeSelectedActionInput);
             if (!custody.ok) throwHostApiError('invalid_payload', [custody.reason]);
             const targetedSelection = custody.selected;
-            const requestOptions = options?.signal || options?.requestId || targetedSelection
+            const requestOptions = options?.signal || options?.requestId || options?.onHeld || targetedSelection
                 ? {
                     ...(options?.signal ? { signal: options.signal } : {}),
                     ...(options?.requestId ? { requestId: options.requestId } : {}),
+                    ...(options?.onHeld ? { onHeld: options.onHeld } : {}),
                     ...(targetedSelection
                         ? {
                             targetedOperation: targetedSelection.carrier.operation,

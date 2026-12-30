@@ -195,13 +195,18 @@ function readApprovalProviderModelName(scope: ServerAccountScope | null | undefi
     return resolveModelDisplayName(manual ?? { id }, staticModels);
 }
 
-async function readApprovalTaskName(reference: Extract<ApprovalReference, { kind: 'task' }>,
-    account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+export async function readApprovalTaskSnapshot(reference: Pick<Extract<ApprovalReference, { kind: 'task' }>, 'id' | 'ownerAccountId'>,
+    account: LazyActionAccountContext, signal?: AbortSignal) {
     const { executeInternalTaskHostAction } = await import('@/sync/ops/actions/internalTaskAction');
     const { id, ownerAccountId } = reference;
     const result = await executeInternalTaskHostAction({ actionId: INTERNAL_TASK_READ_ACTION_ID_V1,
         input: { taskId: id, ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, signal }, account).catch(() => null);
-    return result?.status === 'applied' && 'todo' in result ? result.todo.title.trim() || null : null;
+    return result?.status === 'applied' && 'todo' in result ? result.todo : null;
+}
+
+async function readApprovalTaskName(reference: Extract<ApprovalReference, { kind: 'task' }>,
+    account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    return (await readApprovalTaskSnapshot(reference, account, signal))?.title.trim() || null;
 }
 
 function readTaskReferenceText(name: string | null, literal: string, resolving = false): ApprovalReferenceReading {

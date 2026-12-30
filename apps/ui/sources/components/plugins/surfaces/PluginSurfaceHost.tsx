@@ -1147,9 +1147,15 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     });
     const presented = useLayoutPresentationActive();
     const activeUi = rendererMount.isCurrent() && props.interactionEnabled && presented;
-    const activeUiRef = React.useRef(false);
+    const activeUiRef = React.useRef<AbortController | null>(null);
     React.useLayoutEffect(() => {
-        activeUiRef.current = activeUi;
+        if (!activeUi) return;
+        const activity = new AbortController();
+        activeUiRef.current = activity;
+        return () => {
+            activeUiRef.current = null;
+            activity.abort();
+        };
     }, [activeUi]);
     const brokerServerId = canonicalIdentity.pluginId === SEO_PLUGIN_ID ? canonicalIdentity.accountLifetime?.scope.serverId : undefined;
     const connectedAccountBrokerConfigured = usePrivateBrokerConfigured(brokerServerId ?? '', brokerServerId !== undefined);
@@ -1252,7 +1258,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             surface,
             requestSurface: props.requestSurface,
             handleRequest: bindMountedPluginUiActivity(props.hostApi.handleRequest,
-                () => activeUiRef.current && rendererMount.isCurrent()),
+                () => activeUiRef.current !== null && rendererMount.isCurrent(),
+                () => activeUiRef.current?.signal),
             installedMethods: props.hostApi.installedMethods,
             getInstalledMethods: () => props.hostApi.installedMethods,
             getAdmissionMethods: () => props.hostApi.admissionMethods,

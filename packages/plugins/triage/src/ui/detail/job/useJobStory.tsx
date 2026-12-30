@@ -6,7 +6,7 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
-import { phaseNeighbours, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { buildTriageJobContext, phaseNeighbours, projectJobInventoryRemoval, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { useTriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
@@ -50,6 +50,8 @@ type StoryProps = Readonly<{
   onApplied: TriageDetailRefresh;
   /** Receives the menu entries of the opened Task; empty once it has none. */
   onMenu?: (items: readonly TriageJobMenuItem[]) => void;
+  /** Receives what sends a deletion the page still holds back, for the page's own writes beside the job. */
+  settleDeletion?: React.MutableRefObject<() => Promise<unknown>>;
   children: (job: TriageJobStoryParts | null) => React.ReactNode;
 }>;
 
@@ -69,6 +71,8 @@ export function TriageJobStory(props: StoryProps): React.ReactElement {
     : <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />;
 }
 
+const NONE_REMOVED: readonly string[] = Object.freeze([]);
+
 function emptyPhaseModel(root: TriageJobTask, job: TriageJobModel): TriageJobModel {
   return { root, phases: [], pieces: [], complete: job.complete,
     counts: Object.fromEntries(PIECE_GROUP_ORDER.map(group => [group, 0])) as Record<PieceGroup, number> };
@@ -83,10 +87,10 @@ function JobStory(props: StoryProps & Readonly<{
   activity: TriageJobRead['activity'];
   entryKey: string;
 }>): React.ReactElement {
-  const { shown, model, around, path, activity, entryKey, sourceInstanceId, narrow = false } = props;
+  const { path, activity, entryKey, sourceInstanceId, narrow = false } = props;
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
-  const words = useTriageJobWords(shown);
+  const words = useTriageJobWords(props.shown);
   const { text } = words;
   const self = useTriageSelfAssigneeLabel(accountScope?.accountId);
   const [view, setView] = React.useState<TriageJobViewV1>('list');
@@ -111,9 +115,21 @@ function JobStory(props: StoryProps & Readonly<{
   const start = useTriageJobStartHere();
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
 
-  const whole = around ?? props.read.job ?? shown;
+  const { lastRead } = props.read;
+  // While Undo can still take a deletion back, the page shows the job without it; the Home still has it.
+  const [removed, setRemoved] = React.useState<readonly string[]>(NONE_REMOVED);
+  const projected = React.useMemo(() => lastRead === undefined || removed.length === 0 ? null
+    : buildTriageJobContext(projectJobInventoryRemoval(lastRead, removed), props.entryRef, { activity }),
+  [activity, lastRead, props.entryRef, removed]);
+  const model = projected === null ? props.model
+    : projected.model ?? (props.model === null ? null : emptyPhaseModel(props.model.root, props.model));
+  const shown = model ?? projected?.job ?? props.shown;
+  const around = projected?.parent ?? props.around;
+  const whole = around ?? projected?.job ?? props.read.job ?? shown;
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
-  const editing = useTriageJobEditing(edits, words, around ?? shown, props.read.lastRead);
+  const editing = useTriageJobEditing(edits, words, around ?? shown, { entryKey, lastRead, setRemoved });
+  const { settleDeletion } = props;
+  React.useLayoutEffect(() => { if (settleDeletion !== undefined) settleDeletion.current = editing.settleDeletion; }, [editing.settleDeletion, settleDeletion]);
   const openedPhase = whole.phases.find(candidate => candidate.key === entryKey)?.task ?? null;
   const neighbour = openedPhase === null ? null : phaseNeighbours(whole, entryKey).before?.task ?? null;
   const openedPiece = whole.pieces.find(candidate => candidate.key === entryKey);

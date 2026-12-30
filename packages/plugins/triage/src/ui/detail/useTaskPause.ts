@@ -26,10 +26,12 @@ export function isTaskConfirmationDeclined(error: unknown): boolean {
   return isPluginActionConfirmationDeclined(projectPluginActionRejectionV1(error, (_key, fallback) => fallback ?? ''));
 }
 
-export function useTriageTaskPause({ entryRef, taskId, version, onApplied }: Readonly<{
+export function useTriageTaskPause({ entryRef, taskId, version, before, onApplied }: Readonly<{
   entryRef: TriageEntryRefV1;
   taskId: string;
   version?: number;
+  /** Settles what the page still holds back, so the pause meets the job as it then is. */
+  before?: () => Promise<unknown>;
   onApplied: () => void | Promise<void>;
 }>) {
   const host = usePluginHostApi();
@@ -77,11 +79,15 @@ export function useTriageTaskPause({ entryRef, taskId, version, onApplied }: Rea
     return refusal;
   };
   return {
-    prepare, action, onSettled: (execution: PluginUiActionControlExecution) => finish(hostTaskExecution(execution)), busy, failure,
+    prepare: async (change: Parameters<typeof prepare>[0], signal: AbortSignal) => {
+      await before?.();
+      // The button went away meanwhile, and nobody would settle what begins now.
+      return signal.aborted ? null : prepare(change);
+    }, action, onSettled: (execution: PluginUiActionControlExecution) => finish(hostTaskExecution(execution)), busy, failure,
     apply: async (change: Parameters<typeof prepare>[0]) => {
       const prepared = prepare(change);
       if (prepared === null) return null;
-      const execution = await host.executeAction(action, prepared.input)
+      const execution = await Promise.resolve(before?.()).then(() => host.executeAction(action, prepared.input))
         .then(result => ({ ok: true as const, result }), error => ({ ok: false as const, error }));
       const refusal = finish(execution);
       // Saved is answered with the page showing it; otherwise a field falls back to the words from before.

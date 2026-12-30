@@ -446,6 +446,17 @@ export const PreparedReviewWorkspaceResultSchema: PluginUiSchema<PreparedReviewW
     canonicalPluginUiPreparedReviewWorkspaceResultV1Schema;
 export type EphemeralInputSettlement = PluginUiEphemeralInputSettlementV1;
 
+/** A mounted Action admitted for the exact input shown in an Undo notice. */
+export type PluginUiHeldAction = Readonly<{
+    send(): void;
+    drop(): void;
+    decision: Promise<'sent' | 'dropped'>;
+    /** Read the App's presentation of the settled failure after the surface has gone. */
+    presentActionFailure: NonNullable<PluginUiHostApi['presentActionFailure']>;
+    /** Report a settled failure after this surface has gone, while its Account is still current. */
+    notify(message: string): void;
+}>;
+
 /**
  * The exact target-scoped settlement an outer contributed Action may consume.
  * It is transient host-selection data, never part of the Action input payload.
@@ -453,6 +464,8 @@ export type EphemeralInputSettlement = PluginUiEphemeralInputSettlementV1;
 export type PluginUiActionExecutionOptions = Omit<ActionExecutionOptions, 'machineId'> & Readonly<{
     /** Observe the issued host request identity without changing the Action result. */
     onIssued?: (requestId: string) => void;
+    /** Same-realm job page only. Called after admission, before the exact Action is sent. */
+    onHeld?: (held: PluginUiHeldAction) => void;
     /** Browser-selected file for the input's source descriptor. The mounted host owns finite delivery. */
     file?: Blob;
     /** Exact invocation identity for observing or stopping this Action operation. */

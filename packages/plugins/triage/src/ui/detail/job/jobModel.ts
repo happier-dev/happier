@@ -154,6 +154,43 @@ function affectedHeldCounts(previous: ProjectedGraph | undefined, next: Projecte
   return affected;
 }
 
+export function jobInventoryTaskKey(task: Task, viewer: string): string {
+  return triageEntryRowKey(internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer));
+}
+
+export function countJobTaskWaiters(list: TaskList, key: string): number {
+  const viewer = list.scope.accountId;
+  return list.todos.filter(task => task.blockedBy?.some(blocker =>
+    triageEntryRowKey(internalTaskBlockerRef(blocker, task.ownerAccountId ?? viewer, viewer)) === key)).length;
+}
+
+/** Project the places of the visible rows while the write waits. The authoritative read supplies readiness. */
+export function projectJobInventoryRemoval(list: TaskList, removed: readonly string[]): TaskList {
+  const viewer = list.scope.accountId;
+  const byKey = new Map(list.todos.map(task => [jobInventoryTaskKey(task, viewer), task]));
+  const hidden = new Set(removed);
+  return { ...list, todos: list.todos.flatMap(task => {
+    if (hidden.has(jobInventoryTaskKey(task, viewer))) return [];
+    const owner = task.ownerAccountId ?? viewer;
+    let parentId = task.parentId;
+    let hold = task.hold;
+    while (parentId !== undefined) {
+      const parentKey = triageEntryRowKey(internalTaskRef(parentId, owner, viewer));
+      const parent = byKey.get(parentKey);
+      if (!hidden.has(parentKey) || parent === undefined) break;
+      parentId = parent.parentId;
+      hold ??= parent.hold;
+    }
+    const blockedBy = task.blockedBy?.filter(blocker =>
+      !hidden.has(triageEntryRowKey(internalTaskBlockerRef(blocker, owner, viewer))));
+    if (parentId === task.parentId && blockedBy?.length === task.blockedBy?.length) return [task];
+    // The deletion rewrites this Task too, so the version read before it is no longer one to compare with.
+    const { parentId: _parent, version: _version, ...fields } = task;
+    return [{ ...fields, ...(parentId === undefined ? {} : { parentId }), ...(hold === undefined ? {} : { hold }),
+      ...(blockedBy === undefined ? {} : { blockedBy }) }];
+  }) };
+}
+
 function indexTasks(list: TaskList) {
   const viewer = list.scope.accountId;
   const rows = new Map<string, Row>();

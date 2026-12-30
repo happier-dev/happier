@@ -11,7 +11,9 @@ export function canMoveTriageJobPiece(job: TriageJobModel, piece: TriageJobPiece
   return piece.phaseKey !== job.root.key || job.phases.some(phase => phase.task !== null);
 }
 
-export type TriageJobMoveSelection = Readonly<{ job: TriageJobModel; piece: TriageJobPiece }>;
+export type TriageJobMoveSelection = Readonly<{ job: TriageJobModel; piece: TriageJobPiece;
+  /** Whether the Home kept the phase the job is shown without, with this Task in it. */
+  kept: Promise<boolean> }>;
 
 /** The job's phases with the one the Task stands in marked, and the job itself last. One press moves it. */
 export function TriageJobMoveWindow(props: Readonly<{

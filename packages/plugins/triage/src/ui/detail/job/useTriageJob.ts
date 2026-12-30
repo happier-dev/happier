@@ -10,7 +10,7 @@ import type { TriageTaskInventory } from './useTriageTaskInventory.js';
 export type TriageJobRead = TriageJobContext & Readonly<{
   pending: boolean;
   /** Changes with every list that arrived, also when nothing in this job did. */
-  lastRead: unknown;
+  lastRead: TriageTaskInventory['list'];
   activity: ReadonlyMap<string, TriageJobPieceActivity>;
 }>;
 

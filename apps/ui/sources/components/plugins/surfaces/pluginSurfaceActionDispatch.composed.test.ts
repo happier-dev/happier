@@ -8891,6 +8891,55 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
+    it.each(['Undo', 'departure'] as const)('holds an admitted Job deletion through %s', async decision => {
+        const { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1: localId, TriageDeleteTaskActionInputV1Schema,
+            TriageDeleteTaskActionResultV1Schema } = await import('../../../../../../packages/plugins/triage/src/actions/tasksProtocol');
+        const { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1: pluginId } = await import('@happier-dev/triage-protocol/v1');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
+        const mount = new AbortController();
+        const value = { v: 1 as const, taskId: 'phase', expected: { revision: 'reviewed', children: 1, released: [] } };
+        const run = vi.fn(async (_input: unknown) => ({ status: 'refused', reason: 'task_graph_changed' }));
+        const activation = createClientActionActivation({
+            pluginId, localId, accountPlacement: true, invokingUi: true, accountLifetime: lifetime,
+            dangerLevel: 'destructive', confirmation: { title: 'Delete this phase?' }, surfaces: ['ui'],
+            inputSchema: TriageDeleteTaskActionInputV1Schema.jsonSchema, outputSchema: TriageDeleteTaskActionResultV1Schema.jsonSchema,
+            accountHandler: run,
+        });
+        const onHeld = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiActionExecutionOptions['onHeld']>>();
+        const ask = vi.fn(async ({ fingerprint }: { fingerprint: string }) => ({ status: 'approved' as const, fingerprint }));
+        try {
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }]);
+            const outcome = dispatchPluginSurfaceAction({
+                action: { pluginId, localId }, input: value, actionRequestId: 'delete-phase', originSurface: 'ui',
+                activeMountedUi: true, callerPageOrigin: { kind: 'account' }, callerPluginId: pluginId,
+                callerContributionLocalId: 'entry-details', callerBinding: mountedCallerBinding({ pluginId, contributionLocalId: 'entry-details' }),
+                clientAction: {}, actionAccountLifetime: lifetime, pluginUiProjection: activation.projection,
+                resolveContributedAction: resolveExactClientAction(activation.action),
+                hostAction: { execute: vi.fn(), context: { surface: 'ui', authority: 'present_user',
+                    serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                    runtimeAccountId: lifetime.scope.accountId, serverIdentityId: home.serverIdentityId } },
+                requestCurrentIntent: ask, onHeld, mountedDepartureSignal: mount.signal, signal: mount.signal,
+            });
+            await vi.waitFor(() => expect(onHeld).toHaveBeenCalledOnce());
+            expect(ask).toHaveBeenCalledWith(expect.objectContaining({ input: value }), { heldWithUndo: true });
+            expect(run).not.toHaveBeenCalled();
+            const [held] = onHeld.mock.calls[0]!;
+            if (decision === 'Undo') held.drop();
+            mount.abort();
+            if (decision === 'departure') {
+                held.send();
+                await expect(outcome).resolves.toMatchObject({ ok: true, result: { status: 'refused', reason: 'task_graph_changed' } });
+                expect(run).toHaveBeenCalledOnce();
+                expect(run.mock.lastCall?.[0]).toEqual(value);
+            } else {
+                await expect(outcome).resolves.toMatchObject({ ok: false });
+                expect(run).not.toHaveBeenCalled();
+            }
+        } finally { mount.abort(); await activation.composition.unload(); lifetime.retire(); }
+    });
+
     it('saves a real Triage view once in the browser when the only own Machine is offline', async () => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
         const { TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1: localId, TriageAdministerSavedViewInputV1Schema } =

@@ -51,6 +51,49 @@ it('names the job an inherited pause comes from, and offers a reader nothing to 
   expect(await fixture.queryByRole('button', { name: 'Allow new work' })).toBeUndefined();
 });
 
+it('waits with the pause for what the page still sends first', async () => {
+  let settle!: () => void;
+  const before = new Promise<void>(resolve => { settle = resolve; });
+  function Page() {
+    const pause = useTriageTaskPause({
+      entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'job-1' }, taskId: 'job-1',
+      before: () => before, onApplied: () => {},
+    });
+    return <TriageTaskPauseBanner at={Date.now()} working={0} onSayWhy={async words => await pause.apply({ hold: { reason: words } }) === null} />;
+  }
+  const writes: unknown[] = [];
+  await mount('after', <Page />, writes);
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Say why"]')!;
+  await act(async () => {
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Until Sam has read it');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { field.blur(); });
+  expect(writes).toHaveLength(0);
+  await act(async () => { settle(); });
+  expect(writes).toHaveLength(1);
+});
+
+it('waits with "Allow new work" for what the page still sends first', async () => {
+  let settle!: () => void;
+  const before = new Promise<void>(resolve => { settle = resolve; });
+  function Page() {
+    const pause = useTriageTaskPause({
+      entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'job-1' }, taskId: 'job-1',
+      before: () => before, onApplied: () => {},
+    });
+    return <TriageTaskPauseBanner at={Date.now()} working={0} allow={{ action: pause.action, disabled: pause.busy,
+      controller: { prepare: ({ signal }) => pause.prepare({ hold: null }, signal), onSettled: pause.onSettled } }} />;
+  }
+  const writes: unknown[] = [];
+  const fixture = await mount('allow-after', <Page />, writes);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Allow new work' })); });
+  expect(writes).toHaveLength(0);
+  await act(async () => { settle(); });
+  expect(writes).toHaveLength(1);
+});
+
 it('keeps the typed reason in its field while the page still reads the Task again', async () => {
   let read!: () => void;
   const reading = new Promise<void>(resolve => { read = resolve; });

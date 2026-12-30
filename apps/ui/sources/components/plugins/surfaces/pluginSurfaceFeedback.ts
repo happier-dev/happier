@@ -23,7 +23,7 @@ import { INTERNAL_TASK_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { readTaskDeletionQuestion } from '@/components/approvals/taskDeletionReview';
+import { canSkipHeldTaskDeletionQuestion, readTaskDeletionQuestion } from '@/components/approvals/taskDeletionReview';
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
 import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -250,6 +250,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     accountScope?: ServerAccountScope;
     /** The person asked for this from the form that showed the full content. */
     composedByPerson?: boolean;
+    heldWithUndo?: true;
 }>, request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
     if (request.action.pluginId === INTERNAL_TASK_SOURCE_V1.pluginId && request.action.id === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1
         && request.input && typeof request.input === 'object' && 'v' in request.input) {
@@ -258,8 +259,9 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         if (task?.expected) {
             const scope = input.accountScope;
             let reading = { text: task.taskId, named: false };
+            let skipQuestion = false;
             if (scope) {
-                const [{ captureLazyActionAccountContext }, { readActionApprovalSubject }, { readApprovalReferenceForConfirmation }] = await Promise.all([
+                const [{ captureLazyActionAccountContext }, { readActionApprovalSubject }, { readApprovalReferenceForConfirmation, readApprovalTaskSnapshot }] = await Promise.all([
                     import('@/sync/ops/actions/actionAccountContext'), import('@/components/approvals/actionApprovalPresentation'),
                     import('@/components/approvals/approvalReferenceReading'),
                 ]);
@@ -267,12 +269,26 @@ export async function preparePluginActionConfirmation(input: Readonly<{
                 if (account) {
                     try {
                         const reference = readActionApprovalSubject({ actionId: INTERNAL_TASK_DELETE_ACTION_ID_V1, actionArgs: task, serverId: scope.serverId });
-                        reading = await readApprovalReferenceForConfirmation(reference, account, request.signal);
+                        if (input.heldWithUndo && reference?.kind === 'task') {
+                            const snapshot = await readApprovalTaskSnapshot(reference, account, request.signal);
+                            const title = snapshot?.title.trim();
+                            if (title) reading = { text: title, named: true };
+                            skipQuestion = await canSkipHeldTaskDeletionQuestion(task.expected, snapshot, async () => {
+                                const { executeInternalTaskHostAction } = await import('@/sync/ops/actions/internalTaskAction');
+                                const { taskId, ownerAccountId } = task;
+                                const access = await executeInternalTaskHostAction({ actionId: 'tasks.internal.grants',
+                                    input: { taskId, ...(ownerAccountId === undefined ? {} : { ownerAccountId }) },
+                                    signal: request.signal }, account).catch(() => null);
+                                return access?.status === 'access' && access.access === 'owner' && access.grants.length === 0;
+                            });
+                        } else {
+                            reading = await readApprovalReferenceForConfirmation(reference, account, request.signal);
+                        }
                     } finally { account.dispose(); }
                 }
             }
             if (!input.isCurrent() || request.signal?.aborted) return null;
-            return readTaskDeletionQuestion(task.expected, reading);
+            return { ...readTaskDeletionQuestion(task.expected, reading, input.heldWithUndo), skipQuestion };
         }
     }
     const projection = input.pluginUiProjection;
@@ -364,21 +380,25 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
     fromAnotherPerson?: boolean;
 }>): (
     request: PluginActionCurrentIntentRequest<PluginProjectedActionV2>,
+    options?: Readonly<{ heldWithUndo: true }>,
 ) => Promise<PluginActionCurrentIntentResult> {
     const interactions = createAppShellTransientInteractions({
         requester: input.requester,
         signal: input.signal ?? new AbortController().signal,
         isCurrent: input.isCurrent,
     });
-    return async (request) => {
+    return async (request, options) => {
         if (!input.isCurrent()) {
             return Object.freeze({
                 status: 'unavailable' as const,
                 code: 'plugin_action_generation_retired',
             });
         }
-        const presentation = await preparePluginActionConfirmation(input, request);
+        const presentation = await preparePluginActionConfirmation(options ? { ...input, ...options } : input, request);
         if (!presentation) return { status: 'unavailable', code: 'plugin_action_generation_retired' };
+        if ('skipQuestion' in presentation && presentation.skipQuestion) {
+            return { status: 'approved', fingerprint: request.fingerprint };
+        }
         const { title, confirmLabel, destructive } = presentation;
         const message = input.fromAnotherPerson
             ? [t('actionConfirmations.buttonFromAnotherPerson'), presentation.message].join('\n\n') : presentation.message;

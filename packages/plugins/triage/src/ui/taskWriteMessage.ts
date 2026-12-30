@@ -1,4 +1,4 @@
-import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { presentActionFailure, type PluginUiActionFailureV1, type PluginUiHeldAction, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -25,6 +25,8 @@ export function taskRefusalSentence(text: PluginTranslate, result: TaskWritePres
   if (result.kind !== 'refused') return undefined;
   switch (result.reason) {
     case 'task_share_required': return text('plugins.triage.tasks.write.shareFirst', 'This person can’t edit the Task yet. Share it as “Can edit” first.');
+    case 'task_graph_changed': return text('plugins.triage.tasks.write.graphChanged', 'Something about it changed in the meantime. Look at it again first.');
+    case 'task_content_unavailable': return text('plugins.triage.tasks.write.contentUnavailable', 'One of the Tasks involved can\u2019t be read on this device.');
     case 'task_version_conflict': return text('plugins.triage.tasks.write.versionConflict', 'This task changed while you were editing.');
     case 'task_dependency_cycle': return text('plugins.triage.tasks.write.dependencyCycle', 'These Tasks would wait for each other, and none of them could start.');
     case 'task_blocker_added_after_start': return text('plugins.triage.tasks.write.blockerAfterStart', 'Work on it has begun, and it goes on. Only what hasn\u2019t begun can wait for something new.');
@@ -64,15 +66,16 @@ export function isHomeUnreachable(result: Exclude<TaskWritePresentationResult, {
 }
 
 /** Use the same host failure presentation as the Task page and pause form. */
-export async function taskWriteNoticeMessage(host: PluginUiHostApi, text: PluginTranslate,
+export async function taskWriteNoticeMessage(host: PluginUiHostApi | Pick<PluginUiHeldAction, 'presentActionFailure'>, text: PluginTranslate,
   result: Exclude<TaskWritePresentationResult, { kind: 'applied' }>, context: TaskWriteMessageContext): Promise<string> {
   const fallback = taskWriteMessage(text, result, context);
   if (result.kind !== 'failed' || result.failure?.code === undefined) return fallback;
   const { code, requestId } = result.failure;
-  const presentation = await presentActionFailure(host, { ok: false, errorCode: code,
+  const failure: PluginUiActionFailureV1 = { ok: false, errorCode: code,
     ...(result.message === undefined ? {} : { message: result.message }),
     ...((result.requestId ?? requestId) === undefined ? {} : { requestId: result.requestId ?? requestId }),
-  }).catch(() => null);
+  };
+  const presentation = await ('version' in host ? presentActionFailure(host, failure) : host.presentActionFailure(failure)).catch(() => null);
   if (presentation?.reason == null || presentation.reason === code) return fallback;
   return [presentation.reason, presentation.nextStep].filter(line => line != null).join(' ');
 }

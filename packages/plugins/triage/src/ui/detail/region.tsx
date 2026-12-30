@@ -1449,7 +1449,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     || taskReview?.pauseAccess === 'edit' || taskReview?.pauseAccess === 'admin');
   const terminalTask = snapshot?.state.presentation === 'resolved' || snapshot?.state.presentation === 'closed'
     || (snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'task_terminal');
+  const settleJobDeletion = React.useRef<() => Promise<unknown>>(async () => {});
   const taskPause = useTriageTaskPause({
+    before: () => settleJobDeletion.current(),
     entryRef: row.entryRef, taskId: pause?.taskId ?? row.entryRef.entryId,
     ...(snapshot?.version === undefined ? {} : { version: snapshot.version }),
     onApplied: async () => { await Promise.all([completePostMutation(), props.onTaskGraphChanged?.()]); },
@@ -1463,7 +1465,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const allowControl = {
     action: taskPause.action, disabled: taskPause.busy,
     controller: {
-      prepare: () => taskPause.prepare({ hold: null }),
+      prepare: ({ signal }: Readonly<{ signal: AbortSignal }>) => taskPause.prepare({ hold: null }, signal),
       onSettled: taskPause.onSettled,
     },
   };
@@ -1672,6 +1674,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         jobRead={job}
         narrow={props.pushed === true}
         onJobMenu={setJobMenu}
+        settleJobDeletion={settleJobDeletion}
         onApplied={completePostMutation}
         review={taskReview}
         {...(pauseContent === undefined ? {} : { pause: pauseContent })}

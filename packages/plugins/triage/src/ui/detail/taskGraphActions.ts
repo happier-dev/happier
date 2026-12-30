@@ -1,6 +1,6 @@
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiHeldAction, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TriageDeleteTaskActionResultV1Schema } from '../../actions/tasksProtocol.js';
@@ -68,14 +68,21 @@ export function triageTaskDeletedDetail(text: PluginTranslate, count: TriagePlur
   ].join('\n');
 }
 
+export type OnTriageTaskDeletionHeld = (
+  held: PluginUiHeldAction,
+  expected: Extract<Awaited<ReturnType<typeof readTriageTaskGraphPreview>>, { kind: 'preview' }>['expected'],
+) => void;
+
 /** Each attempt reviews the current consequence. An outdated confirmation cannot authorize a different graph. */
-export async function deleteTriageTask(host: TaskActions, entryRef: TriageEntryRefV1) {
+export async function deleteTriageTask(host: TaskActions, entryRef: TriageEntryRefV1, onHeld?: OnTriageTaskDeletionHeld) {
   const address = internalTaskActionAddress(entryRef);
   if (address === null) return { kind: 'refused', reason: 'unsupportedField' } as const;
   const attempt = async () => {
     const preview = await readTriageTaskGraphPreview(host, entryRef, { kind: 'delete' });
     if (preview.kind !== 'preview') return preview;
-    const value = await host.executeAction(TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, { v: 1, ...address, expected: preview.expected });
+    const input = { v: 1, ...address, expected: preview.expected } as const;
+    const value = onHeld === undefined ? await host.executeAction(TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, input)
+      : await host.executeAction(TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, input, { onHeld: held => onHeld(held, preview.expected) });
     if (isPluginActionApprovalRequestCreated(value)) return { kind: 'refused', reason: 'approvalRequired' } as const;
     const result = TriageDeleteTaskActionResultV1Schema.parse(value);
     return result.status === 'deleted' ? { kind: 'deleted', parent: preview.expected.parent, children: preview.expected.children,
@@ -83,7 +90,7 @@ export async function deleteTriageTask(host: TaskActions, entryRef: TriageEntryR
   };
   try {
     const result = await attempt();
-    return result.kind === 'refused' && result.reason === 'task_graph_changed' ? await attempt() : result;
+    return onHeld === undefined && result.kind === 'refused' && result.reason === 'task_graph_changed' ? await attempt() : result;
   } catch (error) {
     if (isTaskConfirmationDeclined(error)) return { kind: 'cancelled' } as const;
     return triageTaskWriteInvocationFailureV1(error);
