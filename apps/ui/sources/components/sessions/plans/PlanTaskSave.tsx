@@ -8,6 +8,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { PlanTaskSaveState } from './planTaskSaveState';
+import { PlanVersionChangeView } from './PlanVersionChangeView';
 
 type Line = Readonly<{ icon: IconName; title: string; detail?: string }>;
 
@@ -28,7 +29,8 @@ function lineFor(state: PlanTaskSaveState, count: number, jobTitle: string | und
         case 'absent': return { icon: 'warning-circle', title: t('session.planOutput.notSaved'), detail: t('session.planOutput.notSavedDetail') };
         case 'refused': return { icon: 'warning-circle', title: t('session.planOutput.nothingAdded'), detail: refusalWords(state.reason) };
         case 'saved': return { icon: 'check-square', title: t('session.planOutput.tasksSaved', { count: state.count }), ...(state.fromEarlierPlan ? { detail: t('session.planOutput.savedFromEarlier') } : {}) };
-        case 'changed': return { icon: 'warning-circle', title: t('session.planOutput.savedPlanChanged') };
+        case 'changed': return { icon: 'warning-circle', title: t('session.planOutput.savedPlanChanged'),
+            ...(state.look === 'reading' ? { detail: t('session.planOutput.comparingVersions') } : state.look === 'failed' ? { detail: t('session.planOutput.changesUnavailable') } : {}) };
         case 'deleted': return { icon: 'warning-circle', title: t('session.planOutput.savedJobDeleted'), detail: t('session.planOutput.nothingAdded') };
     }
 }
@@ -43,6 +45,10 @@ export function PlanTaskSave(props: Readonly<{
     onCheck?: () => void | Promise<void>;
     onOpen?: () => void;
     onSaveAsNew?: () => void | Promise<void>;
+    /** Compares this plan with the saved job. Changes nothing. */
+    onCompare?: () => void | Promise<void>;
+    onUseNewVersion?: () => void | Promise<void>;
+    onLeaveChange?: () => void;
     testID?: string;
 }>) {
     const styles = stylesheet;
@@ -50,12 +56,16 @@ export function PlanTaskSave(props: Readonly<{
     const { state } = props;
     const testID = props.testID ?? 'plan-task-save';
     const line = lineFor(state, props.count, props.jobTitle);
+    const change = state.kind === 'changed' ? state.change : undefined;
+    const comparing = state.kind === 'changed' && state.look === 'reading';
     // Starting is the card's one main button, so these stay quieter.
     const check = state.kind === 'unsure' && props.onCheck
         ? <RoundButton testID={`${testID}-check`} size="small" display="secondary" title={t('session.planOutput.checkSave')} action={async () => props.onCheck?.()} /> : null;
-    const saveAsNew = (state.kind === 'changed' || state.kind === 'deleted') && props.onSaveAsNew
+    const compare = state.kind === 'changed' && !change && props.onCompare
+        ? <RoundButton testID={`${testID}-compare`} size="small" display="secondary" loading={comparing} disabled={comparing} title={t('session.planOutput.seeChanges')} action={async () => props.onCompare?.()} /> : null;
+    const saveAsNew = !change && !comparing && (state.kind === 'changed' || state.kind === 'deleted') && props.onSaveAsNew
         ? <RoundButton testID={`${testID}-new`} size="small" display="secondary" title={t('session.planOutput.saveAsNewTasks')} action={async () => props.onSaveAsNew?.()} /> : null;
-    const open = (state.kind === 'saved' || state.kind === 'changed') && props.onOpen
+    const open = !change && (state.kind === 'saved' || state.kind === 'changed') && props.onOpen
         ? <RoundButton testID={`${testID}-open`} size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={props.onOpen} /> : null;
     return (
         <View testID={testID} style={styles.row}>
@@ -66,7 +76,8 @@ export function PlanTaskSave(props: Readonly<{
                     {line.detail ? <Text style={styles.quiet}>{line.detail}</Text> : null}
                 </View>
             </View>
-            {check || saveAsNew || open ? <View style={styles.actions}>{check}{saveAsNew}{open}</View> : null}
+            {check || compare || saveAsNew || open ? <View style={styles.actions}>{check}{compare}{saveAsNew}{open}</View> : null}
+            {change ? <PlanVersionChangeView change={change} onUse={props.onUseNewVersion} onLeave={props.onLeaveChange} testID={`${testID}-change`} /> : null}
         </View>
     );
 }

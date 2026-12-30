@@ -6,8 +6,17 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardStep } from '@/components/sessions/plans/planCardModel';
 import { PlanTaskSave } from '@/components/sessions/plans/PlanTaskSave';
-import { canSavePlanTasks, planTasksHoldStart, type PlanTaskSaveState } from '@/components/sessions/plans/planTaskSaveState';
+import { canSavePlanTasks, planTasksHoldStart, type PlanTaskSaveState, type PlanVersionChange } from '@/components/sessions/plans/planTaskSaveState';
 
+const names = (key: string, titles: readonly string[]) => titles.map((title, index) => ({ id: `${key}-${index}`, title }));
+const CHANGE: PlanVersionChange = {
+    added: names('new', ['Show their payment page', 'Come back to us after paying', 'Put our colours on it', 'Hear from them that it’s paid', 'Give money back through them',
+        'Their page on a phone', 'Their page in German', 'Say it in our privacy text', 'Compare with their list each night']).map(task => ({ ...task, phase: 'Build' })),
+    addedPhases: [],
+    gone: names('gone', ['When the bank says no', 'Never take money twice', 'Keep no card numbers', 'Payment on a phone', 'Somebody tries stolen cards']),
+    goesOn: names('stays', ['Pay by card', 'Pay from the bank', 'Pay later', 'Thank-you page', 'Emails in two languages']),
+    rearranged: 3,
+};
 const STATES: Readonly<Record<string, PlanTaskSaveState>> = {
     unsaved: { kind: 'unsaved' },
     saving: { kind: 'saving' },
@@ -17,6 +26,10 @@ const STATES: Readonly<Record<string, PlanTaskSaveState>> = {
     refused: { kind: 'refused', reason: 'task_conflict' },
     saved: { kind: 'saved', count: 3 },
     changed: { kind: 'changed' },
+    comparing: { kind: 'changed', look: 'reading' },
+    notCompared: { kind: 'changed', look: 'failed' },
+    change: { kind: 'changed', change: CHANGE },
+    changeAgain: { kind: 'changed', change: { ...CHANGE, added: CHANGE.added.slice(0, 1), addedPhases: ['Look back'], goesOn: [], rearranged: 0, readAgain: true, keeps: names('keeps', ['Never take money twice']) } },
     deleted: { kind: 'deleted' },
 };
 const STEPS: readonly PlanCardStep[] = [
@@ -51,7 +64,7 @@ export function PlanTaskSaveSpecimen(props: Readonly<{ scene: string | null }>) 
                                 onEdit: noop,
                                 onDecline: noop,
                             }}
-                            tasks={<PlanTaskSave state={state} count={3} jobTitle="Spring sale" onCheck={noop} onOpen={noop} onSaveAsNew={noop} testID={`save-${scene}`} />}
+                            tasks={<PlanTaskSave state={state} count={3} jobTitle="Spring sale" onCheck={noop} onOpen={noop} onSaveAsNew={noop} onCompare={noop} onUseNewVersion={noop} onLeaveChange={noop} testID={`save-${scene}`} />}
                         />
                     </View>
                 );

@@ -13,7 +13,7 @@ import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Sc
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
-import { PlanOutputTasksV1Schema } from '../messages/structured/planOutputV1.js';
+import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
 export * from '../todos/taskResourceV1.js';
 
 export const InternalTaskActionIdSchema = lazyZodSchema(() => z.enum(INTERNAL_TASK_ACTION_IDS));
@@ -62,13 +62,16 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   source: z.strictObject({ kind: z.enum(['plan_run', 'native_exit_plan', 'session_work']), id: z.string().check(z.minLength(1)) }),
   sessionId: z.string().check(z.minLength(1)),
   tasks: planTasksToSave,
+  milestones: z.optional(PlanOutputMilestonesV1Schema),
+  compare: z.optional(z.literal(true)),
+  revision: z.optional(z.strictObject({ review: z.string().check(z.minLength(1)), remove: z.array(taskAddress.taskId) })),
   /** A standalone Task to keep as the first part of the new job. */
   joins: z.optional(taskAddress.taskId),
   /** Names the job that contains the Tasks. */
   title: z.optional(z.string().check(z.minLength(1))),
   /** Saves these Tasks once more beside a job that changed or was deleted. */
   copy: z.optional(z.literal(true)),
-}) }));
+}).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision))) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, fields: z.extend(TodoItemPatchV1Schema, {
@@ -129,14 +132,29 @@ export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictO
   status: z.literal('plan_applied'), scope: InternalTaskScopeSchema,
   /** The job that holds the Tasks; a single proposed Task has none. */
   jobTaskId: z.optional(taskAddress.taskId),
+  phases: z.optional(z.array(z.strictObject({ milestoneId: z.optional(taskAddress.taskId), taskId: taskAddress.taskId }))),
   tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId })),
+}));
+export const InternalTaskPlanComparisonSchema = lazyZodSchema(() => z.strictObject({
+  review: z.string(),
+  added: z.array(taskAddress.taskId),
+  addedPhases: z.array(z.number().check(z.int(), z.nonnegative())),
+  removable: z.array(taskAddress.taskId),
+  unchanged: z.array(taskAddress.taskId),
+  dependenciesChanged: z.array(taskAddress.taskId),
+  moved: z.array(taskAddress.taskId),
+  underWay: z.array(taskAddress.taskId),
 }));
 /** The saved job came from other work than this plan now proposes. */
 export const InternalTaskPlanChangedSchema = lazyZodSchema(() => z.strictObject({
   status: z.literal('refused'), reason: z.literal('task_plan_changed'), jobTaskId: taskAddress.taskId,
+  comparison: z.optional(InternalTaskPlanComparisonSchema),
 }));
 export const InternalTaskCreateOutputSchema = lazyZodSchema(() => z.union([
   InternalTaskMutationOutputSchema, InternalTaskPlanCreateAppliedSchema, InternalTaskPlanChangedSchema,
+  z.strictObject({ status: z.literal('refused'), reason: z.literal('task_has_discussion'), taskId: taskAddress.taskId }),
+  z.strictObject({ status: z.literal('refused'), reason: z.literal('task_plan_reference_missing'),
+    taskId: taskAddress.taskId, referencedTaskId: taskAddress.taskId }),
 ]));
 export type InternalTaskListOutput = z.infer<typeof InternalTaskListOutputSchema>;
 export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutputSchema>;

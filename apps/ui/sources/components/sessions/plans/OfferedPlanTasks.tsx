@@ -22,5 +22,8 @@ export function OfferedPlanTasks({ save, count, fromEarlierPlan }: Readonly<{
         onOpen={openHref && navigate ? () => navigate(openHref) : undefined}
         onCheck={async () => { await save.check(); }}
         onSaveAsNew={async () => { await save.saveAsNew(); }}
+        onCompare={save.compare}
+        onUseNewVersion={async () => { await save.useNewVersion(); }}
+        onLeaveChange={save.leaveChange}
     />;
 }

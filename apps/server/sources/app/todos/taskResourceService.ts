@@ -19,6 +19,7 @@ import type { Prisma } from '@prisma/client';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
+import { taskDiscussionId } from '@/app/discussions/taskDiscussionIdentity';
 import { taskAccessFactsSelect, taskCredentialFactsSelect, taskGrantFacts, resolveTaskGrantAdmissionsForRowsInTx, taskRowsWhere } from './taskGrantStorageAdapter';
 import { cleanupDeletedTaskResourceInTx, publishTaskAudienceChangedInTx, publishTaskChangedInTx } from './taskChanges';
 
@@ -182,13 +183,14 @@ async function lockTaskMutationsInTx(
 ): Promise<Map<string, LockedTaskMutation> | null> {
     if (taskIds.includes('index')) return null;
     const keys = taskIds.map(id => `todo.${id}`).sort();
+    const requestedKeys = new Set(keys);
     const select = { ...taskAccessFactsSelect(), id: true, key: true, value: true };
     const rows = keys.length === 1
         ? [await tx.userKVStore.findUnique({ where: { accountId_key: { accountId: ownerAccountId, key: keys[0] } }, select })]
         : await tx.userKVStore.findMany({ where: { accountId: ownerAccountId, key: { in: keys } }, select });
     const locked = new Map<string, LockedTaskMutation>();
     for (const row of rows) {
-        if (row) locked.set(row.key, {
+        if (row?.accountId === ownerAccountId && requestedKeys.has(row.key)) locked.set(row.key, {
             rowId: row.id,
             audience: row.value === null ? [] : resolveResourceGrantAudienceFromFacts(taskGrantFacts(row)),
         });
@@ -287,41 +289,65 @@ async function mutateLockedTaskResourceInTx(tx: Tx, input: TaskMutationInput): P
     return { ok: true, value: { ...admitted.value, content, version: written.value } };
 }
 
+type TaskDeletionInput = TaskActorInput & Readonly<{ request: TaskResourceDeleteRequestV1; preserveDiscussion?: true }>;
+type TaskDeletionResult = TaskResult<ReturnType<typeof TaskResourceDeleteResponseV1Schema.parse>>;
+
 class TaskDeletionRefused extends Error {
     constructor(readonly code: TaskResourceErrorV1) {
         super(code);
     }
 }
 
-/** Rewrite the graph and retire the Task, its anchored Discussion, grants and keys in one transaction. */
-export async function deleteTaskResource(input: TaskActorInput & Readonly<{ request: TaskResourceDeleteRequestV1 }>)
-    : Promise<TaskResult<ReturnType<typeof TaskResourceDeleteResponseV1Schema.parse>>> {
+function admitTaskDeletion(input: TaskDeletionInput): TaskResult<readonly string[]> {
     if (input.actorAccountId !== input.ownerAccountId) return { ok: false, error: 'task_not_found' };
-    const { expectedVersion, changes } = input.request;
+    const { changes } = input.request;
     const taskIds = [input.taskId, ...changes.map(change => change.taskId)];
     if (new Set(taskIds).size !== taskIds.length || changes.some(change => change.taskId === 'index')) {
         return { ok: false, error: 'task_invalid_content' };
     }
+    return { ok: true, value: taskIds };
+}
+
+/** Apply the owner's sealed graph changes and retire the Task. The caller must roll back on refusal. */
+export async function deleteTaskResourceInTx(tx: Tx, input: TaskDeletionInput): Promise<TaskDeletionResult> {
+    const admitted = admitTaskDeletion(input);
+    return admitted.ok ? applyTaskDeletionInTx(tx, input, admitted.value) : admitted;
+}
+
+async function applyTaskDeletionInTx(tx: Tx, input: TaskDeletionInput, taskIds: readonly string[]): Promise<TaskDeletionResult> {
+    const { expectedVersion, changes } = input.request;
+    if (!await lockTaskMutationsInTx(tx, input.ownerAccountId, taskIds)) return { ok: false, error: 'task_not_found' };
+    const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
+    if (!resolved.ok) return resolved;
+    const context = resolved.value;
+    if (context.row.version !== expectedVersion) return { ok: false, error: 'task_version_conflict' };
+    if (input.preserveDiscussion && await tx.discussion.findUnique({
+        where: { id: taskDiscussionId(context.row.id) }, select: { id: true },
+    })) return { ok: false, error: 'task_has_discussion' };
+    for (const { taskId, ...request } of changes) {
+        const changed = await mutateLockedTaskResourceInTx(tx, { ...input, taskId, request });
+        if (!changed.ok) return changed;
+    }
+    const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(context.row));
+    const written = await writeTaskContentInTx(tx, context, expectedVersion, null, audience);
+    if (!written.ok) return written;
+    await cleanupDeletedTaskResourceInTx(tx, {
+        taskRowId: context.row.id,
+        ownerAccountId: context.row.accountId,
+        audienceAccountIds: audience,
+    });
+    return { ok: true, value: { deleted: true } };
+}
+
+/** Rewrite the graph and retire the Task, its anchored Discussion, grants and keys in one transaction. */
+export async function deleteTaskResource(input: TaskDeletionInput): Promise<TaskDeletionResult> {
+    const admitted = admitTaskDeletion(input);
+    if (!admitted.ok) return admitted;
     try {
-        return await inTx<TaskResult<ReturnType<typeof TaskResourceDeleteResponseV1Schema.parse>>>(async tx => {
-            if (!await lockTaskMutationsInTx(tx, input.ownerAccountId, taskIds)) return { ok: false, error: 'task_not_found' };
-            const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
-            if (!resolved.ok) return resolved;
-            const context = resolved.value;
-            if (context.row.version !== expectedVersion) return { ok: false, error: 'task_version_conflict' };
-            for (const { taskId, ...request } of changes) {
-                const changed = await mutateLockedTaskResourceInTx(tx, { ...input, taskId, request });
-                if (!changed.ok) throw new TaskDeletionRefused(changed.error);
-            }
-            const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(context.row));
-            const written = await writeTaskContentInTx(tx, context, expectedVersion, null, audience);
-            if (!written.ok) throw new TaskDeletionRefused(written.error);
-            await cleanupDeletedTaskResourceInTx(tx, {
-                taskRowId: context.row.id,
-                ownerAccountId: context.row.accountId,
-                audienceAccountIds: audience,
-            });
-            return { ok: true, value: { deleted: true } };
+        return await inTx(async tx => {
+            const result = await applyTaskDeletionInTx(tx, input, admitted.value);
+            if (!result.ok) throw new TaskDeletionRefused(result.error);
+            return result;
         });
     } catch (error) {
         if (error instanceof TaskDeletionRefused) return { ok: false, error: error.code };

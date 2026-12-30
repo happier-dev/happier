@@ -85,13 +85,32 @@ function addsGraphEdges(previous: TodoItemV1 | null, todo: TodoItemV1, ownerAcco
 }
 
 /** Compare only new edges, so a pre-existing cycle never prevents a repair. */
-function validateTodoGraph(existing: readonly TaskGraphRow[], changes: readonly TaskGraphRow[]) {
+function validateTodoGraph(existing: readonly TaskGraphRow[], changes: readonly TaskGraphRow[], revision?: Readonly<{
+  ownerAccountId: string; removed: ReadonlySet<string>; missing: readonly string[];
+}>) {
   const parentAddress = ({ ownerAccountId, todo }: TaskGraphRow) => todo.parentId === undefined
     ? undefined : { ownerAccountId, taskId: todo.parentId };
   const keyOf = ({ ownerAccountId, todo }: TaskGraphRow) => buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.id });
   const before = new Map(existing.map(row => [keyOf(row), row]));
   const after = new Map(before);
   for (const row of changes) after.set(keyOf(row), row);
+  if (revision) {
+    const key = (taskId: string) => buildTaskAddressKeyV1({ ownerAccountId: revision.ownerAccountId, taskId });
+    const missing = new Set(revision.missing.map(key));
+    for (const taskId of revision.removed) {
+      const removed = key(taskId);
+      after.delete(removed);
+      missing.add(removed);
+    }
+    if (missing.size > 0) {
+      for (const row of after.values()) {
+        const references = [parentAddress(row), ...(row.todo.blockedBy ?? [])
+          .map(blocker => readTaskBlockerAddressV1(blocker, row.ownerAccountId))];
+        const absent = references.find(address => address && missing.has(buildTaskAddressKeyV1(address)));
+        if (absent) return { reason: 'task_plan_reference_missing' as const, taskId: row.todo.id, referencedTaskId: absent.taskId };
+      }
+    }
+  }
   const walkAncestors = (row: TaskGraphRow, rows: ReadonlyMap<string, TaskGraphRow>, visit: (ancestor: TaskGraphRow) => void) => {
     const seen = new Set([keyOf(row)]);
     let address = parentAddress(row);
@@ -111,7 +130,7 @@ function validateTodoGraph(existing: readonly TaskGraphRow[], changes: readonly 
     const previous = before.get(key);
     if (row.todo.parentId === previous?.todo.parentId) continue;
     const repeated = walkAncestors(row, after, () => undefined);
-    if (repeated !== undefined) return repeated === key && previous ? 'task_parent_cycle' : 'task_dependency_cycle';
+    if (repeated !== undefined) return { reason: repeated === key && previous ? 'task_parent_cycle' : 'task_dependency_cycle' };
   }
   const edges = (rows: ReadonlyMap<string, TaskGraphRow>) => {
     const waits = new Map<string, Set<string>>();
@@ -140,7 +159,8 @@ function validateTodoGraph(existing: readonly TaskGraphRow[], changes: readonly 
   for (const [key, { todo }] of before) {
     if (todo.group || (!todo.attemptBinding && !todo.done && todo.state !== 'started' && todo.state !== 'ready_for_review')) continue;
     const prior = previous.effective.get(key)!;
-    if ([...proposed.effective.get(key)!].some(blocker => !prior.has(blocker))) return 'task_blocker_added_after_start';
+    const effective = proposed.effective.get(key);
+    if (effective && [...effective].some(blocker => !prior.has(blocker))) return { reason: 'task_blocker_added_after_start' };
   }
   const reaches = (from: string, to: string) => {
     const pending = [from];
@@ -157,7 +177,7 @@ function validateTodoGraph(existing: readonly TaskGraphRow[], changes: readonly 
   for (const [id, proposedEdges] of proposed.waits) {
     const existingEdges = previous.waits.get(id);
     for (const blocker of proposedEdges) {
-      if (!existingEdges?.has(blocker) && reaches(blocker, id)) return 'task_dependency_cycle';
+      if (!existingEdges?.has(blocker) && reaches(blocker, id)) return { reason: 'task_dependency_cycle' };
     }
   }
   return undefined;
@@ -276,7 +296,7 @@ export async function executeInternalTaskAction(args: Readonly<{
       if (!inventory) return 'task_content_unavailable';
       const existing = inventory.rows.filter(row => row.ownerAccountId !== ownerAccountId || row.todo.id !== todo.id);
       if (previous) existing.push({ ownerAccountId, todo: previous });
-      return validateTodoGraph(existing, [{ ownerAccountId, todo }]);
+      return validateTodoGraph(existing, [{ ownerAccountId, todo }])?.reason;
     };
     const admissions = (id: string) => admitItemRecipientsV1(args.shares ?? null, id);
     const readLabelCatalog = async () => {
@@ -386,9 +406,13 @@ export async function executeInternalTaskAction(args: Readonly<{
     }
     const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
       plan, lookUpOnly, scope: args.scope, port: args.port, resources, requireCurrent: args.requireCurrent,
-      validate: (rows, joined) => {
+      validate: async (rows, context) => {
         const owned = (todo: TodoItemV1) => ({ ownerAccountId: args.scope.accountId, todo });
-        return validateTodoGraph(joined ? [owned(joined)] : [], rows.map(owned));
+        const changes = rows.map(owned);
+        if (!context || 'joined' in context) return validateTodoGraph(context ? [owned(context.joined)] : [], changes);
+        const inventory = await graphLoader(true).membership();
+        return inventory ? validateTodoGraph(inventory.rows, changes, { ownerAccountId: args.scope.accountId, ...context })
+          : { reason: 'task_content_unavailable' };
       },
       mutate: async mutations => {
         args.requireCurrent();

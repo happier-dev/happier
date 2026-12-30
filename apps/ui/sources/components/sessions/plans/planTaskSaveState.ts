@@ -1,3 +1,19 @@
+/** What using the new version would do to the saved job, in titles this person can read. */
+export type PlanVersionChange = Readonly<{
+    added: readonly Readonly<{ id: string; title: string; phase?: string }>[];
+    addedPhases: readonly string[];
+    /** Nobody had begun these. */
+    gone: readonly Readonly<{ id: string; title: string }>[];
+    /** Begun or finished work; it stays as it is. */
+    goesOn: readonly Readonly<{ id: string; title: string }>[];
+    /** Saved Tasks that get another order or phase. */
+    rearranged: number;
+    /** Somebody changed the job while this person was reading; what stands here is read again. */
+    readAgain?: true;
+    /** This Task has a discussion, so it stays in the job. */
+    keeps?: readonly Readonly<{ id: string; title: string }>[];
+}>;
+
 /** Where saving a plan's Tasks stands. The Task owner's answers decide it; the card only shows it. */
 export type PlanTaskSaveState =
     | Readonly<{ kind: 'unsaved' }>
@@ -11,7 +27,7 @@ export type PlanTaskSaveState =
     /** `count` is what still exists; a Task deleted since then isn't in it. */
     | Readonly<{ kind: 'saved'; count: number; fromEarlierPlan?: boolean }>
     /** The saved job came from an earlier version of this plan. */
-    | Readonly<{ kind: 'changed' }>
+    | Readonly<{ kind: 'changed'; look?: 'reading' | 'failed'; change?: PlanVersionChange }>
     | Readonly<{ kind: 'deleted' }>;
 
 /** Only these let the person, or Start, save the plan. */

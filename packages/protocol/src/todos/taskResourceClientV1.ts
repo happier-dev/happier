@@ -1,3 +1,5 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '../account/encryptionMode.js';
+import { encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
@@ -9,13 +11,15 @@ import { TodoItemV1StoredSchema, type TodoItemV1, type TodoSessionLinkJsonPortV1
 import {
   TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TASK_RESOURCE_DELETE_SUFFIX_V1, buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
   TaskAccessGrantMutationResponseV1Schema, TaskAccessRecipientCensusResponseV1Schema,
+  TaskPlanBatchSuccessV1Schema, TaskPlanBatchFailureV1Schema,
+  type TaskPlanBatchRequestV1, type TaskPlanBatchSuccessV1,
   TaskRecipientKeyEnvelopeCommitResponseV1Schema, TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
   type TaskResourceV1, type TaskResourceAddressV1, type TaskAccessGrantSetRequestV1, type TaskResourceContentV1, type TaskResourceSelectionV1,
   type TaskResourcePromotionV1, type TaskAccessRecipientCensusResponseV1,
 } from './taskResourceV1.js';
 
 export class TaskResourceClientErrorV1 extends Error {
-  constructor(readonly code: string, readonly outcome: 'refused' | 'failed' | 'uncertain' = 'refused') { super(code); this.name = 'TaskResourceClientError'; }
+  constructor(readonly code: string, readonly outcome: 'refused' | 'failed' | 'uncertain' = 'refused', readonly key?: string) { super(code); this.name = 'TaskResourceClientError'; }
 }
 /** HTTP and platform crypto are the only adapters; task semantics remain in the Todo owner. */
 export type TaskResourceClientOptionsV1 = Readonly<{
@@ -86,16 +90,18 @@ export async function sealTaskResourceContentV1(current: Pick<OpenedTaskResource
 export function bindTaskResourcePathV1(address: TaskResourceAddressV1): string {
   return `/v1/tasks/${encodeURIComponent(address.ownerAccountId)}/${encodeURIComponent(address.taskId)}`;
 }
-function isUnknownRoute(status: number, body: unknown): boolean {
-  return status === 404 && body !== null && typeof body === 'object' && 'statusCode' in body && body.statusCode === 404
-    && 'error' in body && body.error === 'Not Found' && 'message' in body && typeof body.message === 'string'
-    && body.message.startsWith('Route ') && body.message.endsWith(' not found');
+function isUnknownRoute(status: number, body: unknown, method: string, path: string): boolean {
+  if (status !== 404) return false;
+  const detail = readRecord(body);
+  return (detail.error === 'Not found' && detail.method === method && detail.path === path)
+    || (detail.statusCode === 404 && detail.error === 'Not Found' && typeof detail.message === 'string'
+      && detail.message.startsWith('Route ') && detail.message.endsWith(' not found'));
 }
 
 export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1) {
   const request = async (method: 'GET' | 'PUT' | 'POST' | 'DELETE', path: string, body?: unknown) => {
     options.requireCurrent();
-    const mutating = method === 'PUT' || method === 'DELETE' || path.endsWith('/recipients/commit');
+    const mutating = method === 'PUT' || method === 'DELETE' || path.endsWith('/recipients/commit') || path === '/v1/tasks/batch';
     let response: Awaited<ReturnType<TaskResourceClientOptionsV1['request']>>;
     try { response = await options.request({ method, path, ...(body === undefined ? {} : { body }) }); }
     catch (error) {
@@ -103,10 +109,13 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       throw new TaskResourceClientErrorV1(code, mutating ? 'uncertain' : 'failed');
     }
     options.requireCurrent();
-    if (isUnknownRoute(response.status, response.body)) fail('task_resource_unsupported');
+    if (isUnknownRoute(response.status, response.body, method, path)) fail('task_resource_unsupported');
     if (response.status < 200 || response.status >= 300) {
-      const refusal = TaskResourceErrorResponseV1Schema.safeParse(response.body);
-      if (refusal.success) fail(refusal.data.error);
+      const refusal = (path === '/v1/tasks/batch' ? TaskPlanBatchFailureV1Schema : TaskResourceErrorResponseV1Schema).safeParse(response.body);
+      if (refusal.success) throw new TaskResourceClientErrorV1(refusal.data.error, 'refused',
+        'key' in refusal.data && typeof refusal.data.key === 'string' ? refusal.data.key : undefined);
+      const policy = AccountScopedWritePolicyChangedResponseSchema.safeParse(response.body);
+      if (policy.success) fail(policy.data.error);
       throw new TaskResourceClientErrorV1('task_storage_unavailable', mutating ? 'uncertain' : 'failed');
     }
     return response.body;
@@ -328,7 +337,30 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     if (!result.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
     return result.data;
   };
-  return { read, readExact, list, save, remove, grants, census, share, unshare, prepareOwed, preparePromotion,
+  const savePlanBatch = async ({ root, writes, index, checks, removals }: Readonly<{
+    root: OpenedTaskResourceV1;
+    writes: readonly { todo: TodoItemV1; current?: OpenedTaskResourceV1 }[];
+    index: { value: unknown; version: number };
+    checks: NonNullable<TaskPlanBatchRequestV1['checks']>;
+    removals: TaskPlanBatchRequestV1['removals'];
+  }>): Promise<TaskPlanBatchSuccessV1> => {
+    const sealOwn = (value: unknown) => root.resource.encryptionMode === 'plain' ? { t: 'plain' as const, v: value }
+      : options.crypto.sealAccount(value).then(c => ({ t: 'encrypted' as const, c }));
+    const body: TaskPlanBatchRequestV1 = {
+      writes: await Promise.all(writes.map(async ({ todo, current }) => ({
+        taskId: todo.id, expectedVersion: current?.resource.version ?? -1,
+        content: current ? await sealTaskResourceContentV1(current, retainStoredFields(current.storedTodo, current.todo, todo), options.crypto)
+          : await sealOwn(todo),
+      }))),
+      index: { expectedVersion: index.version,
+        value: encodeBase64(new TextEncoder().encode(JSON.stringify(await sealOwn(index.value)))) },
+      checks, removals,
+    };
+    const response = TaskPlanBatchSuccessV1Schema.safeParse(await request('POST', '/v1/tasks/batch', body));
+    if (!response.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
+    return response.data;
+  };
+  return { read, readExact, list, save, savePlanBatch, remove, grants, census, share, unshare, prepareOwed, preparePromotion,
     prepare: async (address: TaskResourceAddressV1, admissions: TaskRecipientAdmissionsV1) =>
       prepareOpened(await read(address), admissions(buildTaskAddressKeyV1(address))) };
 }

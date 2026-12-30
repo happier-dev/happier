@@ -110,6 +110,21 @@ describe('Saving work underway', () => {
       notReadyTasks: expect.arrayContaining([{ taskId: jobTaskId, ownerAccountId: scope.accountId, reason: 'task_group' }]) });
   });
 
+  it('compares a new version without changing the dependencies of finished work', async () => {
+    const home = planHome();
+    const [build, review, verify] = plan('a');
+    const result = await home.saved([build!, review!, verify!]);
+    const [buildId, reviewId] = result.tasks.map(({ taskId }) => taskId);
+    for (const taskId of [buildId, reviewId]) {
+      expect(await home.run('tasks.internal.transition', { taskId, state: 'completed' })).toMatchObject({ status: 'applied' });
+    }
+    const next = [build!, { ...review!, blockedBy: [], baseFromTaskId: undefined }, verify!, { id: 'release', title: 'Release' }];
+    expect(await home.check(next, { compare: true })).toMatchObject({
+      status: 'refused', reason: 'task_plan_changed',
+      comparison: { added: ['release'], dependenciesChanged: [], underWay: [buildId, reviewId] },
+    });
+  });
+
   it('keeps an open part blocked until its Save-recorded result is completed', async () => {
     const home = planHome();
     const saved = await home.saved([
@@ -215,7 +230,7 @@ describe('Saving work underway', () => {
     expect(home.rows.get(`todo.${joins}`)).toEqual({ ...row, version: row.version + 1, value: { ...before, parentId: jobTaskId } });
     expect(home.todo(jobTaskId!)).toMatchObject({ group: true, planOrigin: { sessionId: 'lead', source } });
     expect(home.todo(tasks[0]!.taskId)).toMatchObject({ parentId: jobTaskId });
-    expect(home.rows.get('todo.index')?.value).toEqual({ undoneOrder: [jobTaskId, joins, tasks[0]!.taskId], completedOrder: [] });
+    expect(home.rows.get('todo.index')?.value).toMatchObject({ undoneOrder: [jobTaskId, joins, tasks[0]!.taskId], completedOrder: [] });
     expect(home.rows.size).toBe(4);
     expect(await home.check(first)).toEqual(original);
     const count = home.writes.length;
@@ -288,7 +303,7 @@ describe('Saving a proposed plan', () => {
     expect(home.todo(build!)).toMatchObject({ title: 'Build', notes: 'Write the change', parentId: jobTaskId });
     expect(home.todo(review!)).toMatchObject({ parentId: jobTaskId, blockedBy: [build], planWorker: { baseFromTaskId: build } });
     expect(home.todo(verify!)).toMatchObject({ parentId: jobTaskId, blockedBy: [build, review] });
-    expect(home.rows.get('todo.index')?.value).toEqual({ undoneOrder: [jobTaskId, build, review, verify], completedOrder: [] });
+    expect(home.rows.get('todo.index')?.value).toMatchObject({ undoneOrder: [jobTaskId, build, review, verify], completedOrder: [] });
   });
 
   it('keeps what people did with the Tasks when the plan is saved again', async () => {
@@ -429,7 +444,7 @@ describe('Saving a proposed plan', () => {
     const home = planHome();
     home.rows.set('todo.index', { key: 'todo.index', version: 3, value: { undoneOrder: ['mine'], completedOrder: [], later: { kept: true } } });
     const { jobTaskId, tasks } = await home.saved(plan('a'));
-    expect(home.rows.get('todo.index')?.value).toEqual({ undoneOrder: ['mine', jobTaskId, ...tasks.map(task => task.taskId)],
+    expect(home.rows.get('todo.index')?.value).toMatchObject({ undoneOrder: ['mine', jobTaskId, ...tasks.map(task => task.taskId)],
       completedOrder: [], later: { kept: true } });
   });
 

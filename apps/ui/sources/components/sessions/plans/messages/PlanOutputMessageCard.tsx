@@ -144,7 +144,7 @@ function PlanOutputWithTasks(props: PlanOutputMessageCardProps) {
     const presented = useLayoutPresentationActive();
     const taskSave = usePlanTaskSave({
         sessionId: props.sessionId, serverId: props.serverId, source: { kind: 'plan_run', id: props.payload.runRef.runId },
-        tasks: props.payload.tasks ?? [], visible: props.canSendMessages && presented,
+        tasks: props.payload.tasks ?? [], milestones: props.payload.milestones, visible: props.canSendMessages && presented,
     });
     return <PlanOutputMessageCardBody {...props} taskSave={taskSave} />;
 }

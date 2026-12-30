@@ -3,10 +3,16 @@ import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
 import { InternalTaskCreateOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { PlanOutputV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { createDiscussion } from '@/app/discussions/mutations';
+import { getDiscussion } from '@/app/discussions/queries';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -25,9 +31,9 @@ async function signedInAccount(mode: Mode) {
 }
 
 /** One signed-in device: its Account's KV and Task routes over HTTP. Only the client's cipher is a stand-in; the Home never opens it. */
-function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAccount>>) {
+function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAccount>>, batchBaseUrl = baseUrl) {
     const scope = { serverId: 'home', accountId: account.id };
-    const state = { dropReply: false, longestUrl: 0 };
+    const state = { dropReply: false, longestUrl: 0, beforeBatch: undefined as (() => Promise<void>) | undefined };
     const flip = (bytes: Uint8Array) => bytes.map(byte => byte ^ 0xff);
     const seal = (value: unknown) => privacyKit.encodeBase64(flip(new TextEncoder().encode(JSON.stringify(value))));
     const openSealed = (value: string) => JSON.parse(new TextDecoder().decode(flip(privacyKit.decodeBase64(value)))) as unknown;
@@ -40,7 +46,8 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
     };
     const send = async (method: string, path: string, body?: unknown) => {
         state.longestUrl = Math.max(state.longestUrl, path.length);
-        const response = await fetch(`${baseUrl}${path}`, { method, headers: account.headers,
+        const origin = path === '/v1/tasks/batch' ? batchBaseUrl : baseUrl;
+        const response = await fetch(`${origin}${path}`, { method, headers: account.headers,
             body: body === undefined ? (method === 'GET' ? undefined : '{}') : JSON.stringify(body) });
         return { status: response.status, body: await response.json() as unknown };
     };
@@ -65,13 +72,18 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
         },
     };
     const resources: TaskResourceClientOptionsV1 = { accountId: account.id, requireCurrent() {},
-        request: ({ method, path, body }) => send(method, path, body),
+        request: async ({ method, path, body }) => {
+            if (path === '/v1/tasks/batch') await state.beforeBatch?.();
+            const result = await send(method, path, body);
+            if (path === '/v1/tasks/batch' && state.dropReply) { state.dropReply = false; throw new Error('connection lost'); }
+            return result;
+        },
         crypto: { randomBytes: length => new Uint8Array(randomBytes(length)), openAccount: async value => ({ value: openSealed(value) }),
             sealAccount: async value => seal(value), openKey: async () => null,
             open: async value => openSealed(value), seal: async value => seal(value) } };
-    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete', input: unknown) =>
+    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.transition', input: unknown) =>
         executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused' });
-    return { state, port,
+    return { state, port, run,
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
         remove: (taskId: string) => run('tasks.internal.delete', { taskId }) };
@@ -86,7 +98,10 @@ const proposal = (prefix: string) => ({ source: { kind: 'plan_run', id: 'run' },
 describe('Saved plan through the Home', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-task-plan-save-', initAuth: true });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-task-plan-save-', initAuth: true, initEncrypt: true, initFiles: true,
+            env: { HAPPIER_FEATURE_SESSIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1' },
+        });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -148,13 +163,394 @@ describe('Saved plan through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it('saves and finds the largest plan one write holds, in request lines below 8 KB', async () => {
+    it.each(['plain', 'e2ee'] as const)('compares and applies a version once, using the reviewed Task rows (%s)', async mode => {
+        const owner = await signedInAccount(mode);
+        const other = await signedInAccount(mode);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const person = device(baseUrl, owner);
+            const stranger = device(baseUrl, other);
+            const control = await person.save({ ...proposal('control'), sessionId: 'control' });
+            expect(control).toMatchObject({ status: 'plan_applied' });
+            const milestones = [{ id: 'build', title: 'Build phase' }, { id: 'empty', title: 'Empty phase' }];
+            const tasks = [
+                ...['A', 'B', 'C', 'D', 'E', 'F'].map(id => ({
+                    id, title: id, milestoneId: 'build', ...(id > 'B' ? { blockedBy: ['A'] } : {}),
+                })),
+                ...Array.from({ length: 5 }, (_, i) => ({ id: `retire-${i}`, title: `Retire ${i}` })),
+            ];
+            const draft = { ...proposal('first'), milestones, tasks };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const ids = new Map(saved.tasks.map(task => [task.planTaskId, task.taskId]));
+            const inventory = (await person.port.list('todo.plan-')).map(row => row.value);
+            expect(inventory).toEqual(expect.arrayContaining([
+                expect.objectContaining({ title: 'Build phase', group: true, parentId: saved.jobTaskId }),
+                expect.objectContaining({ title: 'Empty phase', group: true, parentId: saved.jobTaskId }),
+            ]));
+            const phase = inventory.find(row => (row as { title?: string }).title === 'Build phase') as { id: string };
+            expect((await person.port.read(`todo.${ids.get('A')}`)).value).toMatchObject({ parentId: phase.id });
+            expect(await person.run('tasks.internal.edit', { taskId: ids.get('C'), fields: { title: 'My title' } })).toMatchObject({ status: 'applied' });
+            const next = { ...draft, milestones: [...milestones].reverse(), tasks: [
+                ...Array.from({ length: 9 }, (_, i) => ({ id: `new-${i}`, title: `New ${i}` })),
+                { id: 'next-B', title: 'B', milestoneId: 'build' },
+                { id: 'next-A', title: 'A', milestoneId: 'build' },
+                ...['C', 'D', 'E', 'F'].map(id => ({ id: `next-${id}`, title: id, milestoneId: 'build', blockedBy: ['next-B'] })),
+            ] };
+            const readRows = () => db.userKVStore.findMany({ where: { accountId: owner.id }, orderBy: { key: 'asc' } });
+            const compare = await person.lookUp({ ...next, compare: true });
+            expect(compare).toMatchObject({
+                status: 'refused', reason: 'task_plan_changed', jobTaskId: saved.jobTaskId,
+                comparison: {
+                    added: next.tasks.slice(0, 9).map(task => task.id),
+                    removable: Array.from({ length: 5 }, (_, i) => ids.get(`retire-${i}`)),
+                    dependenciesChanged: ['C', 'D', 'E', 'F'].map(id => ids.get(id)),
+                },
+            });
+            const reviewed = (answer: unknown, remove: string[]) => ({
+                ...next, revision: { review: (answer as { comparison: { review: string } }).comparison.review, remove },
+            });
+            const removed = Array.from({ length: 4 }, (_, i) => ids.get(`retire-${i}`)!);
+            const started = ids.get('retire-0')!;
+            let beforeBatch: Awaited<ReturnType<typeof readRows>> | undefined;
+            person.state.beforeBatch = async () => {
+                person.state.beforeBatch = undefined;
+                expect(await person.run('tasks.internal.transition', { taskId: started, state: 'started' })).toMatchObject({ status: 'applied' });
+                beforeBatch = await readRows();
+            };
+            const stale = await person.save(reviewed(compare, removed));
+            expect(stale).toMatchObject({ status: 'refused', reason: 'task_plan_changed', comparison: { underWay: [started] } });
+            expect(beforeBatch).toBeDefined();
+            expect(await readRows()).toEqual(beforeBatch);
+            const selected = [...removed.slice(1), ids.get('retire-4')!];
+            person.state.beforeBatch = async () => {
+                person.state.beforeBatch = undefined;
+                expect(await person.run('tasks.internal.edit', { taskId: ids.get('A'), fields: { title: 'My other title' } })).toMatchObject({ status: 'applied' });
+                beforeBatch = await readRows();
+            };
+            const otherStale = await person.save(reviewed(stale, selected));
+            expect(otherStale).toMatchObject({ status: 'refused', reason: 'task_plan_changed', comparison: { underWay: [started] } });
+            expect(await readRows()).toEqual(beforeBatch);
+            const request = reviewed(otherStale, selected);
+            expect(await stranger.lookUp(next)).toEqual({ status: 'refused', reason: 'task_plan_not_saved' });
+            expect(await stranger.save(request)).toEqual({ status: 'refused', reason: 'task_plan_not_saved' });
+            expect(await stranger.run('tasks.internal.read', { ownerAccountId: owner.id, taskId: saved.jobTaskId })).toEqual({ status: 'refused', reason: 'task_not_found' });
+
+            person.state.dropReply = true;
+            expect(await person.save(request)).toMatchObject({ status: 'uncertain' });
+            const committed = await readRows();
+            const applied = await person.save(request);
+            if (applied.status !== 'plan_applied') throw new Error(JSON.stringify(applied));
+            expect(applied.jobTaskId).toBe(saved.jobTaskId);
+            expect(applied.tasks).toHaveLength(15);
+            for (const id of ['A', 'B', 'C', 'D', 'E', 'F']) {
+                expect(applied.tasks).toContainEqual({ planTaskId: `next-${id}`, taskId: ids.get(id) });
+            }
+            expect(await person.lookUp(next)).toEqual(applied);
+            expect(await readRows()).toEqual(committed);
+            expect((await person.port.read(`todo.${started}`)).value).toMatchObject({ state: 'started' });
+            for (const id of [...removed.slice(1), ids.get('retire-4')!]) {
+                expect((await person.port.read(`todo.${id}`)).value).toBeNull();
+            }
+            const c = await person.port.read(`todo.${ids.get('C')}`);
+            expect(c.value).toMatchObject({ title: 'My title', parentId: phase.id, blockedBy: [ids.get('B')] });
+        }, { authentication: 'real' });
+    });
+
+    const readReview = (answer: Awaited<ReturnType<ReturnType<typeof device>['lookUp']>>) => {
+        if (answer.status !== 'refused' || !('comparison' in answer) || !answer.comparison) throw new Error(JSON.stringify(answer));
+        return answer.comparison;
+    };
+
+    it('compares and revises a joined job without rewriting its original Task', async () => {
         const owner = await signedInAccount('plain');
         await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
             const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
-            const plan = { ...proposal('a'), tasks: Array.from({ length: 98 }, (_, index) => ({ id: String(index), title: `Task ${index}` })) };
+            const original = await person.run('tasks.internal.create', { fields: { title: 'My Task', notes: 'Keep my notes' } });
+            if (original.status !== 'applied' || !('todo' in original)) throw new Error(JSON.stringify(original));
+            const joins = original.todo.id;
+            const draft = { ...proposal('first'), joins };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const before = await person.port.read(`todo.${joins}`);
+            expect(before.value).toMatchObject({ title: 'My Task', parentId: saved.jobTaskId, notes: 'Keep my notes' });
+
+            const phase = { id: 'phase', title: 'Phase' };
+            const next = { ...draft, milestones: [phase], tasks: [
+                { ...draft.tasks[0]!, milestoneId: phase.id },
+                { id: 'similar', title: 'My Task', details: 'Keep my notes', milestoneId: phase.id },
+            ] };
+            const { review, removable, unchanged } = readReview(await person.lookUp({ ...next, compare: true }));
+            const dropped = saved.tasks[1]!.taskId;
+            expect(removable).toEqual([dropped]);
+            expect(unchanged).toContain(joins);
+            expect(await person.save({ ...next, revision: { review, remove: [joins] } })).toMatchObject({
+                status: 'refused', reason: 'task_plan_changed',
+            });
+            const applied = await person.save({ ...next, revision: { review, remove: [dropped] } });
+            if (applied.status !== 'plan_applied') throw new Error(JSON.stringify(applied));
+            expect(applied.jobTaskId).toBe(saved.jobTaskId);
+            expect(applied.tasks[0]).toEqual(saved.tasks[0]);
+            expect(applied.tasks[1]!.taskId).not.toBe(joins);
+            expect((await person.port.read(`todo.${applied.tasks[1]!.taskId}`)).value).toMatchObject({ parentId: applied.phases![0]!.taskId });
+            expect((await person.port.read(`todo.${dropped}`)).value).toBeNull();
+            expect(await person.port.read(`todo.${joins}`)).toEqual(before);
+            expect(await person.lookUp(next)).toEqual(applied);
+        }, { authentication: 'real' });
+    });
+
+    it('does not attach a new standalone Task supplied with a revision', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const original = await person.run('tasks.internal.create', { fields: { title: 'Standalone' } });
+            if (original.status !== 'applied' || !('todo' in original)) throw new Error(JSON.stringify(original));
+            const draft = proposal('first');
+            expect(await person.save(draft)).toMatchObject({ status: 'plan_applied' });
+            const next = { ...draft, tasks: [draft.tasks[0]!] };
+            const { review, removable } = readReview(await person.lookUp({ ...next, compare: true }));
+            const before = await person.port.list('todo.');
+            expect(await person.save({ ...next, joins: original.todo.id, revision: { review, remove: removable } })).toEqual({
+                status: 'refused', reason: 'task_plan_not_saved',
+            });
+            expect(await person.port.list('todo.')).toEqual(before);
+        }, { authentication: 'real' });
+    });
+
+    it('keeps the existing blocker and worker source when revising a started Task moved out of the job', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const draft = proposal('first');
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const [a, b] = saved.tasks.map(({ taskId }) => taskId);
+            const outside = await person.run('tasks.internal.create', { fields: { title: 'Other group', group: true } });
+            if (outside.status !== 'applied' || !('todo' in outside)) throw new Error(JSON.stringify(outside));
+            const parentId = outside.todo.id;
+            expect(await person.run('tasks.internal.transition', { taskId: a, state: 'completed' })).toMatchObject({ status: 'applied' });
+            expect(await person.run('tasks.internal.edit', { taskId: b, fields: { parentId } })).toMatchObject({ status: 'applied' });
+            expect(await person.run('tasks.internal.transition', { taskId: b, state: 'started' })).toMatchObject({ status: 'applied' });
+            const next = { ...draft, tasks: [
+                draft.tasks[0]!, { id: draft.tasks[1]!.id, title: 'Review' }, { id: 'release', title: 'Release' },
+            ] };
+            const review = readReview(await person.lookUp({ ...next, compare: true }));
+            expect(await person.save({ ...next, revision: { review: review.review, remove: [] } })).toMatchObject({
+                status: 'plan_applied', tasks: expect.arrayContaining([expect.objectContaining({ planTaskId: 'release' })]),
+            });
+            expect((await person.port.read(`todo.${b}`)).value).toMatchObject({
+                parentId, state: 'started', blockedBy: [a], planWorker: { baseFromTaskId: a },
+            });
+            expect(review).toMatchObject({ added: ['release'], dependenciesChanged: [], moved: [], underWay: [a, b] });
+        }, { authentication: 'real' });
+    });
+
+    it('applies the rest of a revision that proposed adding a blocker to a started Task', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const draft = { ...proposal('first'), milestones: [{ id: 'work', title: 'Build phase' }],
+                tasks: [{ id: 'build', title: 'Build', milestoneId: 'work' }] };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const started = saved.tasks[0]!.taskId;
+            expect(await person.run('tasks.internal.transition', { taskId: started, state: 'started' })).toMatchObject({ status: 'applied' });
+            const next = { ...draft, milestones: [{ id: 'work', title: 'Delivery phase' }], tasks: [
+                { id: 'release', title: 'Release' },
+                { ...draft.tasks[0]!, blockedBy: ['release'], baseFromTaskId: 'release' },
+            ] };
+            const review = readReview(await person.lookUp({ ...next, compare: true }));
+            const applied = await person.save({ ...next, revision: { review: review.review, remove: [] } });
+            if (applied.status !== 'plan_applied') throw new Error(JSON.stringify(applied));
+            expect(applied.tasks).toEqual([{ planTaskId: 'release', taskId: expect.any(String) },
+                { planTaskId: 'build', taskId: started }]);
+            const current = (await person.port.read(`todo.${started}`)).value;
+            expect(current).toMatchObject({ state: 'started', parentId: applied.phases![0]!.taskId });
+            expect(current).not.toHaveProperty('blockedBy');
+            expect(current).not.toHaveProperty('planWorker');
+            expect(review).toMatchObject({ dependenciesChanged: [], moved: [started], underWay: [started] });
+        }, { authentication: 'real' });
+    });
+
+    it('retires a renamed populated phase when all of its children move or are removed', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const draft = { ...proposal('first'), milestones: [{ id: 'phase', title: 'Build phase' }], tasks: [
+                { id: 'build', title: 'Build', milestoneId: 'phase' },
+                { id: 'drop', title: 'Drop', milestoneId: 'phase' },
+            ] };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const phase = saved.phases![0]!.taskId;
+            const moved = saved.tasks[0]!.taskId;
+            const dropped = saved.tasks[1]!.taskId;
+            const next = { ...draft, milestones: [{ id: 'phase', title: 'Delivery phase' }], tasks: [draft.tasks[0]!] };
+            const review = readReview(await person.lookUp({ ...next, compare: true }));
+            expect(review.moved).toEqual([moved]);
+            expect(review.removable).toEqual(expect.arrayContaining([phase, dropped]));
+            const before = await person.port.list('todo.');
+            expect(await person.save({ ...next, revision: { review: review.review, remove: [phase] } })).toEqual({
+                status: 'refused', reason: 'task_plan_reference_missing', taskId: dropped, referencedTaskId: phase,
+            });
+            expect(await person.port.list('todo.')).toEqual(before);
+
+            const applied = await person.save({ ...next, revision: { review: review.review, remove: [phase, dropped] } });
+            if (applied.status !== 'plan_applied') throw new Error(JSON.stringify(applied));
+            expect(applied.tasks).toEqual([{ planTaskId: 'build', taskId: moved }]);
+            expect((await person.port.read(`todo.${moved}`)).value).toMatchObject({ parentId: applied.phases![0]!.taskId });
+            expect((await person.port.read(`todo.${phase}`)).value).toBeNull();
+            expect((await person.port.read(`todo.${dropped}`)).value).toBeNull();
+        }, { authentication: 'real' });
+    });
+
+    it('reports an older Home without the batch route as unsupported', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            await withAuthenticatedTestApp(app => { kvRoutes(app); }, async olderHome => {
+                const person = device(baseUrl, owner, await olderHome.listen({ port: 0, host: '127.0.0.1' }));
+                const draft = proposal('first');
+                expect(await person.save(draft)).toMatchObject({ status: 'plan_applied' });
+                const next = { ...draft, tasks: [draft.tasks[0]!] };
+                const { review, removable } = readReview(await person.lookUp({ ...next, compare: true }));
+                const before = await person.port.list('todo.');
+                const result = await person.save({ ...next, revision: { review, remove: removable } });
+                expect(await person.port.list('todo.')).toEqual(before);
+                expect(result).toEqual({ status: 'refused', reason: 'task_resource_unsupported' });
+            }, { authentication: 'real' });
+        }, { authentication: 'real' });
+    });
+
+    it('protects a Discussion created after plan review and keeps explicit deletion available', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const draft = proposal('first');
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const taskId = saved.tasks[1]!.taskId;
+            const next = { ...draft, tasks: [draft.tasks[0]!, { id: 'new', title: 'New Task' }] };
+            const { review, removable } = readReview(await person.lookUp({ ...next, compare: true }));
+            expect(removable).toContain(taskId);
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const message = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Keep this Discussion' }] };
+            const discussion = await createDiscussion({ actorAccountId: owner.id, authentication, request: buildDiscussionMutationRequestBodyV1({
+                kind: 'create', creationLocalId: 'plan-discussion',
+                titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
+                anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } },
+                firstMessage: { localId: 'first-comment', content: { t: 'plain', v: message }, authoredContent: message, mentionedAccountIds: [] },
+            }) });
+            if (!discussion.ok) throw new Error(discussion.error);
+            const discussionId = discussion.value.discussion.id;
+            const readRows = () => db.userKVStore.findMany({ where: { accountId: owner.id }, orderBy: { key: 'asc' } });
+            const before = await readRows();
+            expect(await person.save({ ...next, revision: { review, remove: [taskId] } })).toEqual({
+                status: 'refused', reason: 'task_has_discussion', taskId,
+            });
+            expect(await readRows()).toEqual(before);
+            const loadDiscussion = () => getDiscussion({ discussionId, actorAccountId: owner.id, authentication });
+            expect(await loadDiscussion()).toMatchObject({ ok: true });
+            expect(await person.remove(taskId)).toMatchObject({ status: 'deleted' });
+            expect(await loadDiscussion()).toEqual({ ok: false, error: 'discussion_not_found' });
+        }, { authentication: 'real' });
+    });
+
+    it.each(['parent', 'blocker'] as const)('refuses to strand a %s reference outside the reviewed plan', async edge => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const draft = { ...proposal('first'), milestones: [{ id: 'empty', title: 'Empty phase' }] };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const referencedTaskId = edge === 'parent' ? saved.phases![0]!.taskId : saved.tasks[1]!.taskId;
+            const outside = await person.run('tasks.internal.create', { fields: { title: 'Outside the plan',
+                ...(edge === 'parent' ? { parentId: referencedTaskId } : { blockedBy: [referencedTaskId] }) } });
+            if (outside.status !== 'applied' || !('todo' in outside)) throw new Error(JSON.stringify(outside));
+            const next = { ...draft, milestones: [], tasks: [draft.tasks[0]!, { id: 'new', title: 'New Task' }] };
+            const { review } = readReview(await person.lookUp({ ...next, compare: true }));
+            const before = await person.port.list('todo.');
+            expect(await person.save({ ...next, revision: { review, remove: [referencedTaskId] } })).toEqual({
+                status: 'refused', reason: 'task_plan_reference_missing', taskId: outside.todo.id, referencedTaskId,
+            });
+            expect(await person.port.list('todo.')).toEqual(before);
+        }, { authentication: 'real' });
+    });
+
+    it.each(['parent', 'blocker'] as const)('refuses a new %s reference to a deleted saved part', async edge => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const draft = { ...proposal('first'), milestones: [{ id: 'empty', title: 'Empty phase' }] };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const referencedTaskId = edge === 'parent' ? saved.phases![0]!.taskId : saved.tasks[1]!.taskId;
+            expect(await person.remove(referencedTaskId)).toMatchObject({ status: 'deleted' });
+            const next = { ...draft, tasks: [...draft.tasks, { id: 'new', title: 'New Task',
+                ...(edge === 'parent' ? { milestoneId: 'empty' } : { blockedBy: [draft.tasks[1]!.id] }) }] };
+            const { review } = readReview(await person.lookUp({ ...next, compare: true }));
+            const before = await person.port.list('todo.');
+            expect(await person.save({ ...next, revision: { review, remove: [] } })).toMatchObject({
+                status: 'refused', reason: 'task_plan_reference_missing', taskId: expect.any(String), referencedTaskId,
+            });
+            expect(await person.port.list('todo.')).toEqual(before);
+        }, { authentication: 'real' });
+    });
+
+    it('reports authored parent moves and never adopts a matching personal parent or dependency edit', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const milestones = ['x', 'y', 'z'].map(id => ({ id, title: id }));
+            const tasks = ['a', 'b', 'c'].map(id => ({ id, title: id, milestoneId: 'x' }));
+            const draft = { ...proposal('first'), milestones, tasks: [...tasks, { id: 'd', title: 'd', milestoneId: 'x', blockedBy: ['a'] }] };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const [a, b, , d] = saved.tasks.map(({ taskId }) => taskId);
+            const [, y] = saved.phases!.map(({ taskId }) => taskId);
+            expect(await person.run('tasks.internal.edit', { taskId: d, fields: { parentId: y, blockedBy: [b] } })).toMatchObject({ status: 'applied' });
+            const matching = { ...draft, tasks: [...tasks, { id: 'd', title: 'd', milestoneId: 'y', blockedBy: ['b'] }] };
+            const first = readReview(await person.lookUp({ ...matching, compare: true }));
+            expect(await person.save({ ...matching, revision: { review: first.review, remove: [] } })).toMatchObject({ status: 'plan_applied' });
+            const next = { ...draft, tasks: [{ ...tasks[0]!, milestoneId: 'z' }, ...tasks.slice(1),
+                { id: 'd', title: 'd', milestoneId: 'z', blockedBy: ['c'] }] };
+            const second = readReview(await person.lookUp({ ...next, compare: true }));
+            expect(second).toMatchObject({ moved: [a], dependenciesChanged: [] });
+            expect(await person.save({ ...next, revision: { review: second.review, remove: [] } })).toMatchObject({ status: 'plan_applied' });
+            expect((await person.port.read(`todo.${d}`)).value).toMatchObject({ parentId: y, blockedBy: [b] });
+        }, { authentication: 'real' });
+    });
+
+    it('treats assigning an unphased Task to a formerly unnamed phase as a parent move', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const plan = proposal('first');
+            const draft = { ...plan, tasks: [plan.tasks[0]!], milestones: [{ title: 'Phase' }] };
+            const saved = await person.save(draft);
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const taskId = saved.tasks[0]!.taskId;
+            const next = { ...draft, milestones: [{ id: 'named', title: 'Phase' }],
+                tasks: [{ ...draft.tasks[0]!, milestoneId: 'named' }] };
+            const review = readReview(await person.lookUp({ ...next, compare: true }));
+            expect(review).toMatchObject({ moved: [taskId] });
+            expect(await person.save({ ...next, revision: { review: review.review, remove: [] } })).toMatchObject({ status: 'plan_applied' });
+            expect((await person.port.read(`todo.${taskId}`)).value).toMatchObject({ parentId: saved.phases![0]!.taskId });
+        }, { authentication: 'real' });
+    });
+
+    it('saves and finds 250 Tasks in six phases, in request lines below 8 KB', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const milestones = Array.from({ length: 6 }, (_, index) => ({ id: String(index), title: `Phase ${index}` }));
+            const parsed = PlanOutputV1Schema.parse({ summary: 'Large plan', sections: [], generatedAtMs: 1, runRef: { runId: 'run', callId: 'call', backendId: 'backend' }, milestones, tasks: Array.from({ length: 250 }, (_, index) => ({
+                id: String(index), title: `Task ${index}`, milestoneId: milestones[index % milestones.length]!.id,
+            })) });
+            const plan = { ...proposal('a'), milestones: parsed.milestones, tasks: parsed.tasks };
             const saved = await person.save(plan);
             expect(saved).toMatchObject({ status: 'plan_applied' });
+            expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(258);
             expect(await person.lookUp(plan)).toEqual(saved);
             expect(person.state.longestUrl).toBeLessThan(8192);
         }, { authentication: 'real' });

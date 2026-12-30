@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -17,18 +18,72 @@ afterEach(standardCleanup);
 
 type Offer = Parameters<typeof usePlanTaskSave>[0];
 
-async function mountHome() {
+function encodePlain(value: unknown): string {
+    return Buffer.from(JSON.stringify(value)).toString('base64');
+}
+
+function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
+    return JSON.parse(Buffer.from(row.value!, 'base64').toString('utf8'));
+}
+
+async function mountHome({ versioned = false } = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const rows = new Map<string, KvItem>();
     const kv = createAccountKvHttpFixture({ rows });
     let nextWrite: ((response: Response) => Response | Promise<Response>) | undefined;
     let lookups = 0;
     let writes = 0;
+    let titleReads = 0;
+    const batches: ReturnType<typeof TaskPlanBatchRequestV1Schema.parse>[] = [];
+    let discussionTaskId: string | undefined;
     let unavailableTaskId: string | undefined;
+    const routeWrite = async (response: Response | null) => {
+        if (!response) throw new Error('KV write fixture did not respond');
+        writes++;
+        const deliver = nextWrite;
+        nextWrite = undefined;
+        return deliver ? await deliver(response) : response;
+    };
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', currentAccount: true }],
         async route({ url, method, path, body }) {
+            if (path === '/v1/tasks/batch') {
+                const batch = TaskPlanBatchRequestV1Schema.parse(body);
+                batches.push(batch);
+                const discussing = batch.removals.find(({ taskId }) => taskId === discussionTaskId);
+                if (discussing) return Response.json({ error: 'task_has_discussion', key: `todo.${discussing.taskId}` }, { status: 409 });
+
+                // Reuse the fixture's HTTP CAS for the sealed rows returned by the real Action.
+                const mutations = [
+                    ...batch.writes.map(({ taskId, expectedVersion, content }) => ({
+                        key: `todo.${taskId}`, version: expectedVersion, value: encodePlain(content),
+                    })),
+                    ...batch.removals.map(({ taskId, expectedVersion }) => ({
+                        key: `todo.${taskId}`, version: expectedVersion, value: null,
+                    })),
+                    { key: 'todo.index', version: batch.index.expectedVersion, value: batch.index.value },
+                ];
+                return routeWrite(await kv.handleFetch(new URL('/v1/kv', url), {
+                    method: 'POST', body: JSON.stringify({ mutations }),
+                }));
+            }
             if (path === '/v1/tasks') {
+                if (versioned) {
+                    const selection = url.searchParams.get('selection');
+                    if (selection === null) titleReads++;
+                    else lookups++;
+                    const ids = selection === null ? null : new Set(
+                        (JSON.parse(selection).tasks as { taskId: string }[]).map(({ taskId }) => taskId),
+                    );
+                    const tasks = [...rows.values()].flatMap(row => {
+                        if (!row.key.startsWith('todo.') || row.key === 'todo.index') return [];
+                        const taskId = row.key.slice('todo.'.length);
+                        if (ids ? !ids.has(taskId) : taskId === unavailableTaskId) return [];
+                        return [{ ownerAccountId: 'owner', taskId, access: 'owner', encryptionMode: 'plain',
+                            encryptedDataKey: null, version: row.version, content: readPlain(row) }];
+                    });
+                    return Response.json({ tasks, ...(ids && { selectionApplied: true }) });
+                }
                 if (url.searchParams.size > 0) lookups++;
                 if (url.searchParams.has('selection') && unavailableTaskId) {
                     return Response.json({ selectionApplied: true, tasks: [], unavailableTasks: [{
@@ -41,10 +96,7 @@ async function mountHome() {
             }
             const response = await kv.handleFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
             if (response && method === 'POST' && path === '/v1/kv') {
-                writes++;
-                const deliver = nextWrite;
-                nextWrite = undefined;
-                if (deliver) return await deliver(response);
+                return routeWrite(response);
             }
             return response ?? undefined;
         },
@@ -60,6 +112,20 @@ async function mountHome() {
         mount: (initialProps = offer) => renderHook(usePlanTaskSave, { initialProps }),
         get lookups() { return lookups; },
         get writes() { return writes; },
+        get titleReads() { return titleReads; },
+        batches,
+        discuss: (id: string) => { discussionTaskId = id; },
+        editTitle: (id: string, title: string) => {
+            const row = rows.get(`todo.${id}`)!;
+            const envelope = readPlain(row);
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope, v: { ...envelope.v, title } }) });
+        },
+        clearVersionBaseline: () => {
+            const row = rows.get('todo.index')!;
+            const envelope = readPlain(row);
+            delete envelope.v.savedPlans;
+            rows.set(row.key, { ...row, value: encodePlain(envelope) });
+        },
         taskIds: () => [...rows.keys()].filter(key => key.startsWith('todo.') && key !== 'todo.index').map(key => key.slice(5)).sort(),
         deleteTask: (id: string) => rows.delete(`todo.${id}`),
         hideTaskContent: (taskId: string) => { unavailableTaskId = taskId; },
@@ -309,4 +375,117 @@ it('shows the saved mapping when a suspended transcript returns after the commit
     expect(card.saved?.jobTaskId).toBeTruthy();
     expect(home.lookups).toBe(beforeHide);
     expect(home.writes).toBe(1);
+});
+
+it('compares by request and recovers a revised job after keeping a discussed Task and losing the reply', async () => {
+    const home = await mountHome({ versioned: true });
+    const offer = { ...home.offer, tasks: [...home.offer.tasks, { id: 'hidden', title: 'Private follow-up' }] };
+    const card = await home.mount(offer);
+    await act(async () => { await card.getCurrent().save(); });
+    const original = card.getCurrent().saved!;
+    const review = original.tasks.find(({ planTaskId }) => planTaskId === 'review')!;
+    const hidden = original.tasks.find(({ planTaskId }) => planTaskId === 'hidden')!;
+    home.hideTaskContent(hidden.taskId);
+    await card.rerender({
+        ...offer,
+        milestones: [{ id: 'test', title: 'Testing' }, { title: 'Release' }],
+        tasks: [{ id: 'build', title: 'Build', milestoneId: 'test' }, { id: 'verify', title: 'Verify', milestoneId: 'test' }],
+    });
+    await vi.waitFor(() => expect(card.getCurrent().state).toEqual({ kind: 'changed' }));
+    expect(home.titleReads).toBe(0);
+    const before = home.lookups;
+    await act(async () => { await card.getCurrent().compare(); });
+    expect(home.lookups).toBe(before + 1);
+    expect(home.titleReads).toBe(1);
+    const change = {
+        added: [{ id: 'verify', title: 'Verify', phase: 'Testing' }],
+        addedPhases: ['Testing', 'Release'], gone: [{ id: review.taskId, title: 'Review' }],
+        goesOn: [], rearranged: 1,
+    };
+    expect(card.getCurrent().state).toEqual({ kind: 'changed', change });
+
+    home.discuss(review.taskId);
+    await act(async () => { expect(await card.getCurrent().useNewVersion()).toBeNull(); });
+    expect(card.getCurrent().state).toEqual({ kind: 'changed', change: {
+        ...change, gone: [], keeps: change.gone,
+    } });
+    expect(home.batches.map(batch => batch.removals.map(({ taskId }) => taskId))).toEqual([[review.taskId]]);
+    expect(home.writes).toBe(1);
+
+    home.onNextWrite(() => { throw new TypeError('revision reply lost after commit'); });
+    await act(async () => { expect(await card.getCurrent().useNewVersion()).toBeNull(); });
+    expect(card.getCurrent().state).toEqual({ kind: 'unsure' });
+    await act(async () => {
+        expect(await card.getCurrent().check()).toMatchObject({
+            jobTaskId: original.jobTaskId, tasks: [{ planTaskId: 'build', taskId: original.tasks[0]!.taskId },
+                { planTaskId: 'verify' }],
+        });
+    });
+    expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
+    expect(home.batches.map(batch => batch.removals.map(({ taskId }) => taskId))).toEqual([[review.taskId], []]);
+    expect(home.taskIds()).toEqual(expect.arrayContaining([review.taskId, hidden.taskId]));
+    expect(home.writes).toBe(2);
+});
+
+it('counts rearranged Tasks once even when their titles are missing from the job list', async () => {
+    const home = await mountHome({ versioned: true });
+    const card = await home.mount();
+    await act(async () => { await card.getCurrent().save(); });
+    const build = card.getCurrent().saved!.tasks[0]!.taskId;
+    home.hideTaskContent(build);
+    await card.rerender({
+        ...home.offer,
+        milestones: [{ id: 'test', title: 'Testing' }],
+        tasks: [{ id: 'build', title: 'Build', milestoneId: 'test' },
+            { id: 'review', title: 'Review', milestoneId: 'test' }],
+    });
+    await vi.waitFor(() => expect(card.getCurrent().state).toEqual({ kind: 'changed' }));
+    await act(async () => { await card.getCurrent().compare(); });
+    expect(card.getCurrent().state).toMatchObject({ kind: 'changed', change: { rearranged: 2 } });
+});
+
+it('replaces a stale review and discards it when the person leaves the comparison', async () => {
+    const home = await mountHome({ versioned: true });
+    const card = await home.mount();
+    await act(async () => { await card.getCurrent().save(); });
+    const reviewedTask = card.getCurrent().saved!.tasks[1]!.taskId;
+    // A phase-only change also identifies a new offer.
+    await card.rerender({ ...home.offer, milestones: [{ title: 'Release' }] });
+    await vi.waitFor(() => expect(card.getCurrent().state).toEqual({ kind: 'changed' }));
+    await act(async () => { await card.getCurrent().compare(); });
+    const staleConfirm = card.getCurrent().useNewVersion;
+    home.editTitle(reviewedTask, 'Personally edited review');
+    await act(async () => { expect(await staleConfirm()).toBeNull(); });
+    expect(card.getCurrent().state).toEqual({ kind: 'changed', change: {
+        added: [], addedPhases: ['Release'], gone: [], goesOn: [], rearranged: 0, readAgain: true,
+    } });
+    expect(home.batches).toHaveLength(0);
+    expect(home.writes).toBe(1);
+    await act(async () => { expect(await staleConfirm()).toBeNull(); });
+    await act(async () => { card.getCurrent().leaveChange(); });
+    expect(card.getCurrent().state).toEqual({ kind: 'changed' });
+    await act(async () => { expect(await card.getCurrent().useNewVersion()).toBeNull(); });
+    expect(home.batches).toHaveLength(0);
+
+    await act(async () => { await card.getCurrent().compare(); });
+    await act(async () => { expect(await card.getCurrent().useNewVersion()).not.toBeNull(); });
+    expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
+    expect(home.batches).toHaveLength(1);
+    expect(home.batches[0]!.writes.some(({ content }) => content.t === 'plain'
+        && content.v && typeof content.v === 'object' && 'title' in content.v && content.v.title === 'Release')).toBe(true);
+    expect(home.writes).toBe(2);
+});
+
+it('can save a copy when the Home cannot provide a comparison for its older saved job', async () => {
+    const home = await mountHome();
+    const card = await home.mount();
+    await act(async () => { await card.getCurrent().save(); });
+    home.clearVersionBaseline();
+    await card.rerender({ ...home.offer, tasks: [{ id: 'build', title: 'Rebuild' }, home.offer.tasks[1]!] });
+    await vi.waitFor(() => expect(card.getCurrent().state).toEqual({ kind: 'changed' }));
+    await act(async () => { await card.getCurrent().compare(); });
+    expect(card.getCurrent().state).toEqual({ kind: 'changed', look: 'failed' });
+    await act(async () => { expect(await card.getCurrent().saveAsNew()).not.toBeNull(); });
+    expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
+    expect(home.writes).toBe(2);
 });

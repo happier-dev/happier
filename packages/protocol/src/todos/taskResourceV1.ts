@@ -100,8 +100,38 @@ export const TaskRecipientKeyEnvelopeCommitResponseV1Schema = ResourceRecipientK
 export type TaskRecipientKeyEnvelopeCommitResponseV1 = z.infer<typeof TaskRecipientKeyEnvelopeCommitResponseV1Schema>;
 export const TaskResourceErrorV1Schema = lazyZodSchema(() => z.enum([
   'task_not_found', 'task_content_unavailable', 'task_version_conflict', 'task_encryption_mode_mismatch', 'task_invalid_content',
-  'task_promotion_required', 'task_access_forbidden', 'task_owner_grant_invalid', 'task_subject_not_found',
+  'task_has_discussion', 'task_promotion_required', 'task_access_forbidden', 'task_owner_grant_invalid', 'task_subject_not_found',
   'task_subject_ineligible', 'task_invalid_recipient_envelope', 'task_data_key_changed', 'team_authentication_required',
 ]));
 export type TaskResourceErrorV1 = z.infer<typeof TaskResourceErrorV1Schema>;
 export const TaskResourceErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({ error: TaskResourceErrorV1Schema }));
+
+const planBatchRevision = z.strictObject({
+    ownerAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId),
+    taskId: TaskResourceAddressV1Schema.shape.taskId,
+    expectedVersion: z.number().check(z.int(), z.nonnegative()),
+});
+const planBatchWriteVersion = z.number().check(z.int(), z.minimum(-1));
+export const TaskPlanBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    writes: z.array(z.extend(planBatchRevision, {
+        expectedVersion: planBatchWriteVersion, content: TaskResourceContentV1Schema,
+    })),
+    checks: z.optional(z.array(z.omit(planBatchRevision, { ownerAccountId: true }))),
+    removals: z.array(z.extend(TaskResourceDeleteRequestV1Schema, {
+        ownerAccountId: planBatchRevision.shape.ownerAccountId,
+        taskId: planBatchRevision.shape.taskId,
+        changes: z._default(TaskResourceDeleteRequestV1Schema.shape.changes, []),
+        preserveDiscussion: z.optional(z.literal(true)),
+    })),
+    index: z.strictObject({ expectedVersion: planBatchWriteVersion, value: z.base64() }),
+}));
+export const TaskPlanBatchFailureV1Schema = lazyZodSchema(() => z.strictObject({ error: TaskResourceErrorV1Schema, key: z.optional(z.string()) }));
+export const TaskPlanBatchSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+    success: z.literal(true),
+    results: z.array(z.strictObject({
+        ownerAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId),
+        key: z.string(), version: z.number().check(z.int(), z.nonnegative()),
+    })),
+}));
+export type TaskPlanBatchRequestV1 = z.infer<typeof TaskPlanBatchRequestV1Schema>;
+export type TaskPlanBatchSuccessV1 = z.infer<typeof TaskPlanBatchSuccessV1Schema>;
