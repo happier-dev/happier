@@ -10083,7 +10083,7 @@ recycled census figures. Recovery warms only the affected CPU baseline.
 Restricted native census reads honor
 the requested fields and omit unrelated command, environment, path and inferred
 Job discovery; explicit verified Job observations retain their existing boundary.
-Ports use the existing local-services watch; no census-triggered socket scan is added.
+Process list and get return published port observations immediately and request a background refresh through the existing local-services inventory owner.
 `daemon.processes.watch` parks through the shared `parkWatch` boundary. Hiding or closing
 the surface releases demand; return reads current evidence. At the last unsubscribe,
 native tables and private port/requester projections drop immediately. Only CPU
