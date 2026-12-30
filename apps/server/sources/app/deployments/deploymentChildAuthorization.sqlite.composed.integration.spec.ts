@@ -6756,6 +6756,100 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['account', 'team'] as const)(
+        'serves the admitted Team provider Build log artifacts to the signed Restricted installation with a %s-owned Link',
+        async linkOwner => {
+            const f = await fixture('team', 'account', { contentMode: 'e2ee', platformTarget: 'vercel',
+                separateMemberCustodian: true, enrollMemberRecipient: true });
+            const member = await db.account.findUniqueOrThrow({ where: { id: f.member.accountId } });
+            const target = { kind: 'machine' as const, machineId: f.controller.id };
+            const machineGrant = await db.machineGrant.findFirstOrThrow({ where: { machineId: f.controller.id } });
+            await db.machineGrant.update({ where: { id: machineGrant.id }, data: { accessLevel: 'admin' } });
+            await db.machine.update({ where: { id: f.controller.id }, data: { accessClass: 'restricted' } });
+            await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { deployerMode: 'members' } });
+            const artifactIds = [f.receipt.contentArtifactId, f.link.contentArtifactId, f.environment.contentArtifactId].map(id => {
+                if (!id) throw new Error('Expected stored deployment content');
+                return id;
+            });
+            const outside = await f.content('deployment-receipt.v1');
+            for (const artifactId of [...artifactIds, outside.contentArtifactId]) {
+                const dataKey = f.artifactKeys.get(artifactId);
+                if (!dataKey) throw new Error('Expected an Artifact data key');
+                const recipient = await sealFixtureRecipient(member.id, 'artifact', dataKey);
+                await db.artifactKeyEnvelope.create({ data: { artifactId, ...recipient,
+                    encryptedDataKey: privacyKit.decodeBase64(recipient.encryptedDataKey) } });
+            }
+            if (linkOwner === 'team') {
+                if (!f.team) throw new Error('Expected the Team fixture');
+                const prior = await db.artifact.findUniqueOrThrow({ where: { id: artifactIds[1] } });
+                const dataKey = f.artifactKeys.get(prior.id);
+                if (!dataKey || !prior.body) throw new Error('Expected encrypted Target Link content');
+                const content = await sealFixtureRecipient(f.account.id, 'artifact', dataKey);
+                const provenance = await sealFixtureRecipient(f.account.id, 'artifact', nacl.randomBytes(32));
+                const created = await createArtifact({ actorUserId: f.account.id, artifactId: crypto.randomUUID(),
+                    owner: { kind: 'team', teamId: f.team.id }, kind: 'v1:other:deployment-target-link.v1',
+                    header: prior.header, body: prior.body, dataEncryptionKey: privacyKit.decodeBase64(content.encryptedDataKey),
+                    expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
+                    provenanceDataEncryptionKey: privacyKit.decodeBase64(provenance.encryptedDataKey),
+                    recipientKeyEnvelopes: [await sealFixtureRecipient(member.id, 'artifact', dataKey)] });
+                if (!created.ok) throw new Error(created.error);
+                await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { contentArtifactId: created.artifact.id } });
+                artifactIds[1] = created.artifact.id;
+            }
+            const actionId = 'deployments.logs.read' as const;
+            const input = { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id,
+                targetLinkId: f.link.id, kind: 'build' as const };
+            const deploymentReadAdmission = projectDeploymentReadAdmissionV1(actionId, input);
+            if (!deploymentReadAdmission) throw new Error('Expected Build log read admission');
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+            const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId: member.id,
+                serverIdentityId: serverId, authentication: { kind: 'account', tokenEpoch: member.tokenEpoch },
+                actionId, machineId: f.controller.id, target, requestId: envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), deploymentReadAdmission });
+            expect(authorization.binding).toMatchObject({ restrictedTarget: true, accountId: member.id, custodianAccountId: f.account.id });
+            const authHeader = async (accountId: string) => ({ ...currentAccountStoredContentCompatibilityHeaders,
+                authorization: `Bearer ${await auth.createToken(accountId, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` });
+            const memberHeaders = await authHeader(member.id);
+            const installedHeaders = await authHeader(f.account.id);
+            const logHeaders = (path: string) => ({ ...currentAccountStoredContentCompatibilityHeaders,
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, effectActionId: actionId, target,
+                    installationId: f.controller.installationId, requestId: envelope.requestId,
+                    method: 'GET', path, privateKey: f.controller.keys.secretKey }),
+            });
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                for (const artifactId of artifactIds) {
+                    const url = `/v1/artifacts/${artifactId}`;
+                    const direct = await app.inject({ method: 'GET', url, headers: memberHeaders });
+                    const installed = await app.inject({ method: 'GET', url, headers: installedHeaders });
+                    const scoped = await app.inject({ method: 'GET', url, headers: logHeaders(url) });
+                    for (const read of [direct, installed, scoped]) expect(read.statusCode).toBe(200);
+                    const directArtifact = ArtifactHttpReadV1Schema.parse(direct.json());
+                    const installedArtifact = ArtifactHttpReadV1Schema.parse(installed.json());
+                    const scopedArtifact = ArtifactHttpReadV1Schema.parse(scoped.json());
+                    expect(directArtifact.dataEncryptionKey === installedArtifact.dataEncryptionKey, 'different recipients').toBe(false);
+                    expect(scopedArtifact.dataEncryptionKey === installedArtifact.dataEncryptionKey, 'installed recipient').toBe(true);
+                    expect(scopedArtifact).toMatchObject({ id: artifactId, access: 'view' });
+                    expect(scopedArtifact.canManageGrants).not.toBe(true);
+                    expect(scopedArtifact.canDelete).not.toBe(true);
+                }
+                const receiptPath = `/v1/artifacts/${artifactIds[0]}`;
+                await db.artifactKeyEnvelope.deleteMany({ where: { artifactId: artifactIds[0], recipientAccountId: member.id } });
+                const withdrawn = await app.inject({ method: 'GET', url: receiptPath, headers: logHeaders(receiptPath) });
+                expect(withdrawn.statusCode).toBe(409);
+                expect(withdrawn.json()).toMatchObject({ error: 'artifact_content_unavailable', reason: 'key_not_held' });
+                const outsidePath = `/v1/artifacts/${outside.contentArtifactId}`;
+                await expectHttpRefusalWarning({ phase: 'deployment_native_read_purpose', method: 'GET', path: outsidePath }, async () => {
+                    const denied = await app.inject({ method: 'GET', url: outsidePath, headers: logHeaders(outsidePath) });
+                    expect(denied.statusCode).toBe(401);
+                }, [authorization.token]);
+            }, { authentication: 'real' });
+        });
+
     it('selects compact platform log custody from its exact receipt and refuses an explicit different link', async () => {
         // RECEIPT-SETTLE-1115: a compact platform log read omits its link. Prisma reads an undefined id as no filter, so the
         // first same-Environment link (a decoy) was selected instead of the receipt's own link.
@@ -6776,6 +6870,9 @@ describe('deployment children retain their controller Action authority', () => {
             ok: true, artifactIds: expected, receiptTargetLinkId: selected.id,
             receiptContent: { contentArtifactId: receipt.contentArtifactId,
                 contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion },
+            platformLogContents: scope?.artifactContents.map(({ contentArtifactId, contentHeaderVersion, contentBodyVersion }) => ({
+                contentArtifactId, contentHeaderVersion, contentBodyVersion,
+            })),
         });
         const mismatch = { ...admission, targetLinkId: f.link.id };
         expect(await readAdmittedDeploymentReadScopeInTx(db, mismatch)).toBeNull();

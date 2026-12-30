@@ -44,6 +44,7 @@ import { deploymentTelemetryCapabilitiesSelect, projectDeploymentTelemetryCapabi
 
 type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[]; receiptTargetLinkId?: string;
     receiptContent?: DeploymentContentReference;
+    platformLogContents?: readonly DeploymentContentReference[];
     deploymentDatabaseAccess?: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
     | Readonly<{ ok: false; code: 'source_changed' | 'source_access_denied' }>
@@ -490,9 +491,10 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if (target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId, authentication)) {
         return null;
     }
-    return target?.ok
-        ? { ...target, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded) }
-        : target;
+    if (!target?.ok) return target;
+    const { platformLogContents, ...authorized } = target;
+    return { ...authorized, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded),
+        ...(platformLogContents && loaded.admission.owner.kind === 'team' ? { platformLogContents } : {}) };
 }
 
 function stripLinkOnlyEnvironmentArtifactId(
@@ -611,8 +613,8 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
             return null;
         }
     }
-    const artifactIds = [environment, link, ...receiptContents].filter(hasDeploymentArtifactContentV1)
-        .map(row => row.contentArtifactId);
+    const contents = [environment, link, ...receiptContents].filter(hasDeploymentArtifactContentV1);
+    const artifactIds = contents.map(row => row.contentArtifactId);
     if (scope.target === 'restore_receipt') {
         const active = link.activeDeploymentId ? await tx.deployment.findFirst({ where: { id: link.activeDeploymentId,
             environmentId: environment.id, targetLinkId: link.id },
@@ -635,7 +637,11 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     return { ok: true, artifactIds, ...(!copy ? { receiptTargetLinkId: receipt.targetLinkId } : {}),
         ...(scope.target === 'historical_receipt' && hasDeploymentReceiptContentV1(receipt)
             ? { receiptContent: { contentArtifactId: receipt.contentArtifactId,
-                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } } : {}) };
+                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } } : {}),
+        ...(scope.target === 'historical_receipt' && link.sourceKind === 'plugin'
+            ? { platformLogContents: contents.map(({ contentArtifactId, contentHeaderVersion, contentBodyVersion }) => ({
+                contentArtifactId, contentHeaderVersion, contentBodyVersion,
+            })) } : {}) };
 }
 
 /** An admitted Project read selects current content membership without repeating Source authority. */

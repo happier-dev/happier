@@ -1,3 +1,4 @@
+import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairSetupRequestV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -5075,8 +5076,29 @@ async function readBuildLogReceiptForCarrier(
         receipt = await read(source.accountId);
         if (!receipt.ok || receipt.artifact.encryptionMode !== 'e2ee') return null;
     }
-    return { ok: true, artifact: { ...receipt.artifact, access: 'view', canManageGrants: false, canDelete: false,
+    return deploymentArtifactCarrierView(receipt.artifact);
+}
+
+function deploymentArtifactCarrierView(artifact: Extract<ArtifactFullReadResult, { ok: true }>['artifact']):
+    Extract<ArtifactFullReadResult, { ok: true }> {
+    return { ok: true, artifact: { ...artifact, access: 'view', canManageGrants: false, canDelete: false,
         provenance: null, provenanceDataEncryptionKey: null } };
+}
+
+/** A Restricted installation opens Team log content using its own existing Artifact recipient. */
+async function readTeamPlatformLogArtifactForCarrier(verified: VerifiedSignedChildRequest,
+    pinnedContent: ArtifactContentReadAdmission['content']): Promise<Extract<ArtifactFullReadResult, { ok: true }> | null> {
+    return inReadSnapshot(async tx => {
+        const operand = { artifactId: pinnedContent.contentArtifactId, pinnedContent };
+        const requester = await readArtifactForCallerInTx(tx, { ...operand, actorAccountId: verified.binding.accountId,
+            authentication: { authenticationAuthority: verified.effectiveAuthority,
+                authenticationEvidence: verified.principal.authenticationEvidence } });
+        if (!requester.ok || requester.artifact.encryptionMode !== 'e2ee') return null;
+        const installed = await readArtifactForCallerInTx(tx, { ...operand, actorAccountId: verified.binding.custodianAccountId,
+            projection: 'headers' });
+        if (!installed.ok) return null;
+        return deploymentArtifactCarrierView({ ...requester.artifact, dataEncryptionKey: installed.artifact.dataEncryptionKey });
+    });
 }
 
 /** Finite reads consume their signed scope; open logs retain current access admission. */
@@ -5115,6 +5137,12 @@ async function readDeploymentNativeReadHttpPurpose(verified: VerifiedSignedChild
         if (buildLogCarrier && current.receiptContent?.contentArtifactId === artifactId) {
             const receipt = await readBuildLogReceiptForCarrier(current.receiptContent, verified.binding.custodianAccountId);
             if (receipt) return { deploymentChildArtifactRead: receipt };
+        }
+        if (verified.boundMachineSigned && isRestrictedDeploymentReadCodecV1(verified.binding)
+            && verified.binding.accountId !== verified.binding.custodianAccountId) {
+            const content = current.platformLogContents?.find(reference => reference.contentArtifactId === artifactId);
+            const artifact = content && await readTeamPlatformLogArtifactForCarrier(verified, content);
+            if (artifact) return { deploymentChildArtifactRead: artifact };
         }
         return {};
     }

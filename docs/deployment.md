@@ -1047,6 +1047,11 @@ provider-assigned address before the shared Domain owner records it. A check
 reads the address inventory and never creates another address.
 [Railway Manage Domains](https://docs.railway.com/integrations/api/manage-domains)
 
+For a Team provider log on a Restricted shared Machine, Home serves the admitted
+Receipt, Target Link and Environment revisions the requester can read. The
+signed installation opens each with its own existing Artifact recipient
+envelope. The requester's Account encryption keys stay on their own devices.
+
 The existing `DeploymentTargetRoleResultV1` carries optional `uploadProvenance`: the exact source manifest and a provider build location, or the controller container image, toolchain name/version and prepared-output manifest fingerprint. This evidence lives in the existing receipt's platform observation, displayed by the receipt and its Build logs through one shared presenter. The canonical observation writer preserves the original evidence when subsequent status reads return lifecycle state alone; it creates no upload store or additional receipt. Provider preparation's existing `reviewNotice` discloses the upload build location and Cloudflare pins before execution.
 
 This document records the server implementation behind deployment. Operator recipes and configuration are owned by the published [self-hosting guide](../apps/docs/content/docs/self-hosting/index.mdx), including [Docker and Kubernetes](../apps/docs/content/docs/self-hosting/docker.mdx#kubernetes).
