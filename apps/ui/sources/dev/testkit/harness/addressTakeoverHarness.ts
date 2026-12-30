@@ -101,10 +101,10 @@ export async function createAddressTakeoverHarness() {
             vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
             setRuntimeFetch((input, init) => fetch(input, init));
         },
-        async dispose() {
+        async dispose(options?: Parameters<typeof resetServerProfilesRuntimeForTests>[0]) {
             await resetServerReachabilitySupervisors();
             resetServerFeaturesClientForTests();
-            resetServerProfilesRuntimeForTests();
+            resetServerProfilesRuntimeForTests(options);
             await Promise.all(machines.splice(0).map((machine) => machine.close()));
             resetRuntimeFetch();
             vi.unstubAllGlobals();

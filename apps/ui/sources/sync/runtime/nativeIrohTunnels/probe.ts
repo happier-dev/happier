@@ -117,7 +117,11 @@ export async function probeIrohHomeTunnelOrigin(
         const transient = readiness.blockedBy !== 'mixed_content'
             && (readiness.status === 'retry_later' || (readiness.status === 'server_unreachable'
                 && (readiness.failure?.retryable === true || readiness.transient === true)));
-        return { ok: false, reason: 'health-unavailable', ...(transient ? { transient: true } : {}) };
+        return {
+            ok: false, reason: 'health-unavailable', ...(transient ? { transient: true } : {}),
+            ...(options?.probeReadinessOnce && transient && readiness.status === 'retry_later' && readiness.blockedBy === undefined
+                && readiness.retryAfterMs !== undefined ? { retryAfterMs: readiness.retryAfterMs } : {}),
+        };
     }
     return { ok: true };
 }

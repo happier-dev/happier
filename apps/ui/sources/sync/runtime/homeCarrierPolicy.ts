@@ -57,7 +57,7 @@ export function isTransientHomeCarrierFailure(verdict: AcquiredHomeCarrier): boo
     return verdict.kind === 'unavailable' && isTransientHomeCarrierError(verdict.error);
 }
 
-function isTransientHomeCarrierError(error: unknown): boolean {
+export function isTransientHomeCarrierError(error: unknown): boolean {
     if (error instanceof LoopbackTunnelPostAcquisitionError) return error.transient;
     return error instanceof IrohError
         && (error.code === 'home_unreachable' || error.code === 'transport_timeout'
@@ -395,6 +395,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 endpoint,
                 canonicalServerUrl: input.descriptor.canonicalServerUrl,
                 verification: input.verification,
+                ...(signal ? { signal } : {}),
                 ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
             });
             return {

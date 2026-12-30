@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+
 import { createLoopbackTunnelSupervisor } from './supervisor';
 import type {
     LoopbackTunnelAdapter,
@@ -37,6 +39,43 @@ function createLeaseFactory() {
 }
 
 describe('provider-neutral loopback tunnel supervisor', () => {
+    it('waits for the late listener to stop on dispose after every borrower aborts', async () => {
+        const startRequested = createDeferred<void>();
+        const finishStart = createDeferred<{ nativeTunnelId: string; localPort: number }>();
+        const stopped = createDeferred<string>();
+        let stoppedHandle: string | undefined;
+        const supervisor = createLoopbackTunnelSupervisor<Request, LoopbackTunnelLease>({
+            adapter: {
+                async startLoopbackTunnel() {
+                    startRequested.resolve();
+                    return finishStart.promise;
+                },
+                async stopLoopbackTunnel(handle) {
+                    stoppedHandle = handle;
+                    stopped.resolve(handle);
+                },
+            },
+            probe: async () => ({ ok: true }),
+            buildKey: () => 'shared-home',
+            createLease: createLeaseFactory(),
+        });
+        const starter = new AbortController();
+        const joiner = new AbortController();
+        const first = supervisor.ensureTunnel(createRequest(), starter.signal).catch(error => error);
+        const joined = supervisor.ensureTunnel(createRequest(), joiner.signal).catch(error => error);
+        await startRequested.promise;
+        starter.abort();
+        joiner.abort();
+        await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+        await expect(joined).resolves.toMatchObject({ name: 'AbortError' });
+
+        const stoppedAtDisposal = supervisor.dispose().then(() => stoppedHandle);
+        finishStart.resolve({ nativeTunnelId: 'late-listener', localPort: 49152 });
+
+        await expect(stopped.promise).resolves.toBe('late-listener');
+        await expect(stoppedAtDisposal).resolves.toBe('late-listener');
+    });
+
     it('retires a pending origin-and-identity lease without publishing it to waiting holders', async () => {
         let finishStart!: (tunnel: { nativeTunnelId: string; localPort: number }) => void;
         const openHandles = new Set<string>();

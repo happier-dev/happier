@@ -211,6 +211,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
             endpoint: { kind: 'iroh', endpointId: 'endpoint-a', relayUrls: ['https://relay.example.test'] },
             canonicalServerUrl: 'https://iroh-home.example.test',
             verification: { kind: 'authenticated', token: 'scoped-token' },
+            signal: expect.any(AbortSignal),
         });
         expect(startLifecycleSpy).toHaveBeenCalled();
         // The verified lease exists before the sync switch so HTTP and Socket.IO
