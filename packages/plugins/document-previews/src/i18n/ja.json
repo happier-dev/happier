@@ -73,6 +73,7 @@
   "plugins.documentPreviews.officePage.undo": "元に戻す",
   "plugins.documentPreviews.officePage.undoAll": "すべて元に戻す",
   "plugins.documentPreviews.officePage.keep": "残す",
+  "plugins.documentPreviews.officePage.kept": "残しました",
   "plugins.documentPreviews.officePage.keepAll": "すべて残す",
   "plugins.documentPreviews.officePage.font": "このコンピューターに{font}がないため、別のフォントで表示しています。",
   "plugins.documentPreviews.officePage.fonts": "このコンピューターに{fonts}がないため、別のフォントで表示しています。",

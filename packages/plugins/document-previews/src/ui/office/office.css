@@ -60,6 +60,13 @@
 /* The new number stands in the sheet already; the mark only draws the line under it. */
 .office-xlsx-mark[data-kind=consequence] { padding-bottom: 0; }
 .office-xlsx-mark[data-kind=consequence] b { color: transparent; border-bottom: 2px dotted var(--o-paper-need); line-height: 1.15; animation: office-fade .42s .75s backwards; }
+/* The viewer scrolls as far as the cells reach. A chart or a picture below or beside them is reached too. */
+.office-viewer [data-testid="xlsx-scroll"] > div:first-child {
+    min-width: calc(var(--office-drawn-width, 0) * var(--office-zoom, 1) * 1px); min-height: calc(var(--office-drawn-height, 0) * var(--office-zoom, 1) * 1px);
+}
+/* A column of a chart that got shorter: how tall it was. The viewer draws the column itself. */
+.office-xlsx-bar-before { box-sizing: border-box; border: 1.5px dashed #6b6f76; border-bottom: 0; border-radius: 4px 4px 0 0; animation: office-fade .42s .75s backwards; }
+.office-xlsx-bar-before[data-cut] { border-top: 0; border-radius: 0; }
 
 .office-selection-place { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 10px; display: flex; justify-content: center; pointer-events: none; }
 .office-selection-place[data-floating] { justify-content: flex-start; max-width: calc(100% - 20px); }
@@ -105,6 +112,11 @@
 .office-card-problem { flex: 1 0 100%; color: var(--happier-plugin-color-danger); }
 .office-card-answers { flex: none; display: flex; gap: 8px; }
 
+.office-done {
+    position: absolute; z-index: 9; left: 50%; bottom: 20px; translate: -50% 0; margin: 0; padding: 9px 14px; border-radius: 10px; pointer-events: none; white-space: nowrap;
+    background: var(--o-text); color: var(--o-canvas); font-size: 13px; line-height: 18px; font-weight: 500; animation: office-done 2.4s linear both;
+}
+
 /* A phone. The pane beside a conversation is wider and keeps the wide form. */
 @media (max-width: 480px) {
     .office-parts { padding: 4px 10px 8px; }
@@ -120,7 +132,8 @@
     .office-change-rows button { min-height: 44px; padding: 8px 12px; font-size: 14px; line-height: 20px; }
     .office-card-answers > * { flex: 1; }
 }
+@keyframes office-done { 0%, 100% { opacity: 0; } 8%, 88% { opacity: 1; } }
 @keyframes office-rise { from { opacity: 0; translate: 0 90%; } }
 @keyframes office-fade { from { opacity: 0; } }
 @keyframes office-in { from { opacity: 0; transform: translateY(16px); } }
-@media (prefers-reduced-motion: reduce) { .office-page *, .office-card { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .office-page *:not(.office-done), .office-card { animation: none !important; } }

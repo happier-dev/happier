@@ -9,6 +9,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { OfficePlace } from '../address.js';
 import { exportXlsxRows, xlsxRowLabel, xlsxTyping } from '../typing/xlsx.js';
 import type { CreateOfficeAdapter, OfficeMark, OfficeParts, OfficeSelection } from './adapter.js';
+import { chartOrigin, readXlsxChartsBefore, readXlsxDrawnExtent, type XlsxChartBefore } from './xlsxChartBars.js';
 
 type Cells = NonNullable<NonNullable<XlsxPluginSelection>['cells']>;
 type Range = NonNullable<Cells['range']>;
@@ -92,6 +93,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let phoneSheet: { index: number; width: Promise<number> } | undefined;
     let marks: readonly PlacedMark[] = [];
     let markBatch: object = {};
+    let workbook: Uint8Array | undefined;
+    /** Per sheet, how tall the columns of its charts were before the change that waits. */
+    let charts: ReadonlyMap<string, readonly XlsxChartBefore[]> = new Map();
     let disposed = false;
     // The viewer always holds a selection, its own first cell included. It counts once a person points or types in the grid.
     let pointed = false;
@@ -108,6 +112,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         return () => { markListeners.delete(listener); };
     };
     const readMarks = () => marks;
+    const readChartsBefore = () => charts;
     const publishMarks = () => { for (const listener of markListeners) listener(); };
 
     function readMarkStyles() {
@@ -127,9 +132,31 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         });
     }
 
+    function readCharts() {
+        const instance = api, opening = edition?.signal, batch = markBatch, bytes = workbook;
+        const lower = new Map(marks.flatMap(({ mark }) => typeof mark.before === 'number' && typeof mark.after === 'number' && mark.before > mark.after
+            ? [[`${mark.place.sheet}!${mark.place.range}`, mark.before] as const] : []));
+        if (charts.size) { charts = new Map(); publishMarks(); }
+        if (!instance || !opening || !bytes || !lower.size) return;
+        const names = sheets.map(sheet => sheet.name);
+        void Promise.all(sheets.map(async ({ name, sheetId }, index) => [name,
+            await readXlsxChartsBefore(instance, bytes, { index, sheetId }, names, (sheet, ref) => lower.get(`${sheet}!${ref}`)).catch(() => [])] as const,
+        )).then(found => {
+            if (opening.aborted || batch !== markBatch) return;
+            charts = new Map(found);
+            publishMarks();
+        });
+    }
+
     function setParts(index: number) {
         if (index === current) return;
         current = index;
+        const instance = api, opening = edition?.signal, sheet = sheets[index];
+        if (instance && opening && sheet) void readXlsxDrawnExtent(instance, { index, sheetId: sheet.sheetId }).catch(() => null).then(extent => {
+            if (opening.aborted || index !== current) return;
+            container.style.setProperty('--office-drawn-width', String(extent?.width ?? 0));
+            container.style.setProperty('--office-drawn-height', String(extent?.height ?? 0));
+        });
         const parts = { labels: sheets.map(sheet => sheet.name), current };
         for (const listener of partListeners) listener(parts);
     }
@@ -170,6 +197,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
 
     function update(ctx: XlsxPluginContext<null>) {
         context = ctx;
+        if (ctx.snapshot.layout) container.style.setProperty('--office-zoom', String(ctx.snapshot.layout.zoom));
         const native = ctx.snapshot.selection;
         const index = native ? sheets.findIndex(sheet => sheet.sheetId === native.sheetId) : -1;
         if (index === -1) return;
@@ -213,8 +241,17 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let pendingSelection: string | undefined;
 
     function Overlay({ geometry }: { geometry: XlsxPluginGeometry }) {
-        return useSyncExternalStore(subscribeMarks, readMarks).map(({ mark, range, textStyle }, index) => {
-            const active = sheets.find(sheet => sheet.sheetId === geometry.layout.sheetId);
+        const { zoom, sheetId } = geometry.layout;
+        const active = sheets.find(sheet => sheet.sheetId === sheetId);
+        const placed = useSyncExternalStore(subscribeMarks, readMarks);
+        const drawn = useSyncExternalStore(subscribeMarks, readChartsBefore).get(active?.name ?? '') ?? [];
+        return [...drawn.flatMap((chart, index) => {
+            const origin = chartOrigin(chart, zoom, (row, col) => geometry.getCellRect({ sheetId, row, col }));
+            return origin ? chart.bars.map((bar, part) => createElement('div', {
+                key: `chart-${index}-${part}`, className: 'office-xlsx-bar-before', 'aria-hidden': true, 'data-cut': bar.cut ? 'true' : undefined,
+                style: { position: 'absolute', pointerEvents: 'none', left: origin.x + bar.x * zoom, top: origin.y + bar.y * zoom, width: bar.width * zoom, height: bar.height * zoom },
+            })) : [];
+        }), ...placed.map(({ mark, range, textStyle }, index) => {
             if (active?.name !== mark.place.sheet) return null;
             const rect = geometry.getRangeRect({ sheetId: active.sheetId, range });
             if (!rect) return null;
@@ -228,7 +265,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     ...(textStyle ? { fontSize: `${textStyle.fontSize * geometry.layout.zoom}pt`, fontFamily: textStyle.fontFamily } : {}) },
             }, mark.kind === 'change' ? createElement('s', null, mark.beforeText ?? String(mark.before ?? '')) : null,
             createElement('b', null, mark.afterText ?? String(mark.after ?? '')));
-        });
+        })];
     }
 
     async function navigate(sheet: Sheet, cells?: Cells, focus = false) {
@@ -323,6 +360,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('xl/media/'));
             const opening = edition.signal;
             typing.opened(bytes, opening);
+            workbook = bytes;
             const scroll = container.querySelector(scrollSelector);
             const previous = { sheet: sheets[current]?.name, cells: context?.snapshot.selection?.cells,
                 top: scroll?.scrollTop ?? 0, left: scroll?.scrollLeft ?? 0 };
@@ -370,6 +408,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     if (sheets[current]) await fitPhone(instance, current, opening).catch(() => {});
                     opening.throwIfAborted();
                     readMarkStyles();
+                    readCharts();
                 };
                 const fail = (error: unknown) => {
                     opening.removeEventListener('abort', abort);
@@ -441,6 +480,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             });
             publishMarks();
             if (marks.some(item => !item.textStyle)) readMarkStyles();
+            readCharts();
         },
         read: typing.read,
         formatNumber: typing.formatNumber,

@@ -73,6 +73,7 @@
   "plugins.documentPreviews.officePage.undo": "撤销",
   "plugins.documentPreviews.officePage.undoAll": "全部撤销",
   "plugins.documentPreviews.officePage.keep": "保留",
+  "plugins.documentPreviews.officePage.kept": "已保留",
   "plugins.documentPreviews.officePage.keepAll": "全部保留",
   "plugins.documentPreviews.officePage.font": "这台电脑上没有 {font}，因此用其他字体代替。",
   "plugins.documentPreviews.officePage.fonts": "这台电脑上没有 {fonts}，因此用其他字体代替。",

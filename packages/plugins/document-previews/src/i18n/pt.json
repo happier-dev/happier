@@ -73,6 +73,7 @@
   "plugins.documentPreviews.officePage.undo": "Desfazer",
   "plugins.documentPreviews.officePage.undoAll": "Desfazer tudo",
   "plugins.documentPreviews.officePage.keep": "Manter",
+  "plugins.documentPreviews.officePage.kept": "Mantido",
   "plugins.documentPreviews.officePage.keepAll": "Manter tudo",
   "plugins.documentPreviews.officePage.font": "{font} não está neste computador, por isso aparece outra fonte.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} não estão neste computador, por isso aparecem outras fontes.",

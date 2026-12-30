@@ -258,6 +258,9 @@ it('shows Before from the verified kept Word pair, then preserves Keep after His
     await act(async () => { find('office-change-keep')?.click(); });
     await settle(() => expect(find('office-change-card')).toBeNull());
     expect(kept).toBe(true);
+    expect(find('office-kept')?.closest('[role=status]')?.textContent).toBe('Kept');
+    await act(async () => { find('office-kept')?.dispatchEvent(new window.Event('animationend', { bubbles: true })); });
+    expect(find('office-kept')).toBeNull();
 });
 
 it('keeps the workbook cells readable in the hosted quick preview when the interactive viewer fails', async () => {

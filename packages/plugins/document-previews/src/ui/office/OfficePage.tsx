@@ -86,6 +86,13 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     }, [context.launchInput, file.format]);
     const openedPlace = useRef<typeof initialPlace>(null);
     const goTo = office.goTo;
+    // The card goes once the answer is in; a short word says so where it stood.
+    const keeping = useRef(false);
+    const [kept, setKept] = useState(false);
+    useEffect(() => {
+        if (review) { setKept(false); keeping.current &&= review.busy; }
+        else if (keeping.current) { keeping.current = false; setKept(true); }
+    }, [review]);
     useEffect(() => {
         if (!ready || !initialPlace || initialPlace === openedPlace.current) return;
         openedPlace.current = initialPlace;
@@ -225,8 +232,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
             onChoose={index => { void office.showChange(index); }}
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}
-            onUndo={() => { void office.undo(); }} onKeep={() => { void office.keep(); }}
+            onUndo={() => { void office.undo(); }} onKeep={() => { keeping.current = review.state === 'prepared'; void office.keep(); }}
             onApplyAgain={() => { void office.applyAgain(); }} onCheckAgain={() => { void office.checkReview(); }} /> : null}
+        <div role="status">{kept ? <p className="office-done" data-testid="office-kept" onAnimationEnd={() => setKept(false)}>{copy('officePage.kept')}</p> : null}</div>
     </div>;
 }
 

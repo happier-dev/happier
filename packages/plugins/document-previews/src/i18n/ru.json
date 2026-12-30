@@ -73,6 +73,7 @@
   "plugins.documentPreviews.officePage.undo": "Отменить",
   "plugins.documentPreviews.officePage.undoAll": "Отменить все",
   "plugins.documentPreviews.officePage.keep": "Оставить",
+  "plugins.documentPreviews.officePage.kept": "Оставлено",
   "plugins.documentPreviews.officePage.keepAll": "Оставить все",
   "plugins.documentPreviews.officePage.font": "На этом компьютере нет шрифта {font}, вместо него показан другой.",
   "plugins.documentPreviews.officePage.fonts": "На этом компьютере нет шрифтов {fonts}, вместо них показаны другие.",

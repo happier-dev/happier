@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { delimiter, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from '@playwright/test';
+import { chromium, type Page } from '@playwright/test';
 import { build, type BuildOptions } from 'esbuild';
+import { unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 
 import { hostedWebModuleAssets, hostedWebModuleOutputNames } from '../../../../plugin-sdk/src/ui/build/hostedWebModuleAssets';
@@ -13,7 +14,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const adapter = resolve(root, 'src/office/viewer/xlsx.ts');
 const workbook = resolve(root, 'test/fixtures/office/workbook-review-before.xlsx');
 
-test('fits the Prices sheet at 390 px and restores its original scale when widened', async () => {
+async function withWorkbook(bytes: Uint8Array, opened: string, use: (page: Page) => Promise<void>) {
     const outdir = resolve(root, 'test/office/xlsx-browser-output');
     const staged: Parameters<typeof hostedWebModuleAssets>[2] = new Map();
     const config: BuildOptions = {
@@ -30,12 +31,14 @@ test('fits the Prices sheet at 390 px and restores its original scale when widen
             sourcefile: 'entry.ts', resolveDir: root, loader: 'ts',
             contents: `
                 import { createOfficeAdapter } from ${JSON.stringify(adapter)};
+                import ${JSON.stringify(resolve(root, 'src/ui/office/office.css'))};
                 const file = await fetch('/workbook.xlsx');
                 const viewer = document.getElementById('workbook');
                 const controller = new AbortController();
                 const office = createOfficeAdapter(viewer, { signal: controller.signal });
                 addEventListener('pagehide', () => controller.abort());
                 await office.open(new Uint8Array(await file.arrayBuffer()));
+                ${opened}
                 viewer.dataset.ready = 'true';
             `,
         },
@@ -45,10 +48,9 @@ test('fits the Prices sheet at 390 px and restores its original scale when widen
     const styles = [...output.keys()].filter(name => name.endsWith('.css')).map(name =>
         `<link rel="stylesheet" href="/${name}">`).join('');
     const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
-        ${styles}<div id="workbook" style="height:600px;visibility:hidden"></div>
+        ${styles}<div id="workbook" class="office-viewer" style="position:relative;height:600px;visibility:hidden"></div>
         <style>#workbook[data-ready] { visibility: visible !important; }</style>
         <script type="module" src="/stdin.js"></script>`;
-    const bytes = await readFile(workbook);
     const server = createServer((request, response) => {
         const name = new URL(request.url ?? '/', 'http://localhost').pathname.slice(1);
         if (!name) return response.setHeader('content-type', 'text/html').end(html);
@@ -65,8 +67,17 @@ test('fits the Prices sheet at 390 px and restores its original scale when widen
         const address = server.address();
         if (!address || typeof address === 'string') throw new Error('test server unavailable');
         await page.goto(`http://127.0.0.1:${address.port}`);
-        const viewer = page.locator('#workbook[data-ready]');
-        await viewer.waitFor({ timeout: 25_000 });
+        await page.locator('#workbook[data-ready]').waitFor({ timeout: 25_000 });
+        await use(page);
+    } finally {
+        await browser?.close();
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+}
+
+test('fits the Prices sheet at 390 px and restores its original scale when widened', async () => {
+    await withWorkbook(await readFile(workbook), '', async page => {
+        const viewer = page.locator('#workbook');
         const headers = viewer.getByTestId('xlsx-column-headers');
         const firstColumn = headers.locator('[data-col="0"]');
         const lastColumn = headers.locator('[data-col="3"]');
@@ -84,8 +95,59 @@ test('fits the Prices sheet at 390 px and restores its original scale when widen
 
         await page.setViewportSize({ width: 900, height: 844 });
         await expect.poll(firstColumnWidth).toBe(wideWidth);
-    } finally {
-        await browser?.close();
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    }
+    });
 }, 60_000);
+
+/** The same workbook with its chart held by two cells, so that it grows with the rows on the screen. */
+function heldByTwoCells(bytes: Uint8Array) {
+    const files = unzipSync(bytes);
+    const name = 'xl/drawings/drawing1.xml';
+    files[name] = new TextEncoder().encode(new TextDecoder().decode(files[name]).replaceAll('oneCellAnchor', 'twoCellAnchor')
+        .replace(/<ext [^>]*\/>/, '<to><col>6</col><colOff>0</colOff><row>28</row><rowOff>0</rowOff></to>'));
+    return zipSync(files);
+}
+
+test.each([['held by one cell', (bytes: Uint8Array) => bytes], ['held by two cells', heldByTwoCells]])('shows how tall a column of the chart was, exactly over the painted one: %s', async (_, prepare) => {
+    // €24 became €19 for two bags, so the third column fell from 48 to 38.
+    await withWorkbook(prepare(new Uint8Array(await readFile(workbook.replace('-before', '-after')))), `
+        office.mark([
+            { place: { format: 'xlsx', sheet: 'Prices', range: 'B6' }, kind: 'change', before: 24, after: 19 },
+            { place: { format: 'xlsx', sheet: 'Prices', range: 'D6' }, kind: 'consequence', before: 48, after: 38 },
+        ]);`, async page => {
+        const old = page.locator('.office-xlsx-bar-before');
+        const measure = async () => {
+            const box = (await old.boundingBox())!;
+            const canvas = await page.locator('#workbook canvas').first().evaluate((element: HTMLCanvasElement, box) => {
+                const frame = element.getBoundingClientRect(), scale = element.width / frame.width;
+                const pixels = element.getContext('2d')!.getImageData(0, 0, element.width, element.height);
+                const colour = (x: number, y: number) => {
+                    const at = (Math.round((y - frame.y) * scale) * element.width + Math.round((x - frame.x) * scale)) * 4;
+                    return pixels.data[at]! - pixels.data[at + 2]! > 60;
+                };
+                const middle = box.x + box.width / 2, foot = box.y + box.height;
+                const run = (step: number, x: number, y: number, along: 'x' | 'y') => {
+                    let far = 0;
+                    while (far < 400 && colour(along === 'x' ? x + step * far : x, along === 'y' ? y + step * far : y)) far += 1;
+                    return far;
+                };
+                return { height: run(-1, middle, foot - 3, 'y') + 3, left: run(-1, middle, foot - 3, 'x'), right: run(1, middle, foot - 3, 'x'), foot: colour(middle, foot + 3) };
+            }, box);
+            return { box, canvas };
+        };
+        await expect.poll(() => old.count(), { timeout: 15_000 }).toBe(1);
+        const scroller = page.getByTestId('xlsx-scroll');
+        // First with the chart's own cell in view, then at the very end, with that cell scrolled away.
+        for (const [height, end] of [[760, false], [360, true]] as const) {
+            await page.locator('#workbook').evaluate((element, height) => { element.style.height = `${height}px`; }, height);
+            await page.waitForTimeout(500);
+            const before = (await old.boundingBox())!.y;
+            const by = end ? await scroller.evaluate(element => { element.scrollTop = element.scrollHeight; return element.scrollTop; }) : 0;
+            await expect.poll(async () => Math.abs(before - by - (await old.boundingBox())!.y)).toBeLessThanOrEqual(1);
+            const { box, canvas } = await measure();
+            expect(canvas.foot).toBe(false);
+            expect(Math.abs(canvas.height - box.height * 38 / 48)).toBeLessThanOrEqual(2);
+            expect(Math.abs(canvas.left - box.width / 2)).toBeLessThanOrEqual(2);
+            expect(Math.abs(canvas.right - box.width / 2)).toBeLessThanOrEqual(2);
+        }
+    });
+}, 90_000);
