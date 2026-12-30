@@ -331,13 +331,6 @@ async function consumesRotatedCredentialWithoutApplication(
   return await decision;
 }
 
-/** An agent without live application picks up the pool on its next start; retrying until then is futile. */
-function requiresAnotherReconciliation(
-  result: Readonly<{ acknowledgeable: boolean; onlyUnsupportedRemaining?: true }>,
-): boolean {
-  return !result.acknowledgeable && result.onlyUnsupportedRemaining !== true;
-}
-
 async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
   scopes: readonly ConnectedServiceAuthGroupRuntimeScope[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
@@ -391,6 +384,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         serviceId: currentSessions[0]!.serviceId,
         groupId: currentSessions[0]!.groupId,
         unavailableReason: group ? 'active_profile_missing' : 'group_missing',
+        executionAuthority: params.executionAuthority,
         sessions: currentSessions.map((session) => ({
           sessionId: session.sessionId,
           activity: 'live',
@@ -400,7 +394,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         })),
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      if (requiresAnotherReconciliation(result)) {
+      if (!result.acknowledgeable) {
         throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
       }
       reconciledGroupCount += 1;
@@ -467,7 +461,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
       })),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    if (requiresAnotherReconciliation(result)) {
+    if (!result.acknowledgeable) {
       throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
     }
     if (sessionsRequiringCurrentTruthNotification.length > 0) {
@@ -479,6 +473,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         groupId: committedGeneration.decisionCommittedTarget.groupId,
         generation: committedGeneration.decisionCommittedTarget.generation,
         credentialRevision: credentialBoundary.credentialRevision,
+        executionAuthority: params.executionAuthority,
         sessions: sessionsRequiringCurrentTruthNotification.map((session) => ({
           sessionId: session.sessionId,
           activity: 'live',
@@ -488,7 +483,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         })),
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      if (requiresAnotherReconciliation(truthResult)) {
+      if (!truthResult.acknowledgeable) {
         throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
       }
     }

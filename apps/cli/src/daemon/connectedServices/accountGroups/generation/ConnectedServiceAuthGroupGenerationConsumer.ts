@@ -42,29 +42,44 @@ function isCurrentGenerationSession(session: LocalGenerationSession): boolean {
   return session.isCurrent?.() !== false;
 }
 
-type RecipientResult = Readonly<{
-  disposition: 'applied_hot' | 'restart_requested' | 'failed' | 'unavailable';
-  reconciliationDisposition: ConnectedServiceAuthGenerationReconciliationDisposition;
-  errorCode: string | null;
-  /** The agent has no live application for this service. Repeating the attempt cannot change that. */
-  applicationUnsupported?: true;
-  providerAdoptedTarget?: ConnectedServiceProviderAdoptedGenerationTarget;
-}>;
+type RecipientResult =
+  | Readonly<{
+    disposition: 'applied_hot' | 'restart_requested' | 'failed' | 'unavailable';
+    reconciliationDisposition: ConnectedServiceAuthGenerationReconciliationDisposition;
+    errorCode: string | null;
+    providerAdoptedTarget?: ConnectedServiceProviderAdoptedGenerationTarget;
+  }>
+  | Readonly<{
+    disposition: 'skipped_unsupported';
+    reconciliationDisposition?: undefined;
+    errorCode: string;
+    providerAdoptedTarget?: undefined;
+  }>;
 
-function isSettledForPassiveProjection(result: RecipientResult): boolean {
-  return result.reconciliationDisposition === 'converged' || result.applicationUnsupported === true;
+function classifyApplicationRejection(
+  application: Readonly<{ status: 'unsupported' | 'unavailable'; errorCode: string }>,
+  authority: ConnectedServiceGenerationExecutionAuthority,
+): RecipientResult {
+  // Passive observation cannot change the provider's declared live application capability.
+  if (application.status === 'unsupported' && authority === 'passive_projection') {
+    return { disposition: 'skipped_unsupported', errorCode: application.errorCode };
+  }
+  return { disposition: 'failed', reconciliationDisposition: 'failed', errorCode: application.errorCode };
 }
 
-export type ConnectedServiceAuthGroupGenerationConsumptionResult = ApplyAuthGroupGenerationToSessionsResult & Readonly<{
+function isRecipientSettled(result: RecipientResult | undefined): boolean {
+  return result?.disposition === 'skipped_unsupported' || result?.reconciliationDisposition === 'converged';
+}
+
+export type ConnectedServiceAuthGroupGenerationConsumptionResult = Omit<ApplyAuthGroupGenerationToSessionsResult, 'resultsBySessionId'> & Readonly<{
   acknowledgeable: boolean;
-  /** Not every recipient applied, but only because its agent cannot apply this service live. */
-  onlyUnsupportedRemaining?: true;
   outcome: ConnectedServiceAuthGroupGenerationConsumptionOutcome;
   resultsBySessionId: Readonly<Record<string, RecipientResult>>;
 }>;
 
 export type ConnectedServiceAuthGroupGenerationConsumptionOutcome =
   | 'adopted_current'
+  | 'settled_for_passive_projection'
   | 'retryable_not_acknowledged'
   | 'superseded_by_newer_truth'
   | 'action_required_restart_required';
@@ -153,6 +168,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     groupId: string;
     unavailableReason: 'group_missing' | 'active_profile_missing';
     sessions: readonly LocalGenerationSession[];
+    executionAuthority: ConnectedServiceGenerationExecutionAuthority;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceAuthGroupGenerationConsumptionResult> {
     return await this.consumeCurrentTruth({
@@ -163,6 +179,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
         unavailableReason: input.unavailableReason,
       },
       sessions: input.sessions,
+      executionAuthority: input.executionAuthority,
       ...(input.signal ? { signal: input.signal } : {}),
     });
   }
@@ -173,6 +190,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     generation: number;
     credentialRevision: ConnectedServiceCredentialRevisionV1;
     sessions: readonly LocalGenerationSession[];
+    executionAuthority: ConnectedServiceGenerationExecutionAuthority;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceAuthGroupGenerationConsumptionResult> {
     return await this.consumeCurrentTruth({
@@ -184,6 +202,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
         credentialRevision: input.credentialRevision,
       },
       sessions: input.sessions,
+      executionAuthority: input.executionAuthority,
       ...(input.signal ? { signal: input.signal } : {}),
     });
   }
@@ -192,6 +211,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     serviceId: ConnectedServiceId;
     currentTruth: SessionConnectedServiceAuthCurrentGroupTruthV1;
     sessions: readonly LocalGenerationSession[];
+    executionAuthority: ConnectedServiceGenerationExecutionAuthority;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceAuthGroupGenerationConsumptionResult> {
     input.signal?.throwIfAborted();
@@ -211,12 +231,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       }
       if (!isCurrentGenerationSession(session)) continue;
       if (application.status !== 'supported') {
-        resultsBySessionId[session.sessionId] = {
-          disposition: 'failed',
-          reconciliationDisposition: 'failed',
-          errorCode: application.errorCode,
-          ...(application.status === 'unsupported' ? { applicationUnsupported: true as const } : {}),
-        };
+        resultsBySessionId[session.sessionId] = classifyApplicationRejection(application, input.executionAuthority);
         continue;
       }
       if (!isCurrentGenerationSession(session)) continue;
@@ -236,19 +251,21 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     const failures = recipients.flatMap(([sessionId, result]) => result.reconciliationDisposition === 'failed'
       ? [{ sessionId, errorCode: result.errorCode }]
       : []);
+    const acknowledgeable = recipients.every(([, result]) => isRecipientSettled(result));
     return {
       ok: failures.length === 0,
-      appliedSessionCount: recipients.length - failures.length,
+      appliedSessionCount: recipients.filter(([, result]) => result.disposition === 'applied_hot').length,
       restartRequestedSessionCount: 0,
       skippedIdleSessionCount: input.sessions.filter((session) => session.activity !== 'live').length,
       failedSessionCount: failures.length,
       failures,
       resultsBySessionId,
-      acknowledgeable: failures.length === 0,
-      ...(failures.length > 0 && recipients.every(([, result]) => isSettledForPassiveProjection(result))
-        ? { onlyUnsupportedRemaining: true as const }
-        : {}),
-      outcome: failures.length === 0 ? 'adopted_current' : 'retryable_not_acknowledged',
+      acknowledgeable,
+      outcome: !acknowledgeable
+        ? 'retryable_not_acknowledged'
+        : recipients.some(([, result]) => result.disposition === 'skipped_unsupported')
+          ? 'settled_for_passive_projection'
+          : 'adopted_current',
     };
   }
 
@@ -315,12 +332,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       }
       if (!isCurrentGenerationSession(session)) continue;
       if (application.status !== 'supported') {
-        resultsBySessionId[session.sessionId] = {
-          disposition: 'failed',
-          reconciliationDisposition: 'failed',
-          errorCode: application.errorCode,
-          ...(application.status === 'unsupported' ? { applicationUnsupported: true as const } : {}),
-        };
+        resultsBySessionId[session.sessionId] = classifyApplicationRejection(application, input.executionAuthority);
         continue;
       }
       liveTargets.push({
@@ -425,11 +437,11 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
     const currentResults = input.sessions.filter((session) => (
       session.activity === 'live' && isCurrentGenerationSession(session)
     )).map((session) => resultsBySessionId[session.sessionId]);
-    const acknowledgeable = currentResults.every((result) => result?.reconciliationDisposition === 'converged');
-    const onlyUnsupportedRemaining = !acknowledgeable
-      && currentResults.every((result) => result !== undefined && isSettledForPassiveProjection(result));
+    const acknowledgeable = currentResults.every(isRecipientSettled);
     const outcome: ConnectedServiceAuthGroupGenerationConsumptionOutcome = acknowledgeable
-      ? 'adopted_current'
+      ? currentResults.some((result) => result?.disposition === 'skipped_unsupported')
+        ? 'settled_for_passive_projection'
+        : 'adopted_current'
       : Object.values(resultsBySessionId).some((result) => result.reconciliationDisposition === 'superseded_after_apply')
         ? 'superseded_by_newer_truth'
         : Object.values(resultsBySessionId).some((result) => result.reconciliationDisposition === 'deferred_restart')
@@ -450,7 +462,6 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       failures,
       resultsBySessionId,
       acknowledgeable,
-      ...(onlyUnsupportedRemaining ? { onlyUnsupportedRemaining: true as const } : {}),
       outcome,
     };
   }

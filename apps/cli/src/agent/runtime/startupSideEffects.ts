@@ -2,6 +2,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { AgentState, Metadata } from '@/api/types';
 import { configuration } from '@/configuration';
 import { notifyDaemonSessionStarted } from '@/daemon/controlClient';
+import { SESSION_STARTUP_RECONCILIATION_FAILED } from '@/daemon/sessions/sessionStartupReport';
 import { writeTerminalAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { buildTerminalHostHandleFromAttachmentMetadata, resolveInheritedTerminalHostLifecycle } from '@/agent/runtime/terminal/attachmentMetadata';
 import type { TerminalAttachmentId, TerminalHostHandle } from '@/integrations/terminalHost/_types';
@@ -29,7 +30,7 @@ type InFlightDaemonSessionReport = {
 
 const inFlightDaemonSessionReports = new Map<string, InFlightDaemonSessionReport>();
 
-const DAEMON_REPORT_MAX_RETRY_DELAY_MS = 2_000;
+const DAEMON_RECONCILIATION_MAX_RETRY_DELAY_MS = 2_000;
 
 function isTransientDaemonReportError(error: string): boolean {
     const normalized = error.trim().toLowerCase();
@@ -148,13 +149,8 @@ async function runDaemonSessionReport(
 
     const startedAt = nowFn();
     let attempt = 0;
-    let retryDelayMs = retryIntervalMs;
-    const waitBeforeRetry = async (retryTimeoutMs: number): Promise<void> => {
-        const remainingMs = startedAt + retryTimeoutMs - nowFn();
-        const delayMs = remainingMs > 0 ? Math.min(retryDelayMs, remainingMs) : retryDelayMs;
-        retryDelayMs = Math.max(retryIntervalMs, Math.min(retryDelayMs * 2, DAEMON_REPORT_MAX_RETRY_DELAY_MS));
-        await sleepFn(delayMs);
-    };
+    let reconciliationRetryDelayMs = retryIntervalMs;
+    const maxReconciliationRetryDelayMs = Math.max(retryIntervalMs, DAEMON_RECONCILIATION_MAX_RETRY_DELAY_MS);
     while (true) {
         attempt += 1;
         const revision = state.revision;
@@ -182,6 +178,8 @@ async function runDaemonSessionReport(
             });
         const boundedAttemptTimeoutMs = Math.min(reportAttemptTimeoutMs, Math.max(100, retryTimeoutMs));
 
+        let failure: unknown;
+        let reconciliationRejected = false;
         try {
             logger.debug(`[START] Reporting session ${sessionId} to daemon (attempt ${attempt})`);
             const result = await notifyFn(
@@ -202,27 +200,27 @@ async function runDaemonSessionReport(
                 return;
             }
 
-            const message = String(result.error);
-            const timedOut = nowFn() - startedAt >= retryTimeoutMs;
-            if (!isTransientDaemonReportError(message) || timedOut) {
-                logger.debug(`[START] Failed to report to daemon (may not be running):`, result.error);
-                if (state.requireDaemonAck) {
-                    throw new Error('Claude runtime readiness was not acknowledged by the daemon');
-                }
-                return;
-            }
-            await waitBeforeRetry(retryTimeoutMs);
+            failure = result.error;
+            reconciliationRejected = result.errorCode === SESSION_STARTUP_RECONCILIATION_FAILED;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error ?? '');
-            const timedOut = nowFn() - startedAt >= retryTimeoutMs;
-            if (!isTransientDaemonReportError(message) || timedOut) {
-                logger.debug('[START] Failed to report to daemon (may not be running):', error);
-                if (state.requireDaemonAck) {
-                    throw new Error('Claude runtime readiness was not acknowledged by the daemon');
-                }
-                return;
+            failure = error;
+        }
+        const message = failure instanceof Error ? failure.message : String(failure ?? '');
+        const remainingMs = retryTimeoutMs - (nowFn() - startedAt);
+        if (!isTransientDaemonReportError(message) || remainingMs <= 0) {
+            logger.debug('[START] Failed to report to daemon (may not be running):', failure);
+            if (state.requireDaemonAck) {
+                throw new Error('Claude runtime readiness was not acknowledged by the daemon');
             }
-            await waitBeforeRetry(retryTimeoutMs);
+            return;
+        }
+        // Keep probing at the configured interval until a daemon explicitly rejects reconciliation.
+        if (reconciliationRejected) {
+            await sleepFn(Math.min(reconciliationRetryDelayMs, remainingMs));
+            reconciliationRetryDelayMs = Math.min(reconciliationRetryDelayMs * 2, maxReconciliationRetryDelayMs);
+        } else {
+            reconciliationRetryDelayMs = retryIntervalMs;
+            await sleepFn(retryIntervalMs);
         }
     }
 }
