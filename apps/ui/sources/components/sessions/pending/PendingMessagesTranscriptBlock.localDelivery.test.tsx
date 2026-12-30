@@ -172,7 +172,8 @@ describe('pending transcript local delivery custody', () => {
             expect(reason).toBeNull();
         }
         expect(screen.findByTestId(`pendingMessages.retrySend:${id}`)).not.toBeNull();
-        expect(screen.findByTestId(`pendingMessages.remove:${id}`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`pendingMessages.more:${id}`);
+        await vi.waitFor(() => expect(screen.findByTestId(`pendingMessages.remove:${id}`)).not.toBeNull());
     });
 
     it('keeps the mounted transcript row through the composer, outbox, and Home handoff', async () => {

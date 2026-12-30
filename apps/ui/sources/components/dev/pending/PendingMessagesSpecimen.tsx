@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
+import { SessionDeliveryFailureContext, type SessionDeliveryFailureLine } from '@/components/sessions/pending/sessionDeliveryFailureContext';
 import { SessionManagedRunContext, type SessionManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
@@ -29,10 +30,11 @@ import type {
  * the Session and its message waits (menu: the way forward, then Remove). `notSent`: a message the Session refused
  * (a reset Team model connection). `blocked`: a message the Agent couldn't take now. `behindBlocked`: a message that waits behind one whose delivery is unclear. `firstRefused` / `firstUnknown`: a new Session's first message that wasn't sent,
  * or whose delivery nobody confirmed. `answer`: another Session's answer, waiting for the next turn. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
+ * `signInNeeded` / `signInNeededTwice`: the Session needs its account signed in again, with the Session's step under the message; `longBlocked`: a long message folded so its step stays in view.
  * `run` / `runCopy` / `runFailed` / `wake` / `ready`: the Session's machine run above its queued message
  * (machine-pick-1204 group G), from the creation and wake projections at fixture progress.
  */
-export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'behindBlocked', 'firstRefused', 'firstUnknown', 'answer', 'approvalResult',
+export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'behindBlocked', 'signInNeeded', 'signInNeededTwice', 'longBlocked', 'firstRefused', 'firstUnknown', 'answer', 'approvalResult',
   'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
 export type PendingMessagesScene = (typeof PENDING_MESSAGES_SCENES)[number];
 
@@ -104,6 +106,14 @@ const BEHIND_BLOCKED: readonly PendingMessage[] = [{
   ...queuedMessage('dev-behind-blocked-1', 'Run the integration suite and tell me which tests still fail.', 8),
   pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'delivery_outcome_uncertain',
 }, queuedMessage('dev-behind-blocked-2', 'Then draft the release notes for the billing fix.', 9)];
+const SIGN_IN_NEEDED: readonly PendingMessage[] = ['Say hello and tell me the date.', 'Then draft the release notes for the billing fix.'].map((text, index) => ({
+  ...queuedMessage(`dev-sign-in-needed-${index + 1}`, text, 10 + index),
+  pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'runtime_config_blocked',
+  pendingDeliveryRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: 'connected_service_credential_reconnect_required', occurredAt: 9 },
+} as PendingMessage));
+const LONG_BLOCKED: readonly PendingMessage[] = [{
+  ...BLOCKED[0]!, text: Array.from({ length: 12 }, (_, index) => `${index + 1}. Check the refund flow for order type ${index + 1}, note what the customer sees, and compare it with the policy page.`).join('\n'),
+}];
 const STOPPED: readonly PendingMessage[] = MESSAGES.slice(0, 1);
 const RUN_MESSAGES: readonly PendingMessage[] = [
   queuedMessage('dev-pending-run', 'Fix the flaky checkout test and open a PR against main.', 6),
@@ -115,6 +125,11 @@ const RUN_OPERATION: ActionOperationSnapshotV1 = {
 };
 const RUN_ADDRESS = { serverId: 'dev', machineId: 'dev-controller', operationId: RUN_OPERATION.operationId };
 const NO_ACTION = () => {};
+/** What the Session's composer hands to the message it refused. */
+const SIGN_IN_NEEDED_LINE = (): SessionDeliveryFailureLine => ({ rowId: SIGN_IN_NEEDED[0]!.id,
+  text: t('connectedServices.diagnostics.title.connected_service_credential_reconnect_required'),
+  detail: t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required'),
+  action: { label: t('connectionStatus.summary.signInAgain'), onPress: NO_ACTION } });
 
 /** The Session's run for a scene, built by the same projections the composer line reads. */
 function sceneRun(scene: PendingMessagesScene, mark: React.ReactNode): SessionManagedRunPresentation | null {
@@ -141,6 +156,9 @@ function sceneMessages(scene: PendingMessagesScene): readonly PendingMessage[] {
   if (scene === 'stopped') return STOPPED;
   if (scene === 'blocked') return BLOCKED;
   if (scene === 'behindBlocked') return BEHIND_BLOCKED;
+  if (scene === 'signInNeeded') return SIGN_IN_NEEDED.slice(0, 1);
+  if (scene === 'signInNeededTwice') return SIGN_IN_NEEDED;
+  if (scene === 'longBlocked') return LONG_BLOCKED;
   if (scene === 'answer') return ANSWER;
   if (scene === 'approvalResult') return APPROVAL_RESULT;
   if (scene === 'firstRefused') return firstMessage({ state: 'failed', draftId: null,
@@ -208,6 +226,7 @@ export function PendingMessagesSpecimen(
     preset={{ launch: { provider: { pluginId: 'happier.machine.vercel', localId: 'vercel' }, schemaVersion: 1,
       name: RUN_MACHINE, choices: {} } }} />, [scope?.serverId]);
   const run = React.useMemo(() => sceneRun(props.scene, mark), [props.scene, mark]);
+  const refusal = React.useMemo(() => props.scene.startsWith('signInNeeded') ? SIGN_IN_NEEDED_LINE() : null, [props.scene]);
   const source = React.useMemo(() => createReadOnlySessionTranscriptSource({ sessionId: SESSION_ID, serverId: scope?.serverId ?? null,
     messages: [], agentState: null, metadata: null, reducerState: null }), [scope?.serverId]);
   if (!scope || !seeded) return null;
@@ -216,12 +235,14 @@ export function PendingMessagesSpecimen(
       <View style={styles.column}>
         <SessionTranscriptSourceProvider source={source}>
         <SessionManagedRunContext.Provider value={run}>
+        <SessionDeliveryFailureContext.Provider value={refusal}>
           <PendingMessagesTranscriptBlock
             sessionId={SESSION_ID}
             serverId={scope.serverId}
             pendingMessages={sceneMessages(props.scene)}
             discardedMessages={props.scene === 'notSent' ? NOT_SENT : NO_DISCARDED}
           />
+        </SessionDeliveryFailureContext.Provider>
         </SessionManagedRunContext.Provider>
         </SessionTranscriptSourceProvider>
       </View>

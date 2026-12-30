@@ -824,6 +824,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it('opens a new Session draft instead of retrying a non-retryable continuation refusal', async () => {
+        showQueueTranscript = true;
         updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
             v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 301,
             code: 'codex_continuation_unreachable',
@@ -834,9 +835,13 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }], discarded: [] });
         const screen = await renderSessionView();
         try {
-            expect(queueLine(screen)?.text).toBe('workflows.problem.conversationUnavailable');
-            expect(queueLine(screen)?.wrapText).toBe(true);
-            await pressQueueLineAction(screen, 'sessionInfo.newSessionSameSetup');
+            // The refused message says why and holds the one step that helps; the composer doesn't say it again.
+            expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:pending-refused')?.props.children)
+                .toContain('workflows.problem.conversationUnavailable');
+            expect(queueLine(screen)).toBeUndefined();
+            expect(screen.findByTestId('pendingMessages.sendNow:pending-refused')).toBeNull();
+            expect(screen.getTextContent()).toContain('sessionInfo.newSessionSameSetup');
+            await screen.pressByTestIdAsync('pendingMessages.recovery:pending-refused');
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
                 pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
             })));

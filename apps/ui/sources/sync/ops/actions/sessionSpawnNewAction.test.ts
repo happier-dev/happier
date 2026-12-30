@@ -743,13 +743,11 @@ describe('session.spawn_new Action failure presentation', () => {
 
     it('shows the known Provider guidance and keeps an unknown code on a Not sent row', async () => {
         const { resolvePendingDeliveryFailureMessage } = await import('./sessionSpawnFailurePresentation');
-        const label = t('session.pendingMessages.errors.sendFailed');
         const failed = (code: string) => resolvePendingDeliveryFailureMessage({
             code: 'resume_failed',
             errorDetail: { kind: 'launch_error', code },
         });
         expect(failed('provider_not_enabled_on_machine')).toBe([
-            label,
             t('settingsProviders.errors.notEnabledOnMachineTitle'),
             t('settingsProviders.errors.notEnabledOnMachineDescription'),
         ].join('\n'));

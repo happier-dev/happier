@@ -92,6 +92,7 @@ import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol
 import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { ComposerContentClaimRequestV1Schema, ComposerContentHandleV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionDeliveryFailureContext, type SessionDeliveryFailureLine } from '@/components/sessions/pending/sessionDeliveryFailureContext';
 import type { SessionViewPresentation } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -583,7 +584,8 @@ vi.mock('@/components/sessions/transcript/ChatFooter', async (importOriginal) =>
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
   ChatList: (props: any) => {
     chatListPropsSpy(props);
-    return React.createElement('ChatList', props);
+    // The pending block under the transcript reads it from here.
+    return React.createElement('ChatList', { ...props, deliveryFailure: React.useContext(SessionDeliveryFailureContext) });
   },
 }));
 vi.mock('@/components/ui/empty/EmptyMessages', () => ({
@@ -2245,6 +2247,11 @@ describe('SessionView (direct sessions)', () => {
     'settingsProviders.errors.unreachableTitle',
     'teams.credentials.sessionDeniedTitle',
   ]);
+  /** What the pending block under the transcript reads for the message the Session refused. */
+  function readDeliveryFailureLine(screen: Awaited<ReturnType<typeof renderSessionView>>) {
+    return screen.root.findAllByType('ChatList' as any)[0]?.props.deliveryFailure as SessionDeliveryFailureLine | null | undefined;
+  }
+
   function findProviderBindingLine(screen: Awaited<ReturnType<typeof renderSessionView>>) {
     const status = findAgentInput(screen).props.connectionStatus as
       | { text: string; detail?: string; action?: { label: string; onPress: () => unknown } }
@@ -8142,17 +8149,21 @@ describe('SessionView (direct sessions)', () => {
     }] } });
     await act(async () => { await sync.fetchPendingMessages('s1'); });
     await settleDirectSessionView();
-    const action = () => findAgentInput(screen).props.connectionStatus?.action;
+    // The way on stands under the message that waits; the composer doesn't say it a second time.
+    const refusal = () => readDeliveryFailureLine(screen);
+    const action = () => refusal()?.action;
+    expect(refusal()?.rowId).toBe('blocked-input');
+    expect(findAgentInput(screen).props.connectionStatus).toBeUndefined();
     if (state === 'stopped') {
       // The next start opens the Session on the chosen model and takes the message along.
       expect(action()?.label).toBe('session.pendingMessages.actions.deliverAndResume');
-      await act(async () => { await action().onPress(); });
+      await act(async () => { await action()?.onPress(); });
       expect(actionExecuteSpy.mock.calls.filter(([id]) => id === 'session.pending.sendNow').map(([, input]) => input))
         .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input', deliveryIntent: 'deliver_and_resume' })]);
       return;
     }
     expect(action()?.label).toBe('session.providerBinding.restartAction');
-    await act(async () => { await action().onPress(); });
+    await act(async () => { await action()?.onPress(); });
     // The running Session refuses every model until it opens again, so it isn't asked for one.
     expect(actionExecuteSpy.mock.calls.some(([id]) => id === 'session.model.set')).toBe(false);
     expect(actionExecuteSpy).toHaveBeenCalledWith('session.runtime.refresh', expect.objectContaining({
@@ -8174,32 +8185,52 @@ describe('SessionView (direct sessions)', () => {
       .not.toBe('settingsProviders.errors.actions.reviewAndRestart');
   });
 
-  it.each(['stopped Session', 'queued message', 'rebuilt Session'] as const)('leads a %s whose Provider is off to where it is turned on', async kind => {
+  it.each(['stopped Session', 'queued message', 'refused message', 'rebuilt Session'] as const)('leads a %s whose Provider is off to where it is turned on', async kind => {
     const rebuilt = kind === 'rebuilt Session';
     if (rebuilt) await seatPresentUserHome();
     const connectionId = installBlockedProviderBindingFixture('failed');
     const queued = kind === 'queued message';
+    const refused = kind === 'refused message';
     storageState.sessions.s1 = { ...storageState.sessions.s1, active: false, lastRuntimeIssue: null, ...(queued ? {
       pendingActivationAuthorization: { status: 'failed', requestId: 'blocked-input', requestedAt: 2, failureCode: 'runtime_start_failed' },
       pendingActivationFailureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'provider_machine_grant_stale' },
-    } : { pendingCount: 0, pendingBlockedCount: 0 }) };
+    } : { pendingCount: 0, pendingBlockedCount: 0 }),
+      // The start that refused the message left no failed turn behind.
+      ...(refused ? { latestTurnStatus: 'completed' as const, viewer: createSessionViewerFixture() } : {}) };
     if (rebuilt) storageState.sessions.s1 = { ...storageState.sessions.s1, serverId: canonicalDraftScope.serverId,
       replacementContinuation: { status: 'resume', predecessorMachineId: 'machine-1', machineId: 'replacement-machine',
         installationId: 'replacement-installation' } };
     storageState.sessionPending.s1 = { messages: [], discarded: [] };
-    providerBindingStatusReply = queued ? { status: 'current' }
-      : { status: 'grant_stale', error: createProviderErrorV1('provider_machine_grant_stale', { connectionId, machineId: 'machine-1' }) };
+    const providerOff = { status: 'grant_stale' as const, error: createProviderErrorV1('provider_machine_grant_stale', { connectionId, machineId: 'machine-1' }) };
+    providerBindingStatusReply = queued ? { status: 'current' } : refused ? 'unreachable' : providerOff;
     const screen = await renderSessionViewAndSettle({ routeServerId: rebuilt ? canonicalDraftScope.serverId : 'server-route-1', pendingRowsBySessionId: { s1: queued ? [{
       localId: 'blocked-input', messageRole: 'user',
       content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Blocked input' } } },
       status: 'queued', deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' }, position: 0, createdAt: 1, updatedAt: 2,
+    }] : refused ? [{
+      localId: 'refused-input', messageRole: 'user',
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Refused input' } } },
+      status: 'discarded', position: 0, createdAt: 1, updatedAt: 2, discardedAt: 2, discardedReason: 'resume_failed',
+      failure: { code: 'resume_failed', errorDetail: { kind: 'provider_error',
+        providerError: createProviderErrorV1('provider_not_enabled_on_machine', { connectionId, machineId: 'machine-1' }) } },
     }] : [] } });
-    if (queued) await act(async () => { await sync.fetchPendingMessages('s1'); });
-    await waitForHomeGovernance(() => expect(findAgentInput(screen).props.connectionStatus?.action?.label)
+    if (queued || refused) await act(async () => { await sync.fetchPendingMessages('s1'); });
+    if (refused) {
+      // A check that couldn't be answered is no reason why the message was refused.
+      const composerAction = () => findAgentInput(screen).props.connectionStatus?.action;
+      await waitForHomeGovernance(() => expect(composerAction()?.label).toBe('settingsProviders.errors.actions.retry'));
+      expect(readDeliveryFailureLine(screen)).toBeNull();
+      providerBindingStatusReply = providerOff;
+      await act(async () => { await composerAction().onPress(); });
+    }
+    // Where a message carries the refusal, the way on stands under it instead of at the composer.
+    const line = () => queued || refused ? readDeliveryFailureLine(screen) : findAgentInput(screen).props.connectionStatus;
+    await waitForHomeGovernance(() => expect(line()?.action?.label)
       .toBe('settingsProviders.errors.actions.reviewConnection'));
+    if (queued || refused) expect(findAgentInput(screen).props.connectionStatus).toBeUndefined();
     const { router } = await import('expo-router');
     vi.mocked(router.push).mockClear();
-    await act(async () => { await findAgentInput(screen).props.connectionStatus.action.onPress(); });
+    await act(async () => { await line()?.action?.onPress(); });
     await waitForHomeGovernance(() => expect(vi.mocked(router.push).mock.calls.map(([href]) => String(href)))
       .toEqual([expect.stringContaining(`/settings/providers/${connectionId}`)]));
     if (rebuilt) expect(String(vi.mocked(router.push).mock.lastCall?.[0])).toContain('machineId=replacement-machine');

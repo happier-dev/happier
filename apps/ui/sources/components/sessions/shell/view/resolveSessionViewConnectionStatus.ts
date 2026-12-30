@@ -26,6 +26,8 @@ export type SessionViewConnectionStatus = Pick<SessionInstrumentStripConnectionS
     wrapAction?: boolean;
     /** The Provider binding's recovery, including beside a current request, when the viewer can take it. */
     providerBindingAction?: SessionViewProviderBindingAction;
+    /** The message whose refusal this is: the line and its recovery are said under that message, not here. */
+    pendingRowId?: string;
     /** The pending queue's one recovery, when its waiting state won the line. */
     pendingQueueAction?: SessionViewPendingQueueAction;
     /** Recovery for an inactive Session, even when there is no queued input. */
@@ -58,6 +60,8 @@ export type SessionViewPendingQueueLine = Readonly<{
     wrapAction?: boolean;
     /** Null when the queue offers no recovery the viewer can take. */
     action: SessionViewPendingQueueAction | null;
+    /** The message in this transcript that carries the cause, where one does. */
+    rowId?: string;
     machineAction?: 'pair_again' | 'open';
     color: string;
 }>;
@@ -69,6 +73,8 @@ export type SessionViewProviderBindingLine = Readonly<{
     text: string;
     detail?: string;
     wrapText?: boolean;
+    /** The message under "Not sent" this connection refused, where there is one. */
+    rowId?: string;
     /** Null when the viewer cannot take the recovery (view-only, or a turn is running). */
     action: SessionViewProviderBindingAction | null;
     /** "Needs you": the attention ink. */
@@ -240,6 +246,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             color: queueLine.color,
             dotColor: queueLine.color,
             isPulsing: false,
+            ...(queueLine.rowId ? { pendingRowId: queueLine.rowId } : {}),
             ...(queueLine.action ? { pendingQueueAction: queueLine.action } : {}),
             ...(queueLine.machineAction ? { machineAction: queueLine.machineAction } : {}),
         };
@@ -276,6 +283,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             color: binding.color,
             dotColor: binding.color,
             isPulsing: false,
+            ...(binding.rowId ? { pendingRowId: binding.rowId } : {}),
             ...(binding.action ? { providerBindingAction: binding.action } : {}),
         };
     }

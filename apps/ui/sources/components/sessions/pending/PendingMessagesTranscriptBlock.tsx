@@ -56,9 +56,14 @@ import { PendingMessagesDragReorderList } from './PendingMessagesDragReorderList
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { ManagedRunTranscriptSurface, SessionManagedRunContext } from './ManagedRunTranscriptSurface';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
+import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
+import { SessionDeliveryFailureContext, type SessionDeliveryFailureLine } from './sessionDeliveryFailureContext';
 import {
     getPendingMessageVisualState,
     canManagePendingMessages,
+    pendingMessageNeedsPerson,
+    wasRefusedByUsageLimit,
     getSessionInputFailureLabelKey,
     isAcceptedLocalPendingProjection,
     isLaunchOwnedPendingMessage,
@@ -218,10 +223,32 @@ function resolvePendingMessageMenuPressAnchor(event: unknown, hangFromBubble: bo
     };
 }
 
-function PendingMessageChooseModel({ address, id }: Readonly<{ address: SessionAddress | null; id: string }>) {
+function PendingMessageChooseModel({ address, id, fallback }: Readonly<{ address: SessionAddress | null; id: string; fallback: React.ReactElement | null }>) {
     const picker = useSessionModelPickerEntry(address);
     return picker.offered ? <TextLinkButton testID={`pendingMessages.chooseModel:${id}`}
-        label={t('session.providerBinding.chooseModelAction')} size="meta" tone="strong" onPress={picker.open} /> : null;
+        label={t('session.providerBinding.chooseModelAction')} size="meta" tone="strong" onPress={picker.open} /> : fallback;
+}
+
+/** Every other action of a message that wasn't sent, in the menu its bubble opens too. */
+function PendingMessageMoreAction(props: Readonly<{ testID: string; onPress: React.ComponentProps<typeof IconAction>['onPress'] }>) {
+    return <IconAction testID={props.testID} accessibilityLabel={t('common.moreActions')} icon="dots-three" onPress={props.onPress} />;
+}
+
+/** The Session's own line keeps its short text here too and offers its detail through the shared tooltip, as on the composer. */
+function SessionFailureDetail(props: Readonly<{ failure: SessionDeliveryFailureLine | null; children: React.ReactElement }>) {
+    return props.failure?.detail ? <Tooltip testID="pendingMessages.failureDetail" label={props.failure.detail}
+        accessibilityLabel={`${props.failure.text}. ${props.failure.detail}`} style={styles.failureDetail}>{props.children}</Tooltip> : props.children;
+}
+
+/** The step that moves a message on that wasn't sent, first one offered wins; the rest stays in its menu. */
+const RECOVERY_STEP_ORDER = ['steerNow', 'deliverAndResume', 'sendNow', 'retrySend', 'openDraft', 'sendAsNew', 'edit', 'markDeliveryHandled', 'dismissDelivery'] as const;
+
+/** Why a message left the queue. A cause and its explanation read on as one line, like a queued row's reason. */
+function getDiscardedOutcomeLabel(message: DiscardedPendingMessage): string {
+    return message.pendingFailure
+        ? resolvePendingDeliveryFailureMessage(message.pendingFailure).split(/\n+/).join(' · ')
+        : t(getModelImageInputFailureLabelKey(message.pendingDeliveryRuntimeIssue)
+            ?? getSessionInputFailureLabelKey({ code: message.discardedReason }) ?? 'session.pendingMessages.discarded.label');
 }
 
 /** A retained message that failed to reach the Agent, as opposed to one the person discarded. */
@@ -424,6 +451,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const phone = useDeviceType() === 'phone';
     // The Session's machine run stands above the queued message it waits for, in the block that holds that message.
     const sessionManagedRun = React.useContext(SessionManagedRunContext);
+    // Why the Session refused the message, decided once by its composer, with the Session's step.
+    const sessionDeliveryFailure = React.useContext(SessionDeliveryFailureContext);
+    const limitIsOnCard = React.useContext(VisibleUsageLimitFailureContext) !== null;
     const menuHangsFromBubble = touchPrimaryPointer || phone;
     const [hoveredMessageId, setHoveredMessageId] = React.useState<string | null>(null);
     const [materializingLocalIdMap, setMaterializingLocalIdMap] = React.useState<Record<string, true>>({});
@@ -776,6 +806,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             && !isLaunchOwnedPendingMessage(message)
             && !isAcceptedLocalPendingProjection(message);
         const deliveryBlockedPresentation = visualState.deliveryBlockedPresentation ?? null;
+        const sessionFailure = sessionDeliveryFailure?.rowId === message.id ? sessionDeliveryFailure : null;
+        // It wasn't sent: the reason and one step in words stand under it, every other action behind "…".
+        const needsPerson = canManageQueue && presentation.canMutate && !isHostOnboarding && pendingMessageNeedsPerson(visualState);
         const retryableFirstTurn = isRetryableNewSessionFirstTurn(message);
         const providerDeliveryLabelKey = session && visualState.kind === 'delivering'
             ? resolvePendingDeliveryLabelKeyForSession({
@@ -872,12 +905,19 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // The row's own blocked reason reads on its status line, after the state (the owner decides whether
         // the row states one). It needs the person, so it reads whole and wraps where the row is narrow.
         const statedIssue = presentation.statesBlockedReason ? deliveryBlockedPresentation : visualState.retryingDeliveryIssue;
-        const blockedDeliveryLabel = statedIssue ? statedIssue.message ?? t(statedIssue.labelKey) : null;
+        const blockedDeliveryLabel = sessionFailure ? sessionFailure.text
+            : statedIssue ? statedIssue.message ?? t(statedIssue.labelKey) : null;
+        // A startup diagnostic is this message's own text, never an earlier one's.
+        const shownBlockedDeliveryLabel = limitIsOnCard && wasRefusedByUsageLimit(message)
+            || presentation.repeatsBlockedReason && !startupDiagnostics[message.id] ? null : blockedDeliveryLabel;
+        // The reason says that the message wasn't sent, so "Blocked" stands only where no reason does.
+        const shownDeliveryStateLabel = visualState.kind === 'blocked' && shownBlockedDeliveryLabel && !visualState.statusLabelKey
+            && !deliveryBlockedPresentation?.heldByWithdrawal ? null : deliveryStateLabel;
         const blockedDeliveryTestID = deliveryBlockedPresentation?.isUnknown
             ? `pendingMessages.unknownDeliveryStatus:${message.id}` : `pendingMessages.blockedDeliveryReason:${message.id}`;
         // A block the start-failure banner states keeps "Queued" on the line; assistive tech still hears that cause here.
         const startFailureCauseLabel = deliveryBlockedPresentation?.statedByStartFailure ? deliveryBlockedPresentation.message : null;
-        const deliveryStateAccessibilityLabel = [deliveryStateLabel, blockedDeliveryLabel ?? startFailureCauseLabel, queuedReasonLabel]
+        const deliveryStateAccessibilityLabel = [deliveryStateLabel, blockedDeliveryLabel ?? startFailureCauseLabel, sessionFailure?.detail, queuedReasonLabel]
             .filter((part): part is string => Boolean(part)).join('. ');
         const canUseDirectDeliveryActions = canUseDirectPendingDeliveryActions(message, visualState, session);
         const canSendAsNew = message.pendingRecovery?.canSendAsNew === true || message.pendingExternalHandoffUnconfirmed === true;
@@ -979,7 +1019,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                forward.push({
 	                    id: 'sendNow',
 	                    title: deliveryBlockedPresentation?.retryAttachment && !endsRunningTurn
-                            ? t('session.runtimeFailure.retryAttachment') : sendNowActionLabel,
+                            ? t('session.runtimeFailure.retryAttachment')
+                            : visualState.kind === 'blocked' && !endsRunningTurn && !deliveryBlockedPresentation?.statedByStartFailure
+                                ? t('session.pendingMessages.actions.sendAgain') : sendNowActionLabel,
 	                    icon: 'paper-plane',
 	                });
 	            }
@@ -988,7 +1030,18 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	            return presentation.approvalResult
 	                ? items.filter(item => item.id !== 'edit' && item.id !== 'remove' && item.id !== 'sendAsNew') : items;
 	        })();
-	        const menuItems = toPendingRowMenuItems(rowActions, theme.colors.text.secondary);
+            // Where only the owner or the Session can help, the message offers no step of its own.
+            const waitsForOthers = deliveryBlockedPresentation?.waitsForOwner || deliveryBlockedPresentation?.heldByWithdrawal
+                || sessionFailure === null && sessionDeliveryFailure?.action !== undefined && deliveryBlockedPresentation?.recovery !== undefined;
+            const offeredStep = (id: typeof RECOVERY_STEP_ORDER[number]) => rowActions.find(action => action.id === id
+                && (id !== 'markDeliveryHandled' || isUncertainDelivery));
+            const recoveryStep = !needsPerson || waitsForOthers ? null
+                : (deliveryBlockedPresentation?.revise ? offeredStep('edit') : undefined)
+                    ?? RECOVERY_STEP_ORDER.map(offeredStep).find(action => action !== undefined) ?? null;
+	        const menuItems = toPendingRowMenuItems(needsPerson ? rowActions.map(action => ({ ...action,
+                testID: action.id === recoveryStep?.id ? `pendingMessages.menu.${action.id}:${message.id}`
+                    : action.testID ?? `pendingMessages.${action.id}:${message.id}` })) : rowActions,
+                theme.colors.text.secondary);
 	        const runRowAction = async (itemId: string, primaryModifier?: boolean) => {
             if (!presentation.canMutate) return;
             setOpenMenuKey(null);
@@ -1026,7 +1079,78 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             if (itemId === 'sendNow') await handleSendNow(message);
             if (itemId === 'deliverAndResume') await handlePendingSend(message, 'deliver_and_resume');
         };
+        const ownRecoveryControl = recoveryStep ? <TextLinkButton testID={`pendingMessages.${recoveryStep.id}:${message.id}`}
+            label={recoveryStep.title} size="meta" tone="strong" disabled={recoveryStep.disabled || deliveryActionBusy}
+            onPress={() => runRowAction(recoveryStep.id)} /> : null;
+        const recoveryControl = sessionFailure?.action ? <TextLinkButton testID={`pendingMessages.recovery:${message.id}`}
+            label={sessionFailure.action.label} size="meta" tone="strong" disabled={sessionFailure.action.disabled} onPress={sessionFailure.action.onPress} />
+            : deliveryBlockedPresentation?.chooseModel && blockedDeliveryLabel
+                ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} fallback={ownRecoveryControl} /> : ownRecoveryControl;
+        const paintsReorderHandle = canManageQueue && paintsMessageActionRow && pendingMessages.length > 1 && presentation.canReorder;
 
+        const chipPointerEvents = sessionFailure?.detail ? 'box-none' as const : 'none' as const;
+        const webActionStrip = (
+            // The committed message's reveal owner: a queued row's actions keep their
+            // band and fade in on hover or focus, like every transcript row. A message that
+            // needs the person keeps only its reorder handle here.
+            <RowActionRevealSlot
+                testID={`pendingMessages.actionsOverlay:${message.id}`}
+                revealed={isOrganizing || hoveredMessageId === message.id || menuOpen || (!isHostOnboarding && !needsPerson && usesDeliveryResolutionActions)}
+                style={[styles.messageActionContainer, needsPerson ? styles.recoveryActionStrip : null]}
+            >
+                <PendingRowActionStrip
+                    actions={needsPerson ? NO_ROW_ACTIONS : rowActions}
+                    message={message}
+                    writeClipboard={writeClipboard}
+                    viewerScope={accountActorViewerScope}
+                    onAction={runRowAction}
+                    afterCopy={paintsReorderHandle ? (
+                        renderDragHandle({
+                            children: null,
+                            testID: `pendingMessages.reorder:${message.id}`,
+                            accessibilityLabel: t('common.reorder'),
+                        })
+                    ) : null}
+                />
+            </RowActionRevealSlot>
+        );
+        const statusChip = isHostOnboarding ? null : (
+            <View
+                testID={`pendingMessages.pendingAffordance:${message.id}`}
+                accessible
+                accessibilityLabel={deliveryStateAccessibilityLabel}
+                {...(!isWeb ? { pointerEvents: chipPointerEvents } : null)}
+                style={[
+                    styles.pendingAffordanceChip,
+                    isWeb ? { pointerEvents: chipPointerEvents } : null,
+                ]}
+            >
+                <View style={styles.pendingAffordanceMark}>
+                    {visualState.showSpinner ? (
+                        <ActivitySpinner
+                            testID={`pendingMessages.${visualState.kind}Indicator:${message.id}`}
+                            // The spinner takes the status icon's place at the icon's size, so a
+                            // working state keeps the label's height instead of growing over the bubble.
+                            size={iconMatchedSpinnerSize(PENDING_AFFORDANCE_ICON_SIZE_PX)}
+                            color={theme.colors.text.secondary}
+                        />
+                    ) : (
+                        <Icon name={visualState.iconName} size={PENDING_AFFORDANCE_ICON_SIZE_PX}
+                            color={needsPerson && !waitsForOthers ? theme.colors.state.attention.textForeground : theme.colors.text.secondary} />
+                    )}
+                </View>
+                {/* One text, so the reason follows its state and wraps with it. */}
+                <SessionFailureDetail failure={sessionFailure}>
+                    <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>
+                        {shownDeliveryStateLabel && <Text testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}>{shownDeliveryStateLabel}</Text>}
+                        {shownBlockedDeliveryLabel ? <>
+                            {shownDeliveryStateLabel ? ' · ' : null}
+                            <Text testID={blockedDeliveryTestID}>{shownBlockedDeliveryLabel}</Text>
+                        </> : null}
+                    </Text>
+                </SessionFailureDetail>
+            </View>
+        );
         return (
             <DropdownMenu
                 open={menuOpen}
@@ -1090,7 +1214,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             quote={quotedAnswer ? { message: pendingMessageAsUserText(message), answer: quotedAnswer,
                                 sessionId: props.sessionId, serverId: props.serverId } : null}
                             hostStatusInline={hostStatusInline}
-                            onLayout={messagePresentation === 'head' ? (event) => {
+                            onLayout={messagePresentation === 'head' && !isCollapsible ? (event) => {
                                 // The painted height of THIS utterance's bubble surface (padding included),
                                 // carried to the committed row that replaces it
                                 // (`recordPaintedUtteranceBubbleHeight`). HEAD only, and the head is never
@@ -1177,35 +1301,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             )}
                         </PendingUtteranceSurface>
 
-                        <View style={[styles.pendingStatusRow, hostStatusInline ? styles.hostInlineStatusRow
+                        <View style={[styles.pendingStatusRow, needsPerson ? styles.recoveryStatusRow : null, hostStatusInline ? styles.hostInlineStatusRow
                             : isHostFollowInput ? styles.hostStatusRow : null]}>
                             {followInput ? <TranscriptFollowSourceAction followInput={followInput} serverId={props.serverId}
                                 testID={`pendingMessages.followSourceOpen:${message.id}`} style={styles.hostSourceAction} /> : null}
-                            {isWeb && presentation.canMutate ? (
-                                // The committed message's reveal owner: a queued row's actions keep their
-                                // band and fade in on hover or focus, like every transcript row; a delivery
-                                // that needs the person keeps its recovery in view.
-                                <RowActionRevealSlot
-                                    testID={`pendingMessages.actionsOverlay:${message.id}`}
-                                    revealed={isOrganizing || hoveredMessageId === message.id || menuOpen || (!isHostOnboarding && (visualState.kind === 'send_failed' || launchFailedDraftId !== null || usesDeliveryResolutionActions || isUncertainDelivery))}
-                                    style={styles.messageActionContainer}
-                                >
-                                    <PendingRowActionStrip
-                                        actions={rowActions}
-                                        message={message}
-                                        writeClipboard={writeClipboard}
-                                        viewerScope={accountActorViewerScope}
-                                        onAction={runRowAction}
-                                        afterCopy={canManageQueue && paintsMessageActionRow && pendingMessages.length > 1 && presentation.canReorder ? (
-                                            renderDragHandle({
-                                                children: null,
-                                                testID: `pendingMessages.reorder:${message.id}`,
-                                                accessibilityLabel: t('common.reorder'),
-                                            })
-                                        ) : null}
-                                    />
-    	                            </RowActionRevealSlot>
-                            ) : !isWeb && paintsMessageActionRow && presentation.canReorder ? (
+                            {isWeb && presentation.canMutate && !needsPerson ? webActionStrip
+                            : !isWeb && paintsMessageActionRow && presentation.canReorder ? (
                                 <View style={styles.messageActionContainer}>
                                     {renderDragHandle({
                                         children: null,
@@ -1214,53 +1315,22 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     })}
                                 </View>
                             ) : null}
-                            {canManageQueue && retryableFirstTurn && presentation.canMutate && accountActorViewerScope ? (
-                                <HappierPressable
-                                    testID={`pendingMessages.retrySend:${message.id}`}
-                                    accessibilityRole="button"
-                                    disabled={deliveryActionBusy}
-                                    onPress={() => void runRowAction('retrySend')}
-                                >
-                                    <Text style={{ color: theme.colors.text.link, ...Typography.variant('meta', 'semiBold') }}>
-                                        {t('session.pendingMessages.actions.sendAgain')}
-                                    </Text>
-                                </HappierPressable>
-                            ) : null}
-                            {canManageQueue && deliveryBlockedPresentation?.chooseModel && blockedDeliveryLabel
-                                ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} /> : null}
                             {/* The status reads at the row's edge; actions reveal to its left (owner 11-15). */}
-                            {isHostOnboarding ? null : <View
-                                testID={`pendingMessages.pendingAffordance:${message.id}`}
-                                accessible
-                                accessibilityLabel={deliveryStateAccessibilityLabel}
-                                {...(!isWeb ? { pointerEvents: 'none' as const } : null)}
-                                style={[
-                                    styles.pendingAffordanceChip,
-                                    isWeb ? { pointerEvents: 'none' as const } : null,
-                                ]}
-                            >
-                                <View style={styles.pendingAffordanceMark}>
-                                    {visualState.showSpinner ? (
-                                        <ActivitySpinner
-                                            testID={`pendingMessages.${visualState.kind}Indicator:${message.id}`}
-                                            // The spinner takes the status icon's place at the icon's size, so a
-                                            // working state keeps the label's height instead of growing over the bubble.
-                                            size={iconMatchedSpinnerSize(PENDING_AFFORDANCE_ICON_SIZE_PX)}
-                                            color={theme.colors.text.secondary}
-                                        />
-                                    ) : (
-                                        <Icon name={visualState.iconName} size={PENDING_AFFORDANCE_ICON_SIZE_PX} color={theme.colors.text.secondary} />
-                                    )}
-                                </View>
-                                {/* One text, so the reason follows its state and wraps with it. */}
-                                <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>
-                                    {deliveryStateLabel && <Text testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}>{deliveryStateLabel}</Text>}
-                                    {blockedDeliveryLabel ? <>
-                                        {deliveryStateLabel ? ' · ' : null}
-                                        <Text testID={blockedDeliveryTestID}>{blockedDeliveryLabel}</Text>
-                                    </> : null}
-                                </Text>
-                            </View>}
+                            {needsPerson && isWeb && paintsReorderHandle && (!phone || isOrganizing)
+                                // One item, so a reason that needs the row never leaves its handle a line of its own.
+                                ? <View style={styles.recoveryReason}>{webActionStrip}{statusChip}</View> : statusChip}
+                            {needsPerson ? <View style={styles.recoveryActions}>
+                                {recoveryControl}
+                                {rowActions.some(action => action.id !== recoveryStep?.id) ? <PendingMessageMoreAction
+                                    testID={`pendingMessages.more:${message.id}`}
+                                    onPress={(event) => {
+                                        const anchor = resolvePendingMessageMenuPressAnchor(event, true);
+                                        setMenuPressAnchor(anchor ? { menuKey, anchor } : null);
+                                        if (menuOpen) closeMenu();
+                                        else openMenu();
+                                    }}
+                                /> : null}
+                            </View> : null}
                         </View>
                     </View>
                 )}
@@ -1296,6 +1366,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         handlePendingSend,
         canDeliverByResume,
         deliversByResume,
+        sessionDeliveryFailure,
+        limitIsOnCard,
         hasProviderDeliveryInFlight,
         blockedPendingExcerpt,
         isWeb,
@@ -1332,9 +1404,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const isLastDiscarded = index === all.length - 1;
         const imageInputFailure = getModelImageInputFailureLabelKey(message.pendingDeliveryRuntimeIssue);
         const admissionFailure = imageInputFailure ?? getSessionInputFailureLabelKey({ code: message.discardedReason });
-        const outcomeLabel = message.pendingFailure
-            ? resolvePendingDeliveryFailureMessage(message.pendingFailure)
-            : t(admissionFailure ?? 'session.pendingMessages.discarded.label');
+        const outcomeLabel = getDiscardedOutcomeLabel(message);
         if (isPendingNativeAnswer(message)) {
             // The Agent refused it while the request still waits: the sentence a direct answer gets for the same cause.
             const refusal = PendingNativeAnswerRefusalV1Schema.safeParse(message.discardedReason);
@@ -1357,6 +1427,21 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // Under a "Not sent" title, a cause the Session's transcript already says is not repeated on the row.
         const causeSaidBySession = all.every(isRetainedSendFailure)
             && admissionFailure !== null && session?.lastRuntimeIssue?.code === message.discardedReason;
+        // It wasn't sent: the reason, one step in words and "…" stand under it, as under a queued message that wasn't sent.
+        const wasNotSent = isRetainedSendFailure(message) && !isHostFollowInput && !followInput;
+        const sessionFailure = sessionDeliveryFailure?.rowId === message.id ? sessionDeliveryFailure : null;
+        // The Session's step answers every message this cause refused: until it is taken, sending again is refused again.
+        const waitsForSessionStep = sessionDeliveryFailure !== null && sessionFailure === null && all.some(other =>
+            other.id === sessionDeliveryFailure.rowId && getDiscardedOutcomeLabel(other) === outcomeLabel);
+        const shownReason = sessionFailure ? sessionFailure.text : causeSaidBySession || limitIsOnCard && wasRefusedByUsageLimit(message) || all.slice(0, index).some(earlier => isRetainedSendFailure(earlier)
+            && getDiscardedOutcomeLabel(earlier) === outcomeLabel) ? null : outcomeLabel;
+        const offersRecovery = wasNotSent && canManageDiscarded;
+        const requeueLabel = wasNotSent ? t('session.pendingMessages.actions.sendAgain') : t('session.pendingMessages.actions.requeue');
+        const sessionAction = sessionFailure?.action;
+        const stepControl = sessionAction ? <TextLinkButton testID={`pendingMessages.recovery:${message.id}`} label={sessionAction.label}
+            size="meta" tone="strong" disabled={sessionAction.disabled} onPress={sessionAction.onPress} />
+            : waitsForSessionStep ? null : <TextLinkButton testID={`pendingMessages.discarded.requeue:${message.id}`}
+                label={requeueLabel} size="meta" tone="strong" onPress={() => handleRequeueDiscarded(message.id)} />;
 
         const menuItems: DropdownMenuItem[] = [
             ...(text ? [{
@@ -1366,10 +1451,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 icon: <Icon name="copy" size={16} color={theme.colors.text.secondary} />,
             } as const] : []),
             ...(canManageDiscarded ? [
-                { id: 'requeue', title: t('session.pendingMessages.actions.requeue'), icon: <Icon name="arrow-elbow-up-left" size={16} color={theme.colors.text.secondary} /> },
-                ...(canEdit ? [{ id: 'edit', title: t('session.pendingMessages.actions.edit'), icon: <Icon name="pencil" size={16} color={theme.colors.text.secondary} /> }] : []),
+                { id: 'requeue', testID: `pendingMessages.discarded.menu.requeue:${message.id}`, title: requeueLabel, icon: <Icon name="arrow-elbow-up-left" size={16} color={theme.colors.text.secondary} /> },
+                ...(canEdit ? [{ id: 'edit', ...(offersRecovery ? { testID: `pendingMessages.discarded.edit:${message.id}` } : {}), title: t('session.pendingMessages.actions.edit'), icon: <Icon name="pencil" size={16} color={theme.colors.text.secondary} /> }] : []),
                 // Remove stays last, as on a queued row.
-                { id: 'remove', title: t('common.remove'), icon: <Icon name="trash" size={16} color={theme.colors.text.secondary} /> },
+                { id: 'remove', ...(offersRecovery ? { testID: `pendingMessages.discarded.remove:${message.id}` } : {}), title: t('common.remove'), icon: <Icon name="trash" size={16} color={theme.colors.text.secondary} /> },
             ] : []),
         ];
 
@@ -1465,15 +1550,15 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} /> : <Text numberOfLines={collapsedLines} style={{ color: theme.colors.text.primary, ...Typography.default() }}>
                                 {text}
                             </Text>}
-                            {!causeSaidBySession ? <Text style={[
+                            {!causeSaidBySession && !wasNotSent ? <Text style={[
                                 { marginTop: theme.space.s6, color: theme.colors.text.secondary, ...Typography.variant('meta', 'semiBold') },
                                 isHostFollowInput ? styles.hostDiscardedLabel : null,
                             ]}>
                                 {outcomeLabel}
                             </Text> : null}
                         </Pressable>
-                        {canManageQueue && imageInputFailure && !message.recipient
-                            ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} /> : null}
+                        {canManageQueue && imageInputFailure && !message.recipient && !offersRecovery
+                            ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} fallback={null} /> : null}
                         {followInput || isHostFollowInput ? null : (
                             <PendingMessageMedia
                                 part="files"
@@ -1487,7 +1572,29 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         )}
                         </PendingUtteranceSurface>
 
-                        {isWeb && (canManageDiscarded || Boolean(text)) ? (
+                        {wasNotSent && (shownReason || offersRecovery) ? <View style={[styles.pendingStatusRow, styles.recoveryStatusRow]}>
+                            {shownReason ? <View style={styles.pendingAffordanceChip}>
+                                <View style={styles.pendingAffordanceMark}>
+                                    <Icon name="warning-circle" size={PENDING_AFFORDANCE_ICON_SIZE_PX}
+                                        color={offersRecovery ? theme.colors.state.attention.textForeground : theme.colors.text.secondary} />
+                                </View>
+                                <SessionFailureDetail failure={sessionFailure}>
+                                    <Text testID={`pendingMessages.discarded.reason:${message.id}`}
+                                        style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>{shownReason}</Text>
+                                </SessionFailureDetail>
+                            </View> : null}
+                            {offersRecovery ? <View style={styles.recoveryActions}>
+                                {imageInputFailure && !message.recipient
+                                    ? <PendingMessageChooseModel address={exactSessionAddress} id={message.id} fallback={stepControl} /> : stepControl}
+                                <PendingMessageMoreAction testID={`pendingMessages.discarded.more:${message.id}`} onPress={(event) => {
+                                    const anchor = resolvePendingMessageMenuPressAnchor(event, true);
+                                    setMenuPressAnchor(anchor ? { menuKey, anchor } : null);
+                                    if (menuOpen) closeMenu();
+                                    else openMenu();
+                                }} />
+                            </View> : null}
+                        </View> : null}
+                        {isWeb && !offersRecovery && (canManageDiscarded || Boolean(text)) ? (
                             <View
                                 testID={`pendingMessages.discarded.actionsOverlay:${message.id}`}
                                 pointerEvents="auto"
@@ -1543,6 +1650,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         hoveredMessageId,
         handleEdit,
         exactSessionAddress,
+        sessionDeliveryFailure,
+        limitIsOnCard,
         handleRequeueDiscarded,
         handleRemoveDiscarded,
         renderNativeAnswer,
@@ -1807,6 +1916,8 @@ type PendingRowAction = Readonly<{
     menuOnly?: true;
 }>;
 
+const NO_ROW_ACTIONS: readonly PendingRowAction[] = [];
+
 function toPendingRowMenuItems(actions: readonly PendingRowAction[], iconColor: string): DropdownMenuItem[] {
     return actions.map((action) => ({
         id: action.id,
@@ -1993,6 +2104,33 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s8,
         flexWrap: 'wrap-reverse',
         justifyContent: 'flex-end',
+    },
+    // A message that wasn't sent reads on: its reason, then the step, which drops under a reason that needs the row.
+    // It takes the band every row keeps for its actions, so an ordinary row and this one stand equally high.
+    recoveryStatusRow: {
+        // The reason and the step share one text line; the icon control beside them is a little taller.
+        alignItems: 'flex-start',
+        flexWrap: 'wrap',
+        marginTop: MESSAGE_ACTION_ROW_MARGIN_TOP_PX,
+    },
+    recoveryReason: {
+        flexDirection: 'row',
+        gap: theme.space.s8,
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    failureDetail: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    recoveryActionStrip: {
+        marginTop: 0,
+    },
+    recoveryActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        minHeight: MESSAGE_ACTION_SIZE_PX,
+        gap: theme.space.s8,
     },
     // A notice carries the transcript's row rhythm as space below it; its delivery mark reads as that row's
     // own caption, not as the heading of the next one.

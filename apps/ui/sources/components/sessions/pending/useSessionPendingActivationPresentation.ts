@@ -5,7 +5,7 @@ import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakePr
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { readReplacedMachinePendingActivation, resolvePendingActivationBanner } from './resolvePendingActivationBanner';
-import { resolveSessionDeliveryFailure } from './pendingMessageVisualState';
+import { findSessionDeliveryFailureMessage, resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
@@ -41,7 +41,10 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     const { session, ownerMetadata, canWrite, canStart, viewerRentsMachine, pendingMessages, suppressed } = input;
     // A cloud Session on the Home has no Machine to reach.
     const machineReachable = session.runtimePlacement?.kind === 'home' ? true : input.machineReachable;
-    const deliveryFailure = React.useMemo(() => resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true),
+    const [deliveryFailure, deliveryFailureMessage] = React.useMemo(() => [
+        resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true),
+        findSessionDeliveryFailureMessage(pendingMessages, session, input.machineAccessRemoved === true),
+    ] as const,
         [input.machineAccessRemoved, pendingMessages, session.active, session.activeAt, session.pendingActivationAuthorization,
             session.pendingActivationFailureDetails, session.lastRuntimeIssue]);
     const managedWakeProjection = deliveryFailure?.recovery === 'new_session' ? null : input.managedWakeProjection;
@@ -55,5 +58,5 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
         machineReachable, canWrite, canStart, viewerRentsMachine, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
     }), [autoResumeAdmission, holdCause, canWrite, canStart, viewerRentsMachine, deliveryFailure?.recovery, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
         session.active, session.activeAt, authorization, suppressed]);
-    return { presentation, deliveryFailure, managedWakeProjection, autoResumeAdmission, resumingAt };
+    return { presentation, deliveryFailure, deliveryFailureMessage, managedWakeProjection, autoResumeAdmission, resumingAt };
 }

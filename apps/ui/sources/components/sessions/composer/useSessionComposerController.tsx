@@ -374,9 +374,11 @@ import { HomeCloudConsentNotice } from '@/components/sessions/new/components/Hom
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
-import type { PendingMessage } from "@/sync/domains/state/storageTypes";
+import type { DiscardedPendingMessage, PendingMessage } from "@/sync/domains/state/storageTypes";
+import { findProviderRefusedMessage } from "@/components/sessions/pending/pendingMessageVisualState";
 import { useManagedWakeRecovery } from "@/components/sessions/pending/useManagedWakeRecovery";
 import type { SessionManagedRunPresentation } from "@/components/sessions/pending/ManagedRunTranscriptSurface";
+import type { SessionDeliveryFailureLine } from "@/components/sessions/pending/sessionDeliveryFailureContext";
 import { useSessionManagedCreation } from '@/components/settings/machines/managed/useSessionManagedCreation';
 import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { formatActiveStepElapsed } from '@/components/projects/deployments/DeploymentStepStrip';
@@ -676,6 +678,7 @@ export type SessionComposerControllerOptions = Readonly<{
     browserContextStateForComposer: BrowserContextState | null;
     browserContextComposerContext: SessionBrowserContextRuntime['composerContext'] | null;
     pendingMessages: readonly PendingMessage[];
+    discardedMessages?: readonly DiscardedPendingMessage[];
     pendingMessagesLoaded?: boolean;
     pendingReadState?: 'loading' | 'error';
     showAutomations?: boolean;
@@ -723,6 +726,7 @@ export function useSessionComposerController({
     browserContextStateForComposer,
     browserContextComposerContext,
     pendingMessages,
+    discardedMessages,
     pendingMessagesLoaded,
     pendingReadState,
     showAutomations,
@@ -1813,7 +1817,7 @@ export function useSessionComposerController({
     }, [router, sessionMachineRecordId, sessionRouteServerId]);
     // One owner for the managed wake projection, the explicit-stop hold and an in-flight resume: the Inbox's
     // wake row reads the same presentation. A live composer submission owns the moment (`suppressed`).
-    const { presentation: pendingActivationPresentation, deliveryFailure: sessionDeliveryFailure, autoResumeAdmission } = useSessionPendingActivationPresentation({
+    const { presentation: pendingActivationPresentation, deliveryFailure: sessionDeliveryFailure, deliveryFailureMessage, autoResumeAdmission } = useSessionPendingActivationPresentation({
         sessionId, session, ownerMetadata,
         machineReachable: machineReachability === 'unknown' ? null : isMachineReachable,
         canWrite: hasWriteAccess, canStart: canOpenSession, pendingMessages,
@@ -6630,17 +6634,22 @@ export function useSessionComposerController({
         ]);
         // The binding family speaks on the composer's one status line, never as a card: its short state,
         // its one recovery when the viewer can take it, and its body as the line's detail.
+        const providerRefusedMessageId = React.useMemo(() => providerLaunchBinding && discardedMessages
+            ? findProviderRefusedMessage(discardedMessages, providerLaunchBinding.connectionId)?.id : undefined, [discardedMessages, providerLaunchBinding]);
         const providerBindingLine = React.useMemo<SessionViewProviderBindingLine | null>(() => providerBindingBanner
             ? {
                 text: providerBindingBanner.title,
                 ...(providerBindingBanner.body ? { detail: providerBindingBanner.body } : {}),
                 ...('wrapText' in providerBindingBanner ? { wrapText: true } : {}),
+                // Only the connection's own settled state is why a message was refused; a change or an unanswered check isn't.
+                ...(providerRefusedMessageId && (providerBindingBanner.kind === 'disabled' || providerBindingBanner.kind === 'unavailable'
+                    || providerBindingBanner.kind === 'incompatible') ? { rowId: providerRefusedMessageId } : {}),
                 action: providerBindingBanner.action === 'restart' && (!hasWriteAccess || isRuntimeFreshActiveTurn)
                     ? null
                     : providerBindingBanner.action,
                 color: theme.colors.state.attention.textForeground,
             }
-            : null, [hasWriteAccess, isRuntimeFreshActiveTurn, providerBindingBanner, theme.colors.state.attention.textForeground]);
+            : null, [hasWriteAccess, isRuntimeFreshActiveTurn, providerBindingBanner, providerRefusedMessageId, theme.colors.state.attention.textForeground]);
         // Queued input waiting on this Session to start speaks on the same line, never as a card: the
         // producer (`resolvePendingActivationBanner`) keeps the fact; the line states it with one recovery.
         // A managed wake keeps its own badge and popover, which own its observed stages.
@@ -6681,6 +6690,8 @@ export function useSessionComposerController({
             if (sessionDeliveryFailure && !pendingActivationPresentation?.managedWakeProjection) {
                 return {
                     text: sessionDeliveryFailure.message,
+                    // A message in this transcript says it itself; a helper Run's message is on that Run's page.
+                    ...(deliveryFailureMessage && !deliveryFailureMessage.recipient ? { rowId: deliveryFailureMessage.id } : {}),
                     // It says why nothing was sent and what to do next, so it is never cut.
                     wrapText: true,
                     wrapAction: true,
@@ -6728,7 +6739,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [canOpenSession, connectedServicesAuthRecoveryChip, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
+        }, [canOpenSession, connectedServicesAuthRecoveryChip, deliveryFailureMessage, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
@@ -7288,7 +7299,7 @@ export function useSessionComposerController({
         }, [replaceModelChoice]);
         // One object per set of facts: the composer chrome is memoized, so a fresh line with a fresh
         // action closure on every host render would re-render all of it.
-        const agentInputConnectionStatus = React.useMemo(() => (
+        const resolvedConnectionStatus = React.useMemo(() => (
             connectionStatus
                 ? connectionStatus.accountAction === 'sign_in'
                     ? { ...connectionStatus, action: { label: t('session.accountSignedOut.action'), onPress: () => router.push('/restore') } }
@@ -7334,6 +7345,12 @@ export function useSessionComposerController({
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
         ), [askHappierConnectionStatus, connectionStatus, dismissExactRestart, exactRestart, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, openSessionMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        // The refused message says this line and its step itself, so the composer doesn't say it a second time.
+        const deliveryFailureLine = React.useMemo<SessionDeliveryFailureLine | null>(() => resolvedConnectionStatus?.pendingRowId ? {
+            rowId: resolvedConnectionStatus.pendingRowId, text: resolvedConnectionStatus.text,
+            detail: resolvedConnectionStatus.detail, action: resolvedConnectionStatus.action,
+        } : null, [resolvedConnectionStatus]);
+        const agentInputConnectionStatus = deliveryFailureLine ? undefined : resolvedConnectionStatus;
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.
@@ -10690,6 +10707,7 @@ export function useSessionComposerController({
         focus: focusComposer,
         permissionComposer,
         managedRun,
+        deliveryFailure: deliveryFailureLine,
     };
     const visibleUsageLimitFailure = hasComposerInput && visibleUsageLimitRecoveryPresentation && sessionRuntimeStatusSource.lastRuntimeIssue
         ? readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(sessionRuntimeStatusSource.lastRuntimeIssue))

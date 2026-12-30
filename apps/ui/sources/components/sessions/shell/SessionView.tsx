@@ -5,6 +5,7 @@ import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
 import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
 import { SessionManagedRunContext } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import { SessionDeliveryFailureContext } from '@/components/sessions/pending/sessionDeliveryFailureContext';
 import { Typography } from "@/constants/Typography";
 import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from "@/sync/domains/plugins/ui/i18n";
@@ -160,7 +161,7 @@ import { useExternalSessionRuntime } from "@/components/sessions/model/useExtern
 import { SessionExternalSessionRuntimeProvider } from "@/components/sessions/model/useSessionExternalSessionRuntime";
 import { useAuth } from "@/auth/context/AuthContext";
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
-import type { PendingMessage } from "@/sync/domains/state/storageTypes";
+import type { DiscardedPendingMessage, PendingMessage } from "@/sync/domains/state/storageTypes";
 import { useSessionViewBootstrap } from "./view/useSessionViewBootstrap";
 import { SessionPaneUrlSyncHost } from "./view/SessionPaneUrlSyncHost";
 import { readUnseenExternalSessionProgress } from '@/sync/domains/session/readState/sessionViewerAttention';
@@ -1418,7 +1419,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionPath: cloudSession ? null : ownerMetadata?.path ?? null,
         sessionAccepted: session != null,
     });
-    const { messages: pendingMessages, isLoaded: pendingMessagesLoaded, readState: pendingReadState } =
+    const { messages: pendingMessages, discarded: discardedMessages, isLoaded: pendingMessagesLoaded, readState: pendingReadState } =
         useSessionPendingMessages(sessionId, undefined, sessionAccountBinding?.scope ?? null);
     const managedWakePresentation = useSessionManagedWakePresentation({
         session: !headerBlockedSurface ? session : null,
@@ -2232,6 +2233,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            paneScopeId={paneScopeId}
                            sessionPluginRuntime={props.sessionPluginRuntime}
                            pendingMessages={pendingMessages}
+                           discardedMessages={discardedMessages}
                            pendingMessagesLoaded={pendingMessagesLoaded}
                            pendingReadState={pendingReadState}
                            showAutomations={showAutomations}
@@ -2330,11 +2332,13 @@ function SessionViewLoadedContent({ ownsComposerSeat, ...props }: Omit<React.Com
     return <SessionComposerModelContext.Provider value={composer}>
         <PermissionComposerPlacementContext.Provider value={composer.permissionComposer ?? NO_PERMISSION_COMPOSER}>
             <SessionManagedRunContext.Provider value={composer.managedRun ?? null}>
-                <VisibleUsageLimitFailureContext.Provider value={visibleUsageLimitFailure}>
-                    <TranscriptComposerAttachmentDisplayContext.Provider value={renderPostedAttachmentSurface}>
-                        <SessionViewLoadedFrame {...props} {...view} />
-                    </TranscriptComposerAttachmentDisplayContext.Provider>
-                </VisibleUsageLimitFailureContext.Provider>
+                <SessionDeliveryFailureContext.Provider value={composer.deliveryFailure ?? null}>
+                    <VisibleUsageLimitFailureContext.Provider value={visibleUsageLimitFailure}>
+                        <TranscriptComposerAttachmentDisplayContext.Provider value={renderPostedAttachmentSurface}>
+                            <SessionViewLoadedFrame {...props} {...view} />
+                        </TranscriptComposerAttachmentDisplayContext.Provider>
+                    </VisibleUsageLimitFailureContext.Provider>
+                </SessionDeliveryFailureContext.Provider>
             </SessionManagedRunContext.Provider>
         </PermissionComposerPlacementContext.Provider>
     </SessionComposerModelContext.Provider>;
@@ -2473,6 +2477,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     paneScopeId: string;
     sessionPluginRuntime: SessionPluginRuntimeState;
     pendingMessages: readonly PendingMessage[];
+    discardedMessages: readonly DiscardedPendingMessage[];
     pendingMessagesLoaded: boolean;
     pendingReadState: 'loading' | 'error' | undefined;
     showAutomations: boolean;

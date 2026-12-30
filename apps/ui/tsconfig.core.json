@@ -2892,6 +2892,7 @@
     "sources/components/sessions/pending/pendingMessageVisualState.ts",
     "sources/components/sessions/pending/pendingQueueContentClipping.ts",
     "sources/components/sessions/pending/resolvePendingActivationBanner.ts",
+    "sources/components/sessions/pending/sessionDeliveryFailureContext.ts",
     "sources/components/sessions/pending/useManagedPendingWakeObservation.ts",
     "sources/components/sessions/pending/useManagedWakeRecovery.ts",
     "sources/components/sessions/pending/usePendingInputInterruptAndRunAction.ts",

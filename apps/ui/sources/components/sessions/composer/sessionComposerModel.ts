@@ -1,4 +1,5 @@
 import type { SessionManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import type { SessionDeliveryFailureLine } from '@/components/sessions/pending/sessionDeliveryFailureContext';
 import type * as React from 'react';
 
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
@@ -24,6 +25,8 @@ export type SessionComposerModel = Readonly<{
     corner?: React.ReactNode;
     /** The Session's machine run for its queued message; the transcript's pending block draws it above that message. */
     managedRun?: SessionManagedRunPresentation | null;
+    /** Why the Session refused a queued message, with its step; the transcript's pending block says it under that message. */
+    deliveryFailure?: SessionDeliveryFailureLine | null;
 }>;
 
 export type SessionComposerRenderer = (composer: SessionComposerModel) => React.ReactNode;

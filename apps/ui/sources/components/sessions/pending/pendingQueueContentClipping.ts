@@ -50,7 +50,7 @@
  */
 import { HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_SPACE_STEPS } from '@happier-dev/plugin-ui/environment';
-import { paintsPendingMessageActionRow, type PendingMessagePresentation } from './pendingMessageVisualState';
+import { paintsPendingMessageActionRow, pendingMessageNeedsPerson, type PendingMessagePresentation } from './pendingMessageVisualState';
 
 export const PENDING_QUEUE_MAX_HEIGHT_PX = 80;
 export const PENDING_MESSAGE_COLLAPSED_LINES = 2;
@@ -125,12 +125,13 @@ export function clampsPendingMessageLines(presentation: PendingQueueMessagePrese
 }
 
 export function shouldClipPendingMessageText(
-    row: Pick<PendingMessagePresentation, 'isHostInput' | 'quotedAnswer'>,
+    row: Pick<PendingMessagePresentation, 'isHostInput' | 'quotedAnswer' | 'visualState'>,
     index: number,
     text: string,
 ): boolean {
     return !row.isHostInput && !row.quotedAnswer
-        && clampsPendingMessageLines(resolvePendingQueueMessagePresentation(index))
+        // A message that wasn't sent folds also at the head: its reason and step stay in view under it.
+        && (clampsPendingMessageLines(resolvePendingQueueMessagePresentation(index)) || pendingMessageNeedsPerson(row.visualState))
         && text.trim().length >= PENDING_MESSAGE_COLLAPSE_THRESHOLD_CHARS;
 }
 

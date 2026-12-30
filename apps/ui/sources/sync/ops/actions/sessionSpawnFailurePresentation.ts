@@ -270,12 +270,13 @@ export function readSessionSpawnMultiProviderPoolFailure(
 }
 
 /** Retained inputs consume the same typed-cause copy as failed Session starts. */
+/** Why the message wasn't sent; the bare "failed to send" stands only where no cause is known. */
 export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFailureV1): string {
     const label = t('session.pendingMessages.errors.sendFailed');
     const detail = failure.errorDetail;
     if (!detail) return label;
     if (detail.kind === 'provider_error') {
-        return label + '\n' + resolveSessionSpawnNewResultFailureMessage({
+        return resolveSessionSpawnNewResultFailureMessage({
             type: 'error', code: 'spawn_failed', retryable: false, providerError: detail.providerError,
         });
     }
@@ -283,12 +284,12 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
         // The stored cause is typed only; the launch message and child stderr stay on the Machine,
         // so the typed launch presentation never reads them here.
         const { childExit: _childExit, ...typedLaunchError } = detail;
-        return label + '\n' + resolveSessionSpawnNewResultFailureMessage({
+        return resolveSessionSpawnNewResultFailureMessage({
             type: 'error', code: 'spawn_failed', retryable: false, launchError: { ...typedLaunchError, message: '' },
         }, undefined, 'unknown-only');
     }
     const diagnostic = resolveConnectedServiceUxDiagnosticPresentation('uxDiagnostic' in detail ? detail.uxDiagnostic : undefined);
-    return diagnostic ? label + '\n' + (presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey)) : label;
+    return diagnostic ? presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey) : label;
 }
 
 /** Why a row of a Session's crew could not start, for a Session and for a Subagent alike; null for any other code. */

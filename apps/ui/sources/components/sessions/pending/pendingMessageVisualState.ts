@@ -10,7 +10,7 @@ import { t, type TranslationKeyNoParams } from '@/text';
 import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey, terminalInputFailureLabelKeys } from './sessionInputFailureLabel';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureRuntimeIssueV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, resolvePendingPriorityInvocation, type PendingForegroundState, type PendingMessageRequestedActionV1, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isPendingTerminalTeamRefusal, normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
@@ -18,7 +18,8 @@ import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@h
 import { followInputNeedsYou, isAgentSentInput, isHostOnboardingInputMeta, isHostWrittenInput, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause, resolveRuntimeConfigBlockedLabelKey, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause, resolveRuntimeConfigBlockedLabelKey, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
@@ -107,6 +108,8 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
      * recovery (`resolveSessionDeliveryFailure`), and the row does not repeat the reason.
      */
     recovery?: 'choose_account' | 'new_session';
+    /** The same text would be refused again: it has to be changed first. */
+    revise?: true;
     /** The cause is the Session's withdrawn Machine access: the row says "Held", as a row held before any claim does. */
     heldByWithdrawal?: true;
     /**
@@ -125,6 +128,29 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
 export function pendingMessageStatesBlockedReason(visualState: PendingMessageVisualState): boolean {
     return visualState.deliveryBlockedPresentation !== undefined && visualState.deliveryBlockedPresentation.recovery === undefined
         && visualState.deliveryBlockedPresentation.statedByStartFailure === undefined;
+}
+
+/**
+ * This message wasn't sent and only a person moves it on: its row shows why and one step in words, and a long
+ * message folds so both stay in view.
+ */
+export function pendingMessageNeedsPerson(visualState: Pick<PendingMessageVisualState, 'kind'>): boolean {
+    return visualState.kind === 'blocked' || visualState.kind === 'send_failed' || visualState.kind === 'launch_failed';
+}
+
+/** Two messages refused for one cause say it once, on the earlier one. */
+function repeatsEarlierBlockedReason(
+    row: Pick<PendingMessagePresentation, 'index' | 'visualState' | 'statesBlockedReason'>,
+    queue: readonly Pick<PendingMessagePresentation, 'message' | 'index' | 'hostOnboarding'>[],
+    options: Parameters<typeof getPendingMessageVisualState>[1],
+): boolean {
+    const reasonOf = (state: PendingMessageVisualState) => {
+        const reason = state.kind === 'blocked' && pendingMessageStatesBlockedReason(state) ? state.deliveryBlockedPresentation : undefined;
+        return reason ? reason.message ?? t(reason.labelKey) : null;
+    };
+    const reason = row.statesBlockedReason ? reasonOf(row.visualState) : null;
+    return reason !== null && queue.some(earlier => earlier.index < row.index && !earlier.hostOnboarding
+        && reasonOf(getPendingMessageVisualState(earlier.message, options)) === reason);
 }
 
 /** The actual pending paint, shared by the presenter, reorder binding and transcript measurement. */
@@ -156,6 +182,8 @@ export type PendingMessagePresentation = PendingMessageContentPresentation & Rea
     opensSourceSession: boolean;
     /** `pendingMessageStatesBlockedReason`, except a new Bot's first-run seed, which never states one. */
     statesBlockedReason: boolean;
+    /** An earlier message in this queue already says this row's reason; only assistive tech hears it again here. */
+    repeatsBlockedReason: boolean;
     canMutate: boolean;
     canReorder: boolean;
     queueLength: number;
@@ -232,8 +260,9 @@ export function resolvePendingMessagesPresentation(
         const rows = selectedRows.map((row) => {
             const visualState = getPendingMessageVisualState(row.message, { ...options,
                 hasProviderDeliveryInFlight: queue.hasProviderDeliveryInFlight });
-            return { ...row, visualState,
-                statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(visualState) };
+            const statesBlockedReason = !row.hostOnboarding && pendingMessageStatesBlockedReason(visualState);
+            return { ...row, visualState, statesBlockedReason,
+                repeatsBlockedReason: repeatsEarlierBlockedReason({ index: row.index, visualState, statesBlockedReason }, queue.rows, options) };
         });
         return { ...queue, rows, rowsById: new Map(rows.map((row) => [row.message.id, row])),
             shownRows: rows.filter((row) => !row.folded),
@@ -256,13 +285,15 @@ export function resolvePendingMessagesPresentation(
         const aggregate = group?.kind === 'lead';
         const followInput = aggregate ? group.followInput : row.followInput;
         const needsYou = followInput !== null && followInputNeedsYou(followInput);
+        const statesBlockedReason = !row.hostOnboarding && pendingMessageStatesBlockedReason(row.visualState);
         const presentation = { ...row, followInput, folded, aggregate, hasEarlierRow, queueLength: messages.length,
             hasBlockedEarlierRow: blockedIndex >= 0 && blockedIndex < row.index,
             followSourceKey: followInput ? followNoticeSourceKey(followInput) : null,
             count: aggregate ? group.count : 1,
             needsYou,
             opensSourceSession: needsYou && followInput !== null && 'sourceSessionId' in followInput.original,
-            statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(row.visualState),
+            statesBlockedReason,
+            repeatsBlockedReason: repeatsEarlierBlockedReason({ index: row.index, visualState: row.visualState, statesBlockedReason }, inputs, options),
             canMutate: !folded && !aggregate && !isPendingNativeAnswer(row.message),
             canReorder: !folded && !aggregate && row.visualState.deliveryMutationPolicy !== 'effect_possible'
                 && !isLaunchOwnedPendingMessage(row.message) && isPendingReorderQueueMember(row.message) };
@@ -505,6 +536,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
                 : continuation || startNotPossible ? { recovery: 'new_session' as const }
                     : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
         }),
+        ...(reason === 'payload_too_large' || reason === 'invalid_prompt_text' ? { revise: true as const } : {}),
         isUnknown:
             reason === 'unknown'
             || typeof message.pendingDeliveryBlockedReasonRaw === 'string'
@@ -512,23 +544,45 @@ export function getPendingDeliveryBlockedReasonPresentation(
     };
 }
 
+/** The queued message whose refusal the Session answers for: its cause and step are the Session's, not its own. */
+export function findSessionDeliveryFailureMessage(
+    messages: readonly PendingMessage[],
+    session: PendingMessageQueuedStateOptions['session'],
+    machineAccessRemoved: boolean,
+): PendingMessage | null {
+    return messages.find(message => message.pendingDeliveryStatus === 'blocked'
+        && getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session).recovery !== undefined) ?? null;
+}
+
+/** Whether a limit kept this message from being sent: while the Session's limit card shows, the card says it. */
+export function wasRefusedByUsageLimit(message: PendingMessage | DiscardedPendingMessage): boolean {
+    const issue = message.pendingDeliveryRuntimeIssue
+        ?? ('pendingFailure' in message ? projectPendingDeliveryFailureRuntimeIssueV1(message.pendingFailure?.errorDetail, message.discardedAt) : undefined);
+    return !message.recipient && (isUsageLimitedRuntimeIssue(issue) || isTemporaryThrottleIssue(issue) || issue?.failureCause?.failureReason === 'usage_limit');
+}
+
+/** The first message under "Not sent" that this Provider connection refused: while the connection stays unusable, its step belongs there. */
+export function findProviderRefusedMessage(messages: readonly DiscardedPendingMessage[], connectionId: string): DiscardedPendingMessage | null {
+    return messages.filter(message => {
+        const cause = message.pendingFailure?.errorDetail;
+        return cause?.kind === 'provider_error' && cause.providerError.connectionId === connectionId;
+    }).sort((a, b) => a.discardedAt - b.discardedAt)[0] ?? null;
+}
+
 /**
- * The one Session-level delivery failure for a queued message blocked by runtime configuration.
- * The composer shows this cause and its recovery for the blocked input.
+ * The one Session-level delivery failure for a queued message blocked by runtime configuration. The composer decides
+ * its step; the message that carries it shows both (`SessionDeliveryFailureContext`).
  */
 export function resolveSessionDeliveryFailure(
     messages: readonly PendingMessage[],
     session: PendingMessageQueuedStateOptions['session'],
     machineAccessRemoved: boolean,
 ): SessionActivationFailurePresentation | null {
-    for (const message of messages) {
-        if (message.pendingDeliveryStatus !== 'blocked') continue;
-        const recovery = getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session).recovery;
-        if (!recovery) continue;
-        const continuation = recovery === 'new_session' ? presentSessionContinuationFailure(session?.lastRuntimeIssue) : null;
-        return continuation ?? presentSessionActivationFailure(readOwnStartFailure(message, session), readStartIssue(message, session));
-    }
-    return null;
+    const message = findSessionDeliveryFailureMessage(messages, session, machineAccessRemoved);
+    if (!message) return null;
+    const { recovery } = getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session);
+    const continuation = recovery === 'new_session' ? presentSessionContinuationFailure(session?.lastRuntimeIssue) : null;
+    return continuation ?? presentSessionActivationFailure(readOwnStartFailure(message, session), readStartIssue(message, session));
 }
 
 /** Whether opening this message's Session again is what its refusal waits for. */
