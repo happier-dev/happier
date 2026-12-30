@@ -197,6 +197,8 @@ export type TriageDetailRegionProps = Readonly<{
   exactRead?: import('./postMutationReobservation.js').TriageExactEntryReadV1 | null;
   taskInventory?: TriageTaskInventory;
   exactReadFailure?: Readonly<{ failure?: PluginError }>;
+  /** What the Task's list row already says of its worker, until this page has read the Task itself. */
+  listedWork?: Readonly<{ readyForReview: boolean; agent?: Readonly<{ displayName: string; brand?: Readonly<{ pluginId: string }> }> }>;
   manageSources?: () => void;
   sourceBinding?: Readonly<{ sourceInstanceId: string; configurationRowId: string }>;
   /** The mounted Account's configured instance for this exact selection. */
@@ -1495,10 +1497,15 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const workSessionId = liveSessionId ?? [taskReview?.assignedAgent?.sessionId, taskReview?.earlierResult?.by.sessionId, ...linkedSessionIds]
     .find(sessionId => sessionId !== undefined && linkedSessionIds.includes(sessionId));
   const workSession = linkedSessionStates.get(workSessionId ?? '') ?? liveSession;
+  // Until the Task and its worker's chat are read, the page says what the list row beside it says.
+  const listedWork = taskDetailData === undefined && detail?.kind === 'reading' && isInternalTaskReferenceV1(row.entryRef) ? props.listedWork : undefined;
+  const listedReadyForReview = props.listedWork?.readyForReview === true;
   const startedTaskReadyForReview = React.useMemo(() => {
-    if (taskReview?.state !== 'started' || claimedSessionId === undefined || liveSession.state === null) return false;
+    if (listedWork !== undefined) return listedReadyForReview;
+    if (taskReview?.state !== 'started' || claimedSessionId === undefined) return false;
+    if (liveSession.state === null) return liveSession.status === 'loading' && listedReadyForReview;
     return readTriageStartedTaskGroup(selectAgentState(liveSession.state), snapshot?.taskReadiness) === 'ready_for_review';
-  }, [taskReview?.state, claimedSessionId, liveSession.state, snapshot?.taskReadiness]);
+  }, [taskReview?.state, claimedSessionId, liveSession.state, liveSession.status, listedWork, listedReadyForReview, snapshot?.taskReadiness]);
   const pause = taskReview?.pause;
   const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
   const acceptedBy = taskReview?.acceptance?.by;
@@ -1566,9 +1573,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const questionSessionId = claimedSessionId !== undefined
     ? activeClaim?.sessionId ?? null
     : assignedSessionId !== undefined && statusSessionIds.includes(assignedSessionId) ? assignedSessionId : liveSessionId;
-  const assignedAgent = taskReview?.assignedAgent === undefined ? undefined
+  const assignedAgent = taskReview?.assignedAgent === undefined ? listedWork?.agent?.displayName
     : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
-  const assignedAgentBrand = linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent?.brand?.pluginId;
+  const assignedAgentBrand = (linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent ?? listedWork?.agent)?.brand?.pluginId;
   const agentAtWork = activeClaim !== undefined
     || statusSessionIds.some((sessionId) => {
       const state = linkedSessionStates.get(sessionId)?.state;
@@ -2181,7 +2188,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onOpenTask={taskLinks.openTask}
           {...(worked === undefined ? {} : { worked })}
           startDisabledReason={startDisabledReason}
-          leadInstead={task.complete != null || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
+          leadInstead={task.complete != null || (isInternalTaskReferenceV1(row.entryRef) && (terminalTask
+            // Somebody has begun: what comes next is known once the Task is read, and it's seldom another Start.
+            || (detail?.kind === 'reading' && snapshot?.state.presentation === 'active' && snapshot.state.stage === 'started'))) ? null
             : job.model !== null ? <TriageJobLead model={job.model} isPhase={job.path.length > 0} />
               : isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null ? null : undefined}
           sourceChangesOpen={sourceChangesOpen}

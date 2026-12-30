@@ -70,6 +70,7 @@ import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate as activateMountedUi } from '../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
+import { readPassInternalTaskList } from '../internalTasks/source.js';
 import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
     TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
@@ -579,7 +580,7 @@ function createHarness(options: Readonly<{
     otherSourceEntry?: boolean;
     deferLinkedEntry?: boolean;
     taskEdit?: boolean;
-    sharedTask?: boolean; taskGraph?: TaskGraphFixture;
+    sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
     uninstalledSource?: boolean;
     noActiveSource?: boolean;
     unavailableSourceCode?: string;
@@ -870,6 +871,10 @@ function createHarness(options: Readonly<{
                 : { contributions: [], unavailablePlugins: [{ pluginId: SOURCE.pluginId, code: options.unavailableSourceCode }] },
             executeScan,
             nowMs: () => Date.now(),
+            ...(options.taskGraph === undefined || !options.taskInventory ? {} : { readInternalTasks: () => readPassInternalTaskList({
+                signal: new AbortController().signal,
+                services: { actions: { execute: options.taskGraph!.invoke } },
+            } as unknown as Parameters<typeof readPassInternalTaskList>[0]) }),
         });
     }
 
@@ -1088,7 +1093,7 @@ async function mountShell(
         onDiagnostic?: (data: Readonly<{ code: string }>) => void;
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
-        sharedTask?: boolean; taskGraph?: TaskGraphFixture;
+        sharedTask?: boolean; taskGraph?: TaskGraphFixture; taskInventory?: boolean;
         readSession?: PluginUiTestkitHostHandlers['readSession'];
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
@@ -1125,7 +1130,7 @@ async function mountShell(
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
         ...(options.sharedTask === undefined ? {} : { sharedTask: options.sharedTask }),
         ...(options.responsible === undefined ? {} : { responsible: options.responsible }),
-        ...(options.taskGraph === undefined ? {} : { taskGraph: options.taskGraph }),
+        ...(options.taskGraph === undefined ? {} : { taskGraph: options.taskGraph, taskInventory: options.taskInventory }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
         ...(options.noActiveSource === undefined ? {} : { noActiveSource: options.noActiveSource }),
         ...(options.unavailableSourceCode === undefined ? {} : { unavailableSourceCode: options.unavailableSourceCode }),
@@ -5180,7 +5185,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     parentMenu?: boolean;
 } = {}) {
-    return await mountShell({ taskGraph, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
+    return await mountShell({ taskGraph, taskInventory: options.query !== undefined, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
         automaticDemandOnly: options.query === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
@@ -5233,6 +5238,31 @@ it('shows FOLLOW readiness once on the Task page while keeping the saved status 
         await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
         expect(graph.readStored('old').state).toBe('started');
     } finally { await graph.kit.dispose(); }
+});
+
+it('says what the list row knows while the Task is read, and offers no second Start', async () => {
+    const graph = await graphFixture();
+    const read = Promise.withResolvers<void>();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const kit: typeof graph.kit = { ...graph.kit, invokeAction: async (...call: Parameters<typeof graph.kit.invokeAction>) => {
+            if (call[0] === 'internal/tasks/get-v1') await read.promise;
+            return graph.kit.invokeAction(...call);
+        } };
+        const page = await openGraphPage({ ...graph, kit }, 'old', { query: 'Existing task', readSession: graphPiSession() });
+        await measureFillRegion(1200);
+        await seesText('Ready for review');
+        await pressGraphButton(page, 'Existing task');
+        await vi.waitFor(() => {
+            expect(document.body.textContent).toContain('Reading this task');
+        });
+        const buttons = await page.queryAllByRole('button');
+        // The list row's own mark, and the page's status beside it.
+        expect(buttons.filter(button => button.name === 'Change status, Ready for review')).toHaveLength(2);
+        expect(buttons.filter(button => button.name?.startsWith('Start') === true)).toEqual([]);
+        read.resolve();
+        await expect(page.findByRole('button', { name: 'Mark as done' })).resolves.toBeDefined();
+    } finally { read.resolve(); await graph.kit.dispose(); }
 });
 
 it('gives the page’s foot to the answer of whoever is asked, and takes it back once it is given', async () => {

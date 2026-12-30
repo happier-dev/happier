@@ -2766,6 +2766,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * tells it when the host already supplies the identity band and Close.
    */
   const detailRow = selectedRow ?? lastKnown?.row ?? null;
+  const detailRowKey = detailRow === null ? null : triageEntryRowKey(detailRow.entryRef);
+  const listedAgent = detailRowKey === null ? undefined : sessionActivity.agentStates.get(detailRowKey)?.[0]?.agent;
+  const listedReadyForReview = detailRowKey !== null && sessionActivity.readStartedTaskGroup(detailRowKey,
+    detailRow?.content?.outcome.snapshot.taskReadiness) === 'ready_for_review';
+  const listedWork = React.useMemo(() => ({ readyForReview: listedReadyForReview, ...(listedAgent === undefined ? {} : { agent: listedAgent }) }),
+    [listedAgent, listedReadyForReview]);
   // Keep view demand attached to the shell so the same window and activity survive
   // toolbar moves and pushed detail open/close transitions. On a cold direct detail
   // route, defer parent list acquisition while the detail entry is still loading
@@ -2872,6 +2878,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         publication={entryPublication}
         takeCreatedTaskStart={takeCreatedTaskStart}
         exactRead={exactRead}
+        listedWork={listedWork}
         taskInventory={taskInventory}
         manageSources={manageSourcesFromDetail}
         sourceBinding={selectedSourceSummary ?? undefined}
