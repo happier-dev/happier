@@ -35,6 +35,10 @@ export function createCliOccurrenceAction(params: Pick<CliActionDepsParams, 'cre
             const body: unknown = response.data;
             const code = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
                 ? body.error : 'automation_api_request_failed';
+            if (body && typeof body === 'object' && 'details' in body) {
+                return { ...failure(code), details: body.details,
+                    ...('message' in body && typeof body.message === 'string' ? { error: body.message } : {}) };
+            }
             return failure(code);
         }
         return AutomationV3RunMutationResponseSchema.parse(response.data);

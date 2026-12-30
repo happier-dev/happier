@@ -918,6 +918,30 @@ export const en = {
         collectOutcomesExplain: 'Healthy branches finish their whole pipeline and every outcome is collected. Steps after a failure inside a branch do not run.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['Waiting since Sunday', 'Waiting since Monday', 'Waiting since Tuesday', 'Waiting since Wednesday', 'Waiting since Thursday', 'Waiting since Friday', 'Waiting since Saturday'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `Waiting since ${time}`,
+        sinceDate: ({ date }: { date: string }) => `Waiting since ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `For ${machine}. It starts when that’s on`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `Runs on ${machine}. The next stays on ${usual}`,
+        sectionTitle: 'Waiting for its computer',
+        runSomewhereElse: 'Run somewhere else',
+        runThisOneOn: 'Run this one on',
+        skipThisOne: 'Skip this one',
+        noOtherMachine: 'You have no other computer here. It starts by itself when this one is on.',
+        projectMissing: ({ machine }: { machine: string }) => `This Project isn’t on ${machine}, so nothing ran. Choose another computer, or open the Project there first.`,
+        asked: 'Asked for approval. It goes on when that’s given.',
+        refused: {
+            machine: 'That computer can’t take it. Choose another one.',
+            project: 'That computer doesn’t have this Project. Choose another one, or open the Project there first.',
+            signIn: 'That computer can’t sign in for you while you’re away. Choose one of your own.',
+            fixedMachine: 'This date is tied to its computer. Turn that on, or skip this one.',
+            started: 'It isn’t waiting any more, or it only works on its own computer.',
+            changed: 'It changed just now. Look again and choose once more.',
+            gone: 'This date isn’t there any more. Nothing is left to do.',
+        },
+    },
     runState: {
         pending: 'Waiting to start',
         queued: 'Waiting to start',

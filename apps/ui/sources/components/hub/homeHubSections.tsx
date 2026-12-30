@@ -12,6 +12,7 @@ import { useMeasuredNearViewport, type NearViewportTracker } from '@/components/
 import { HubAttentionSection } from './HubAttentionSection';
 import { useHasHomeArrived } from './homeArrival';
 import { HomeCompletedBots } from './HomeCompletedBots';
+import { HomeWaitingDates } from './HomeWaitingDates';
 import { HubComposerSection, type HubComposerSuggestionsPresentation } from './composer/HubComposerSection';
 import { HubSetupSection } from './HubSetupSection';
 import type { HubSectionProps } from './hubSectionProps';
@@ -84,6 +85,7 @@ export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Objec
         render: ({ composerSuggestions }) => <>
             <HubComposerSection suggestions={composerSuggestions} />
             <HomeCompletedBots />
+            <HomeWaitingDates />
         </>,
     },
     {

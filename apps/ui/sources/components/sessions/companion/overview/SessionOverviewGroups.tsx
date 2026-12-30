@@ -20,10 +20,13 @@ import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
 import { WorkNeedsYouCard } from '@/components/sessions/work/WorkNeedsYouCard';
 import { resolveWorkTitleTailStarts, type WorkItem } from '@/components/sessions/work/workProjection';
 import { WorkSection } from '@/components/sessions/work/WorkSection';
+import { WorkflowRunItemBody } from '@/components/sessions/shell/row/WorkflowRunItemBody';
 import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
+import { useWaitingDates } from '@/components/workflows/run/useWaitingDates';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
@@ -47,7 +50,8 @@ type SessionOverviewGroupsProps = Readonly<{
 }>;
 
 /**
- * What the person comes back for, in one fixed order above their own items: what needs them, what didn't work, what
+ * What the person comes back for, in one fixed order above their own items: what needs them, which of its dates wait
+ * for a computer that is off, what didn't work, what
  * they keep here, what came back, what is in progress. Every group is a view over its owner; an empty one isn't drawn.
  */
 export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(props: SessionOverviewGroupsProps) {
@@ -95,6 +99,7 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
                     </View>
                 </WorkSection></View>
             ) : null}
+            <WaitingDatesGroup address={address} demanded={props.demanded} testID={`${testID}-waiting`} />
             {didntWork.length > 0 ? (
                 <View style={styles.group}><WorkSection testID={`${testID}-didnt-work`} title={t('sessionCompanion.overview.didntWork')} count={didntWork.length} countMode="quiet">
                     {didntWork.map(rowOf)}
@@ -114,6 +119,20 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
         </View>
     );
 });
+
+/** This chat's own scheduled dates whose computer is off, each with its ways on. */
+function WaitingDatesGroup({ address, demanded, testID }: Readonly<{ address: SessionAddress; demanded: boolean; testID: string }>) {
+    const { dates, serverId, accountLifetime } = useWaitingDates({ demanded, sessionId: address.sessionId });
+    if (dates.length === 0 || serverId !== address.serverId) return null;
+    return (
+        <View style={styles.group}><WorkSection testID={testID} title={t('workflows.waiting.sectionTitle')} count={dates.length} countMode="quiet">
+            <ListPresentationProvider value="page">
+                {dates.map(({ row }) => <WorkflowRunItemBody key={row.id} kind="workflow_run" runId={row.id} serverId={serverId}
+                    accountLifetime={accountLifetime} density="compact" offersWaitingChoices />)}
+            </ListPresentationProvider>
+        </WorkSection></View>
+    );
+}
 
 function useOverviewOpeners(address: SessionAddress, work: SessionWorkSources | null) {
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(address.sessionId, address.serverId));

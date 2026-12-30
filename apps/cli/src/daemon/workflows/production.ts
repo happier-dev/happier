@@ -86,7 +86,7 @@ import { matchesWorkflowChangedPaths } from './deploymentPushFilter';
 import type { ArmedWorkflowCopyV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, resolveScheduledRepositoryWorkflowCheckoutV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
@@ -2803,7 +2803,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? savedTestSelection : savedTestSelection?.kind === 'changed_files' ? { kind: 'changed_files', complete: false } : undefined;
       const actionEvidence = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'action'
         ? claim.automationCause.evidence : undefined;
-      const storedWorkspace = storedDefinition.data.workspace;
       const workflowRef = target.target.kind === 'workflow' ? target.target.ref : null;
       if (claim.automationCause.kind === 'trigger') {
         const { triggerKind, evidence } = claim.automationCause;
@@ -2813,8 +2812,27 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (refusal) return refuse('source', refusal);
       }
       const repositoryWorkflow = parseWorkflowDefinitionRefV1(workflowRef)?.kind === 'repo' ? workflowRef : null;
-      const repositoryProject = repositoryWorkflow && storedWorkspace ? { ...storedWorkspace, machineId: params.machineId } : undefined;
       if (repositoryWorkflow && restricted) return refuse('source', WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1);
+      const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
+      let storedWorkspace = storedDefinition.data.workspace;
+      let repositoryWorkspaceRefs: Awaited<ReturnType<NonNullable<typeof params.resolveCurrentWorkspaceRefs>>> | undefined;
+      if (repositoryWorkflow && claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'schedule') {
+        try {
+          repositoryWorkspaceRefs = await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
+        } catch {
+          claim.signal?.throwIfAborted();
+          return refuse('source', 'workspace_unavailable');
+        }
+        const checkout = resolveScheduledRepositoryWorkflowCheckoutV1(repositoryWorkspaceRefs, storedWorkspace, {
+          serverId: workspaceServerId, machineId: params.machineId,
+        });
+        if (!checkout) return {
+          ...refuse('source', WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1),
+          message: 'This computer needs an unambiguous checkout of the Workflow’s Project. Open the Project on this computer and retry, or move the occurrence to another computer.',
+        };
+        storedWorkspace = checkout;
+      }
+      const repositoryProject = repositoryWorkflow && storedWorkspace ? { ...storedWorkspace, machineId: params.machineId } : undefined;
       if (repositoryWorkflow && !usesExistingRepositoryWorkflowCheckoutV1(repositoryProject)) {
         return refuse('source', WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
       }
@@ -3179,13 +3197,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const claimWorkspaceRefId = onPreset || restricted ? undefined : workspaceRefId;
         if (claimWorkspaceRefId || sessionPlacement?.kind === 'in_place') {
           try {
-            workspaceRefs = await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
+            workspaceRefs = repositoryWorkspaceRefs ?? await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
           } catch {
             claim.signal?.throwIfAborted();
             return { ok: false, code: 'workspace_unavailable' } as const;
           }
         }
-        const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
         // Setup may have been what makes this folder. No step will look for it.
         const unused = claim.creationSetupFailure === undefined ? undefined
           : { definition: { ...source.definition, blocks: [] }, pathIsDirectory: async () => true, inspectLocation: async () => null };

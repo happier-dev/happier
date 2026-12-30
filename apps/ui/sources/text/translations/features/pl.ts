@@ -26802,6 +26802,30 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         collectOutcomesExplain: 'Sprawne gałęzie przechodzą cały swój łańcuch, a każdy wynik zostaje zebrany. Kroki po błędzie wewnątrz gałęzi nie są wykonywane.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['Czeka od niedzieli', 'Czeka od poniedziałku', 'Czeka od wtorku', 'Czeka od środy', 'Czeka od czwartku', 'Czeka od piątku', 'Czeka od soboty'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `Czeka od ${time}`,
+        sinceDate: ({ date }: { date: string }) => `Czeka od ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `Maszyna: ${machine}. Zacznie, gdy będzie włączona`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `Działa na: ${machine}. Następny zostaje na: ${usual}`,
+        sectionTitle: 'Czeka na swoją maszynę',
+        runSomewhereElse: 'Uruchom gdzie indziej',
+        runThisOneOn: 'Uruchom ten na',
+        skipThisOne: 'Pomiń ten',
+        noOtherMachine: 'Nie masz tu innej maszyny. Zacznie sam, gdy ta będzie włączona.',
+        projectMissing: ({ machine }: { machine: string }) => `Tego projektu nie ma na ${machine}, więc nic nie zostało uruchomione. Wybierz inną maszynę albo najpierw otwórz tam projekt.`,
+        asked: 'Wysłano prośbę o zgodę. Ruszy dalej, gdy ją dostanie.',
+        refused: {
+            machine: 'Ta maszyna nie może tego przejąć. Wybierz inną.',
+            project: 'Ta maszyna nie ma tego projektu. Wybierz inną albo najpierw otwórz tam projekt.',
+            signIn: 'Ta maszyna nie może zalogować się za ciebie pod twoją nieobecność. Wybierz jedną ze swoich.',
+            fixedMachine: 'Ten termin jest przypisany do swojej maszyny. Włącz ją albo pomiń ten termin.',
+            started: 'Już nie czeka albo działa tylko na swojej maszynie.',
+            changed: 'Właśnie się zmieniło. Sprawdź jeszcze raz i wybierz ponownie.',
+            gone: 'Tego terminu już nie ma. Nie trzeba nic robić.',
+        },
+    },
     runState: {
         pending: 'Czeka na start',
         queued: 'Czeka na start',

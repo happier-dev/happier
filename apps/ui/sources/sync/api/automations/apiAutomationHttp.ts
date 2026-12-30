@@ -1,6 +1,7 @@
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE, HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER,
     parseHostedTermsOptInContextsHeader } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { WorkflowRecipientKeyUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationApiError } from './automationApiError';
@@ -102,6 +103,12 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
             }
             if (code === 'recipient_key_unavailable') {
                 details = WorkflowRecipientKeyUnavailableDetailsV1Schema.safeParse({ reason: record?.reason }).data;
+            }
+            const checkoutDetails = record?.details;
+            if (code === 'target_unavailable' && checkoutDetails && typeof checkoutDetails === 'object'
+                && 'reason' in checkoutDetails && checkoutDetails.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) {
+                details = { reason: checkoutDetails.reason };
+                if (typeof record?.message === 'string') message = record.message;
             }
             const parsedCause = ActionFailureCauseV1Schema.safeParse(record?.failureCause);
             if (parsedCause.success) failureCause = parsedCause.data;

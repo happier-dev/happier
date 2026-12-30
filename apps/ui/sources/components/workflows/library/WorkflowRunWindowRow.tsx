@@ -25,7 +25,7 @@ function WorkflowRunWindowRowBody(props: WorkflowRunWindowRowProps) {
     return <WorkflowRunItemBody kind="workflow_run" runId={props.row.id} serverId={props.serverId}
         accountLifetime={props.accountLifetime}
         sourceProfile={sourcePeople.profiles.get(props.row.summary?.sourceSavedBy?.accountId ?? '')?.profile ?? null}
-        includeResult inTriggerHistory={props.inTriggerHistory} outcomeStated={props.outcomeStated}
+        includeResult inTriggerHistory={props.inTriggerHistory} offersWaitingChoices={props.inTriggerHistory} outcomeStated={props.outcomeStated}
         fallbackName={props.fallbackName} />;
 }
 

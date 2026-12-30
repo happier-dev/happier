@@ -43,7 +43,8 @@ export async function refreshWorkflowRunWindowChanges(
     const failureNewsRunIds = new Set(window.failureNewsRunIds);
     // A Run can stay in the attention window while its claim changes: a held Run that then fails is only news.
     const sameClaim = (run: WorkflowRunSummaryV1) => !attentionOnly || isWorkflowRunFailureNews(run) === failureNewsRunIds.has(run.id);
-    const statesOnly = filter.states !== undefined && filterKeys.every(key => key === 'states');
+    // Who started a Run and what kind of start it was never change, so only its state moves it in or out.
+    const statesOnly = filter.states !== undefined && filterKeys.every(key => key === 'states' || key === 'origin' || key === 'starter');
     const stateSet = statesOnly ? new Set(filter.states) : null;
     const unfilteredAll = filterKeys.length === 0;
     // A server-confirmed non-attention write cannot change membership of an attention-only window.

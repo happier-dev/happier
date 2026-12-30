@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 
 import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
@@ -8,6 +10,7 @@ import { createSessionItemRowViewModel } from '@/components/sessions/shell/sessi
 import type { SessionListRowContextPresentation, SessionListRowViewModel } from '@/components/sessions/shell/sessionListRowViewModels';
 import type { SessionListRowDraftPreviewSource } from '@/components/sessions/shell/useSessionListRowExistingDraft';
 import { Text } from '@/components/ui/text/Text';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { WorkflowRunItemBody } from '@/components/sessions/shell/row/WorkflowRunItemBody';
@@ -22,7 +25,8 @@ import { ALWAYS_ACTIVE } from '@/utils/react/activeGatedExternalStore';
  * Dev-only specimen of Session row status (lab ideas-1118-shell scene 7): the real `SessionItem` at Lines 1, 2 and 3
  * in a 300 px column, one row per lab state. Row facts come from the session fixtures and the real awareness owner;
  * the now line, count and note age are the owner's projected fields, set as fixture data. `?only=phone` draws the
- * Lines 2 column alone at phone width, `?only=runs` finished Runs as the page of Runs lists them.
+ * Lines 2 column alone at phone width, `?only=runs` finished Runs as the page of Runs lists them, and a
+ * schedule's dates as its History does.
  */
 type RowState = Readonly<{
     id: string;
@@ -123,14 +127,44 @@ const RUNS = [
     finishedRun('row-status-run-failed', 'Nightly dependency check', { state: 'failed', errorCode: 'workflow_machine_ended', stepProgress: { completed: 1, total: 3 } }),
 ];
 
+// Dates of a schedule as its History lists them: waiting for a computer that is off, asleep but waking by itself,
+// skipped, and given back by a computer without the Project.
+const scheduledDate = (id: string, title: string, daysAgo: number, overrides: Parameters<typeof createWorkflowRunSummaryFixture>[0]) => {
+    const at = NOW - daysAgo * DAY;
+    return workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id, state: 'queued', machineId: 'row-status-shop',
+        createdAt: new Date(at).toISOString(), updatedAt: new Date(at).toISOString(), finishedAt: null,
+        origin: { kind: 'automation', automationId: 'row-status-schedule', cause: AutomationRunCauseSchema.parse({ kind: 'trigger',
+            triggerId: 'row-status-trigger', triggerRevision: 1, triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: at,
+            evidence: { scheduledFor: at } }) }, ...overrides,
+    }), { kind: 'available', value: { title } });
+};
+const DATES = [
+    scheduledDate('row-status-date-waiting', 'Weekly stock check', 2, {}),
+    scheduledDate('row-status-date-bot', 'Weekly stock check of a Bot', 2, { automationScopeSessionId: 'row-status-bot' }),
+    scheduledDate('row-status-date-asleep', 'Morning price list', 0, { machineId: 'row-status-cloud' }),
+    scheduledDate('row-status-date-skipped', 'Weekly stock check', 9, { state: 'cancelled', finishedAt: new Date(NOW - 8 * DAY).toISOString() }),
+    scheduledDate('row-status-date-project', 'Release notes', 1, { machineId: 'row-status-studio', state: 'failed',
+        errorCode: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, finishedAt: new Date(NOW - DAY).toISOString(),
+        availability: { cancel: false } }),
+];
+const DATE_MACHINES = [
+    createMachineFixture({ id: 'row-status-shop', active: false, activeAt: NOW - 2 * DAY, metadata: { ...createMachineFixture().metadata!, displayName: 'Shop computer' } }),
+    createMachineFixture({ id: 'row-status-studio', active: true, activeAt: NOW, metadata: { ...createMachineFixture().metadata!, displayName: 'Studio Mac' } }),
+    createMachineFixture({ id: 'row-status-cloud', active: false, activeAt: NOW - DAY, metadata: { ...createMachineFixture().metadata!, displayName: 'Cloud computer' },
+        managedInputRuntime: { state: 'asleep', nativeReady: null, asleepWake: 'onSend' } }),
+];
+
 function RunRows() {
     const [ready, setReady] = React.useState(false);
     React.useEffect(() => {
-        storage.getState().upsertWorkflowRuns(RUNS, RUN_LIFETIME.scope);
+        storage.getState().upsertWorkflowRuns([...RUNS, ...DATES], RUN_LIFETIME.scope);
+        storage.getState().applyMachines(DATE_MACHINES, true, { sourceServerId: RUN_LIFETIME.scope.serverId, sourceAccountId: RUN_LIFETIME.scope.accountId });
         setReady(true);
     }, []);
     return ready ? <ListPresentationProvider value="page">{RUNS.map(run => <WorkflowRunItemBody key={run.id} kind="workflow_run"
-        runId={run.id} serverId={RUN_LIFETIME.scope.serverId} accountLifetime={RUN_LIFETIME} />)}</ListPresentationProvider> : null;
+        runId={run.id} serverId={RUN_LIFETIME.scope.serverId} accountLifetime={RUN_LIFETIME} />)}
+        {DATES.map(run => <WorkflowRunItemBody key={run.id} kind="workflow_run" runId={run.id} inTriggerHistory offersWaitingChoices
+            serverId={RUN_LIFETIME.scope.serverId} accountLifetime={RUN_LIFETIME} />)}</ListPresentationProvider> : null;
 }
 
 const LINES = [

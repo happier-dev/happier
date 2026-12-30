@@ -248,7 +248,13 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
     trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
       snapshot: await trust.readWorkflowTrust(trustProject), reviewedDigestsByPath: { [workflowPath]: digest }, authority: 'present_user' }),
   tick: async (occurredAt: number, checkoutRefusal?: "workspace_conflict",
-    pr?: ReturnType<typeof pullRequestOccurrence>, approve?: (waiting: unknown) => void, asSchedule = false) => {
+    pr?: ReturnType<typeof pullRequestOccurrence>, approve?: (waiting: unknown) => void, asSchedule = false,
+    priorCheckout?: 'same_project' | 'different_project') => {
+    const authoredCheckout = priorCheckout ? WorkspaceRefV1Schema.parse({
+      v: 1, id: 'original-checkout', serverId: homeId, machineId: 'original-machine',
+      rootPath: join(root, 'original-checkout'), createdAtMs: 1,
+      projectKey: priorCheckout === 'same_project' ? projectKey : 'another-project',
+    }) : checkout;
     const runId = randomUUID();
     const event = pr ?? { v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'com.acme.github', localId: 'issue-opened-v1' },
       sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: `issue-${occurredAt}`, occurredAt,
@@ -292,7 +298,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
             ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling }),
         }),
         openTriggeredRepository: requester.invokeProjectFilesSource,
-        ...(input.checkoutWorkflow ? { resolveCurrentWorkspaceRefs: async () => [checkout],
+        ...(input.checkoutWorkflow ? { resolveCurrentWorkspaceRefs: async () => priorCheckout ? [authoredCheckout, checkout] : [checkout],
           readRepositoryWorkflow: async ({ workflow, commit, project }) => {
             expect(project).toMatchObject({ machineId, directory: checkout.rootPath, workspaceRefId: checkout.id });
             if (checkoutRefusal) throw Object.assign(new Error(checkoutRefusal), {
@@ -329,7 +335,8 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
         ...(input.checkoutWorkflow ? { workflowDefinitionId: material ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : workflow } : {}),
         definitionEnvelope: seal('automation_template_payload', input.checkoutWorkflow ? {
           executionTarget: { kind: 'session' },
-          workspace: { directory: checkout.rootPath, workspaceRefId: checkout.id },
+          workspace: { directory: authoredCheckout.rootPath, workspaceRefId: authoredCheckout.id,
+            ...(priorCheckout ? { sessionPlacement: { kind: 'machine', target: { serverId: homeId, machineId: 'original-machine' } } } : {}) },
           workflowTarget: { workflowDefinitionId: workflow, owner: null },
         } : {
           executionTarget: { kind: 'session' },
@@ -490,6 +497,22 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
 });
 
 describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflow in a chosen checkout', { timeout: 120_000 }, () => {
+  it.each([undefined, true] as const)('uses the assigned computer checkout for a moved occurrence (encrypted=%s)', async encrypted => {
+    const computer = await createPoolComputer({ startedBy: 'schedule', checkoutWorkflow: true, encrypted });
+    const marker = join(computer.checkout.rootPath, 'nightly-marker.txt');
+    await computer.edit('present_user', null, 'destination checkout');
+    const withoutProject = await computer.tick(1_000, undefined, undefined, undefined, false, 'different_project');
+    expect.soft(withoutProject.outcome).toMatchObject({
+      state: 'failed', reason: 'workflow_repository_checkout_required', admission: 'refused',
+    });
+    expect(withoutProject.rows).toHaveLength(0);
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const withProject = await computer.tick(2_000, undefined, undefined, undefined, false, 'same_project');
+    expect(withProject.outcome, JSON.stringify(withProject.outcome)).toMatchObject({ state: 'succeeded' });
+    await expect(readFile(marker, 'utf8')).resolves.toBe('destination checkout');
+  });
+
   it('runs the requester’s saved file and refuses later bytes until the requester approves them', async () => {
     const computer = await createPoolComputer({ startedBy: 'schedule', checkoutWorkflow: true });
     const marker = join(computer.checkout.rootPath, 'nightly-marker.txt');

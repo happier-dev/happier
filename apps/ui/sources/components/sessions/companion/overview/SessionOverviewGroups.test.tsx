@@ -6,6 +6,8 @@ import {
     buildKeptPageInstanceV1, buildKeptPagesSurfaceV1, buildWidgetSurfaceArtifactHeaderV1,
     buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema,
 } from '@happier-dev/protocol/widgets';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -30,6 +32,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { SessionWorkerQuestion } from '@/components/sessions/work/SessionWorkerQuestion';
@@ -71,6 +74,7 @@ const answers: { targetId: string; input: unknown }[] = [];
 let inventoryStatus = 200;
 let runListStatus = 200;
 let runListReads = 0;
+let queuedRuns: WorkflowRunSummaryV1[] = [];
 let homeHelper: Session | null;
 let returned: DecryptedArtifact | null;
 let keptLayout: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | null;
@@ -88,7 +92,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
             if (body.operation === 'list') {
                 runListReads++;
                 return runListStatus === 200 ? Response.json({
-                    projection: body.request?.projection, runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+                    projection: body.request?.projection,
+                    runs: body.request?.origin === 'automation' && body.request.states?.includes('queued') ? queuedRuns : [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
                 })
                     : Response.json({ error: 'Forbidden' }, { status: runListStatus });
             }
@@ -117,6 +122,7 @@ beforeEach(() => {
     inventoryStatus = 200;
     runListStatus = 200;
     runListReads = 0;
+    queuedRuns = [];
     returned = null;
     homeHelper = null;
     keptLayout = null;
@@ -276,6 +282,30 @@ describe('Session Overview groups', () => {
             expect(router.push).toHaveBeenCalledWith(buildScopedSessionRouteHref({ sessionId: 'blocked-helper', serverId: runtime.serverId }));
             await act(async () => { workerUpdate('settled', 2); });
             expect(testIdsInOrder(screen, ids)).toEqual(ids.filter(id => id !== 'overview-didnt-work'));
+        } finally { await screen.unmount(); }
+    });
+
+    it("says on the Bot's page since when its date waits for its computer, and lets it be skipped but not moved", async () => {
+        const scheduledFor = Date.now() - 2 * 24 * 60 * 60 * 1000;
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'weekly', triggerRevision: 1, triggerKind: 'schedule',
+            occurrenceKey: 'A'.repeat(43), occurredAt: scheduledFor, evidence: { scheduledFor } });
+        const date = (id: string, sessionId: string) => createWorkflowRunSummaryFixture({ id, ownerAccountId: accountId, state: 'queued', machineId,
+            startedBy: 'trigger', origin: { kind: 'automation', automationId: 'weekly', cause }, automationScopeSessionId: sessionId });
+        queuedRuns = [date('own-date', leadId), date('other-date', 'another-bot')];
+        const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { active: false, activeAt: scheduledFor } });
+        const state = storage.getState();
+        state.applyMachines([machine], true, { sourceServerId: runtime.serverId, sourceAccountId: accountId });
+        state.markMachineListSettled(runtime.serverId);
+        state.applySessions([session(leadId)]);
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('overview-waiting')).not.toBeNull());
+            expect(screen.findByTestId('workflow-run-row:own-date')).not.toBeNull();
+            expect(screen.findByTestId('workflow-run-row:other-date')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('workflows.waiting.sinceWeekday', { weekday: new Date(scheduledFor).getDay() }));
+            expect(screen.findByTestId('waiting-occurrence:own-date:skip')).not.toBeNull();
+            // A Bot works in its own chat, on that chat's computer: the Home refuses to move such a date.
+            expect(screen.findByTestId('waiting-occurrence:own-date:move')).toBeNull();
         } finally { await screen.unmount(); }
     });
 

@@ -26813,6 +26813,30 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         collectOutcomesExplain: 'Исправные ветки проходят всю свою цепочку, и каждый итог собирается. Шаги после ошибки внутри ветки не выполняются.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['Ждёт с воскресенья', 'Ждёт с понедельника', 'Ждёт со вторника', 'Ждёт с среды', 'Ждёт с четверга', 'Ждёт с пятницы', 'Ждёт с субботы'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `Ждёт с ${time}`,
+        sinceDate: ({ date }: { date: string }) => `Ждёт с ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `Машина: ${machine}. Начнётся, когда она будет включена`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `Выполняется на: ${machine}. Следующий остаётся на: ${usual}`,
+        sectionTitle: 'Ждёт свою машину',
+        runSomewhereElse: 'Выполнить в другом месте',
+        runThisOneOn: 'Выполнить этот на',
+        skipThisOne: 'Пропустить этот',
+        noOtherMachine: 'Другой машины здесь нет. Начнётся само, когда эта будет включена.',
+        projectMissing: ({ machine }: { machine: string }) => `Этого проекта нет на ${machine}, поэтому ничего не запускалось. Выберите другую машину или сначала откройте проект там.`,
+        asked: 'Запрошено разрешение. Продолжится, когда его дадут.',
+        refused: {
+            machine: 'Эта машина не может его взять. Выберите другую.',
+            project: 'На этой машине нет этого проекта. Выберите другую или сначала откройте проект там.',
+            signIn: 'Эта машина не может войти за вас в ваше отсутствие. Выберите свою.',
+            fixedMachine: 'Этот запуск привязан к своей машине. Включите её или пропустите его.',
+            started: 'Он больше не ждёт или работает только на своей машине.',
+            changed: 'Только что всё изменилось. Посмотрите ещё раз и выберите снова.',
+            gone: 'Этого запуска больше нет. Делать ничего не нужно.',
+        },
+    },
     runState: {
         pending: 'Ожидает старта',
         queued: 'Ожидает старта',

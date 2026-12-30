@@ -26774,6 +26774,30 @@ const it = translated(workflowValueReferenceTranslations.it, {
         collectOutcomesExplain: 'I rami senza errori completano tutta la loro catena e ogni esito viene raccolto. I passaggi successivi a un errore all’interno di un ramo non vengono eseguiti.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['In attesa da domenica', 'In attesa da lunedì', 'In attesa da martedì', 'In attesa da mercoledì', 'In attesa da giovedì', 'In attesa da venerdì', 'In attesa da sabato'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `In attesa dalle ${time}`,
+        sinceDate: ({ date }: { date: string }) => `In attesa dal ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `Per ${machine}. Parte quando è accesa`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `Eseguita su ${machine}. La prossima resta su ${usual}`,
+        sectionTitle: 'In attesa della sua macchina',
+        runSomewhereElse: 'Esegui altrove',
+        runThisOneOn: 'Esegui questa su',
+        skipThisOne: 'Salta questa',
+        noOtherMachine: 'Qui non hai un’altra macchina. Parte da sola quando questa è accesa.',
+        projectMissing: ({ machine }: { machine: string }) => `Questo progetto non è su ${machine}, quindi non è stato eseguito nulla. Scegli un’altra macchina o apri prima lì il progetto.`,
+        asked: 'Approvazione richiesta. Prosegue appena viene concessa.',
+        refused: {
+            machine: 'Quella macchina non può occuparsene. Scegline un’altra.',
+            project: 'Quella macchina non ha questo progetto. Scegline un’altra o apri prima lì il progetto.',
+            signIn: 'Quella macchina non può accedere per te mentre non ci sei. Scegline una tua.',
+            fixedMachine: 'Questa data è legata alla sua macchina. Accendila oppure salta questa data.',
+            started: 'Non è più in attesa, oppure funziona solo sulla sua macchina.',
+            changed: 'È appena cambiata. Guarda di nuovo e scegli ancora.',
+            gone: 'Questa data non c’è più. Non resta nulla da fare.',
+        },
+    },
     runState: {
         pending: 'In attesa di iniziare',
         queued: 'In attesa di iniziare',

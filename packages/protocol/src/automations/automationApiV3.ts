@@ -2056,6 +2056,11 @@ export type AutomationV3RunReplyHandoffRedeliverRequest = z.infer<
   typeof AutomationV3RunReplyHandoffRedeliverRequestSchema
 >;
 
+export const AutomationV3RunMoveRequestSchema = lazyZodSchema(() => z.strictObject({
+  expectedRevision: AutomationV3RunReplyHandoffRedeliverRequestSchema.shape.expectedRevision,
+  machineId: z.string().check(z.trim(), z.minLength(1)),
+}));
+
 export const AutomationV3RunMutationResponseSchema = lazyZodSchema(() => z.strictObject({
   run: AutomationV3RunListItemSchema,
   workflowRun: z.optional(AutomationWorkflowRunCorrespondenceSchema),

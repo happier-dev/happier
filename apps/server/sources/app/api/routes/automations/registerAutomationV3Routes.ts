@@ -2,7 +2,9 @@ import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
-import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEvidenceResponseSchema, AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
+import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEvidenceResponseSchema, AutomationV3RunMoveRequestSchema,
+    AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
@@ -69,6 +71,7 @@ import {
 } from "@/app/automations/automationCrudService";
 import {
     claimAutomationRun,
+    moveQueuedAutomationRun,
     selectPressedWorkflowClaimTarget,
     heartbeatAutomationRun,
     listDirectRunClaimDeadlines,
@@ -1504,6 +1507,36 @@ export function registerAutomationV3Routes(
         if (!run) return reply.code(404).send({ error: "automation_run_not_found" });
         return reply.send({
             run: await toCurrentAutomationRunListDto(request.userId, run),
+        } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
+    });
+
+    runApp.post("/v3/automations/runs/:runId/move", {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: {
+            params: z.object({ runId: z.string() }),
+            body: AutomationV3RunMoveRequestSchema,
+        },
+    }, async (request, reply) => {
+        const result = await moveQueuedAutomationRun({
+            accountId: request.userId, runId: request.params.runId, ...request.body,
+            driveCaller: readRequestMachineDriveCaller(request),
+        });
+        if ("error" in result) {
+            switch (result.error) {
+                case "automation_run_not_found":
+                    return reply.code(404).send({ error: result.error });
+                case "machine_reach_denied":
+                    return reply.code(403).send({ error: result.error, details: result.details });
+                case "target_unavailable":
+                    return reply.code(422).send({ error: result.error, ...("details" in result ? {
+                        details: result.details, message: "This computer does not have a checkout for this Project. Choose another computer or add the checkout and try again.",
+                    } : {}) });
+                default:
+                    return reply.code(409).send({ error: result.error });
+            }
+        }
+        return reply.send({
+            run: await toCurrentAutomationRunListDto(request.userId, result.run),
         } satisfies z.infer<typeof AutomationV3RunMutationResponseSchema>);
     });
 

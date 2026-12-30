@@ -11,6 +11,9 @@ import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/
 import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunComputerStart } from '@/components/workflows/presentation/useWorkflowRunComputerStart';
+import { isDateWithoutItsProject, isSkippedScheduleDate, readWaitingOccurrence } from '@/components/workflows/run/waitingOccurrence';
+import { WaitingOccurrenceChoices } from '@/components/workflows/run/WaitingOccurrenceChoices';
+import { useMovedOccurrence } from '@/components/workflows/run/useMovedOccurrence';
 import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { isWorkflowRunNamedBySource, WorkflowRunSourceName } from '@/components/workflows/presentation/WorkflowRunSourceName';
@@ -45,7 +48,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { normalizeSessionListActiveColorMode, resolveSessionRowTitleColorRole, sessionRowTitleInk, type SessionListActiveColorModeV1 } from './sessionRowTitleColorRole';
 
 import { resolveCollectionRowDensity, type SessionListRowDensity } from '../resolveSessionListDensityViewState';
-import { isHappierPageRowAccessoryStacked, isHappierPageRowNarrow, resolveHappierCollectionRowIdentityMetrics, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_ROW_METRICS, isHappierPageRowAccessoryStacked, isHappierPageRowNarrow, resolveHappierCollectionRowIdentityMetrics, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { SESSION_LIST_SHEET_INSET_PX } from '../sessionListStyles';
 import { CollectionRowContent, CollectionRowLine, CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
@@ -71,6 +74,9 @@ export type WorkflowRunItemProps = Readonly<{
     /** History's heading already states how this Run ended (a spent one-time trigger): the row repeats neither
      * its outcome sentence nor why its title could not be read (R12 M12). */
     outcomeStated?: boolean;
+    /** Where the person deals with a schedule's dates (its History, its Bot's page): a date whose computer is off
+     * offers its ways on beneath the row, and a moved one names both computers. */
+    offersWaitingChoices?: boolean;
     /** Work-pane configuration rows use the same Item anatomy as Triggers. */
     presentation?: 'list' | 'work';
     /** Writes-here rows retain their destination, separately from the Run's origin. */
@@ -220,6 +226,10 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     const machineReachable = machinePresence.reachability === 'unknown' ? undefined : machinePresence.reachability === 'reachable';
     const machineName = machinePresence.name;
     const computerStart = useWorkflowRunComputerStart(props.serverId, summary, dataActive && summary?.state === 'queued');
+    // A date whose computer is off says since when, and for which computer, the same way everywhere.
+    const waiting = readWaitingOccurrence(summary, machinePresence);
+    const moved = useMovedOccurrence({ summary, machine: machinePresence, serverId: props.serverId,
+        accountLifetime: props.accountLifetime, enabled: dataActive && props.offersWaitingChoices === true && waiting === null });
     const quietOutcome = readQuietWorkflowRunRowSubtitle(summary, machineName);
     const resultEnabled = props.includeResult === true && dataActive && summary != null && summary.state !== 'missed'
         && isTerminalWorkflowRunState(summary.state) && quietOutcome === null;
@@ -241,18 +251,21 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     const unreadable = displayName.kind === 'unavailable' ? formatWorkflowRunDisplayName(displayName) : null;
     const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary,
         // The line beneath already says what the Run waits for.
-        computerStart ? {} : { machineReachable, machineName }) });
+        waiting ? { word: waiting.since } : computerStart ? {} : { machineReachable, machineName,
+            // Only these rows are read with their steps, so only they know that nothing of a stopped date ever ran.
+            ...(props.offersWaitingChoices && isSkippedScheduleDate(summary) ? { word: t('workflows.runState.skipped') } : {}) }) });
     const word = status.word;
     const destinationProgress = props.destinationSessionId
         ? describeWorkflowRunDestinationProgress(summary.stepProgress, props.destinationSessionId, name) : [];
-    const starterLabel = summary.startedBy === 'trigger' ? t('workflows.list.startedByTrigger')
+    // "Waiting since Monday" already says that a date started it.
+    const starterLabel = waiting ? null : summary.startedBy === 'trigger' ? t('workflows.list.startedByTrigger')
         : summary.startedBy === 'agent' ? t('workflows.list.startedByAgent') : null;
     // A Writes-here row leads with the step that writes into this Session, then the Run's aggregate
     // progress; when the Run began is not what this row is for. Without a known destination step the
     // work row keeps its start time, so it never reads bare.
     const runProblem = props.outcomeStated === true
         ? null : resolveWorkflowRunProblemPresentation(summary, undefined, machineName);
-    const context = [props.outcomeStated === true ? null : computerStart ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
+    const context = [props.outcomeStated === true ? null : waiting?.detail ?? computerStart ?? moved ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
         props.presentation === 'work' && destinationProgress.length === 0 ? formatAsOfTime(Date.parse(summary.createdAt)) : null,
         describeWorkflowRunProgress(summary.stepProgress),
         props.presentation !== 'work' ? starterLabel : null, props.outcomeStated === true ? null : unreadable].filter(Boolean).join(' · ');
@@ -268,7 +281,9 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     // Session rows follow. Progress, origin, the word and an unreadable title stay in the spoken label and the
     // Run's page.
     const oneLine = rowDensity === 'compact';
-    const statusBeneath = pageRow && !oneLine
+    // A waiting date's own words keep the row's text column where the row is narrow: since when, then for which computer.
+    const waitingInline = waiting !== null && pageRow && isHappierPageRowNarrow(rowWidthPx);
+    const statusBeneath = pageRow && !oneLine && !waitingInline
         && isHappierPageRowAccessoryStacked({ kind: 'operation', rowWidthPx, accessoryWidthPx: statusWidthPx });
     // A narrow page row (every phone sheet, or a status moved beneath) wraps its name and context rather than
     // ellipsizing them, so they read whole beside a short status such as an age (QA-LAYOUT H1).
@@ -281,12 +296,14 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     // it and a long progress or result line never clips it. Tighter rows keep it on the context line.
     const attributionLine = rowDensity === 'detailed' ? editedBy : null;
     const contextLine = oneLine && resultLine === null ? null
-        : [presentedContext, attributionLine === null ? editedBy : null].filter(Boolean).join(' · ') || null;
+        : [waitingInline ? word : null, presentedContext, attributionLine === null ? editedBy : null].filter(Boolean).join(' · ') || null;
     const statusContent = <View style={styles.status}>
         {props.presentation === 'work'
             ? <WorkStatusGlyph status={status} testIDSuffix={`workflow-run-${props.runId}`} animationEnabled={dataActive} />
+            // Nothing works on a date whose computer is off, so it gets words and no turning mark.
+            : waiting !== null && showWord ? null
             : <WorkStatusRowMark status={status} testIDSuffix={`workflow-run-${props.runId}`} animationEnabled={dataActive} />}
-        {(props.presentation === 'work' || (showWord && (props.statusWords === true || status.bucket !== 'working' || status.tone !== 'neutral')))
+        {(props.presentation === 'work' || (showWord && (props.statusWords === true || waiting !== null || status.bucket !== 'working' || status.tone !== 'neutral')))
             ? <CollectionRowLine density={rowDensity} touchCompact={readablePhone} textScale={fontScale}
                 style={[styles.statusWord, workStatusWordStyle(status.tone)]}>{word}</CollectionRowLine> : null}
     </View>;
@@ -303,6 +320,9 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
             accessibilityLabel={[name, word, presentedContext, starterLabel, editedBy].filter(Boolean).join('. ')}
             onPress={() => router.push(runRoute as never)} />
     );
+    // The choices stand on the row's own text edge, past its mark.
+    const choicesStartPx = (bareSectionRow ? PAGE_LIST_METRICS.rowPaddingHorizontalPx : HAPPIER_COLLECTION_ROW_METRICS.padding[rowDensity])
+        + resolveHappierCollectionRowIdentityMetrics(rowDensity, readablePhone).slotSize + HAPPIER_COLLECTION_ROW_METRICS.contentGap[rowDensity];
     const indentSteps = Math.max(Math.trunc(props.treeLevel ?? 0), 0) + depth;
     return <View testID={`workflow-run-sheet:${props.runId}`} style={[bareSectionRow ? sectionRowBleed : styles.row, indentSteps > 0 ? { paddingLeft: indentSteps * resolveHappierCollectionTreeChildIndentPx() } : null]}>
         <View style={depth > 0 ? styles.guide : null}>
@@ -325,7 +345,7 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
                 // Only the inline status reports its natural width; beneath, it keeps the last one.
                 trailingProps={{ testID: `workflow-run-row:${props.runId}:status`,
                     onLayout: pageRow && !oneLine && !statusBeneath ? onStatusLayout : undefined }}
-                trailing={!requestRef && rowMark === 'none' && (summary.state === 'succeeded' || !(showWord && word)) ? <WorkflowRunRowAge
+                trailing={waitingInline ? undefined : !requestRef && rowMark === 'none' && (summary.state === 'succeeded' || !(showWord && word)) ? <WorkflowRunRowAge
                     runId={props.runId} timestamp={Date.parse(summary.finishedAt ?? summary.updatedAt)}
                     dataActive={dataActive} density={density} readablePhone={readablePhone} textScale={fontScale} /> : statusControl}
                 renderContainer={(content, style) => <WorkspaceDestinationRow href={runRoute} style={style}>
@@ -350,6 +370,9 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
                 {attributionLine !== null ? <CollectionRowLine testID={`workflow-run-row:${props.runId}:edited-by`}
                     density={rowDensity} touchCompact={readablePhone} textScale={fontScale}>{attributionLine}</CollectionRowLine> : null}
             </CollectionRowContent>
+            {props.offersWaitingChoices && (waiting || isDateWithoutItsProject(summary)) ? <View style={{ paddingStart: choicesStartPx }}>
+                <WaitingOccurrenceChoices summary={summary} movable={waiting?.movable ?? true} serverId={props.serverId} accountLifetime={props.accountLifetime ?? null} />
+            </View> : null}
         </View>
     </View>;
 }

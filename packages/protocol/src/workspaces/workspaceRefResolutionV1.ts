@@ -343,6 +343,17 @@ export function projectWorkspaceRefV1(ref: WorkspaceRefV1): QualifiedProjectKeyV
   return { serverId: ref.serverId, projectKey: ref.projectKey ?? ref.id };
 }
 
+/** Find the one checkout this Machine already has in the exact accepted Project. */
+export function resolveProjectCheckoutOnMachineV1(
+  refs: readonly WorkspaceRefV1[],
+  project: QualifiedProjectKeyV1,
+  machineId: string,
+): WorkspaceRefResolutionV1<MachineWorkspaceRefV1> {
+  return resolveWorkspaceRefCandidatesV1(refs.filter((ref): ref is MachineWorkspaceRefV1 =>
+    !isManagedWorkspaceRefV2(ref) && ref.machineId === machineId
+      && ref.serverId === project.serverId && projectWorkspaceRefV1(ref).projectKey === project.projectKey));
+}
+
 export type SessionProjectKeyResolutionV1<T extends WorkspaceRefV1 = WorkspaceRefV1> =
   | Readonly<{ kind: 'resolved'; projectKey: QualifiedProjectKeyV1; ref?: T }>
   | Readonly<{ kind: 'none' }>

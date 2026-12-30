@@ -26710,6 +26710,30 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         collectOutcomesExplain: '問題のないブランチは一連の処理を最後まで進め、すべての結果が集められます。ブランチ内で失敗したあとのステップは実行されません。',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['日曜日から待機中', '月曜日から待機中', '火曜日から待機中', '水曜日から待機中', '木曜日から待機中', '金曜日から待機中', '土曜日から待機中'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `${time}から待機中`,
+        sinceDate: ({ date }: { date: string }) => `${date}から待機中`,
+        forMachine: ({ machine }: { machine: string }) => `${machine}で実行します。電源が入ると始まります`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `${machine}で実行します。次回は${usual}のままです`,
+        sectionTitle: 'マシンを待っています',
+        runSomewhereElse: '別の場所で実行',
+        runThisOneOn: '今回の実行先',
+        skipThisOne: '今回はスキップ',
+        noOtherMachine: 'ここには他のマシンがありません。このマシンがオンになると自動で始まります。',
+        projectMissing: ({ machine }: { machine: string }) => `このプロジェクトは${machine}にないため、何も実行されませんでした。別のマシンを選ぶか、先にそこでプロジェクトを開いてください。`,
+        asked: '承認を依頼しました。承認されると続行します。',
+        refused: {
+            machine: 'そのマシンでは実行できません。別のマシンを選んでください。',
+            project: 'そのマシンにはこのプロジェクトがありません。別のマシンを選ぶか、先にそこでプロジェクトを開いてください。',
+            signIn: 'そのマシンは不在中にあなたの代わりにサインインできません。自分のマシンを選んでください。',
+            fixedMachine: 'この回は決まったマシンでしか動きません。電源を入れるか、今回をスキップしてください。',
+            started: 'もう待機していないか、決まったマシンでしか動きません。',
+            changed: 'たった今変更されました。もう一度確認して選び直してください。',
+            gone: 'この回はもうありません。何もする必要はありません。',
+        },
+    },
     runState: {
         pending: '開始待ち',
         queued: '開始待ち',

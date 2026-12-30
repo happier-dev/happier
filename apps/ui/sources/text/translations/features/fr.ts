@@ -26851,6 +26851,30 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         collectOutcomesExplain: 'Les branches saines vont au bout de toute leur chaîne et chaque résultat est collecté. Les étapes situées après un échec dans une branche ne s’exécutent pas.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['En attente depuis dimanche', 'En attente depuis lundi', 'En attente depuis mardi', 'En attente depuis mercredi', 'En attente depuis jeudi', 'En attente depuis vendredi', 'En attente depuis samedi'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `En attente depuis ${time}`,
+        sinceDate: ({ date }: { date: string }) => `En attente depuis le ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `Pour ${machine}. Démarre dès qu’elle est allumée`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `S’exécute sur ${machine}. La prochaine reste sur ${usual}`,
+        sectionTitle: 'En attente de sa machine',
+        runSomewhereElse: 'Exécuter ailleurs',
+        runThisOneOn: 'Exécuter celle-ci sur',
+        skipThisOne: 'Passer celle-ci',
+        noOtherMachine: 'Vous n’avez pas d’autre machine ici. Elle démarre toute seule quand celle-ci est allumée.',
+        projectMissing: ({ machine }: { machine: string }) => `Ce projet n’est pas sur ${machine}, rien n’a donc été exécuté. Choisissez une autre machine ou ouvrez-y d’abord le projet.`,
+        asked: 'Autorisation demandée. La suite vient dès qu’elle est donnée.',
+        refused: {
+            machine: 'Cette machine ne peut pas s’en charger. Choisissez-en une autre.',
+            project: 'Cette machine n’a pas ce projet. Choisissez-en une autre ou ouvrez-y d’abord le projet.',
+            signIn: 'Cette machine ne peut pas se connecter pour vous en votre absence. Choisissez l’une des vôtres.',
+            fixedMachine: 'Cette date est liée à sa machine. Allumez-la ou passez cette date.',
+            started: 'Elle n’attend plus, ou elle ne fonctionne que sur sa propre machine.',
+            changed: 'Cela vient de changer. Regardez à nouveau et refaites votre choix.',
+            gone: 'Cette date n’existe plus. Il n’y a plus rien à faire.',
+        },
+    },
     runState: {
         pending: 'En attente de démarrage',
         queued: 'En attente de démarrage',

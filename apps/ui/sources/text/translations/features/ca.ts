@@ -26791,6 +26791,30 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         collectOutcomesExplain: 'Les branques sanes completen tota la seva cadena i es recull cada resultat. Els passos posteriors a un error dins d’una branca no s’executen.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['En espera des de diumenge', 'En espera des de dilluns', 'En espera des de dimarts', 'En espera des de dimecres', 'En espera des de dijous', 'En espera des de divendres', 'En espera des de dissabte'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `En espera des de les ${time}`,
+        sinceDate: ({ date }: { date: string }) => `En espera des del ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `Per a ${machine}. Comença quan estigui engegada`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `S’executa a ${machine}. La següent es queda a ${usual}`,
+        sectionTitle: 'Esperant la seva màquina',
+        runSomewhereElse: 'Executa en un altre lloc',
+        runThisOneOn: 'Executa aquesta a',
+        skipThisOne: 'Omet aquesta',
+        noOtherMachine: 'Aquí no tens cap altra màquina. Comença sola quan aquesta estigui engegada.',
+        projectMissing: ({ machine }: { machine: string }) => `Aquest projecte no és a ${machine}, així que no s’ha executat res. Tria una altra màquina o obre-hi primer el projecte.`,
+        asked: 'S’ha demanat l’aprovació. Continua quan es doni.',
+        refused: {
+            machine: 'Aquesta màquina no se’n pot encarregar. Tria’n una altra.',
+            project: 'Aquesta màquina no té aquest projecte. Tria’n una altra o obre-hi primer el projecte.',
+            signIn: 'Aquesta màquina no pot iniciar sessió per tu mentre no hi ets. Tria’n una de teva.',
+            fixedMachine: 'Aquesta data està lligada a la seva màquina. Engega-la o omet aquesta data.',
+            started: 'Ja no espera, o només funciona a la seva pròpia màquina.',
+            changed: 'Acaba de canviar. Torna-hi a mirar i tria de nou.',
+            gone: 'Aquesta data ja no hi és. No queda res per fer.',
+        },
+    },
     runState: {
         pending: 'Esperant per començar',
         queued: 'Esperant per començar',

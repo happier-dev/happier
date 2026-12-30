@@ -350,7 +350,7 @@ export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention', 'experiments'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
     return `subject:${JSON.stringify(subject)}`;
@@ -396,6 +396,9 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
             return { attention: 'required' };
         case 'experiments':
             return { starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN };
+        // The caller's own dates and starts nothing has taken yet: Home and a Bot's page find the waiting ones in it.
+        case 'queued-automation':
+            return { origin: 'automation', states: ['queued'], starter: 'current_account' };
     }
     throw new Error('Unknown workflow Run window');
 }

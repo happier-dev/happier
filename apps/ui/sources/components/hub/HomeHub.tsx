@@ -100,6 +100,7 @@ import { isAtmosphereMomentOn } from '@/components/atmosphere/atmosphereMoments'
 import { HomeIdleResettle } from '@/components/atmosphere/HomeIdleResettle';
 import { HomeHero, useHomeHeroFrame } from './HomeHero';
 import { HomeCompletedBots } from './HomeCompletedBots';
+import { HomeWaitingDates } from './HomeWaitingDates';
 import { LookChip, type LookTarget } from '@/components/atmosphere/look/LookChip';
 import { subscribeHomeCustomizeRequest } from './header/homeCustomizeRequest';
 import { resolveHomeMomentTarget } from './homeMomentTarget';
@@ -955,7 +956,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                             </HomeHubReadingColumn>
                             {heroComposer ? phoneLead : null}
                         </View>
-                        {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /></HomeHubReadingColumn> : null}
+                        {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /><HomeWaitingDates /></HomeHubReadingColumn> : null}
                     </View>
                     </React.Fragment> : (
                         // The greeting heads the reading column it shares with the composer, Needs your

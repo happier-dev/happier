@@ -6,6 +6,13 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { db } from "@/storage/db";
 import type { AutomationV3WorkerAssignmentsResponse, AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
+import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
+import { readMachineDriveRefusalInTx, type readRequestMachineDriveCaller } from "@/app/machines/machineDriveReach";
+import { publishManagedRunWakeInTx } from "@/app/machines/managed/managedWake";
+import { publishWorkflowRunMachineWakeInTx } from "@/app/workflows/workflowRunMachineRouting";
+import { listProjectAccountRowsInTx } from "@/app/projects/projectAccountRowService";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
@@ -16,8 +23,11 @@ import { readPressedWorkflowPickupRefusalInTx } from "@/app/workflows/workflowRu
 import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
 import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { isRepositoryWorkflowBindingV1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { resolveScheduledRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { parseAutomationRunExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
@@ -41,9 +51,10 @@ import {
 } from "./automationAccountCurrentness";
 import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
 import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
-import { readAdmittedTriggerDefinition } from './automationRunPresetPlacement';
+import { readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import {
     automationRunCauseSelect,
+    automationRunItemSelect,
     automationRunWithAutomationSelect,
     latestSucceededTriggerRunQuery,
     automationRunWithoutExecutionWhere,
@@ -484,6 +495,154 @@ function hasExactDerivedAssignmentIndex(
     const indexIds = run.assignments.map((assignment) => assignment.machineId).sort();
     return recipeIds.length === indexIds.length
         && recipeIds.every((machineId, index) => machineId === indexIds[index]);
+}
+
+/** A Move and the worker's first claim compete on the same queued Run revision. */
+export function moveQueuedAutomationRun(params: Readonly<{
+    accountId: string;
+    runId: string;
+    machineId: string;
+    expectedRevision: number;
+    driveCaller?: ReturnType<typeof readRequestMachineDriveCaller>;
+}>) {
+    return inTx(async tx => {
+        const { accountId, runId, machineId, expectedRevision } = params;
+        const scope = { id: runId, accountId, originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule" } as const;
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId, runIds: [runId], machineTargets: [{ accountId, machineId }], includeWatchers: "if_schedule_cause",
+            includeFollowDestinations: false, includeLegacyPendingInputSessions: false, includeWorkflowRunRecipients: false,
+        });
+        const candidate = await tx.automationRun.findFirst({
+            where: scope,
+            select: {
+                ...automationRunItemSelect, automationScopeCaptured: true, automationScopeSessionId: true,
+                workflowCheckpointEnvelope: true,
+                automation: { select: { updatedAt: true, armedWorkflowGrant: true, templateCiphertext: true } },
+                assignments: { select: { machineId: true, restrictedRunGrant: true } },
+            },
+        });
+        const run = candidate && projectAutomationOriginRun(candidate);
+        if (!candidate || !run || !candidate.automation) return { error: "automation_run_not_found" } as const;
+        const sameTarget = candidate.assignments.length === 1 && candidate.assignments[0]?.machineId === machineId;
+        const replay = sameTarget && candidate.revision === expectedRevision + 1;
+        const claimedReplay = sameTarget && candidate.claimedByMachineId === machineId
+            && candidate.claimedAt !== null && candidate.revision > expectedRevision;
+        const retryCheckout = candidate.state === "failed" && candidate.workflowCustodyState === "settled"
+            && candidate.errorCode === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1;
+        const waiting = candidate.state === "queued" && candidate.claimedAt === null && candidate.claimedByMachineId === null
+            && (candidate.attempt === 0 || (replay && candidate.workflowCustodyState === "pending"));
+        if ((!waiting && !retryCheckout && !claimedReplay)
+            || (!claimedReplay && (candidate.startedAt !== null || candidate.producedSessionId !== null
+                || candidate.workflowAcceptedSnapshotEnvelope !== null || candidate.workflowCheckpointEnvelope !== null))
+            || !candidate.automationScopeCaptured
+            || candidate.automationScopeSessionId !== null || candidate.originSessionId !== null
+            || candidate.replyHandoffTargetMachineId !== null || candidate.cloudSiteId !== null
+            || candidate.executionInputEnvelope === null || candidate.assignments.length === 0) {
+            return { error: "ineligible_state" } as const;
+        }
+        if (candidate.assignments.some(assignment => assignment.restrictedRunGrant !== null)
+            || candidate.automation.armedWorkflowGrant !== null || candidate.managedCreationId !== null
+            || readAutomationRunPresetPlacement(candidate)) {
+            return { error: "automation_rearm_required" } as const;
+        }
+
+        const recipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
+        const workflow = candidate.workflowCustodyState === "pending" || retryCheckout
+            || (claimedReplay && candidate.workflowCustodyState !== null);
+        if (!hasExactDerivedAssignmentIndex(candidate, recipe)
+            || (recipe.kind === "available" ? recipe.recipe.target.kind === "existingSession" : !workflow)) {
+            return { error: "ineligible_state" } as const;
+        }
+        if (candidate.revision !== expectedRevision && !(waiting && replay) && !claimedReplay) {
+            return { error: "currentness_conflict" } as const;
+        }
+        const driveRefusal = params.driveCaller && await readMachineDriveRefusalInTx(tx, {
+            callerMachineId: params.driveCaller.callerMachineId, targetMachineId: machineId, policy: params.driveCaller.verifiedDriveReach,
+        });
+        if (driveRefusal) return { error: driveRefusal.code, details: driveRefusal.details } as const;
+        if (claimedReplay || (sameTarget && !retryCheckout)) return { run } as const;
+
+        const target = await resolveMachineAdmissionInTx(tx, {
+            actorAccountId: accountId, machineId, purpose: "workflow", requesterStart: { kind: "kept_workflow" },
+        });
+        // The V1 worker uses its own Account credential. Only the V2 Workflow worker can use retained requester custody.
+        if (target.kind !== "admitted" || target.availability !== "available" || target.installationId === null
+            || target.effectiveAccessClass === "restricted" || (!workflow && target.custodianAccountId !== accountId)) {
+            return { error: "target_unavailable" } as const;
+        }
+        if (target.custodianAccountId !== accountId) {
+            // The daemon opens this requester by trigger id. The saved trigger must already publish that scope on this computer.
+            const publishedScope = candidate.triggerId !== null && await tx.automationTrigger.findFirst({
+                where: { id: candidate.triggerId, automationId: run.automationId, enabled: true, deletedAt: null,
+                    automation: { enabled: true, deletedAt: null, assignments: { some: { machineId, enabled: true } } } },
+                select: { id: true },
+            });
+            if (!publishedScope || !await hasKeptScheduleSignIn(tx, {
+                accountId, machineId, custodianAccountId: target.custodianAccountId, schedule: candidate.automation,
+            })) return { error: "requester_custody_unavailable" } as const;
+        }
+
+        if (workflow) {
+            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
+            if (fence.status !== "ready") return { error: "ineligible_state" } as const;
+            const content = validateAutomationStoredContentEnvelopeOuterForMode({
+                raw: candidate.executionInputEnvelope, mode: fence.account.currentness.encryptionMode,
+            });
+            if (content.kind !== "available") return { error: "ineligible_state" } as const;
+            if (content.envelope.t === "plain") {
+                const definition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(content.envelope.v);
+                if (!definition.success) return { error: "ineligible_state" } as const;
+                if (isRepositoryWorkflowBindingV1(definition.data.workflowTarget?.workflowDefinitionId)) {
+                    const serverId = await readCurrentServerIdentityId(process.env, tx);
+                    const census = serverId && await listProjectAccountRowsInTx(tx, { accountId, serverId, kinds: ["workspace-ref"] });
+                    const refs = census && census.status === "listed" ? census.rows.flatMap(({ content }) =>
+                        content?.t === "plain" && "rootPath" in content.v.value ? [content.v.value] : []) : [];
+                    if (!serverId || !resolveScheduledRepositoryWorkflowCheckoutV1(refs, definition.data.workspace, { serverId, machineId })) {
+                        return { error: "target_unavailable", details: { reason: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } } as const;
+                    }
+                }
+            }
+        }
+
+        let executionInputEnvelope = candidate.executionInputEnvelope;
+        if (recipe.kind === "available") {
+            const previousTarget = recipe.recipe.target;
+            const frozen = serializeAutomationRunExecutionRecipeV1({
+                ...recipe.recipe, assignmentMachineIds: [machineId],
+                target: previousTarget.kind === "newSession" ? {
+                    ...previousTarget, spawn: { ...previousTarget.spawn,
+                        executionTarget: { ...previousTarget.spawn.executionTarget, machineId } },
+                } : previousTarget,
+            });
+            if (frozen.kind !== "available") return { error: "ineligible_state" } as const;
+            executionInputEnvelope = frozen.serialized;
+        }
+        // V2 freezes only the Workflow definition in the envelope. Its assignment rows are the whole placement snapshot.
+        const updatedAt = new Date();
+        const retryFields = retryCheckout ? {
+            state: "queued", workflowCustodyState: "pending", claimedAt: null, claimedByMachineId: null,
+            leaseExpiresAt: null, finishedAt: null, errorCode: null, errorMessage: null,
+        } as const : {};
+        const changed = await tx.automationRun.updateMany({
+            where: { ...scope, state: candidate.state, attempt: candidate.attempt, claimedAt: candidate.claimedAt,
+                claimedByMachineId: candidate.claimedByMachineId, revision: expectedRevision, executionInputEnvelope: candidate.executionInputEnvelope },
+            data: { ...retryFields, executionInputEnvelope, revision: { increment: 1 }, updatedAt,
+                ...(retryCheckout ? { attentionSeenFailureAt: null } : {}) },
+        });
+        if (changed.count !== 1) return { error: "currentness_conflict" } as const;
+        await tx.automationRunAssignment.deleteMany({ where: { runId } });
+        const assignment = await tx.automationRunAssignment.create({ data: {
+            runId, machineId, ...(workflow ? { admittedMachineInstallationId: target.installationId, admittedMachineRole: target.role } : {}),
+        }, select: { machineId: true } });
+        const moved = { ...run, ...retryFields, executionInputEnvelope, revision: expectedRevision + 1, updatedAt };
+        const cursor = await markRunPickupChangedTx(tx, { accountId, automationId: run.automationId, runId });
+        await publishManagedRunWakeInTx(tx, { accountId, runId, cursor, prefetchedRun: { ...moved, assignments: [assignment] } });
+        await publishWorkflowRunMachineWakeInTx(tx, { accountId, run: moved, cursor, admittedTargets: [target] });
+        if (retryCheckout) afterTx(tx, () => emitAutomationRunTransition({
+            accountId, run: moved, previousState: run.state, cursor: cursor.resolveCursor(),
+        }));
+        return { run: moved } as const;
+    }, { transactionClass: "automation-run-move" });
 }
 
 /**

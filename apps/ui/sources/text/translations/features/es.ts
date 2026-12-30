@@ -26713,6 +26713,30 @@ const es = translated(workflowValueReferenceTranslations.es, {
         collectOutcomesExplain: 'Las ramas sanas completan toda su cadena y se recoge cada resultado. Los pasos posteriores a un fallo dentro de una rama no se ejecutan.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['En espera desde el domingo', 'En espera desde el lunes', 'En espera desde el martes', 'En espera desde el miércoles', 'En espera desde el jueves', 'En espera desde el viernes', 'En espera desde el sábado'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `En espera desde las ${time}`,
+        sinceDate: ({ date }: { date: string }) => `En espera desde el ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `Para ${machine}. Empieza cuando esté encendida`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `Se ejecuta en ${machine}. La próxima sigue en ${usual}`,
+        sectionTitle: 'Esperando su máquina',
+        runSomewhereElse: 'Ejecutar en otro lugar',
+        runThisOneOn: 'Ejecutar esta en',
+        skipThisOne: 'Omitir esta',
+        noOtherMachine: 'Aquí no tienes otra máquina. Empieza sola cuando esta esté encendida.',
+        projectMissing: ({ machine }: { machine: string }) => `Este proyecto no está en ${machine}, así que no se ejecutó nada. Elige otra máquina o abre antes allí el proyecto.`,
+        asked: 'Aprobación solicitada. Sigue en cuanto se conceda.',
+        refused: {
+            machine: 'Esa máquina no puede encargarse. Elige otra.',
+            project: 'Esa máquina no tiene este proyecto. Elige otra o abre antes allí el proyecto.',
+            signIn: 'Esa máquina no puede iniciar sesión por ti en tu ausencia. Elige una tuya.',
+            fixedMachine: 'Esta fecha está ligada a su máquina. Enciéndela u omite esta fecha.',
+            started: 'Ya no está en espera, o solo funciona en su propia máquina.',
+            changed: 'Acaba de cambiar. Míralo de nuevo y vuelve a elegir.',
+            gone: 'Esta fecha ya no existe. No queda nada por hacer.',
+        },
+    },
     runState: {
         pending: 'Esperando para empezar',
         queued: 'Esperando para empezar',

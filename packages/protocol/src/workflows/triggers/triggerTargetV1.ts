@@ -10,6 +10,10 @@ import { WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1, type WorkflowRunsOnTargetV1 } 
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { readManagedGithubRepositoryEventV1 } from '../../automations/automationEventSetupResultV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
+import { getPathRemainderWithinBase } from '../../sessions/control/handoff/workspaceTransferSourcePathSafety.js';
+import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '../../workspaces/workspaceRefV1.js';
+import { projectWorkspaceRefV1, resolveProjectCheckoutOnMachineV1, resolveWorkspaceRefV1,
+  resolveWorkspaceSubpathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
 
 export { TriggerTargetV1Schema, type TriggerTargetV1 } from './triggerTargetSchemaV1.js';
 
@@ -51,6 +55,32 @@ export function usesExistingRepositoryWorkflowCheckoutV1(project: Readonly<{
     && placement.configuredSandbox === undefined && placement.projectFilesSource === undefined
     && (placement.projectFiles === undefined || placement.projectFiles.kind === 'none'));
 }
+/** A scheduled repository Workflow uses the saved Project and the claiming computer's own checkout. */
+export function resolveScheduledRepositoryWorkflowCheckoutV1(
+  refs: readonly WorkspaceRefV1[],
+  workspace: Readonly<{ directory: string; workspaceRefId?: string; sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'] }> | undefined,
+  target: Readonly<{ serverId: string; machineId: string }>,
+) {
+  if (!workspace?.workspaceRefId) return null;
+  const source = resolveWorkspaceRefV1(refs, { serverId: target.serverId, id: workspace.workspaceRefId });
+  if (source.kind !== 'resolved' || isManagedWorkspaceRefV2(source.ref)
+    || !usesExistingRepositoryWorkflowCheckoutV1({ ...workspace, machineId: source.ref.machineId })) return null;
+  if (source.ref.machineId === target.machineId) return workspace;
+
+  const checkout = resolveProjectCheckoutOnMachineV1(refs, projectWorkspaceRefV1(source.ref), target.machineId);
+  if (checkout.kind !== 'resolved') return null;
+  const sourceDirectory = resolveWorkspaceSubpathV1(source.ref.rootPath, workspace.directory);
+  if (!sourceDirectory.ok) return null;
+  const relative = getPathRemainderWithinBase(sourceDirectory.path, source.ref.rootPath);
+  if (relative === null) return null;
+  const directory = resolveWorkspaceSubpathV1(checkout.ref.rootPath, relative || '.');
+  if (!directory.ok) return null;
+
+  const placement = workspace.sessionPlacement;
+  return { ...workspace, directory: directory.path, workspaceRefId: checkout.ref.id,
+    ...(placement?.kind === 'machine' ? { sessionPlacement: { ...placement, target: { ...placement.target, ...target } } } : {}) };
+}
+
 /** Failure phase of a Trigger saved by an Environment's Previews settings; it is saved again from there. */
 export const WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1 = 'workflow.trigger_admission.preview_source';
 

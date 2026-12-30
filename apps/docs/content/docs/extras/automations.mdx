@@ -902,6 +902,18 @@ attached to a Session. Session-attached triggers keep their Session scope.
 Run queries can select the destination Session separately from the Session that
 started the Run; both kinds of Workflow use that same destination relation.
 
+### Move one waiting Run
+
+Use **Run somewhere else** on a waiting schedule occurrence to choose an
+available computer. For a Workflow saved in a repository, that computer needs
+its own checkout of the same Project. With a plain Account, the Home refuses a
+computer with no matching checkout before moving the Run. With an end-to-end
+encrypted Account, the chosen computer checks after it claims the Run. If it
+cannot find a checkout of the Project, the Run fails before any step starts.
+Move the same occurrence to another computer, or add the checkout and retry.
+Once the chosen computer has claimed the Run, repeating the same Move returns
+its current status, even if it has already started.
+
 ### See scheduled work in a Session
 
 In unreleased 0.3 development source, open the Session's **Info** page and its

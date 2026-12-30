@@ -26282,6 +26282,30 @@ const de = translated(workflowValueReferenceTranslations.de, {
         collectOutcomesExplain: 'Fehlerfreie Zweige durchlaufen ihre gesamte Kette, und jedes Ergebnis wird gesammelt. Schritte nach einem Fehler innerhalb eines Zweigs laufen nicht.',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['Wartet seit Sonntag', 'Wartet seit Montag', 'Wartet seit Dienstag', 'Wartet seit Mittwoch', 'Wartet seit Donnerstag', 'Wartet seit Freitag', 'Wartet seit Samstag'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `Wartet seit ${time}`,
+        sinceDate: ({ date }: { date: string }) => `Wartet seit ${date}`,
+        forMachine: ({ machine }: { machine: string }) => `Für ${machine}. Startet, sobald der Rechner an ist`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `Läuft auf ${machine}. Der nächste bleibt auf ${usual}`,
+        sectionTitle: 'Wartet auf den Rechner',
+        runSomewhereElse: 'Woanders ausführen',
+        runThisOneOn: 'Diesen Termin ausführen auf',
+        skipThisOne: 'Diesen überspringen',
+        noOtherMachine: 'Du hast hier keinen anderen Rechner. Es startet von selbst, sobald dieser an ist.',
+        projectMissing: ({ machine }: { machine: string }) => `Dieses Projekt liegt nicht auf ${machine}, daher lief nichts. Wähle einen anderen Rechner oder öffne das Projekt dort zuerst.`,
+        asked: 'Freigabe angefragt. Danach geht es weiter.',
+        refused: {
+            machine: 'Dieser Rechner kann ihn nicht übernehmen. Wähle einen anderen.',
+            project: 'Auf diesem Rechner fehlt das Projekt. Wähle einen anderen oder öffne das Projekt dort zuerst.',
+            signIn: 'Dieser Rechner kann sich in deiner Abwesenheit nicht für dich anmelden. Wähle einen eigenen.',
+            fixedMachine: 'Dieser Termin ist an seinen Rechner gebunden. Schalte ihn ein oder überspringe den Termin.',
+            started: 'Er wartet nicht mehr oder läuft nur auf seinem eigenen Rechner.',
+            changed: 'Es hat sich gerade geändert. Sieh noch einmal nach und wähle erneut.',
+            gone: 'Diesen Termin gibt es nicht mehr. Es ist nichts mehr zu tun.',
+        },
+    },
     runState: {
         pending: 'Wartet auf den Start',
         queued: 'Wartet auf den Start',

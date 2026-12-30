@@ -1,6 +1,6 @@
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
 import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
-import { WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -46,7 +46,7 @@ import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } 
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { presentMissingPresetSecret } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -366,6 +366,29 @@ export function resolveWorkflowRepositoryCheckoutProblem(refusal: ManagedWorkspa
         messageKey: 'workflows.destination.repository.machineCheckoutRequired',
         repair: 'none', accessibilitySemantics: 'alert',
     }), code: refusal.kind };
+}
+
+/** Why a waiting date stayed where it is, and what the person can do instead. A withdrawn ask says nothing. */
+export function resolveWaitingOccurrenceProblem(error: unknown): string | null {
+    if (!isActionExecuteFailure(error)) return resolveWorkflowProblemPresentation(error, 'run').message;
+    if (isActionApprovalDeclinedErrorCode(error.errorCode)) return null;
+    switch (error.errorCode) {
+        case 'target_unavailable': {
+            const { details } = error;
+            if (details && typeof details === 'object' && 'reason' in details && details.reason === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) {
+                return t('workflows.waiting.refused.project');
+            }
+            return t('workflows.waiting.refused.machine');
+        }
+        case 'machine_reach_denied': return t('workflows.waiting.refused.machine');
+        case 'requester_custody_unavailable': return t('workflows.waiting.refused.signIn');
+        case 'automation_rearm_required': return t('workflows.waiting.refused.fixedMachine');
+        case 'ineligible_state': return t('workflows.waiting.refused.started');
+        case 'currentness_conflict': return t('workflows.waiting.refused.changed');
+        case 'automation_run_not_found':
+        case 'run_not_found': return t('workflows.waiting.refused.gone');
+        default: return presentActionExecutionFailure(error).reason;
+    }
 }
 
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
@@ -881,6 +904,10 @@ export function describeKnownWorkflowRunFailure(
     if (code === SAVED_CONTENT_AUTHORSHIP_REQUIRED) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowAuthorshipRequired',
     });
+    if (code === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1) return {
+        ...present(null, GENERIC_RUN_FAILURE),
+        message: t('workflows.waiting.projectMissing', { machine: machineLabel ?? t('machine.thisMachineInSentence') }),
+    };
     if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowTriggerTargetSaveRequired',
     });

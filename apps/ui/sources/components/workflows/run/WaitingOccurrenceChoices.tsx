@@ -1,0 +1,123 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { resolveScheduledRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { isRepositoryWorkflowBindingV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { MachineSelector } from '@/components/sessions/new/components/MachineSelector';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { resolveWaitingOccurrenceProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useMachineListForServer } from '@/sync/domains/state/storage';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { t } from '@/text';
+
+import { executeOccurrenceRunAction } from './occurrenceRunActions';
+const NO_ITEMS: readonly never[] = [];
+const ignoreItem = () => {};
+
+/** The ways on for one date that can't start on its computer, under its Run's row. The Home's own push then updates the row. */
+export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceChoices(props: Readonly<{
+    summary: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'revision' | 'machineId' | 'availability' | 'origin'>;
+    movable: boolean;
+    serverId: string;
+    accountLifetime: ServerAccountScopeLifetime | null;
+}>) {
+    const { summary, accountLifetime } = props;
+    const { theme } = useUnistyles();
+    const [open, setOpen] = React.useState(false);
+    // The revision whose choice was taken: the pushed Run brings the next one and with it fresh choices.
+    const [taken, setTaken] = React.useState<Readonly<{ revision: number; choice: 'move' | 'skip' }> | null>(null);
+    const [problem, setProblem] = React.useState<string | null>(null);
+    const busy = taken?.revision === summary.revision ? taken.choice : null;
+    const take = async (choice: 'move' | 'skip', act: () => Promise<boolean>) => {
+        setProblem(null);
+        setTaken({ revision: summary.revision, choice });
+        try {
+            if (await act()) return;
+            setProblem(t('workflows.waiting.asked'));
+        } catch (error) {
+            setProblem(resolveWaitingOccurrenceProblem(error));
+        }
+        setTaken(null);
+    };
+    const move = useEventCallback((machine: Machine) => {
+        setOpen(false);
+        void take('move', () => executeOccurrenceRunAction('automation.run.move',
+            { runId: summary.id, machineId: machine.id, expectedRevision: summary.revision }, accountLifetime));
+    });
+    const skip = useEventCallback(() => {
+        void take('skip', () => executeOccurrenceRunAction('workflow.run.cancel',
+            { runId: summary.id, expectedRevision: summary.revision }, accountLifetime));
+    });
+    const testID = `waiting-occurrence:${summary.id}`;
+    return <View testID={testID} style={styles.choices}>
+        <View style={styles.buttons}>
+            {props.movable ? <DropdownMenu testID={`${testID}:machines`} open={open} onOpenChange={setOpen}
+                items={NO_ITEMS} onSelect={ignoreItem} matchTriggerWidth={false} minWidth={MENU_WIDTH_PX}
+                popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflows.waiting.runThisOneOn')}
+                renderContent={() => <OtherMachines testID={testID} serverId={props.serverId} accountLifetime={accountLifetime}
+                    automationId={summary.origin.kind === 'automation' ? summary.origin.automationId : ''}
+                    // A computer that gave the date back can take it again once the Project is there.
+                    leftOutMachineId={summary.state === 'queued' ? summary.machineId : null} onSelect={move} />}
+                trigger={({ toggle }) => <ToolbarButton testID={`${testID}:move`} label={t('workflows.waiting.runSomewhereElse')}
+                    trailing={<Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
+                    active={open} busy={busy === 'move'} disabled={busy !== null} onPress={toggle} />} /> : null}
+            {summary.availability.cancel ? props.movable
+                ? <View><TextLinkButton testID={`${testID}:skip`} label={t('workflows.waiting.skipThisOne')} size="meta"
+                    disabled={busy !== null} onPress={skip} /></View>
+                : <ToolbarButton testID={`${testID}:skip`} label={t('workflows.waiting.skipThisOne')}
+                    busy={busy === 'skip'} disabled={busy !== null} onPress={skip} /> : null}
+        </View>
+        {problem ? <SurfaceFreshnessLine testID={`${testID}:problem`} presentation="inline" reason={problem} /> : null}
+    </View>;
+});
+
+/** New Session's own computer list without the one this date waits for; one that is off or lacks the Project stays in sight and can't be chosen. */
+function OtherMachines(props: Readonly<{ testID: string; serverId: string; accountLifetime: ServerAccountScopeLifetime | null; automationId: string;
+    leftOutMachineId: string | null; onSelect: (machine: Machine) => void }>) {
+    const machines = useMachineListForServer(props.serverId);
+    const others = React.useMemo(() => machines?.filter(machine => machine.id !== props.leftOutMachineId) ?? [], [machines, props.leftOutMachineId]);
+    // A phone's sheet already has this title in its header.
+    const phone = useDeviceType() === 'phone';
+    const resolveUnavailableReason = useMissingProjectReason(props.automationId, props.accountLifetime);
+    return <MachineSelector presentation="list" purpose="workflow" machines={others} selectedMachine={null} serverId={props.serverId}
+        onSelect={props.onSelect} resolveMachineUnavailableReason={resolveUnavailableReason} showFavorites={false} showRecent={false} showSearch={others.length > 8} showCliGlyphs={false}
+        allSectionTitle={phone ? '' : t('workflows.waiting.runThisOneOn')} noItemsMessage={t('workflows.waiting.noOtherMachine')} testIdPrefix={props.testID} />;
+}
+
+/**
+ * A Workflow that lives in a repository runs only where its Project is. Undefined while the App can't tell, and for every
+ * other Workflow: the computer that takes the date then says so itself.
+ */
+function useMissingProjectReason(automationId: string, accountLifetime: ServerAccountScopeLifetime | null) {
+    const ids = React.useMemo(() => [automationId], [automationId]);
+    // The file itself can't be read while its computer is off, so this asks the saved target and Project only.
+    const saved = useHeldWorkflowTriggerSets(ids, accountLifetime).get(automationId);
+    const workspace = saved?.target?.kind === 'workflow' && isRepositoryWorkflowBindingV1(saved.target.ref) ? saved.project : undefined;
+    const refs = useProjectAccountRows(rows => rows && isProjectAccountRowsCensusComplete(rows)
+        && areServerAccountScopesEqual(rows.scope, accountLifetime?.scope) ? rows.workspaceRefs : null, workspace !== undefined);
+    return React.useMemo(() => {
+        const source = refs?.find(ref => ref.id === workspace?.workspaceRefId);
+        if (!refs || !source) return undefined;
+        return (machine: Machine) => resolveScheduledRepositoryWorkflowCheckoutV1(refs, workspace, { serverId: source.serverId, machineId: machine.id })
+            ? undefined : t('projectWorkers.copyMissingFact');
+    }, [refs, workspace]);
+}
+
+const MENU_WIDTH_PX = 300;
+
+const styles = StyleSheet.create(theme => ({
+    choices: { gap: theme.space.s8, paddingBottom: theme.space.s12 },
+    buttons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16, rowGap: theme.space.s8 },
+}));

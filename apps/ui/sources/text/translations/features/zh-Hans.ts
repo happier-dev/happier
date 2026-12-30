@@ -26650,6 +26650,30 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         collectOutcomesExplain: '正常的分支会跑完自己的整条链路，并收集每一个结果。分支内失败之后的步骤不会运行。',
     },
 
+    /** A schedule's date whose computer is off: the same words in History, on the Bot's page and on Home. */
+    waiting: {
+        sinceWeekday: ({ weekday }: { weekday: number }) => ['自周日起等待', '自周一起等待', '自周二起等待', '自周三起等待', '自周四起等待', '自周五起等待', '自周六起等待'][weekday]!,
+        sinceTime: ({ time }: { time: string }) => `自 ${time} 起等待`,
+        sinceDate: ({ date }: { date: string }) => `自${date}起等待`,
+        forMachine: ({ machine }: { machine: string }) => `将在 ${machine} 上运行。开机后开始`,
+        movedTo: ({ machine, usual }: { machine: string; usual: string }) => `在 ${machine} 上运行。下一次仍在 ${usual} 上`,
+        sectionTitle: '正在等待机器',
+        runSomewhereElse: '在其他地方运行',
+        runThisOneOn: '本次运行于',
+        skipThisOne: '跳过本次',
+        noOtherMachine: '这里没有其他机器。这台开机后会自动开始。',
+        projectMissing: ({ machine }: { machine: string }) => `${machine} 上没有此项目，因此什么都没有运行。请选择另一台机器，或先在那里打开项目。`,
+        asked: '已请求批准。批准后继续。',
+        refused: {
+            machine: '该机器无法接手。请选择另一台。',
+            project: '该机器上没有此项目。请选择另一台，或先在那里打开项目。',
+            signIn: '你不在时，该机器无法代你登录。请选择你自己的机器。',
+            fixedMachine: '本次绑定在它的机器上。请开机，或跳过本次。',
+            started: '它已不再等待，或只能在自己的机器上运行。',
+            changed: '刚刚有变化。请再看一下并重新选择。',
+            gone: '本次已不存在。无需再做任何事。',
+        },
+    },
     runState: {
         pending: '等待开始',
         queued: '等待开始',

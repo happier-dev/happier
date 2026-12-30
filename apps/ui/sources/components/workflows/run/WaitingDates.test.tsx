@@ -1,0 +1,217 @@
+import * as React from 'react';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+// Only Home HTTP/credentials, navigation and paint leave the real path.
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 320, placement: 'bottom' }));
+// The computer list draws its rows after a layout pass this renderer has none of.
+vi.mock('@legendapp/list/react-native', async importOriginal => ({ ...(await importOriginal<Record<string, unknown>>()),
+    LegendList: (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({ renderItems: true }).module.LegendList }));
+
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+installDisconnectedServerSocketBoundary();
+beforeAll(loadSyncSingletonForTests);
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+    await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { resetWorkflowLibraryReadsForTests } = await import('@/components/workflows/library/workflowLibraryReads');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { WorkflowTriggerRunHistory } = await import('@/components/workflows/triggers/WorkflowTriggerRunHistory');
+const { findHomeHubBuiltinSection } = await import('@/components/hub/homeHubSections');
+const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+const { presentReadyHome } = await import('@/components/hub/homeArrival');
+
+const route = '/v3/automations/runs/workflow-storage';
+const triggerId = AutomationTriggerIdSchema.parse('monthly-report');
+const DAY = 24 * 60 * 60 * 1000;
+let serverId: string;
+let runs: WorkflowRunSummaryV1[];
+let previous = storage.getState();
+let applied = getAppliedActiveServerSnapshot();
+let available = isAppliedActiveServerRuntimeAvailable();
+
+const weekday = (at: number) => new Date(at).toLocaleDateString('en', { weekday: 'long' });
+
+function queuedDate(at: number, overrides: Parameters<typeof createWorkflowRunSummaryFixture>[0] = {}) {
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
+        occurrenceKey: 'A'.repeat(43), occurredAt: at, evidence: { scheduledFor: at } });
+    return createWorkflowRunSummaryFixture({ id: 'date-1', ownerAccountId: 'account-a', state: 'queued', revision: 4, machineId: 'shop',
+        origin: { kind: 'automation', automationId: 'report', cause }, ...overrides });
+}
+
+function machine(id: string, displayName: string, on: boolean, managedInputRuntime?: ReturnType<typeof createMachineFixture>['managedInputRuntime']) {
+    return createMachineFixture({ id, active: on, activeAt: on ? Date.now() : Date.now() - 2 * DAY,
+        metadata: { ...createMachineFixture().metadata!, displayName }, ...(managedInputRuntime ? { managedInputRuntime } : {}) });
+}
+
+async function publishMachines(...machines: ReturnType<typeof machine>[]) {
+    await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, machines);
+}
+
+const renderHistory = () => renderScreen(<WorkflowTriggerRunHistory automationId="report" triggerId={triggerId} triggerName="Monthly report" />);
+const row = 'workflow-run-row:date-1';
+const option = (machineId: string) => `waiting-occurrence:date-1-option:${machineId}`;
+
+beforeEach(async () => {
+    previous = storage.getState();
+    applied = getAppliedActiveServerSnapshot();
+    available = isAppliedActiveServerRuntimeAvailable();
+    await home.reset();
+    serverId = await home.addHome({ name: 'Shop Home', serverUrl: 'https://waiting-dates.test', accountId: 'account-a' });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
+    storage.setState({ workflowRunsById: {}, workflowRunDetailsById: {}, workflowRunListWindows: {}, workflowRunInvocationsByRunId: {} });
+    home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    home.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true }, automations: { enabled: true } } }) });
+    home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
+    home.answer(serverId, route, { select: async input => {
+        const request = (input as { request?: { states?: string[]; origin?: string } }).request;
+        return { body: { runs: request?.states && !request.states.includes('queued') ? [] : runs,
+            acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
+    } });
+    routerPush.mockReset();
+});
+afterEach(async () => {
+    await standardCleanup();
+    resetWorkflowLibraryReadsForTests();
+    retireActiveServerAccountScopeLifetime();
+    await home.reset();
+    storage.setState(previous);
+    publishAppliedActiveServerSnapshot(applied, available);
+});
+
+it('History says since when a date waits and for which computer, moves it, and names the new computer', async () => {
+    const monday = Date.now() - 2 * DAY;
+    runs = [queuedDate(monday)];
+    await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true), machine('old', 'Old laptop', false));
+    const screen = await renderHistory();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+    expect(screen.getTextContent()).toContain(`Waiting since ${weekday(monday)}`);
+    expect(screen.getTextContent()).toContain('For Shop computer');
+    // The computer's name is said once: the row's state word gives way to the date.
+    expect(screen.getTextContent().split('Shop computer')).toHaveLength(2);
+
+    home.answer(serverId, '/v3/automations/runs/date-1/move', { status: 409, body: { error: 'target_unavailable' } });
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('studio'))).not.toBeNull());
+    expect(screen.findHostByTestId(option('shop'))).toBeNull();
+    await screen.pressByTestIdAsync(option('studio'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('That computer can’t take it. Choose another one.'));
+    expect(home.requestsFor('/v3/automations/runs/date-1/move').at(-1)?.input).toEqual({ machineId: 'studio', expectedRevision: 4 });
+
+    home.answer(serverId, '/v3/automations/runs/date-1/move', { select: async () => {
+        runs = [queuedDate(monday, { machineId: 'studio', revision: 5 })];
+        return { body: { run: { id: 'date-1', automationId: 'report', state: 'queued', revision: 5 } } };
+    } });
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('studio'))).not.toBeNull());
+    await screen.pressByTestIdAsync(option('studio'));
+    await waitForHomeGovernance(() => expect(home.requestsFor('/v3/automations/runs/date-1/move')).toHaveLength(2));
+    storage.setState({ automations: { report: { id: 'report', name: 'Monthly report', enabled: true, triggers: [],
+        assignments: [{ machineId: 'shop', enabled: true, priority: 0 }] } as never } });
+    await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:date-1']); });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Runs on Studio Mac. The next stays on Shop computer'));
+    expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
+});
+
+it('a Workflow of a repository moves only to a computer with its Project, and one given back for it can move again', async () => {
+    runs = [queuedDate(Date.now() - 2 * DAY)];
+    await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true), machine('desk', 'Desk', true));
+    const ref = (id: string, machineId: string) => ({ id, serverId, machineId, rootPath: `/${id}`, projectKey: 'shop-project', createdAtMs: 1 });
+    const checkouts = (...workspaceRefs: ReturnType<typeof ref>[]) => storage.setState({ projectAccountRows: {
+        scope: { serverId, accountId: 'account-a' }, status: 'ready', coverage: 'complete', workspaceRefs,
+        relationships: [], organizations: [], revisionsByPhysicalKey: {} } as never });
+    const screen = await renderHistory();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:move')).not.toBeNull());
+    await act(async () => {
+        checkouts(ref('shop-copy', 'shop'), ref('desk-copy', 'desk'));
+        storage.setState({ workflowTriggerSetsById: { report: { automationId: 'report', revision: 1, enabled: true, triggers: [],
+            // What a list says of it while the computer with its file is off.
+            health: 'source_unavailable', sourceUnavailableCode: 'target_unavailable', target: { kind: 'workflow', ref: 'repo:.happier/workflows/report.yaml' },
+            project: { machineId: 'shop', directory: '/shop-copy', workspaceRefId: 'shop-copy' } } } as never });
+    });
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('studio'))).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Needs a copy first');
+    home.answer(serverId, '/v3/automations/runs/date-1/move', { status: 409, body: { error: 'target_unavailable',
+        details: { reason: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } } });
+    await screen.pressByTestIdAsync(option('studio'));
+    expect(home.requestsFor('/v3/automations/runs/date-1/move')).toHaveLength(0);
+    // The Home knows better than this device's list.
+    await screen.pressByTestIdAsync(option('desk'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('That computer doesn’t have this Project'));
+
+    // Only the computer could open an encrypted date and see that its Project is missing.
+    runs = [queuedDate(Date.now() - 2 * DAY, { state: 'failed', machineId: 'desk', revision: 6, availability: { cancel: false },
+        errorCode: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, finishedAt: new Date().toISOString() })];
+    await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:date-1']); });
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('This Project isn’t on Desk, so nothing ran'));
+    expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).toBeNull();
+    await screen.pressByTestIdAsync('waiting-occurrence:date-1:move');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('desk'))).not.toBeNull());
+});
+
+it('History offers no repair while a cloud computer wakes by itself, and reads a stopped date as skipped', async () => {
+    runs = [queuedDate(Date.now() - 2 * DAY)];
+    await publishMachines(machine('shop', 'Cloud box', false, { state: 'asleep', nativeReady: null, asleepWake: 'onSend' } as never));
+    const screen = await renderHistory();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+    expect(screen.findHostByTestId('waiting-occurrence:date-1')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('Waiting since');
+    await screen.unmount();
+    resetWorkflowLibraryReadsForTests();
+    storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} });
+
+    runs = [queuedDate(Date.now() - 2 * DAY, { state: 'cancelled', revision: 5, finishedAt: new Date().toISOString() })];
+    const after = await renderHistory();
+    await waitForHomeGovernance(() => expect(after.findHostByTestId(row)).not.toBeNull());
+    expect(after.getTextContent()).toContain('Skipped');
+    expect(after.getTextContent()).not.toContain('Stopped');
+});
+
+it('Home names the Bot whose date waits, once and with the same words, and opens it', async () => {
+    const oldest = Date.now() - 3 * DAY;
+    runs = [queuedDate(Date.now() - DAY, { id: 'date-2', automationScopeSessionId: 'bot' }), queuedDate(oldest, { automationScopeSessionId: 'bot' }),
+        queuedDate(oldest, { id: 'date-3', automationScopeSessionId: 'awake', machineId: 'studio' })];
+    await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true));
+    const bot = createSessionFixture({ id: 'bot', serverId, metadata: { path: '/shop', host: 'shop', name: 'Ada', machineId: 'shop', bot: { kind: 'bot' } } as never });
+    storage.setState({ sessionListRowsByServerId: { [serverId]: { bot } } });
+    vi.stubGlobal('ImageData', class { constructor(public data: Uint8ClampedArray, public width: number, public height: number) {} });
+    const release = presentReadyHome();
+    // Home's first section without its composer: what stands under it there.
+    const section = findHomeHubBuiltinSection('start')!.render({} as never) as React.ReactElement<{ children: React.ReactNode }>;
+    const under = React.Children.toArray(section.props.children).filter(child => !(React.isValidElement(child) && child.type === HubComposerSection));
+    const screen = await renderScreen(<>{under}</>, { createNodeMock: node => node.type === 'canvas' ? { getContext: () => ({ putImageData() {} }) } : null });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('home.waiting-dates.bot')).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain('Ada');
+        expect(text.split('Waiting since ')).toHaveLength(2);
+        expect(text).toContain(`Waiting since ${weekday(oldest)}`);
+        expect(text).toContain('For Shop computer');
+        await screen.pressByTestIdAsync('home.waiting-dates.bot');
+        expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ id: 'bot', view: 'history' }) }));
+    } finally { release(); vi.unstubAllGlobals(); }
+});
