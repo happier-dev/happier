@@ -94,6 +94,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "identityAdministration.providerWorkosSso": "WorkOS SSO",
   "identityAdministration.removeMapping": "Remove Group mapping",
   "identityAdministration.teamConsumers": "Team consumers",
+  "leveledSettings.whileAgentsWork": "While agents work",
   "localModels.title": "Local models",
   "machineDetailPage.security.accessClassTitle": "Account access",
   "machineSummary.settingTitle": "Machine summary",

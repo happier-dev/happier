@@ -3139,6 +3139,7 @@
 | `./protocol` | `DeploymentTargetV1` | type | any |
 | `./protocol` | `DeploymentV1` | type | any |
 | `./protocol` | `DesignLintResultV1Schema` | value | any |
+| `./protocol` | `DiscussionAddressV1ProtocolSchema` | value | any |
 | `./protocol` | `DiscussionMessageContentV1` | type | any |
 | `./protocol` | `DiscussionMessagePartV1` | type | any |
 | `./protocol` | `EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID` | value | any |
