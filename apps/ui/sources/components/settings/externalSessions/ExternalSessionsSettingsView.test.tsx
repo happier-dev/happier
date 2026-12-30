@@ -1149,7 +1149,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         const confirmed = rejectLatest ? true : latest;
         await waitForHomeGovernance(() => expect(toggle().props.value).toBe(confirmed));
         expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ keepPassivelyFollowingAfterRestart: confirmed });
-        if (rejectLatest) expect(modalMock.spies.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'errors.tryAgain');
+        if (rejectLatest) expect(modalMock.spies.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'settingsProviders.errors.mutationOutcomeUnknownDescription');
         await flushHookEffects();
         expect(settingsPosts).toHaveBeenCalledTimes(latest ? 1 : 2);
         await screen.unmount();
@@ -1190,7 +1190,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         }
     });
 
-    it('coalesces identical restore intents and recovers after a rejected account mutation', async () => {
+    it('coalesces identical restore intents and recovers after an unconfirmed Account mutation', async () => {
         effectBoundary.sessions = [];
         effectBoundary.settings = {
             v: 1,
@@ -1232,7 +1232,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
 
         await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
             'common.error',
-            'errors.tryAgain',
+            'settingsProviders.errors.mutationOutcomeUnknownDescription',
         ));
         expect(screen.findRow('settings-external-sessions-restore-item')?.props.disabled).not.toBe(true);
         const recoveredToggle = screen.findRow('settings-external-sessions-restore-item')
@@ -1250,7 +1250,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await screen.unmount();
     });
 
-    it('shows the confirmed restart-follow value while its failure alert is open', async () => {
+    it('shows the confirmed restart-follow value while the write outcome is unknown', async () => {
         effectBoundary.sessions = [];
         effectBoundary.settings = { v: 1, keepPassivelyFollowingAfterRestart: false };
         rejectSettingsWrite = true;
@@ -1265,9 +1265,8 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await act(async () => { toggle().props.onValueChange(true); });
         await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
             'common.error',
-            'errors.tryAgain',
+            'settingsProviders.errors.mutationOutcomeUnknownDescription',
         ));
-        // The alert says the change failed, so the switch behind it already shows what is saved.
         await waitForHomeGovernance(() => expect(toggle().props.value).toBe(false));
 
         await act(async () => { alertOpen.resolve(); });
