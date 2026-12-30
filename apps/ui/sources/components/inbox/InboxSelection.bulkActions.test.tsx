@@ -39,11 +39,10 @@ it('answers the questions of one Home together and schedules Later through the a
     const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
     const setReminder = vi.fn<InboxModel['setReminder']>(async () => {});
     const setAccountNoticeReminder = vi.fn<InboxModel['setAccountNoticeReminder']>(async () => {});
-    const model = { items: rows, sessionCandidates: [buildSessionActivityAttention({ session, nowMs: 200 })],
+    const model: Pick<InboxModel, 'items' | 'sessionCandidates' | 'targetBySessionAddress' | 'accountNotices' | 'readUnavailableReasonBySessionAddress'
+        | 'setReminder' | 'setAccountNoticeReminder'> = { items: rows, sessionCandidates: [buildSessionActivityAttention({ session, nowMs: 200 })],
         targetBySessionAddress: new Map(), accountNotices: [entry],
-        readUnavailableReasonBySessionAddress: new Map(), setReminder, setAccountNoticeReminder } satisfies Pick<InboxModel,
-        'items' | 'sessionCandidates' | 'targetBySessionAddress' | 'accountNotices' | 'readUnavailableReasonBySessionAddress'
-        | 'setReminder' | 'setAccountNoticeReminder'>;
+        readUnavailableReasonBySessionAddress: new Map(), setReminder, setAccountNoticeReminder };
     const keys = rows.map(row => row.key);
     const store = createHappierListMultiSelectionStore({ scopeKey: scope.serverId, visibleOrderedKeys: keys });
     const showModal = vi.fn<(config: ModalShowConfig) => string>(() => 'inbox-selection-modal');

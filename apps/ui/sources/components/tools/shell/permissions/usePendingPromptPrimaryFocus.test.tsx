@@ -52,7 +52,7 @@ describe('pending prompt landing subscription locality', () => {
             <Answer requestId="p2" requestCreatedAt={200} testID="second" />
             <Answer requestId="p2" requestCreatedAt={300} testID="replacement" />
         </>, createTestSessionTranscriptSource(address)), {
-            createNodeMock: element => ({ focus: () => { focused.push(element.props.testID); } }),
+            createNodeMock: element => ({ focus: () => { focused.push(String(element.props.testID)); } }),
         });
         await React.act(async () => {
             setPendingNavigationLanding(address, 'p2', 'pending', 'prompt', undefined, occurrence, 'exact');

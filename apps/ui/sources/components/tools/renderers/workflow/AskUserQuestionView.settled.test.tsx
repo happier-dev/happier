@@ -169,7 +169,7 @@ it('keeps the exact occurrence and edited draft when the completed entry arrives
     const screen = await rendering;
     await screen.pressByTestIdAsync(`${offer}.open`);
     await act(async () => screen.changeTextByTestId(`${offer}.text`, 'Written before the entry arrived'));
-    await act(async () => source.update({ messages: [], agentState: { completedRequests: { [id]: completed } } }));
+    await act(async () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { completedRequests: { [id]: completed } } }));
     expect(screen.findByTestId(`${offer}.text`)?.props.value).toBe('Written before the entry arrived');
 });
 
@@ -194,7 +194,7 @@ it('suggests one note containing only answered questions in the set', async () =
 });
 
 it('withholds the note while the answer waits for the computer', async () => {
-    const screen = await renderCard({ completion: null, waiting: { id, turnId, approved: true, answers } }).screen;
+    const screen = await renderCard({ completion: null, waiting: { id, turnId, approved: true, answers: { [prompt]: [choice] } } }).screen;
     expect(screen.findByTestId('ask-user-question.answer-waiting')).not.toBeNull();
     expect(screen.findByTestId(offer)).toBeNull();
 });

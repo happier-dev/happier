@@ -31,6 +31,7 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const initialState = storage.getState();
 
 let input: TellLeadOfferInput;
+const renderOffer = (initialProps: TellLeadOfferInput) => renderHook(useTellLeadOffer, { initialProps });
 type WorkerTurnFacts = Pick<ReturnType<typeof createSessionFixture>,
     'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt' | 'sessionTurns'>;
 async function setWorkerTurn(facts: Partial<WorkerTurnFacts>) {
@@ -98,7 +99,7 @@ it.each([
 });
 
 it('offers a committed decision with unknown report state and withdraws it when the current lead is reported', async () => {
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, answer: null } });
+    const hook = await renderOffer({ ...input, answer: null });
     expect(hook.getCurrent()).toBeNull();
     await hook.rerender({ ...input, report: null });
     expect(hook.getCurrent()?.suggestedNote).toEqual({ question: input.answer?.question, answer: input.answer?.answer });
@@ -114,7 +115,7 @@ it('offers a committed decision with unknown report state and withdraws it when 
 
 it('withholds old answers after the worker finishes, even during a subsequent turn', async () => {
     await setWorkerTurn({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 30 });
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, report: null } });
+    const hook = await renderOffer({ ...input, report: null });
     expect(hook.getCurrent()).toBeNull();
     await setWorkerTurn({ latestTurnId: 'next', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 40,
         sessionTurns: { v: 1, sessionId: 'worker', latestTurnId: 'next', updatedAt: 40, turns: [
@@ -128,7 +129,7 @@ it('withholds old answers after the worker finishes, even during a subsequent tu
 });
 
 it('offers in the question’s running turn and withdraws the unopened offer when it ends', async () => {
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, report: null, initialText: 'A new direction' } });
+    const hook = await renderOffer({ ...input, report: null, initialText: 'A new direction' });
     const offer = hook.getCurrent()!;
     expect(offer.leadSessionId).toBe('lead');
     await setWorkerTurn({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 30 });
@@ -139,13 +140,13 @@ it('offers in the question’s running turn and withdraws the unopened offer whe
 
 it('uses the answer commit time when the worker had already finished its turn', async () => {
     await setWorkerTurn({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 19 });
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, report: null } });
+    const hook = await renderOffer({ ...input, report: null });
     expect(hook.getCurrent()?.leadSessionId).toBe('lead');
 });
 
 it('needs a local acknowledgement when no turn ordering is held', async () => {
     await setWorkerTurn({ latestTurnId: null, latestTurnStatus: null, latestTurnStatusObservedAt: null });
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, report: null } });
+    const hook = await renderOffer({ ...input, report: null });
     expect(hook.getCurrent()).toBeNull();
     await hook.rerender({ ...input, report: null, answeredHere: true });
     expect(hook.getCurrent()?.leadSessionId).toBe('lead');
@@ -153,7 +154,7 @@ it('needs a local acknowledgement when no turn ordering is held', async () => {
 
 it('keeps an opened note and its text when the worker ends the turn and the lead is reported', async () => {
     const props = { ...input, report: null, initialText: 'A new direction' };
-    const hook = await renderHook(useTellLeadOffer, { initialProps: props });
+    const hook = await renderOffer(props);
     expect(hook.getCurrent()).toMatchObject({ opened: false });
     await act(async () => hook.getCurrent()!.open());
     await setWorkerTurn({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 30 });
@@ -167,16 +168,16 @@ it('keeps an opened note and its text when the worker ends the turn and the lead
 
 it('restores edited unsent text on the settled card after the tray and Session close', async () => {
     const props = { ...input, report: null };
-    const tray = await renderHook(useTellLeadOffer, { initialProps: { ...props, presentation: 'tray' } });
+    const tray = await renderOffer({ ...props, presentation: 'tray' });
     await act(async () => tray.getCurrent()!.setText('Keep my tray edits'));
     await tray.unmount();
     await setWorkerTurn({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 30 });
-    const reopened = await renderHook(useTellLeadOffer, { initialProps: { ...props, presentation: 'transcript' } });
+    const reopened = await renderOffer({ ...props, presentation: 'transcript' });
     expect(reopened.getCurrent()).toMatchObject({ opened: true, text: 'Keep my tray edits' });
 });
 
 it('closes the old lead’s opened note when the worker gets a different lead', async () => {
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, report: null } });
+    const hook = await renderOffer({ ...input, report: null });
     await act(async () => hook.getCurrent()!.setText('For the previous lead'));
     await act(async () => {
         const sessions = storage.getState().sessions;
@@ -187,9 +188,9 @@ it('closes the old lead’s opened note when the worker gets a different lead', 
 });
 
 it('allows one editor when the same settled question is presented twice', async () => {
-    const first = await renderHook(useTellLeadOffer, { initialProps: input });
+    const first = await renderOffer(input);
     await act(async () => first.getCurrent()!.setText('Keep the same note'));
-    const second = await renderHook(useTellLeadOffer, { initialProps: { ...input, presentation: 'surface' as const } });
+    const second = await renderOffer({ ...input, presentation: 'surface' as const });
     expect(first.getCurrent()).toBeNull();
     expect(second.getCurrent()?.text).toBe('Keep the same note');
     await second.unmount();
@@ -200,7 +201,7 @@ it('never loads a lead for a worker with no manager or an unsettled answer', asy
     const held = storage.getState().sessions;
     storage.setState({ sessions: { ...held, worker: { ...held.worker!, manager: null } } });
     homes.requests.length = 0;
-    const hook = await renderHook(useTellLeadOffer, { initialProps: input });
+    const hook = await renderOffer(input);
     expect(hook.getCurrent()).toBeNull();
     await hook.rerender({ ...input, answer: null });
     await act(async () => storage.setState({ sessions: held }));
@@ -209,7 +210,7 @@ it('never loads a lead for a worker with no manager or an unsettled answer', asy
 });
 
 it('omits a lead that answered and a lead the person can only view', async () => {
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, answeredBy: { kind: 'session' as const, sessionId: 'lead' } } });
+    const hook = await renderOffer({ ...input, answeredBy: { kind: 'session' as const, sessionId: 'lead' } });
     expect(hook.getCurrent()).toBeNull();
     await act(async () => {
         const sessions = storage.getState().sessions;
@@ -220,7 +221,7 @@ it('omits a lead that answered and a lead the person can only view', async () =>
 });
 
 it('offers only for this account or an answer just committed here with no actor yet', async () => {
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, answeredBy: { kind: 'person' as const, accountId: 'bob' } } });
+    const hook = await renderOffer({ ...input, answeredBy: { kind: 'person' as const, accountId: 'bob' } });
     expect(hook.getCurrent()).toBeNull();
     await hook.rerender({ ...input, answeredBy: undefined });
     expect(hook.getCurrent()).toBeNull();
@@ -232,7 +233,7 @@ it('sends one ordinary person-authored message to the exact lead on the worker H
     await homes.addHome({ name: 'Other Home', serverUrl: 'https://tell-lead-other.test', accountId: 'bob', currentAccount: true });
     const deliver = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'accepted-note' }));
     await answerLeadMachine(deliver);
-    const hook = await renderHook(useTellLeadOffer, { initialProps: { ...input, initialText: 'Discount applies to new customers only.' } });
+    const hook = await renderOffer({ ...input, initialText: 'Discount applies to new customers only.' });
     const offer = hook.getCurrent()!;
     expect(offer.leadSessionId).toBe('lead');
     await act(async () => { await Promise.all([offer.send(), offer.send()]); });
@@ -247,22 +248,22 @@ it('sends one ordinary person-authored message to the exact lead on the worker H
         [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: delivered.structuredInput,
     }, { text: delivered.message }));
     expect(structured?.mentions).toEqual([expect.objectContaining({ kind: MENTION_KIND_V1.session, ref: 'session:worker' })]);
-    expect(projectSessionInputReferencesV1({ text: delivered.message, references: structured ?? undefined }).block).toContain('session_id="worker"');
+    expect(projectSessionInputReferencesV1({ text: delivered.message, references: { mentions: structured?.mentions } }).block).toContain('session_id="worker"');
     await hook.unmount();
-    const reopened = await renderHook(useTellLeadOffer, { initialProps: input });
+    const reopened = await renderOffer(input);
     expect(reopened.getCurrent()).toBeNull();
 });
 
 it('keeps the edited note on a typed refusal and after reopening the exact question', async () => {
     await answerLeadMachine(() => ({ status: 'rejected', code: 'session_input_target_unavailable' }));
-    const hook = await renderHook(useTellLeadOffer, { initialProps: input });
+    const hook = await renderOffer(input);
     await act(async () => hook.getCurrent()!.setText('Keep these edits'));
     await act(async () => hook.getCurrent()!.send());
     expect(hook.getCurrent(), observedDelivery(hook.getCurrent())).toMatchObject({ status: 'failed', text: 'Keep these edits',
         failureReason: t('session.pendingMessages.admissionRejected.targetUnavailable') });
     expect(homes.requestsFor(sendRoute)).toHaveLength(1);
     await hook.unmount();
-    const reopened = await renderHook(useTellLeadOffer, { initialProps: input });
+    const reopened = await renderOffer(input);
     expect(reopened.getCurrent()?.text).toBe('Keep these edits');
     await reopened.rerender({ ...input, request: { id: 'question', turnId: 'new-turn', createdAt: 13 } });
     expect(reopened.getCurrent()?.text).toBe('');
