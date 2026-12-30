@@ -414,7 +414,7 @@ async function startGithubHomeApp(
     env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID = registration.registration.id;
     env.HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID = opaqueRouteId;
     registerGithubSharedInstallationOAuthRoutes(app, { env });
-    const github = { installed: true, role: "admin", account: { type: "Organization", id: 789, login: "fixture-org" } };
+    const github = { installed: true, role: "admin", account: { type: "Organization", id: 789, login: "fixture-org" }, userUnavailable: false };
     githubRequest.fetch = async (target, init) => {
         const url = new URL(target);
         switch (url.pathname) {
@@ -422,6 +422,7 @@ async function startGithubHomeApp(
                 expect(JSON.parse(String(init?.body)).code_verifier).toBeTruthy();
                 return Response.json({ access_token: "github-user-token" });
             case "/user":
+                if (github.userUnavailable) throw new TypeError("GitHub user endpoint is unreachable");
                 return Response.json({ id: 25, login: "fixture-admin" });
             case "/repos/fixture-org/app/installation":
             case "/repos/fixture-admin/app/installation":
@@ -2070,7 +2071,15 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             expect.soft((await visit(`${PUBLIC_SERVER_URL}/v1/plugins/webhooks/github/callback?installation_id=123&setup_action=update`))
                 .searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("approval_not_started");
 
-            // A second trigger's approval, given before the first one is connected.
+            github.userUnavailable = true;
+            const unavailable = await approve();
+            github.userUnavailable = false;
+            expect(unavailable.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
+            expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+            expect.soft(unavailable.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error))
+                .toBe("github_administrator_evidence_unavailable");
+
+            // A fresh approval works once GitHub is reachable again, before the first trigger is connected.
             const second = JSON.parse((await approve()).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)!);
 
             // Another person's personal account isn't theirs to connect.

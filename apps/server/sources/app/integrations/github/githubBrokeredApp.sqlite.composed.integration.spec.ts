@@ -2,7 +2,7 @@ import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUU
 
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import {
-    BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
+    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -36,15 +36,12 @@ import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 
+import { createDesktopSecureStorageBoundary } from '../../../../../ui/sources/dev/testkit/mocks/desktopSecureStorage';
+
 import { readGitHubTeamMembershipObservation } from './githubAppHomeClient';
 import { createGitHubAppRegistration, readGitHubAppRegistrationRuntime } from './githubManagedAppLifecycle';
 import { registerManagedGitHubAppRoutes } from './githubManagedAppRoutes';
 
-// Only the installed App may sign for an Account without encryption.
-vi.mock('react-native', async original => {
-    const module = await original<typeof import('react-native')>();
-    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
-});
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 // The person confirms each question of the App, such as replacing keys that can't be restored.
@@ -110,6 +107,16 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[]) {
     ];
     const close = async () => { for (const end of closers.reverse()) await end(); };
     try {
+        // Use the installed App's real custody through the desktop SDK boundary.
+        const { Platform } = await import('react-native');
+        const platformOS = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...platformOS, value: 'web' });
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        closers.unshift(() => {
+            vi.unstubAllGlobals();
+            Object.defineProperty(Platform, 'OS', platformOS);
+        });
         const homeId = await readCurrentServerIdentityId();
         if (!homeId) throw new Error('Expected the Home identity');
         await db.homeGovernancePolicy.create({ data: {
@@ -208,10 +215,15 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[]) {
         closers.push(() => broker.close());
         const originalFetch = globalThis.fetch;
         const brokerRequests: string[] = [];
+        const brokerAvailability = { signInRead: true };
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
             if (url.origin !== brokerOrigin) return originalFetch(input, init);
             brokerRequests.push(url.pathname);
+            if (!brokerAvailability.signInRead && url.pathname === BROKER_ENTRIES_PATH_V1
+                && JSON.parse(String(init?.body)).kind === 'signIn.read') {
+                throw new TypeError('Private broker is unreachable', { cause: Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' }) });
+            }
             const answer = await broker.app.inject({ method: 'POST', url: url.pathname,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
             return new Response(answer.body, { status: answer.statusCode, headers: { 'cache-control': String(answer.headers['cache-control'] ?? '') } });
@@ -363,7 +375,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[]) {
             }
         };
         return {
-            close, homeId, accountId, token, pin, scope, broker, github, githubApps, homeMessages, brokerRequests, listApps, createManually,
+            close, homeId, accountId, token, pin, scope, broker, github, githubApps, homeMessages, brokerRequests, brokerAvailability, listApps, createManually,
             verifyInstallation, readAccess, replaceKeys, entriesOf, lies, expectNoKeys, openBrowser, returnFromGitHub, land, finishInItsOwnBrowser,
             inject: (path: string, init?: RequestInit) => homeApi.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: path,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: init?.body == null ? undefined : String(init.body) }),
@@ -517,6 +529,16 @@ it('connects a Home GitHub App by hand and signs people in only in the browser t
         const approved = await journey.finishInItsOwnBrowser(await install(), await install(), 'admin', 'installation_conflict');
         expect(JSON.parse(approved.landed.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation) ?? 'null'), approved.landed.href)
             .toMatchObject({ installationId: String(app.installationId), installationAuthorizationRef: expect.any(String) });
+        const unavailableBrowser = await journey.openBrowser(await install());
+        const unavailableReturn = await journey.returnFromGitHub(unavailableBrowser, 'admin');
+        journey.brokerAvailability.signInRead = false;
+        const unavailable = await journey.land(unavailableReturn, unavailableBrowser);
+        journey.brokerAvailability.signInRead = true;
+        expect(unavailable.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
+        await expect(db.pluginWebhookEndpoint.count()).resolves.toBe(0);
+        expect.soft(unavailable.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error))
+            .toBe('github_administrator_evidence_unavailable');
+
         const memberBrowser = await journey.openBrowser(await install());
         expect((await journey.land(await journey.returnFromGitHub(memberBrowser, 'member'), memberBrowser)).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error))
             .toBe('github_administrator_mismatch');

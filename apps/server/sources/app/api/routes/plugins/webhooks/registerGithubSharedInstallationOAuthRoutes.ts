@@ -80,7 +80,13 @@ async function readPerson(config: GithubInstallationConfig, redirectUri: string,
         if (!brokerAttempt || !provider.brokerSignIn) return null;
         const { attemptDigest, returnValue } = brokerAttempt;
         const answer = await provider.brokerSignIn.read({ attemptDigest, returnValue }, signal);
-        if (!answer.ok) return answer.errorCode === "connected_account_oauth_denied" ? "access_denied" as const : null;
+        if (!answer.ok) {
+            switch (answer.errorCode) {
+                case "connected_account_oauth_denied": return "access_denied" as const;
+                case "oauth_state_unavailable": return null;
+                default: return "github_administrator_evidence_unavailable" as const;
+            }
+        }
         profile = answer.profile;
     } else {
         if (!code || provider.brokerSignIn) return null;
@@ -124,9 +130,9 @@ export function registerGithubSharedInstallationOAuthRoutes(app: Fastify, option
             const person = carry.success ? await readPerson(config, redirectUri, carry.data, code, brokerAttempt, signal).catch((error: unknown) => {
                 // Only what kind of failure: the exchange handles the person's code and token.
                 log.warn({ errorName: error instanceof Error ? error.name : typeof error }, "GitHub app approval: the person could not be read");
-                return null;
+                return "github_administrator_evidence_unavailable" as const;
             }) : null;
-            if (person === "access_denied") return { error: person };
+            if (typeof person === "string") return { error: person };
             if (!carry.success || !person) return { error: "installation_conflict" };
             // The address the person returns with names an installation too, but anyone could type that number.
             const found = await readGitHubRepositoryInstallation({ ...appRequest(config), repository: ask.repository });
