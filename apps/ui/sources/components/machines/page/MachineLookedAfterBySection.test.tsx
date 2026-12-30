@@ -228,7 +228,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     };
     const view = await mount('free', null, false, null, {
       ...free, plan: { id: plus.id, name: plus.name, via: 'account', source: 'polar', interval: 'year',
-        endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+        subscriptionId: 'sub-plus', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
       offers: { ...free.offers!, plans: [plus, PRO] },
       ...own,
     });
@@ -262,7 +262,10 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.text('plan-upgrade-prices')).toContain('$69/yr');
     expect(changes()).toHaveLength(0);
     await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
-    await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{ offerId: 'always-on' }]));
+    await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{
+      offerId: 'always-on',
+      reviewedSource: { subscriptionId: 'sub-plus', planId: 'plus', interval: 'year', endsAt: null, renews: true },
+    }]));
     expect(open).not.toHaveBeenCalled();
     expect(view.actionRequests()).toEqual([]);
   });
@@ -279,7 +282,11 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.settle(() => expect(view.text('plan-upgrade-purchase-note')).toContain(t('planSurface.renewsAgain')));
     await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
     await view.settle(() => expect(homes.requests.filter(({ path, serverUrl }) => path === BILLING_PLAN_CHANGE_PATH_V1 && serverUrl === view.serverUrl)
-      .map(({ input }) => input)).toEqual([{ offerId: 'always-on', renewalShown: true }]));
+      .map(({ input }) => input)).toEqual([{
+      offerId: 'always-on',
+      renewalShown: true,
+      reviewedSource: { subscriptionId: 'own', planId: 'plus', interval: 'month', endsAt: null, renews: false },
+    }]));
     await view.settle(() => expect(view.has('plan-upgrade-confirm')).toBe(false));
     expect(view.actionRequests()).toEqual([]);
   });
