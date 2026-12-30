@@ -2733,10 +2733,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               target,
               resolveCredentialBoundary: snapshot.resolveCredentialBoundary,
               applyLiveCredentialBoundary: async (input) => {
-                if (!connectedServiceRefreshCoordinator) return;
-                await connectedServiceRefreshCoordinator.handleExternalCredentialUpdate(input);
+                return await connectedServiceRefreshCoordinator?.handleExternalCredentialUpdate(input);
               },
-              executionAuthority: 'passive_projection',
               isCurrent,
               ...(signal ? { signal } : {}),
             });
@@ -9115,10 +9113,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     lastReconciledGroupEpochByRuntimeTarget.get(registration.target) !== connectedServiceGroupProjectionEpoch
                   ));
                   const pendingGroupRegistrationSet = new Set(pendingGroupRegistrations);
-                  const credentialReconciledRegistrations = listRegistrationsReconciledSince(
-                    lastReconciledCredentialEpochByRuntimeTarget,
-                    connectedServiceCredentialBaselineEpoch,
-                  );
                   const registrationsByTarget = new Map<ConnectedServiceGenerationRuntimeTarget, ConnectedServiceRuntimeTargetRegistration>(
                     projectionRegistrations.map((registration) => [registration.target, registration]),
                   );
@@ -9146,28 +9140,50 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     }
                   }
                   notification.signal.throwIfAborted();
-                  if (changedCredentialBoundaries.length > 0) {
-                    try {
-                      await reconcileConnectedServiceDirectCredentialRevisions({
-                        credentialBoundaries: changedCredentialBoundaries,
-                        listRuntimeTargets: () => projectionRegistrations.map((registration) => registration.target),
-                        isCurrentRuntimeTarget,
-                        applyLiveCredentialBoundary: async (input) => {
-                          if (!connectedServiceRefreshCoordinator) return;
-                          await connectedServiceRefreshCoordinator.handleExternalCredentialUpdate(input);
+                  try {
+                    // Changed accounts and late Sessions use one delivery per account in this pass.
+                    await reconcileConnectedServiceDirectCredentialRevisions({
+                      credentialBoundaries: changedCredentialBoundaries,
+                      listRuntimeTargets: () => connectedServiceRuntimeRegistry.listTargetRegistrations().map((registration) => {
+                        registrationsByTarget.set(registration.target, registration);
+                        return registration.target;
+                      }),
+                      isCurrentRuntimeTarget,
+                      needsReconciliation: (target) => (
+                        lastReconciledCredentialEpochByRuntimeTarget.get(registrationsByTarget.get(target)!.target)
+                        !== connectedServiceCredentialProjectionEpoch
+                      ),
+                      catchUp: {
+                        resolveCredentialBoundary: projectionSnapshot.resolveCredentialBoundary,
+                        includes: (target) => {
+                          const registration = registrationsByTarget.get(target)!;
+                          return registration.key.kind === 'session'
+                            && !activeRegistrationReconciliationByRuntimeTarget.has(registration.target)
+                            && (lastReconciledCredentialEpochByRuntimeTarget.get(registration.target) ?? -1)
+                              < connectedServiceCredentialBaselineEpoch;
                         },
-                        executionAuthority: notification.executionAuthority,
-                        signal: notification.signal,
-                      });
-                      if (connectedServiceRefreshCoordinator) {
-                        await connectedServiceRefreshCoordinator.handleProjectedCredentialBoundariesChanged(
-                          changedCredentialBoundaries,
-                        );
-                      }
-                    } catch (error) {
-                      notification.signal.throwIfAborted();
-                      failures.credential.push(error);
+                        onReconciled: (target) => {
+                          const registration = registrationsByTarget.get(target)!;
+                          if (activeRegistrationReconciliationByRuntimeTarget.has(registration.target)) return;
+                          stampConnectedServiceRuntimeTargetReconciliationEpoch(
+                            registration,
+                            lastReconciledCredentialEpochByRuntimeTarget,
+                            connectedServiceCredentialProjectionEpoch,
+                          );
+                        },
+                      },
+                      applyLiveCredentialBoundary: async (input) => {
+                        return await connectedServiceRefreshCoordinator?.handleExternalCredentialUpdate(input);
+                      },
+                      executionAuthority: notification.executionAuthority,
+                      signal: notification.signal,
+                    });
+                    if (changedCredentialBoundaries.length > 0) {
+                      await connectedServiceRefreshCoordinator?.handleProjectedCredentialBoundariesChanged(changedCredentialBoundaries);
                     }
+                  } catch (error) {
+                    notification.signal.throwIfAborted();
+                    failures.credential.push(error);
                   }
                   notification.signal.throwIfAborted();
                   // Stamp the exact current objects only after their pools or credentials succeeded, so an identical
@@ -9183,24 +9199,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       );
                     }
                   }
-                  if (changedCredentialBoundaries.length > 0 && failures.credential.length === 0) {
-                    for (const registration of credentialReconciledRegistrations) {
-                      stampConnectedServiceRuntimeTargetReconciliationEpoch(
-                        registration,
-                        lastReconciledCredentialEpochByRuntimeTarget,
-                        connectedServiceCredentialProjectionEpoch,
-                      );
-                    }
-                  }
-                  // The registration sweep delivers current truth to recipients behind the baseline.
-                  // Direct credentials that are still behind catch up on every pass: a pool that never
-                  // acknowledges keeps its change open, so an unchanged replay may never come.
-                  const sweepCredentials = failures.credential.length === 0;
                   for (const registration of projectionRegistrations) {
                     notification.signal.throwIfAborted();
+                    if (!groupsNeverReconciled && appliedChanges && groupCoveredRegistrationSet.has(registration)) continue;
                     const sweepDomains = {
-                      group: groupsNeverReconciled || !appliedChanges || !groupCoveredRegistrationSet.has(registration),
-                      credential: sweepCredentials,
+                      group: true,
+                      credential: false,
                       // Recovery authority belongs only to the changed scopes. Catch-up applies the rest passively.
                       ...(notification.executionAuthority !== 'passive_projection' && pendingGroupRegistrationSet.has(registration)
                         ? {
@@ -9210,8 +9214,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                           }
                         : {}),
                     };
-                    // Its own registration reconciliation is still delivering the credential.
-                    if (!sweepDomains.group && activeRegistrationReconciliationByRuntimeTarget.has(registration.target)) continue;
                     const registrationFailures = await reconcileConnectedServiceRuntimeTargetRegistrationNow(
                       registration,
                       projectionSnapshot,
@@ -9219,7 +9221,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       sweepDomains,
                     );
                     failures.group.push(...registrationFailures.group);
-                    failures.credential.push(...registrationFailures.credential);
                   }
                   notification.signal.throwIfAborted();
                   if (failures.group.length === 0) {

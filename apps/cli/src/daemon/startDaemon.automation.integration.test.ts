@@ -4482,6 +4482,80 @@ describe('startDaemon automation wiring (integration)', () => {
     }
   });
 
+  it.each(['unchanged-shared-account', 'unrelated-change'] as const)('reconciles late direct bindings on %s', async (scenario) => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    harness.setAutoShutdownAfterAutomationStart(false);
+    const previousRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    const currentRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+    const nextRevision = 'csr_cccccccccccccccccccccc';
+    let run: Promise<void> | undefined;
+    try {
+      const { buildConnectedServiceCredentialRecord } = await import('@happier-dev/protocol');
+      const { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } = await import('./connectedServices/connectedServiceChildEnvironment');
+      const { ConnectedServiceRuntimeRegistry } = await import('./connectedServices/runtimeRegistry/registry');
+      const { ConnectedServiceRefreshCoordinator } = await import('./connectedServices/refresh/ConnectedServiceRefreshCoordinator');
+      const applySpy = vi.spyOn(ConnectedServiceRefreshCoordinator.prototype, 'handleExternalCredentialUpdate');
+      let registry: InstanceType<typeof ConnectedServiceRuntimeRegistry> | null = null;
+      const subscribe = ConnectedServiceRuntimeRegistry.prototype.onTargetRegistration;
+      vi.spyOn(ConnectedServiceRuntimeRegistry.prototype, 'onTargetRegistration').mockImplementation(function (
+        this: InstanceType<typeof ConnectedServiceRuntimeRegistry>, listener,
+      ) {
+        registry = this;
+        return subscribe.call(this, listener);
+      });
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      await waitForCondition(() => harness.connectedServicesProjectionChangeListeners.length === 2 && registry !== null,
+        'Expected daemon projection listener and live runtime registry');
+      const notify = harness.connectedServicesProjectionChangeListeners[0]!;
+      const snapshot = {
+        source: 'startup', executionAuthority: 'passive_projection' as const, signal: new AbortController().signal,
+        connectedServicesV2: [],
+        connectedServiceCredentialRevisionsV1: ['late', 'blocked'].map(profileId => ({
+          serviceId: 'openai-codex', profileId, credentialRevision: currentRevision,
+        })),
+      };
+      await notify(snapshot);
+      const register = (pid: number, profileId: string) => registry!.registerTarget({
+        pid, agentId: 'codex', sessionId: `direct-proof-${pid}`, materializationKey: `direct-proof-${pid}`,
+        connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+          'openai-codex': { source: 'connected', selection: 'profile', profileId },
+        } },
+        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'profile', serviceId: 'openai-codex', profileId, credentialRevision: previousRevision,
+        }]) },
+      });
+      register(7481, 'late');
+      register(7482, scenario === 'unchanged-shared-account' ? 'late' : 'blocked');
+      harness.getConnectedServiceCredentialPlain.mockClear();
+      harness.getConnectedServiceCredentialPlain.mockImplementation(async ({ profileId }) => {
+        if (profileId === 'blocked' || scenario === 'unchanged-shared-account') throw new Error('credential lookup unavailable');
+        return { revisionSemantics: 'revisioned', credentialRevision: currentRevision, content: { t: 'plain',
+          v: buildConnectedServiceCredentialRecord({
+            now: 1_000, serviceId: 'openai-codex', profileId, kind: 'oauth', oauth: {
+              accessToken: 'rotated', refreshToken: 'test-refresh', idToken: null,
+              scope: null, tokenType: null, providerAccountId: null, providerEmail: null,
+            },
+          }),
+        } };
+      });
+      await expect(notify({
+        ...snapshot,
+        connectedServiceCredentialRevisionsV1: snapshot.connectedServiceCredentialRevisionsV1.map(entry => ({
+          ...entry,
+          credentialRevision: entry.profileId === 'blocked' && scenario === 'unrelated-change' ? nextRevision : currentRevision,
+        })),
+      })).rejects.toMatchObject({ kind: 'unknown', profileId: scenario === 'unrelated-change' ? 'blocked' : 'late' });
+      expect(applySpy.mock.calls.map(([input]) => input.profileId).sort()).toEqual(
+        scenario === 'unrelated-change' ? ['blocked', 'late'] : ['late'],
+      );
+    } finally {
+      harness.requestShutdown('happier-cli');
+      if (run) await run;
+      exitSpy.mockRestore();
+    }
+  });
+
   it('registers a daemon account settings listener that refreshes newer compact live hints', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     harness.setAutoShutdownAfterAutomationStart(false);

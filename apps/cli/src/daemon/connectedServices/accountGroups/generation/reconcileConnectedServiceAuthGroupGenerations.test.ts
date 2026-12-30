@@ -3,7 +3,7 @@ import type { ConnectedServiceAuthGroupV1 } from '@happier-dev/protocol';
 
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1 } from '../selection/selectConnectedServiceAuthGroupCandidate';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../../connectedServiceChildEnvironment';
-import { ConnectedServiceRuntimeRegistry } from '../../runtimeRegistry/registry';
+import { ConnectedServiceRuntimeRegistry, type ConnectedServiceRuntimeTargetRegistration } from '../../runtimeRegistry/registry';
 import { registerConnectedServiceRuntimeTargetForDaemon } from '../../startup/runtimeTargetRegistration';
 import { ConnectedServiceAuthGroupGenerationConsumer } from './ConnectedServiceAuthGroupGenerationConsumer';
 import {
@@ -363,6 +363,51 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
     })).rejects.toThrow('temporary provider failure');
   });
 
+  it('delivers both accounts when the first hot apply publishes a new registration for the same Session', async () => {
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const previousRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+    const services = ['claude-subscription', 'openai-codex'] as const;
+    const connectedServicesBindingsRaw = {
+      v: 1,
+      bindingsByServiceId: {
+        'claude-subscription': { source: 'connected', selection: 'profile', profileId: 'claude-work' },
+        'openai-codex': { source: 'connected', selection: 'profile', profileId: 'codex-work' },
+      },
+    };
+    const selections = services.map((serviceId, index) => ({
+      kind: 'profile', serviceId, profileId: index === 0 ? 'claude-work' : 'codex-work', credentialRevision: previousRevision,
+    }));
+    const publish = () => registerConnectedServiceRuntimeTargetForDaemon({
+      runtimeRegistry: registry, pid: 123, agentId: 'opencode', sessionId: 'two-accounts', connectedServicesBindingsRaw,
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify(selections) },
+    });
+    publish();
+    const registrations = new Map<ConnectedServiceGenerationRuntimeTarget, ConnectedServiceRuntimeTargetRegistration>();
+    const result = await reconcileConnectedServiceDirectCredentialRevisions({
+      credentialBoundaries: selections.map(({ serviceId, profileId }) => ({ serviceId, profileId, boundary: revisionedCredentialBoundary() })),
+      listRuntimeTargets: () => registry.listTargetRegistrations().map(registration => {
+        registrations.set(registration.target, registration);
+        return registration.target;
+      }),
+      isCurrentRuntimeTarget: target => {
+        const registration = registrations.get(target);
+        return registration !== undefined && registry.isCurrentTargetRegistration(registration);
+      },
+      applyLiveCredentialBoundary: async input => {
+        await Promise.resolve();
+        if (input.isCurrent?.() === false) return;
+        const selection = selections.find(selection => selection.serviceId === input.serviceId)!;
+        selection.credentialRevision = credentialRevision;
+        publish();
+      },
+      executionAuthority: 'passive_projection',
+    });
+
+    expect(result.appliedBindingCount).toBe(2);
+    expect(registry.getByPid(123)?.activeBindings.map(binding => binding.credentialRevision))
+      .toEqual([credentialRevision, credentialRevision]);
+  });
+
   it('passively applies current direct truth when one late runtime target registers', async () => {
     const applyLiveCredentialBoundary = vi.fn(async () => {});
     const result = await reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget({
@@ -383,7 +428,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
         credentialRevision,
       }),
       applyLiveCredentialBoundary,
-      executionAuthority: 'passive_projection',
     });
 
     expect(result).toEqual({ appliedBindingCount: 1 });
@@ -408,7 +452,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
       },
       resolveCredentialBoundary: () => ({ status: 'absent' }),
       applyLiveCredentialBoundary,
-      executionAuthority: 'passive_projection',
     });
 
     expect(result).toEqual({ appliedBindingCount: 1 });
@@ -439,7 +482,6 @@ describe('reconcileConnectedServiceAuthGroupGenerations', () => {
         credentialRevision: null,
       }),
       applyLiveCredentialBoundary,
-      executionAuthority: 'passive_projection',
     });
 
     expect(result).toEqual({ appliedBindingCount: 0 });

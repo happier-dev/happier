@@ -71,13 +71,6 @@ type ConnectedServiceAuthGroupRuntimeScope = Readonly<{
   isCurrent: () => boolean;
 }>;
 
-type ConnectedServiceDirectCredentialRevisionRuntimeScope = Readonly<{
-  sessionId: string;
-  serviceId: ConnectedServiceId;
-  profileId: string;
-  isCurrent: () => boolean;
-}>;
-
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
@@ -161,145 +154,135 @@ async function listCurrentConnectedServiceAuthGroupSessionScopes(params: Readonl
   return listRuntimeSessionScopes(params.listRuntimeTargets(), params.isCurrentRuntimeTarget);
 }
 
-async function listCurrentConnectedServiceDirectCredentialScopes(params: Readonly<{
-  listRuntimeTargets: () => readonly ConnectedServiceGenerationRuntimeTarget[];
-  isCurrentRuntimeTarget?: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
-}>): Promise<readonly ConnectedServiceDirectCredentialRevisionRuntimeScope[]> {
-  const byScope = new Map<string, ConnectedServiceDirectCredentialRevisionRuntimeScope>();
-  const add = (scope: ConnectedServiceDirectCredentialRevisionRuntimeScope) => {
-    const key = `${scope.sessionId}\0${scope.serviceId}\0${scope.profileId}`;
-    byScope.set(key, scope);
-  };
-  for (const target of params.listRuntimeTargets()) {
-    const isCurrent = () => params.isCurrentRuntimeTarget?.(target) !== false;
-    if (!isCurrent()) continue;
-    const sessionId = readNonEmptyString(target.sessionId);
-    if (!sessionId) continue;
-    for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
-      if (selection.kind !== 'profile') continue;
-      add({ sessionId, serviceId: selection.serviceId, profileId: selection.profileId, isCurrent });
-    }
-  }
-  return [...byScope.values()].sort((left, right) => (
-    `${left.sessionId}\0${left.serviceId}\0${left.profileId}`
-      .localeCompare(`${right.sessionId}\0${right.serviceId}\0${right.profileId}`)
-  ));
+type ResolveCredentialBoundary = (
+  serviceId: ConnectedServiceId,
+  profileId: string,
+) => ConnectedServiceProjectedCredentialBoundary;
+
+type DirectCredentialCatchUp = Readonly<{
+  resolveCredentialBoundary: ResolveCredentialBoundary;
+  includes: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
+  onReconciled?: (target: ConnectedServiceGenerationRuntimeTarget) => void;
+}>;
+
+type DirectCredentialApplication = (
+  input: ConnectedServiceExternalCredentialUpdate,
+) => Promise<void | 'superseded'>;
+
+function directCredentialKey(input: Readonly<{ serviceId: ConnectedServiceId; profileId: string }>): string {
+  return `${input.serviceId}\0${input.profileId}`;
 }
 
 export async function reconcileConnectedServiceDirectCredentialRevisions(params: Readonly<{
   credentialBoundaries: readonly ConnectedServiceProjectedCredential[];
   listRuntimeTargets: () => readonly ConnectedServiceGenerationRuntimeTarget[];
   isCurrentRuntimeTarget?: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
-  applyLiveCredentialBoundary: (input: ConnectedServiceExternalCredentialUpdate) => Promise<void>;
+  needsReconciliation?: (target: ConnectedServiceGenerationRuntimeTarget) => boolean;
+  catchUp?: DirectCredentialCatchUp;
+  applyLiveCredentialBoundary: DirectCredentialApplication;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ acknowledgeable: true; appliedBindingCount: number }>> {
+  const changed = new Map(params.credentialBoundaries.map(entry => [directCredentialKey(entry), entry]));
+  const isCurrent = (target: ConnectedServiceGenerationRuntimeTarget) => params.isCurrentRuntimeTarget?.(target) !== false;
+  const collect = () => {
+    const bindings = new Map<string, {
+      entry: ConnectedServiceProjectedCredential;
+      targets: Set<ConnectedServiceGenerationRuntimeTarget>;
+    }>();
+    const keysByTarget = new Map<ConnectedServiceGenerationRuntimeTarget, Set<string>>();
+    for (const target of params.listRuntimeTargets()) {
+      if (!isCurrent(target) || params.needsReconciliation?.(target) === false) continue;
+      const keys = new Set<string>();
+      keysByTarget.set(target, keys);
+      const add = (entry: ConnectedServiceProjectedCredential) => {
+        if (!isCurrent(target)) return;
+        const key = directCredentialKey(entry);
+        const work = bindings.get(key) ?? { entry, targets: new Set() };
+        work.targets.add(target);
+        bindings.set(key, work);
+        keys.add(key);
+      };
+      if (changed.size > 0 && readNonEmptyString(target.sessionId)) {
+        for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
+          if (selection.kind !== 'profile') continue;
+          const entry = changed.get(directCredentialKey(selection));
+          if (entry) add(entry);
+        }
+      }
+      if (!params.catchUp?.includes(target)) continue;
+      for (const binding of target.activeBindings) {
+        if (binding.groupId !== null) continue;
+        const { serviceId, profileId } = binding;
+        const boundary = params.catchUp.resolveCredentialBoundary(serviceId, profileId);
+        // Legacy credentials remain usable but have no revision against which to catch up.
+        if (boundary.status === 'present' && (boundary.revisionSemantics === 'legacy_unfenced'
+          || boundary.credentialRevision === (binding.credentialRevision ?? null))) continue;
+        add(changed.get(directCredentialKey(binding)) ?? { serviceId, profileId, boundary });
+      }
+    }
+    return { bindings, keysByTarget };
+  };
+
   params.signal?.throwIfAborted();
-  const allScopes = await listCurrentConnectedServiceDirectCredentialScopes({
-    listRuntimeTargets: params.listRuntimeTargets,
-    ...(params.isCurrentRuntimeTarget ? { isCurrentRuntimeTarget: params.isCurrentRuntimeTarget } : {}),
-  });
-  params.signal?.throwIfAborted();
-  const boundaries = new Map(params.credentialBoundaries.map((entry) => [
-    `${entry.serviceId}\0${entry.profileId}`,
-    entry,
-  ] as const));
-  const scopes = allScopes.filter((scope) => boundaries.has(`${scope.serviceId}\0${scope.profileId}`));
-  params.signal?.throwIfAborted();
-  const liveBindings = new Map<string, {
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
-    isCurrent: () => boolean;
-  }>();
-  for (const scope of scopes) {
-    if (!scope.isCurrent()) continue;
-    const projected = boundaries.get(`${scope.serviceId}\0${scope.profileId}`);
-    if (!projected) continue;
-    const bindingKey = `${scope.serviceId}\0${scope.profileId}`;
-    const previous = liveBindings.get(bindingKey);
-    liveBindings.set(bindingKey, {
-      serviceId: scope.serviceId,
-      profileId: scope.profileId,
-      credentialBoundary: projected.boundary,
-      isCurrent: previous
-        ? () => previous.isCurrent() || scope.isCurrent()
-        : scope.isCurrent,
-    });
+  const planned = collect();
+  let current = planned;
+  let appliedBindingCount = 0;
+  const failures = new Map<string, unknown>();
+  const keys = [...planned.bindings.keys()].sort((left, right) => Number(changed.has(right)) - Number(changed.has(left)));
+  for (const key of keys) {
+    params.signal?.throwIfAborted();
+    let work = current.bindings.get(key);
+    if (!work) continue;
+    // Hot apply can publish a replacement registration before the next account on that Session.
+    // Resolve the next binding against current registrations and fence that delivery independently.
+    if ([...work.targets].some(target => !isCurrent(target))) {
+      current = collect();
+      work = current.bindings.get(key);
+      if (!work) continue;
+    }
+    const { entry, targets } = work;
+    try {
+      const outcome = await params.applyLiveCredentialBoundary({
+        serviceId: entry.serviceId,
+        profileId: entry.profileId,
+        credentialBoundary: entry.boundary,
+        executionAuthority: changed.has(key) ? params.executionAuthority : 'passive_projection',
+        ...(params.signal ? { signal: params.signal } : {}),
+        isCurrent: () => [...targets].some(isCurrent),
+      });
+      if (outcome === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+      appliedBindingCount += 1;
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      failures.set(key, error);
+    }
   }
   params.signal?.throwIfAborted();
-  const liveOutcomes = await Promise.allSettled([...liveBindings.values()].map(async (binding) => {
-    if (!binding.isCurrent()) return false;
-    await params.applyLiveCredentialBoundary({
-      ...binding,
-      executionAuthority: params.executionAuthority,
-      ...(params.signal ? { signal: params.signal } : {}),
-    });
-    return true;
-  }));
-  const liveFailure = liveOutcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
-  if (liveFailure) throw liveFailure.reason;
-  params.signal?.throwIfAborted();
-  return {
-    acknowledgeable: true,
-    appliedBindingCount: liveOutcomes.filter((outcome) => outcome.status === 'fulfilled' && outcome.value).length,
-  };
+  for (const [target, keys] of planned.keysByTarget) {
+    if ([...keys].every(key => !failures.has(key))) params.catchUp?.onReconciled?.(target);
+  }
+  if (failures.size > 0) throw selectReportedReconciliationFailure([...failures.values()]);
+  return { acknowledgeable: true, appliedBindingCount };
 }
 
-/**
- * Reconcile one newly reachable runtime target against the latest direct-profile projection.
- * Registration replay targets only the newly reachable runtime. The existing live refresh owner
- * remains the only direct-credential effect.
- */
+/** A registration uses the same account delivery pass as a projection, with passive authority. */
 export async function reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget(params: Readonly<{
   target: ConnectedServiceGenerationRuntimeTarget;
-  resolveCredentialBoundary: (
-    serviceId: ConnectedServiceId,
-    profileId: string,
-  ) => ConnectedServiceProjectedCredentialBoundary;
-  applyLiveCredentialBoundary: (input: ConnectedServiceExternalCredentialUpdate) => Promise<void>;
-  executionAuthority: ConnectedServiceGenerationExecutionAuthority;
+  resolveCredentialBoundary: ResolveCredentialBoundary;
+  applyLiveCredentialBoundary: DirectCredentialApplication;
   isCurrent?: () => boolean;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ appliedBindingCount: number }>> {
-  params.signal?.throwIfAborted();
-  if (params.isCurrent && !params.isCurrent()) return { appliedBindingCount: 0 };
-  const bindings = new Map<string, Readonly<{
-    serviceId: ConnectedServiceId;
-    profileId: string;
-    credentialBoundary: ConnectedServiceProjectedCredentialBoundary;
-  }>>();
-  for (const binding of params.target.activeBindings) {
-    if (binding.groupId !== null) continue;
-    const credentialBoundary = params.resolveCredentialBoundary(binding.serviceId, binding.profileId);
-    // A present exact-0.2.1 credential remains valid but has no CAS revision to compare.
-    if (
-      credentialBoundary.status === 'present'
-      && credentialBoundary.revisionSemantics === 'legacy_unfenced'
-    ) continue;
-    if (
-      credentialBoundary.status === 'present'
-      && credentialBoundary.credentialRevision === (binding.credentialRevision ?? null)
-    ) continue;
-    bindings.set(`${binding.serviceId}\0${binding.profileId}`, {
-      serviceId: binding.serviceId,
-      profileId: binding.profileId,
-      credentialBoundary,
-    });
-  }
-  let appliedBindingCount = 0;
-  for (const binding of bindings.values()) {
-    params.signal?.throwIfAborted();
-    if (params.isCurrent && !params.isCurrent()) break;
-    await params.applyLiveCredentialBoundary({
-      ...binding,
-      executionAuthority: params.executionAuthority,
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.isCurrent ? { isCurrent: params.isCurrent } : {}),
-    });
-    appliedBindingCount += 1;
-  }
-  params.signal?.throwIfAborted();
+  const { appliedBindingCount } = await reconcileConnectedServiceDirectCredentialRevisions({
+    credentialBoundaries: [],
+    listRuntimeTargets: () => [params.target],
+    isCurrentRuntimeTarget: () => params.isCurrent?.() !== false,
+    catchUp: { resolveCredentialBoundary: params.resolveCredentialBoundary, includes: () => true },
+    applyLiveCredentialBoundary: params.applyLiveCredentialBoundary,
+    executionAuthority: 'passive_projection',
+    signal: params.signal,
+  });
   return { appliedBindingCount };
 }
 

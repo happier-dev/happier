@@ -928,9 +928,9 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
-  async handleExternalCredentialUpdate(input: ConnectedServiceExternalCredentialUpdate): Promise<void> {
+  async handleExternalCredentialUpdate(input: ConnectedServiceExternalCredentialUpdate): Promise<void | 'superseded'> {
     input.signal?.throwIfAborted();
-    if (input.isCurrent?.() === false) return;
+    if (input.isCurrent?.() === false) return 'superseded';
     const profileId = String(input.profileId ?? '').trim();
     if (!profileId) return;
     const binding = { serviceId: input.serviceId, profileId } satisfies BoundProfile;
@@ -954,7 +954,7 @@ export class ConnectedServiceRefreshCoordinator {
         ...(input.signal ? { signal: input.signal } : {}),
       })).get(profileId);
       input.signal?.throwIfAborted();
-      if (input.isCurrent?.() === false) return;
+      if (input.isCurrent?.() === false) return 'superseded';
       const sessionTargets = listSessionTargets().filter((target) => observedTargetKeys.has(target.runtimeIdentityKey));
       if (sessionTargets.length === 0) return;
       if (!health || health.kind === 'unknown') {
@@ -991,7 +991,7 @@ export class ConnectedServiceRefreshCoordinator {
     ));
     const result = await this.rematerializeTargetsForBindingDetailed(binding, targets, input);
     input.signal?.throwIfAborted();
-    if (input.isCurrent?.() === false) return;
+    if (input.isCurrent?.() === false) return 'superseded';
     const affectedTargets = listSessionAuthUpdatedTargets(result.rematerializedTargets);
     if (affectedTargets.length > 0) {
       const application = await this.params.onAuthUpdated?.({
@@ -1005,7 +1005,6 @@ export class ConnectedServiceRefreshCoordinator {
       input.signal?.throwIfAborted();
       const current = input.isCurrent?.() !== false;
       this.settleAuthUpdatedApplication(binding, current ? credentialRevision : null, application);
-      if (!current) return;
     }
     for (const failure of result.failedTargets) {
       const classification = classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh(failure.diagnostic);
