@@ -348,7 +348,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                     if (providerRpc && providerMethod) {
                         const machineId = payload.method.slice(0, -providerMethod.length - 1);
                         return { ok: true, result: await providerRpc.machineRpc({ machineId, serverId,
-                            method: providerMethod, payload: payload.params }) };
+                            method: providerMethod, payload: payload.params, notifyContinuation: async () => {} }) };
                     }
                     // The existing selector acquires the selected Machine's Agent/plugin catalog.
                     if (payload.method.endsWith(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)) {
@@ -741,9 +741,11 @@ describe('browser sign-in with a shared Home', () => {
             const sheet = await renderScreen(<PortableSetup credentials={fixture.credentials} service={openRouter}
                 {...(reconnectAccountId ? { reconnectAccountId } : { sheet: true })} onCancel={() => {}} />);
             try {
-                await vi.waitFor(() => expect(sheet.findHostByTestId('connected-account-oauth:start')?.props.disabled,
-                    sheet.getTextContent()).toBe(false));
-                await sheet.pressByTestIdAsync('connected-account-oauth:start');
+                if (!reconnectAccountId) {
+                    await vi.waitFor(() => expect(sheet.findHostByTestId('connected-account-oauth:start')?.props.disabled,
+                        sheet.getTextContent()).toBe(false));
+                    await sheet.pressByTestIdAsync('connected-account-oauth:start');
+                }
                 await vi.waitFor(() => expect(sheet.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
                 await sheet.pressByTestIdAsync('connected-account-oauth:open');
                 await vi.waitFor(() => expect(open).toHaveBeenCalled());
