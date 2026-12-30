@@ -6633,6 +6633,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const outstanding = store?.readOutstandingRequest?.(params.requestId) ?? null;
     const target = readExecutionRunParentSessionPermissionResponseTarget(outstanding?.responseTarget);
     const ownsOccurrenceApproval = store === controller.standalonePermissionRequestStore && isOccurrenceApproval(outstanding);
+    // A turn the Agent started by itself has no input; its question belongs to that report.
+    const report = controller.detachedReport?.turn;
+    const ownsReportRequest = report?.state === 'active'
+      && (outstanding?.turnId === undefined ? !controller.turnInFlight : outstanding.turnId === report.turnId);
     if (
       !store?.completeRequest
       || !target
@@ -6643,7 +6647,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || target.backendId !== run.backendId
       || target.controllerOccurrenceId !== controller.controllerOccurrenceId
       || !this.isExactExecutionRunPermissionRequestIdentity(params.requestId, target)
-      || (!ownsOccurrenceApproval && (!controller.turnInFlight || !interaction?.turnId
+      || (!ownsOccurrenceApproval && !ownsReportRequest && (!controller.turnInFlight || !interaction?.turnId
         || (controller.currentInputTurn && (interaction.turnId !== controller.currentInputTurn.turnId
           || !controller.currentInputTurn.inputIds.includes(interaction.localInputId)))))
     ) {
