@@ -288,7 +288,14 @@ export function FieldValueInput(props: Readonly<{
     /** The input's own test id (the element itself carries `testID`). */
     fieldTestID?: string;
     accessibilityLabel: string;
+    accessibilityHint?: string;
+    /** Visible unit beside a number; never part of the value. */
+    unit?: string;
+    /** A bounded value (a percentage) can be narrower than the field box. */
+    fieldStyle?: FieldValueItemProps['fieldStyle'];
     error?: string | null;
+    /** The refusal is drawn by the surrounding row: the box is only marked invalid. */
+    invalid?: boolean;
     disabled?: boolean;
 }>) {
     const kind = props.kind ?? 'text';
@@ -296,6 +303,7 @@ export function FieldValueInput(props: Readonly<{
         kind, signed: false, allowEmpty: props.allowEmpty });
     return (
         <FieldValueInputView field={field} inputTestID={props.fieldTestID} kind={kind} signed={false} placeholder={props.placeholder}
-            accessibilityLabel={props.accessibilityLabel} disabled={props.disabled === true} error={props.error} />
+            accessibilityLabel={props.accessibilityLabel} description={props.accessibilityHint} unit={props.unit} style={props.fieldStyle}
+            disabled={props.disabled === true} error={props.error} invalid={props.invalid} />
     );
 }

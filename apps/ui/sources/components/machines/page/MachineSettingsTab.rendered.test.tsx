@@ -80,6 +80,7 @@ const { PresentedDetailNavigationProvider } =
   await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
 const { prepareSessionDraftPersistenceStorage } =
   await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { t } = await import('@/text');
 const { Modal } = await import('@/modal');
 const { PolicyValueSelect } = await import('@/components/machines/policy/PolicyValueSelect');
@@ -99,7 +100,7 @@ afterEach(() => {
   probe.page = undefined;
 });
 
-async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean; sharedRole?: 'use' | 'manage'; madeByHome?: boolean }> = {}) {
+async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean; sharedRole?: 'use' | 'manage'; madeByHome?: boolean; pools?: boolean }> = {}) {
   const serverId = 'srv_machine_settings';
   await prepareSessionDraftPersistenceStorage();
   const custodianAccountId = options.shared ? 'other-account' : 'account-a';
@@ -129,7 +130,7 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
       if (path === '/v1/account/encryption/currentness')
         return Response.json(createPlainAccountEncryptionCurrentnessFixture());
       if (path === '/v1/features' || path === '/v1/features/authenticated')
-        return Response.json(createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } },
+        return Response.json(createRootLayoutFeaturesResponse({ features: { browser: { enabled: true }, ...(options.pools ? { machines: { enabled: true, pools: { enabled: true } } } : {}) },
           ...(options.madeByHome ? { capabilities: { serverRelease: { version: '0.3.0' }, guestCli: {
             source: 'home-payload', line: '0.3', channel: 'publicdev',
             payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/a' }],
@@ -357,4 +358,23 @@ it('Settings says why tmux cannot be chosen once the Terminal page has found it 
   });
   expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('machine.tmux.notDetectedMessage'));
   expect(terminalSelect(screen).props.selectedId).not.toBe('tmux');
+});
+
+it('Settings saves from which CPU use pool work goes elsewhere, and says it only on a Home with machine pools', async () => {
+  const field = 'machine-busy-limits-maximumCpuBusyPercent.field';
+  const without = await mountSettings();
+  await vi.waitFor(() => expect(without.findByTestId('machine-settings-browser')).not.toBeNull());
+  expect(without.findByTestId('machine-busy-limits')).toBeNull();
+  await without.unmount();
+
+  // The App keeps a Home's feature answer; the same Home now answers with pools.
+  resetServerFeaturesClientForTests();
+  const screen = await mountSettings({ pools: true, metadata: { happyCliVersion: '0.3.0' } });
+  await vi.waitFor(() => expect(screen.findByTestId('machine-busy-limits')).not.toBeNull());
+  await vi.waitFor(() => expect(screen.findByTestId(field)).not.toBeNull());
+  expect(screen.findByTestId(field)?.props.value).toBe('90');
+  probe.rpc.mockClear();
+  await act(async () => { screen.changeTextByTestId(field, '75'); });
+  await act(async () => { screen.findByTestId(field)?.props.onBlur(); });
+  await vi.waitFor(() => expect(JSON.stringify(probe.rpc.mock.calls)).toContain('{"capacity":{"maximumCpuBusyPercent":75}}'));
 });

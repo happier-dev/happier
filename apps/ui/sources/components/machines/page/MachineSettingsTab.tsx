@@ -13,6 +13,7 @@ import {
 } from '@/components/machines/security/useMachineAgentsRunAs';
 import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
 import { describeMachineAlertsCard } from '@/components/machines/vitals/machineAlertsPresentation';
+import { MachineBusyLimitsCard } from '@/components/machines/resources/MachineBusyLimitsCard';
 import { MachineMonitoringCard } from '@/components/machines/vitals/MachineMonitoringCard';
 import { MachineTerminalCard } from '@/components/machines/terminal/MachineTerminalCard';
 import {
@@ -129,6 +130,8 @@ function MachineSettingsBody(
       router.push(`/approvals/${encodeURIComponent(artifactId)}` as never),
   });
   const browserEnabled = useFeatureDecision('browser', { scopeKind: 'spawn', serverId })?.state === 'enabled';
+  // Only a machine pool places work by these limits.
+  const poolsEnabled = useFeatureDecision('machines.pools', { scopeKind: 'spawn', serverId })?.state === 'enabled';
   const runAsChoices = agentsRunAsChoices();
   const runAsLabel = runAsChoices.find(
     (choice) => choice.id === runAs.value,
@@ -267,6 +270,7 @@ function MachineSettingsBody(
           machineId={machineId}
           machineName={props.machineName}
         />
+        {poolsEnabled ? <MachineBusyLimitsCard serverId={serverId} machineId={machineId} /> : null}
         <MachineMonitoringCard serverId={serverId} machineId={machineId} />
       </ItemGroup>
 

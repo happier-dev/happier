@@ -431,6 +431,8 @@ export const english = {
             freshCopies: "One clean folder per checkout, kept between runs.",
             removeCopy: ({ name }: { name: string }) => `Remove ${name}…`,
             acceptWork: "Your Projects can send their scripts here.",
+            busyTitle: "When this machine is busy",
+            busy: "Automatic work from a machine pool goes to another machine or waits. What you start yourself still runs here. A pool can set its own limits.",
             monitoring: "Reads CPU, memory and disk.",
             monitoringReads: "Reads",
             guard: "Pauses idle sessions to free memory.",
