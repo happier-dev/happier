@@ -76,7 +76,7 @@ async function describeApprovalPrompt(
     return await describeActionSummaryPrompt(actionId, actionArgs ? () => actionArgs : getInput, prompt);
   }
   const { canRequestApprovalPage, describeApprovalActionFields, isApprovalPageAccessRow } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
-  if (canRequestApprovalPage(actionId)) {
+  if (canRequestApprovalPage(actionId, getInput?.())) {
     // The host fills in a copied page and the Account's network choice; the typed command knows neither.
     const preview = await readPreview?.();
     const { actionArgs } = readRecord(preview);

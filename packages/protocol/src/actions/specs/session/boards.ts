@@ -6,11 +6,17 @@ import { SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1, SESSION_BOARD_ACTION_OUTPUT_SCHE
 import { SESSION_BOARD_GET_CLI_PROJECTION, SESSION_BOARD_ITEM_REMOVE_CLI_PROJECTION, SESSION_BOARD_ITEM_UPSERT_CLI_PROJECTION, SESSION_BOARD_LAYOUT_UPDATE_CLI_PROJECTION, SESSION_VISUAL_DESTINATION_HINT } from '../sessionBoardCli.js';
 import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '../../../sessions/board/actionIds.js';
 import { describeSessionVisualApprovalSummary } from '../definition.js';
+import { widgetPageChangeNeedsReviewV1 } from '../../../widgets/widgetPageChangeV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../definition.js';
 
 export const WORK_BOARD_ACTION_TITLES: Readonly<Record<WorkBoardActionIdV1, string>> = {
   'boards.list': 'List Boards',
   'boards.apply': 'Edit Board',
+};
+
+const deletesBoard = (input: unknown): boolean => {
+  const parsed = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(input);
+  return !parsed.success || parsed.data.intent.kind === 'delete';
 };
 
 function workBoardIntentNeedsReview(input: unknown): boolean {
@@ -23,7 +29,8 @@ function workBoardIntentNeedsReview(input: unknown): boolean {
 export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORK_BOARD_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => ({
   id, approval: { result: 'required' },
   ...(id === 'boards.apply' ? {
-    safetyForInput: (input: unknown) => workBoardIntentNeedsReview(input) ? 'danger' as const : 'safe' as const,
+    approvalPresentation: { technicalInputPaths: ['intent.ref', 'intent.instance.id', 'expectedPages'] },
+    safetyForInput: (input: unknown) => deletesBoard(input) || widgetPageChangeNeedsReviewV1('boards.apply', input) ? 'danger' as const : 'safe' as const,
     approvalPolicy: {
       uiConfirmation: 'direct' as const,
       uiConfirmationForInput: workBoardIntentNeedsReview,

@@ -4365,6 +4365,44 @@ describe('isApprovalRequiredByActionsSettings', () => {
     ).toBe(false);
   });
 
+  it('asks an agent wherever a request places a page, and keeps other layout edits and a person’s press direct', () => {
+    const agent = { surface: 'agent', authority: 'account_automation' } as const;
+    const account = { serverId: 'home', accountId: 'account' };
+    const page = { v: 1, id: 'page', name: 'Page', inputs: { fields: [] }, inputSchema: { type: 'object' }, provenance: { source: { kind: 'authored' } },
+      sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, body: { kind: 'html', source: { v: 1, entrypoint: 'index.html',
+        files: { 'index.html': { mime: 'text/html', contentBase64: 'PGgxPlJlc3VsdDwvaDE+' } } } } };
+    const instance = (definition: unknown) => ({ v: 1, id: 'placed', definition, bindings: {} });
+    const group = (definition: unknown) => ({ kind: 'group', id: 'group', children: [{ kind: 'widget', instance: instance(definition) }] });
+    const surface = { ...account, owner: { kind: 'workBoard', boardId: 'b1' } };
+    const ref = { surface, instanceId: 'placed' };
+    const placements: readonly (readonly [ActionId, (definition: unknown) => unknown])[] = [
+      ['home.hub.layout.update', definition => ({ intent: { kind: 'widget_add', instance: instance(definition) } })],
+      ['home.hub.layout.update', definition => ({ intent: { kind: 'add', instance: instance(definition) } })],
+      ['home.hub.layout.update', definition => ({ intent: { kind: 'group_add', group: group(definition) } })],
+      ['boards.apply', definition => ({ intent: { kind: 'widget_add', boardId: 'b1', ref, instance: instance(definition) } })],
+      ['widgets.item.add', definition => ({ surface: { ...account, owner: { kind: 'companion', sessionId: 'session' } }, instance: instance(definition) })],
+    ];
+    const asks = (actionId: ActionId, input: unknown, context: ActionExecutorContext = agent, settings = EMPTY_SETTINGS) => {
+      const spec = getActionSpec(actionId);
+      expect(spec.inputSchema.safeParse(input).success, JSON.stringify(input)).toBe(true);
+      return resolveActionApprovalRouting({ actionId, spec, input, context, settings }).required;
+    };
+    for (const [actionId, place] of placements) {
+      for (const definition of [{ kind: 'inline', definition: page }, { kind: 'artifact', artifactId: 'saved' }]) {
+        expect.soft(asks(actionId, place(definition)), actionId).toBe(true);
+        expect.soft(asks(actionId, place(definition), { surface: 'ui', authority: 'present_user' }), actionId).toBe(false);
+        expect.soft(asks(actionId, place(definition), agent, normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } })), actionId).toBe(false);
+      }
+      expect.soft(asks(actionId, place({ kind: 'builtin', id: 'changes' })), actionId).toBe(false);
+    }
+    for (const [network, expected] of [[{ network: 'open' }, true], [{ network: 'none' }, false]] as const) {
+      expect.soft(asks('home.hub.layout.update', { intent: { kind: 'network', instanceId: 'placed', network } })).toBe(expected);
+      expect.soft(asks('boards.apply', { intent: { kind: 'widget_network', boardId: 'b1', ref, network } })).toBe(expected);
+    }
+    expect.soft(asks('boards.apply', { intent: { kind: 'widget_move', boardId: 'b1', ref, toIndex: 0 } })).toBe(false);
+    expect.soft(asks('home.hub.layout.update', { intent: { kind: 'widget_size', instanceId: 'placed', size: 'wide' } })).toBe(false);
+  });
+
   it('admits personal Companion placement while retaining shared Board approval and explicit Ask', () => {
     const actionId = 'widgets.item.add';
     const spec = getActionSpec(actionId);

@@ -7,6 +7,9 @@ import { projectWidgetAreaReadExceptionV1 } from './widgetAreaReadFailureV1.js';
 import { projectWidgetDefinitionForSharedPublicationV1, readWidgetDefinitionNetworkOverrideV1, type WidgetDefinitionV1 } from './widgetDefinitionV1.js';
 import { intersectUiSurfaceNetworkPoliciesV1, normalizeUiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import type { WidgetInstanceV1, WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
+import type { WidgetLayoutGroupV1 } from './widgetLayoutItemV1.js';
+import type { HomeHubLayoutIntent } from '../home/homeHubLayoutV1.js';
+import type { WorkBoardIntentV1 } from '../boards/workBoardV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { isPublicProfileWidgetSurfaceV1 } from './widgetPublicProfileAdmissionV1.js';
 
@@ -38,20 +41,16 @@ function captureStoredNetwork<T extends WidgetInstanceV1>(instance: T, definitio
     ? { ...instance, networkOverride: network } : instance;
 }
 
-/** A group's pages are captured like one placed widget, so its review names their network and Actions. */
-export async function prepareWidgetGroupPublicationV1(
-  deps: Pick<ActionExecutorDeps, 'widgetAccountScope' | 'widgetDefinitionArtifacts'>,
-  input: unknown, context: ActionExecutorContext,
-): Promise<Readonly<{ ok: true; input: ReturnType<(typeof WidgetInstanceActionInputSchemasV1)['widgets.group.add']['parse']> }> | ActionExecuteFailure> {
-  const parsed = WidgetInstanceActionInputSchemasV1['widgets.group.add'].safeParse(input);
-  if (!parsed.success) return failure('invalid_parameters');
-  const args = parsed.data;
-  const { expectedPages, ...rest } = args;
-  const ids = [...new Set(args.group.children.flatMap(({ instance }) =>
+/** Placed pages keep the network their definitions have at the review, which names it with their Actions. */
+async function preparePlacedPages(
+  deps: Pick<ActionExecutorDeps, 'widgetAccountScope' | 'widgetDefinitionArtifacts'>, surface: WidgetSurfaceRefV1,
+  instances: readonly WidgetInstanceV1[], expectedPages: readonly WidgetExpectedPageV1[] | undefined, context: ActionExecutorContext,
+): Promise<Readonly<{ ok: true; instances: readonly WidgetInstanceV1[]; pages: Readonly<{ expectedPages?: WidgetExpectedPageV1[] }> }> | ActionExecuteFailure> {
+  const ids = [...new Set(instances.flatMap(instance =>
     instance.definition.kind === 'artifact' ? [instance.definition.artifactId] : []))];
   const definitions = new Map<string, WidgetDefinitionV1>();
   if (ids.length > 0) {
-    const scope = readWidgetActionAccountScopeAdmissionV1(deps, args.surface, context);
+    const scope = readWidgetActionAccountScopeAdmissionV1(deps, surface, context);
     if (!scope.ok) return scope;
     const port = deps.widgetDefinitionArtifacts;
     if (!port) return failure('widget_definition_unavailable');
@@ -67,10 +66,43 @@ export async function prepareWidgetGroupPublicationV1(
   }
   const admitted = admitExpectedPages([...definitions.values()], expectedPages);
   if (!admitted.ok) return admitted;
-  const children = args.group.children.map(child => ({ ...child, instance: captureStoredNetwork(child.instance,
-    child.instance.definition.kind === 'inline' ? child.instance.definition.definition
-      : child.instance.definition.kind === 'artifact' ? definitions.get(child.instance.definition.artifactId) ?? null : null, args.surface) }));
-  return { ok: true, input: { ...rest, group: { ...args.group, children }, ...admitted.pages } };
+  return { ok: true, pages: admitted.pages, instances: instances.map(instance => captureStoredNetwork(instance,
+    instance.definition.kind === 'inline' ? instance.definition.definition
+      : instance.definition.kind === 'artifact' ? definitions.get(instance.definition.artifactId) ?? null : null, surface)) };
+}
+
+/** A group's pages are captured like one placed widget. */
+export async function prepareWidgetGroupPublicationV1(
+  deps: Pick<ActionExecutorDeps, 'widgetAccountScope' | 'widgetDefinitionArtifacts'>,
+  input: unknown, context: ActionExecutorContext,
+): Promise<Readonly<{ ok: true; input: ReturnType<(typeof WidgetInstanceActionInputSchemasV1)['widgets.group.add']['parse']> }> | ActionExecuteFailure> {
+  const parsed = WidgetInstanceActionInputSchemasV1['widgets.group.add'].safeParse(input);
+  if (!parsed.success) return failure('invalid_parameters');
+  const { expectedPages, ...args } = parsed.data;
+  const prepared = await preparePlacedPages(deps, args.surface, args.group.children.map(child => child.instance), expectedPages, context);
+  if (!prepared.ok) return prepared;
+  return { ok: true, input: { ...args, group: withInstances(args.group, prepared.instances), ...prepared.pages } };
+}
+
+const withInstances = (group: WidgetLayoutGroupV1, instances: readonly WidgetInstanceV1[]): WidgetLayoutGroupV1 =>
+  ({ ...group, children: group.children.map((child, index) => ({ ...child, instance: instances[index]! })) });
+
+type LayoutInput = Readonly<{ intent: HomeHubLayoutIntent | WorkBoardIntentV1; expectedPages?: readonly WidgetExpectedPageV1[] }>;
+
+/** A layout request that places a page is prepared like the widget Action for the same placement. */
+export async function prepareWidgetLayoutPublicationV1<T extends LayoutInput>(
+  deps: Pick<ActionExecutorDeps, 'widgetAccountScope' | 'widgetDefinitionArtifacts'>,
+  input: T, surface: WidgetSurfaceRefV1, context: ActionExecutorContext,
+): Promise<Readonly<{ ok: true; input: T }> | ActionExecuteFailure> {
+  const { expectedPages, ...args } = input;
+  const { intent } = args;
+  if (intent.kind !== 'widget_add' && intent.kind !== 'add' && intent.kind !== 'group_add') return { ok: true, input };
+  const prepared = await preparePlacedPages(deps, surface,
+    intent.kind === 'group_add' ? intent.group.children.map(child => child.instance) : [intent.instance], expectedPages, context);
+  if (!prepared.ok) return prepared;
+  const placed = intent.kind === 'group_add' ? { ...intent, group: withInstances(intent.group, prepared.instances) }
+    : { ...intent, instance: prepared.instances[0]! };
+  return { ok: true, input: { ...args, intent: placed, ...prepared.pages } as T };
 }
 
 /** Copies capture stored egress before admission; Session publication also captures the body. */

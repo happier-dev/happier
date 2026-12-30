@@ -53,9 +53,9 @@ function withoutMembership(intent: WorkBoardIntentV1): WorkBoardIntentV1 {
 }
 
 function isSameWorkBoardSave(left: WorkBoardIntentV1, right: WorkBoardIntentV1): boolean {
-    // The Action admits an omitted Add size as the Board's default.
+    // The Action admits an omitted Add size as the Board's default and fills in the network of an added page.
     const normalized = (intent: WorkBoardIntentV1) => intent.kind === 'widget_add'
-        ? { ...intent, size: intent.size ?? WIDGET_SIZE_POLICY_V1.workBoard.defaultSize }
+        ? { ...intent, size: intent.size ?? WIDGET_SIZE_POLICY_V1.workBoard.defaultSize, instance: { ...intent.instance, networkOverride: undefined } }
         : withoutMembership(intent);
     return sameStrictJsonValue(normalized(left), normalized(right), { omitUndefinedObjectMembers: true });
 }

@@ -7413,6 +7413,13 @@ names its Actions from there (its network is captured into the placement itself)
 that asks for something else by then is refused with `approval_stale`. A Session
 Board copy needs none, because its request carries the page itself.
 
+An Agent asks before it places an HTML page or gives a placed one more network,
+whichever Action carries the change: `widgetPageChangeV1.ts` reads the widget
+Actions, `home.hub.layout.update` and `boards.apply` with one rule, and those two
+prepare and show their pages the same way. A saved widget counts as a page,
+because its content isn't in the request. Built-in and plugin widgets, moving,
+sizing and closing the network follow each Action's own default.
+
 Saved groups use the `widgets.fragment.*` lifecycle and `widgets.group.add` to
 insert independent copies through one atomic layout intent. They preserve group
 options and child definitions, bindings and sizes, while allocating fresh group

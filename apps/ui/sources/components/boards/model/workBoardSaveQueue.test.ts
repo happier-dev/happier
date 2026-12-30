@@ -180,6 +180,16 @@ describe('WorkBoard Account Artifact save queue', () => {
         expect(store.getBoard('b1')?.widgets?.map(item => item.instance.id)).toEqual(['lost-ack']);
         expect(b.rows.get('b1')?.revision.bodyVersion).toBe(2);
     });
+    it('recognizes a failed page add by its request once the Action has filled in the network', async () => {
+        const b = boundary();
+        const instance = { v: 1, id: 'page', definition: { kind: 'artifact', artifactId: 'saved' }, bindings: {} } as const;
+        const intent = { kind: 'widget_add', boardId: 'b1', instance,
+            ref: { surface: { serverId: 'home-a', accountId: 'owner', owner: { kind: 'workBoard', boardId: 'b1' } }, instanceId: instance.id } } as const;
+        b.offline(true);
+        expect(await b.store.queue.dispatch({ ...intent, instance: { ...instance, networkOverride: { network: 'open' } } })).toMatchObject({ status: 'unknown' });
+        expect(b.store.queue.failureFor(intent)).toBe(b.store.queue.getState().failures[0]);
+        expect(b.store.queue.failureFor({ ...intent, instance: { ...instance, id: 'other' } })).toBeUndefined();
+    });
     it.each(['before_retry', 'during_retry'] as const)('reconciles one add when its original write commits %s', async lateCommit => {
         const b = boundary();
         let original: Parameters<typeof b.transport.update>[0] | undefined;

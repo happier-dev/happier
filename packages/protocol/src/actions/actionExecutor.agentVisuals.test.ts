@@ -10,6 +10,7 @@ import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessio
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from './actionSettings.js';
 import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 
+import { createWorkBoardArtifactPortV1 } from '../boards/workBoardArtifactV1.js';
 import { createWorkBoardArtifactBoundary } from '../boards/workBoardArtifactV1.testkit.js';
 import { createHomeHubArtifactPortV1 } from '../home/homeHubArtifactV1.js';
 import { createWidgetActionInputResolverV1 } from '../widgets/widgetActionInputResolverV1.js';
@@ -148,7 +149,7 @@ describe('agent visuals through canonical Action admission', () => {
       status: 'executed', execution: { ok: true, result: { result: { outcome: 'created' } } } });
   });
 
-  it.each(['widgets.item.add', 'widgets.group.add'] as const)('names what a saved page may do and places only that page through %s', async actionId => {
+  it.each(['widgets.item.add', 'widgets.group.add', 'home.hub.layout.update', 'boards.apply'] as const)('names what a saved page may do and places only that page through %s', async actionId => {
     const account = { serverId: 'home', accountId: 'account' };
     const surface = { ...account, owner: { kind: 'home' as const } };
     const body = (actions: readonly string[]) => ({ kind: 'html', source: html({}).source.source,
@@ -157,21 +158,29 @@ describe('agent visuals through canonical Action admission', () => {
       const transport = createWorkBoardArtifactBoundary().forAccount(account.accountId);
       const definitions = createWidgetDefinitionArtifactPortV1(transport, { accountId: account.accountId });
       const homeHubArtifacts = createHomeHubArtifactPortV1(transport, { accountId: account.accountId });
+      const workBoardArtifacts = createWorkBoardArtifactPortV1(transport);
+      const boardId = '22222222-2222-4222-8222-222222222222';
+      await workBoardArtifacts.apply({ kind: 'create', board: { id: boardId, name: 'Board' } });
       const saved = await definitions.create(WidgetDefinitionV1Schema.parse({ v: 1, id: 'saved-page', name: 'Look up', inputs: { fields: [] },
         inputSchema: { type: 'object', additionalProperties: false }, sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
         body: savedBody, provenance: { source: { kind: 'authored' } } }));
-      const host = harness('allowed', { widgetAccountScope: () => account, widgetDefinitionArtifacts: definitions, homeHubArtifacts,
+      const host = harness('allowed', { widgetAccountScope: () => account, widgetDefinitionArtifacts: definitions, homeHubArtifacts, workBoardArtifacts,
         readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
         widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async () => saved, readContext: async () => ({}),
           readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [] }) });
       const instance = { v: 1, id: 'placed', definition: { kind: 'artifact', artifactId: saved.id }, bindings: {} };
+      const group = { kind: 'group', id: 'group', width: 'full', frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance }] };
       expect(await host.executor.execute(actionId, actionId === 'widgets.item.add' ? { surface, instance }
-        : { surface, group: { kind: 'group', id: 'group', width: 'full', frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance }] } }, context))
+        : actionId === 'widgets.group.add' ? { surface, group }
+        : actionId === 'home.hub.layout.update' ? { intent: { kind: 'group_add', group } }
+        : { intent: { kind: 'widget_add', boardId, instance,
+          ref: { surface: { ...account, owner: { kind: 'workBoard', boardId } }, instanceId: instance.id } } }, context))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       const shown = describeApprovalRequestFields(host.approval!).rows;
       if (change) await definitions.update(saved.id, change);
       const answered = await host.decide('approve');
-      return { shown, answered, approval: host.approval, placed: JSON.stringify((await homeHubArtifacts.read()).items).includes(saved.id) };
+      return { shown, answered, approval: host.approval, placed: JSON.stringify([(await homeHubArtifacts.read()).items,
+        (await workBoardArtifacts.read()).boards]).includes(saved.id) };
     };
     const same = await place({ name: 'Look up messages' });
     expect(same.shown).toContainEqual(expect.objectContaining({ title: 'Network', value: 'Only https://api.example.com' }));
@@ -189,6 +198,27 @@ describe('agent visuals through canonical Action admission', () => {
     expect(opened.shown.some(row => row.kind === 'value' && row.title === 'Network')).toBe(false);
     expect(opened.approval).toMatchObject({ status: 'failed', execution: { errorCode: 'approval_stale' } });
     expect(opened.placed).toBe(false);
+  });
+
+  it('asks an agent before a placed page gets more network from a Home layout edit, not for the same or less', async () => {
+    const account = { serverId: 'home', accountId: 'account' };
+    const homeHubArtifacts = createHomeHubArtifactPortV1(createWorkBoardArtifactBoundary().forAccount(account.accountId), { accountId: account.accountId });
+    const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'page', name: 'Page', inputs: { fields: [] },
+      inputSchema: { type: 'object', additionalProperties: false }, sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+      body: { kind: 'html', source: html({}).source.source }, provenance: { source: { kind: 'authored' } } });
+    await homeHubArtifacts.apply({ kind: 'widget_add', instance: { v: 1, id: 'placed', definition: { kind: 'inline', definition }, bindings: {},
+      networkOverride: { networkOrigins: ['https://api.example.com'] } } });
+    const host = harness('allowed', { widgetAccountScope: () => account, homeHubArtifacts, readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) });
+    const change = (network: unknown) => host.executor.execute('home.hub.layout.update', { intent: { kind: 'network', instanceId: 'placed', network } }, context);
+    for (const network of [{ networkOrigins: ['https://api.example.com'] }, { network: 'none' }]) {
+      const result = await change(network);
+      expect(result).toMatchObject({ ok: true });
+      expect(result).not.toMatchObject({ result: { kind: 'approval_request_created' } });
+    }
+    expect(await change({ network: 'open' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(describeApprovalRequestFields(host.approval!).rows).toContainEqual(expect.objectContaining({ title: 'Network', value: 'Any site' }));
+    expect(await host.executor.execute('home.hub.layout.update', { intent: { kind: 'move_to', sectionId: 'placed', position: { nativeIndex: 0 } } }, context))
+      .not.toMatchObject({ result: { kind: 'approval_request_created' } });
   });
 
   it('creates a shared turn’s HTML visual with a declared Action', async () => {

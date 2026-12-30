@@ -8,6 +8,8 @@ import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { WidgetSizeV1Schema } from '../../widgets/widgetPresentationV1.js';
 import { WidgetLayoutGroupV1Schema } from '../../widgets/widgetLayoutItemV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { widgetPageChangeNeedsReviewV1 } from '../../widgets/widgetPageChangeV1.js';
+import { WidgetExpectedPagesV1Schema } from '../../widgets/actionsV1.js';
 
 export const HOME_HUB_LAYOUT_UPDATE_ACTION_ID = 'home.hub.layout.update';
 export const HOME_HUB_LAYOUT_ACTION_IDS = ['home.hub.layout.get', HOME_HUB_LAYOUT_UPDATE_ACTION_ID, 'home.reachNudge.dismiss'] as const;
@@ -19,7 +21,10 @@ export { HomeHubLayoutIntentSchema };
 export type { HomeHubLayoutIntent } from '../../home/homeHubLayoutV1.js';
 
 export const HomeHubLayoutGetInputSchema = lazyZodSchema(() => z.strictObject({}));
-export const HomeHubLayoutUpdateInputSchema: z.ZodMiniObject<{ intent: typeof HomeHubLayoutIntentSchema }, z.core.$strict> = lazyZodSchema(() => z.strictObject({ intent: HomeHubLayoutIntentSchema }));
+export const HomeHubLayoutUpdateInputSchema: z.ZodMiniObject<{
+  intent: typeof HomeHubLayoutIntentSchema;
+  expectedPages: z.ZodMiniOptional<typeof WidgetExpectedPagesV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({ intent: HomeHubLayoutIntentSchema, expectedPages: z.optional(WidgetExpectedPagesV1Schema) }));
 export const HomeReachNudgeDismissInputSchema = lazyZodSchema(() => z.strictObject({ homeServerId: z.string().check(z.trim(), z.minLength(1)) }));
 export const HomeReachNudgeDismissResultSchema = lazyZodSchema(() => z.strictObject({ homeIdentityId: z.string().check(z.minLength(1)), dismissed: z.literal(true) }));
 const builtinSectionSchema = lazyZodSchema(() => z.strictObject({ id: sectionId, kind: z.literal('builtin'), hidden: z.boolean(), hideable: z.boolean(), frameStyle: z.optional(z.enum(['card', 'plain'])) }));
@@ -151,6 +156,7 @@ function createHomeHubLayoutActionSpecs() {
       // Automation keeps removal's danger floor. Own UI edits classify reference
       // placements versus deleted content through the canonical admitted layout.
       return intent.kind === 'remove' || (intent.kind === 'widget_remove' && !intent.expectedInstance)
+        || widgetPageChangeNeedsReviewV1(HOME_HUB_LAYOUT_UPDATE_ACTION_ID, input)
         ? 'danger' : 'safe';
     },
     bindings: { mcpToolName: 'home_hub_layout_update', voiceClientToolName: 'customizeHomeLayout', rpcMethod: 'home.hub.layout.update' },
@@ -168,7 +174,7 @@ function createHomeHubLayoutActionSpecs() {
       technicalInputPaths: [
         'intent.kind', 'intent.instance.id', 'intent.group.id', 'intent.group.children.[].instance.id',
         'intent.expectedInstance.id', 'intent.expectedInstance.definition.id', 'intent.expectedInstance.definition.artifactId',
-        'intent.expectedPresentation.groupId',
+        'intent.expectedPresentation.groupId', 'expectedPages',
         { path: 'intent.groupId', when: { path: 'intent.kind', equals: 'group_create' } },
       ],
       clearInputPaths: ['intent.displayName', 'intent.frameStyle', 'intent.groupId'],

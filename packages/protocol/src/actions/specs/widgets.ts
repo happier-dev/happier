@@ -1,3 +1,4 @@
+import { widgetPageChangeNeedsReviewV1 } from '../../widgets/widgetPageChangeV1.js';
 import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { phrase } from './approvalPhrase.js';
 
@@ -389,9 +390,9 @@ export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
       ? 'Remove the selected widget or explicitly remove a group with all its children. Ungroup preserves children instead.'
       : 'Operate on a qualified widget layout item through its canonical surface owner.',
     safety: read || refresh || select ? 'safe' : 'danger',
-    // Companion keeps only this viewer's placement; shared-content writers retain the danger default.
+    // Companion keeps only this viewer's placement, so only a page asks there; shared-content writers retain the danger default.
     ...(id === 'widgets.item.add' ? { safetyForInput: (input: unknown) =>
-      readWidgetActionSurfaceV1(input)?.owner.kind === 'companion' ? 'safe' as const : 'danger' as const } : {}),
+      readWidgetActionSurfaceV1(input)?.owner.kind === 'companion' && !widgetPageChangeNeedsReviewV1(id, input) ? 'safe' as const : 'danger' as const } : {}),
     returnsContent: 'none',
     sideEffectClass: read || refresh ? 'read' : 'write', changesAccount: read || refresh || select ? false : widgetWriteChangesAccount,
     executionPlacement: refresh || select ? 'client' : 'account',

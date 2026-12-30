@@ -111,9 +111,9 @@ export type WidgetTransferFailureDetailsV1 = z.infer<typeof WidgetTransferFailur
 const surfaceInput = z.strictObject({ surface: WidgetSurfaceRefV1Schema });
 const refInput = z.strictObject({ ref: WidgetInstanceRefV1Schema });
 /** What each saved widget placed by reference asked for when this placement was reviewed. A later change of it needs a new review. */
-const expectedPages = z.array(z.strictObject({ artifactId: z.string().check(z.trim(), z.minLength(1)),
+export const WidgetExpectedPagesV1Schema = z.array(z.strictObject({ artifactId: z.string().check(z.trim(), z.minLength(1)),
   requestedCapabilities: z.optional(UiSurfaceCapabilityRequestV1Schema), network: z.optional(UiSurfaceNetworkRequestV1Schema) }));
-export type WidgetExpectedPageV1 = z.infer<typeof expectedPages>[number];
+export type WidgetExpectedPageV1 = z.infer<typeof WidgetExpectedPagesV1Schema>[number];
 const groupSurface: typeof WidgetSurfaceRefV1Schema = WidgetSurfaceRefV1Schema.check(z.refine(surface => supportsWidgetGroupsV1(surface.owner.kind), 'Group-capable surface required'));
 const groupRef = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(InstanceRefSchema, { surface: groupSurface })));
 const groupRefInput = z.strictObject({ ref: groupRef });
@@ -135,7 +135,7 @@ export const WidgetInstanceActionInputSchemasV1: Readonly<{
         surface: typeof groupSurface;
         group: typeof WidgetLayoutGroupV1Schema;
         toIndex: z.ZodMiniOptional<typeof index>;
-        expectedPages: z.ZodMiniOptional<typeof expectedPages>;
+        expectedPages: z.ZodMiniOptional<typeof WidgetExpectedPagesV1Schema>;
     }, z.core.$strict>;
     'widgets.group.create': z.ZodMiniObject<{
         surface: typeof groupSurface;
@@ -181,7 +181,7 @@ export const WidgetInstanceActionInputSchemasV1: Readonly<{
         toIndex: z.ZodMiniOptional<typeof index>;
         placement: z.ZodMiniOptional<typeof SessionBoardItemPlacementV1Schema>;
         groupId: z.ZodMiniOptional<z.ZodMiniString<string>>;
-        expectedPages: z.ZodMiniOptional<typeof expectedPages>;
+        expectedPages: z.ZodMiniOptional<typeof WidgetExpectedPagesV1Schema>;
     }, z.core.$strict>;
     'widgets.item.remove': typeof refInput;
     'widgets.item.move': z.ZodMiniUnion<readonly [
@@ -230,7 +230,7 @@ export const WidgetInstanceActionInputSchemasV1: Readonly<{
 }> = {
   'widgets.area.layout.reset': z.strictObject({ surface: areaSurface, expectedRevision: z.nullable(ArtifactRevisionV1Schema) }),
   'widgets.area.layout.undo': z.strictObject({ capture: WidgetAreaPresetUndoV1Schema }),
-  'widgets.group.add': z.strictObject({ surface: groupSurface, group: WidgetLayoutGroupV1Schema, toIndex: z.optional(index), expectedPages: z.optional(expectedPages) }),
+  'widgets.group.add': z.strictObject({ surface: groupSurface, group: WidgetLayoutGroupV1Schema, toIndex: z.optional(index), expectedPages: z.optional(WidgetExpectedPagesV1Schema) }),
   'widgets.group.create': z.strictObject({ surface: groupSurface, groupId: z.string().check(z.trim(), z.minLength(1)), instanceIds: z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)), width: z.optional(WidgetGroupWidthV1Schema), title: z.optional(z.string().check(z.trim(), z.minLength(1))), context: z.optional(WidgetInputBindingsV1Schema) }),
   'widgets.group.ungroup': groupRefInput,
   'widgets.group.set': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(groupRefInput, { width: z.optional(WidgetGroupWidthV1Schema), dividers: z.optional(z.enum(['hairline', 'none'])) })),
@@ -244,7 +244,7 @@ export const WidgetInstanceActionInputSchemasV1: Readonly<{
   'widgets.catalog.list': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(surfaceInput, { boundSession: z.optional(VoiceTrackedSessionAddressV1Schema) })),
   'widgets.item.list': surfaceInput,
   // `groupId` places the new widget into that group of the layout (a group's empty slot).
-  'widgets.item.add': z.strictObject({ surface: WidgetSurfaceRefV1Schema, instance: WidgetInstanceV1Schema, area: z.optional(WidgetProjectAreaV1Schema), size: z.optional(WidgetSizeV1Schema), toIndex: z.optional(index), placement: z.optional(SessionBoardItemPlacementV1Schema), groupId: z.optional(z.string().check(z.trim(), z.minLength(1))), expectedPages: z.optional(expectedPages) }),
+  'widgets.item.add': z.strictObject({ surface: WidgetSurfaceRefV1Schema, instance: WidgetInstanceV1Schema, area: z.optional(WidgetProjectAreaV1Schema), size: z.optional(WidgetSizeV1Schema), toIndex: z.optional(index), placement: z.optional(SessionBoardItemPlacementV1Schema), groupId: z.optional(z.string().check(z.trim(), z.minLength(1))), expectedPages: z.optional(WidgetExpectedPagesV1Schema) }),
   'widgets.item.remove': refInput,
   'widgets.item.move': z.union([
     z.strictObject({ ref: WidgetInstanceRefV1Schema, toIndex: index, area: z.optional(WidgetProjectAreaV1Schema), groupId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))) }),

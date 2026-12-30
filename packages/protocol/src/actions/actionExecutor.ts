@@ -406,7 +406,7 @@ import { WIDGET_GROUP_ADD_ACTION_ID_V1 } from '../widgets/instanceIdsV1.js';
 import { executeWidgetInstanceActionV1, admitWidgetGroupConfigurationV1, admitWidgetInstanceConfigurationV1, admitWidgetInstanceSizeV1, isWidgetAdmissionUndecidableHereV1, readWidgetActionSurfacePortV1 } from '../widgets/executeWidgetInstanceActionV1.js';
 import { getWidgetSizeFootprintV1, supportsWidgetGroupsV1, WIDGET_SIZE_ORDER_V1 } from '../widgets/widgetPresentationV1.js';
 import { clientActionUnavailable } from './clientDispatchV1.js';
-import { readWidgetNetworkSafetyV1 } from './executor/widgetNetworkApproval.js';
+import { readLayoutNetworkSafetyV1, readWidgetNetworkSafetyV1 } from './executor/widgetNetworkApproval.js';
 import { projectKnownAccountAuthorityRetirementReceipt, type AccountAuthorityRetirementReceipt } from './accountAuthorityRetirement.js';
 import { SessionAuthoringOpenV1Schema } from '../plugins/ui/hostApiRequests.js';
 import { WidgetDefinitionActionIdV1Schema } from '../widgets/definitionActionIdsV1.js';
@@ -418,7 +418,8 @@ import { WidgetLayoutFragmentActionIdV1Schema } from '../widgets/fragmentActionI
 import { readWidgetLayoutFragmentActionAccountV1 } from '../widgets/fragmentActionsV1.js';
 import { executeWidgetLayoutFragmentActionV1 } from '../widgets/executeWidgetLayoutFragmentActionV1.js';
 import { executeWidgetSnapshotPostV1 } from '../widgets/executeWidgetSnapshotPostV1.js';
-import { prepareWidgetDefinitionPublicationV1, prepareWidgetGroupPublicationV1 } from '../widgets/widgetDefinitionPublicationV1.js';
+import { readWidgetPageChangeV1, savesWidgetPageV1, widgetPageChangeNeedsReviewV1 } from '../widgets/widgetPageChangeV1.js';
+import { prepareWidgetDefinitionPublicationV1, prepareWidgetGroupPublicationV1, prepareWidgetLayoutPublicationV1 } from '../widgets/widgetDefinitionPublicationV1.js';
 import type { HomeHubLayoutActionId } from './specs/homeHub.js';
 import { executeWorkBoardActionV1 } from '../boards/executeWorkBoardActionV1.js';
 import { LaunchProfilePublishInputV1Schema } from '../launchProfiles/publishLaunchProfile.js';
@@ -4950,6 +4951,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (!publication.ok) return publication;
       admittedInput = publication.input;
     }
+    // Home and Board layout edits can carry the same placement or network change as a widget Action.
+    const homeWidgetScope = actionId === 'home.hub.layout.update' ? deps.widgetAccountScope?.() : null;
+    const layoutPageSurface = !widgetPageChangeNeedsReviewV1(actionId, admittedInput) ? null
+      : actionId === 'boards.apply' ? nativeBoardWidgetTarget
+      : homeWidgetScope ? { serverId: homeWidgetScope.serverId, accountId: homeWidgetScope.accountId, owner: { kind: 'home' as const } } : null;
+    if (layoutPageSurface) {
+      const publication = await prepareWidgetLayoutPublicationV1(deps,
+        admittedInput as z.infer<typeof HomeHubLayoutUpdateInputSchema> | z.infer<(typeof WorkBoardActionInputSchemasV1)['boards.apply']>, layoutPageSurface, ctx);
+      if (!publication.ok) return publication;
+      admittedInput = publication.input;
+    }
     const boundWidgetSession = actionId === 'widgets.catalog.list' ? readWidgetCatalogBoundSessionV1(admittedInput) : null;
     if (!existingAdmission && boundWidgetSession) {
       const boundScopeFailure = await resolveActionCurrentSessionScopeFailure(actionId,
@@ -5673,8 +5685,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const reviewEngineAdmission = reviewEnginePreparation?.admission;
     let contextualSafety = existingAdmission?.safety ?? (widgetNetworkChange ? await readWidgetNetworkSafetyV1({ network: widgetNetworkChange.network,
       instance: widgetNetworkInstance || undefined, definitions: deps.widgetDefinitionArtifacts, signal: ctx.signal })
+      : !existingAdmission && layoutPageSurface && readWidgetPageChangeV1(actionId, admittedInput)?.kind === 'network'
+      ? await readLayoutNetworkSafetyV1(deps, layoutPageSurface, admittedInput, ctx)
       : visualAdmission?.expandsVisualAuthority ? 'danger' as const
-      : actionId === 'widgets.definition.create' && readRecord(readRecord(readRecord(admittedInput).definition).body).kind === 'html' ? 'danger' as const
+      : savesWidgetPageV1(actionId, admittedInput) ? 'danger' as const
       : !existingAdmission && memoryAdmission ? memoryAdmission.safety
       : !existingAdmission && actionId === 'session.compact'
       ? isAgentCaller(ctx)

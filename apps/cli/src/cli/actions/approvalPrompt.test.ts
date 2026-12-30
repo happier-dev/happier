@@ -370,6 +370,11 @@ describe('CLI Action approval presenter', () => {
       expect(reading).not.toContain('Actions:');
       const saved = await ask('widgets.definition.create', { definition: { name: 'Look up', body: page({ network: 'none', hostMethods: ['executeAction'], actions: ['session.archive'] }) } });
       expect(saved).toContain('Actions: Archive Session');
+      const placed = await ask('home.hub.layout.update', { intent: { kind: 'widget_add', instance: { v: 1, id: 'look-up', bindings: {},
+        definition: { kind: 'artifact', artifactId: 'saved' }, networkOverride: { network: 'open' } } },
+        expectedPages: [{ artifactId: 'saved', network: { network: 'open' }, requestedCapabilities: { hostMethods: ['executeAction'], actions: ['session.archive'] } }] });
+      expect(placed).toContain('Network: Any site');
+      expect(placed).toContain('Actions: Archive Session');
       // Without the prepared page nobody is asked here; the App shows it.
       const notice = vi.spyOn(console, 'error').mockImplementation(() => {});
       const decide = vi.fn(async () => ({ ok: true as const, result: {} }));
