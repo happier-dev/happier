@@ -637,6 +637,8 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 if (sql.includes('SELECT count() AS deleted')) {
                     return new Response(JSON.stringify({ deleted: stored.filter(row => row.actor_id === actor).length }));
                 }
+                if (sql.includes('AS beforeNs')) return new Response(JSON.stringify({ beforeNs: '1' }));
+                if (sql.includes('AS identity')) return new Response('');
                 throw new Error(`Unexpected ClickHouse query: ${sql}`);
             });
             const service = meteredIngest(1000);
