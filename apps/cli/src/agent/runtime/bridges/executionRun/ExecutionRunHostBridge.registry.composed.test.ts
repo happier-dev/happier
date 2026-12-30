@@ -1323,6 +1323,35 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  it('returns a completed Run to the scoped Session that launched it when its report policy is unreadable', async () => {
+    const computerOwnerAccountId = 'installed-account';
+    await runRequesterAttributionCase('protected child', false, {
+      directOwner: true, resume: true, computerOwnerAccountId, runReportPreferencesUnavailable: 'present_user_required',
+      run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementationOnce(native.open);
+        const sessionId = fixture.session.sessionId;
+        const { accountId } = fixture.requesterWorkAttributionV1;
+        expect(accountId).not.toBe(computerOwnerAccountId);
+        expect(fixture.credentials.requesterSessionCredentialScope?.requesterSession).toMatchObject({
+          sessionId, attribution: { accountId }, machineAdmission: { custodianAccountId: computerOwnerAccountId },
+        });
+        const { runId } = await fixture.start({ instructions: '', runClass: 'long_lived', retentionPolicy: 'resumable',
+          launchOrigin: { kind: 'session', sessionId } });
+        await vi.waitFor(() => expect(native.opens).toHaveLength(1), { timeout: 10_000 });
+        expect(await send(fixture, runId, 'Inspect.')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 10_000 });
+        native.end({ cause: 'processExited', retryable: false, diagnostic: {
+          code: 'usage_limit', message: 'Vendor diagnostic', severity: 'error',
+        } });
+        await wait(fixture, runId);
+        expect(await readRun(fixture, runId)).toMatchObject({ status: 'failed', error: { code: 'usage_limit' } });
+        const pending = await fixture.bridge!.prepareWorkerUpdates(sessionId, { signal: new AbortController().signal });
+        expect(pending.map(item => item.update.workerId)).toEqual([runId]);
+      },
+    });
+  });
+
   it.each(['failed', 'succeeded'] as const)('delivers one %s Run notice to its launching Session when the start does not say', async status => {
     const notices: { sessionId: string; localId: string }[] = [];
     await withAdmittedSessionRun({ directOwner: true, resume: true,

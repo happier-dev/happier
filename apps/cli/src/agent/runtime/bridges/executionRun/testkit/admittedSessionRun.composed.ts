@@ -172,7 +172,7 @@ type AdmittedSessionRunOptions = Readonly<{
   reviewComments?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['reviewComments'];
   registerArtifactHome?: (home: import('fastify').FastifyInstance, owner: Readonly<{ accountId: string; token: string }>) => void;
   runReportPolicy?: import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowPolicyV1;
-  runReportPreferencesUnavailable?: boolean;
+  runReportPreferencesUnavailable?: boolean | 'present_user_required';
   beforeRunReportPreferencesRead?: () => Promise<void>;
   beforeTranscriptAck?: () => Promise<void>;
   beforeRunPendingClaimAck?: () => Promise<void>;
@@ -743,8 +743,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     const guest = encryptedGuest(request.headers.authorization);
     return { content: guest ? { t: 'encrypted', c: guest.settings } : { t: 'plain', v: options?.accountSettings ?? {} }, version: 1 };
   });
-  home.get('/v2/account/session-follow-preferences', async (_request, reply) => {
+  home.get('/v2/account/session-follow-preferences', async (request, reply) => {
     await options?.beforeRunReportPreferencesRead?.();
+    if (options?.runReportPreferencesUnavailable === 'present_user_required') {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      return reply.code(403).send({ error: 'present_user_required' });
+    }
     return options?.runReportPreferencesUnavailable
       ? reply.code(503).send({ error: 'preferences_unavailable' })
       : { assigned: true, direct: false, team: false, group: false,

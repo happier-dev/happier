@@ -1,4 +1,6 @@
 import axios from '@/api/client/credentialAxios';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SessionAutoFollowPreferencesResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { StoredCredentials } from '@/persistence';
@@ -23,10 +25,14 @@ export function createSessionRunReportPolicyReader(input: Readonly<{
     const response = await axios.get<unknown>(`${baseUrl}${SESSION_FOLLOW_HTTP_PATHS_V1.preferences}`, {
       headers: { Authorization: `Bearer ${credentials.token}` }, ...(signal ? { signal } : {}), validateStatus: () => true,
     });
+    signal?.throwIfAborted();
+    if (!await input.isCurrent() || (await input.readCredentials())?.token !== credentials.token) throw unavailable();
+    // A Session credential can be current while its Account preferences are outside its scope.
+    if (scope && response.status === 403 && readRecord(response.data).error === 'present_user_required') {
+      return DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.runReportPolicy;
+    }
     const parsed = SessionAutoFollowPreferencesResponseSchema.safeParse(response.data);
-    // An old/malformed response or a failed read is unavailable, never Important.
-    if (response.status !== 200 || !parsed.success || !parsed.data.runReportPolicy
-      || !await input.isCurrent() || (await input.readCredentials())?.token !== credentials.token) throw unavailable();
+    if (response.status !== 200 || !parsed.success || !parsed.data.runReportPolicy) throw unavailable();
     return parsed.data.runReportPolicy;
   };
 }
