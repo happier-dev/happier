@@ -78,6 +78,8 @@ import { type BrowserLaunchpadRow } from '@/sync/domains/browser/targets';
 import { canOpenDesktopBrowserDevtools, type DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
 import { selectBrowserTargetAdapter } from '@/sync/domains/browser/adapters/selection';
 import { evaluateBrowserTargetPolicy } from '@/sync/domains/browser/policy/evaluate';
+import { isSyncedCoreMachineRoleOff } from '@/sync/domains/machines/roles/machineRoles';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import type { SimulatorPreviewSurfaceRuntime } from '@/sync/domains/devices/simulator/useSimulatorPreviewRuntime';
 import type { BrowserControlCommandEffect } from '@/sync/domains/browser/control';
 import type { BrowserSurfaceLifecycleState } from './surfaces/browserSurfaceLifecycle';
@@ -532,6 +534,9 @@ export function BrowserShell(props: Readonly<{
             ? props.localServicePreviewState
             : previewController.state;
     const previewTarget = activeView?.target.kind === 'localServicePreview' ? activeView.target : null;
+    const managedPreviewMachineId = previewTarget?.machineId === props.machine?.machineId ? props.machine?.machineId : null;
+    const managedBrowserRoleOff = useServerScopedMachine(props.machine?.serverId,
+        managedPreviewMachineId, machine => isSyncedCoreMachineRoleOff(machine, 'devices'), false);
     const managedPreviewCopy = previewTarget !== null
         && (previewTarget.serviceTarget !== undefined || isProjectServiceDeclarationTargetIdV1(previewTarget.targetId));
     const previewCopyScope = managedPreviewCopy ? previewController.accountLifetime?.scope ?? null : null;
@@ -696,14 +701,14 @@ export function BrowserShell(props: Readonly<{
         const destination = isDaemonAuthoritativeBrowserView(activeView) ? 'embedded' : 'managed';
         // Offered only where the engine owner would honour the switch for this page.
         const selection = selectBrowserTargetAdapter({ target, platform: props.platform, engineOverride: destination,
-            managedBrowserAvailable: props.managedBrowserAvailable === true,
+            managedBrowserAvailable: props.managedBrowserAvailable === true && !managedBrowserRoleOff,
             desktopWebViewAvailability: props.desktopWebViewAvailability,
             targetPolicyDecision: evaluateBrowserTargetPolicy({ target, profile: props.browserProfile?.profile ?? null,
                 browserFeatureDecision: props.browserFeatureDecision, allowExternalUrlBrowsing: props.allowExternalUrlBrowsing ?? true }) });
         if (!selection.ok || selection.outcome !== (destination === 'managed' ? 'managedBrowser' : 'renderEngine')) return null;
         return { destination, onPress: () => props.onNavigateInPlace?.(target, { platform: props.platform, engineOverride: destination }) } as const;
     }, [activeView, previewTarget, localServicePreviewState, props.machine?.machineId, props.platform, props.onNavigateInPlace, props.managedBrowserAvailable,
-        props.desktopWebViewAvailability, props.browserProfile?.profile, props.browserFeatureDecision, props.allowExternalUrlBrowsing]);
+        props.desktopWebViewAvailability, props.browserProfile?.profile, props.browserFeatureDecision, props.allowExternalUrlBrowsing, managedBrowserRoleOff]);
     // Lab Q: idle Diagnostics live in ⋯ at every width; the drawer appears only once opened from there.
     const diagnosticsDrawerRef = React.useRef<BrowserDiagnosticsDrawerHandle>(null);
     const openDiagnostics = React.useMemo(() => (activeDiagnostics || props.supplementalDiagnostics
@@ -875,6 +880,7 @@ export function BrowserShell(props: Readonly<{
         onClose: closePage,
         canReload: toolbar.canReload,
         onCommand: dispatchViewCommand,
+        managedBrowserUnavailableReason: managedBrowserRoleOff ? t('machineDetailPage.roles.devicesOff') : undefined,
         onOpenInManagedBrowser: previewTarget && engineSwitch?.destination === 'managed' ? engineSwitch.onPress : undefined,
     });
     // Recovery opens the last page through the current-tab owner, not the stopped daemon view.

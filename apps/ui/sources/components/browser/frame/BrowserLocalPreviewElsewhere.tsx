@@ -71,6 +71,7 @@ export function BrowserLocalPreviewElsewhere(props: Readonly<{
     machineId: string;
     serverId?: string | null;
     onOpenInManagedBrowser?: () => void | Promise<unknown>;
+    managedBrowserUnavailableReason?: string;
 }>): React.ReactElement {
     const machineIds = React.useMemo(() => [props.machineId], [props.machineId]);
     const machineName = useMachineDisplayNamesById(machineIds, { serverId: props.serverId ?? undefined })[props.machineId] ?? null;
@@ -89,6 +90,7 @@ export function BrowserLocalPreviewElsewhere(props: Readonly<{
                 ? t('browserShell.unavailable.previewElsewhereTitle', { service: props.serviceTitle, machine: machineName })
                 : t('browserShell.unavailable.previewElsewhereTitleUnknownMachine', { service: props.serviceTitle })}
             reason={reason}
+            detail={props.managedBrowserUnavailableReason}
             action={presentOpenInManagedBrowser(props.testID, props.onOpenInManagedBrowser)}
         />
     );

@@ -838,12 +838,14 @@ describe('BrowserSurfaceHost', () => {
 
     it.each([
         { refusal: { status: 403, error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 }, opened: true },
+        { refusal: { status: 403, error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 }, opened: false, roleOff: true },
         { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: true },
+        { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: false, roleOff: true },
         { refusal: { status: 403, error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 }, opened: false },
         // A Project's Dev servers open their page without a Session, and the App lists the service by that address.
         { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: true, sessionId: null },
         { refusal: { status: 503, error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' }, opened: false, sessionId: null },
-    ])('opens a service this Home will not relay in the managed Browser of its own Machine ($refusal.reasonCode, opened: $opened, sessionId: $sessionId)', async ({ refusal, opened, sessionId = 'session_1' }) => {
+    ])('opens a service this Home will not relay in the managed Browser of its own Machine ($refusal.reasonCode, opened: $opened, sessionId: $sessionId, roleOff: $roleOff)', async ({ refusal, opened, sessionId = 'session_1', roleOff }) => {
         const { BrowserShell } = await import('../BrowserShell');
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected Browser Account');
@@ -851,6 +853,13 @@ describe('BrowserSurfaceHost', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().applySessions([createSessionFixture({ id: 'session_1', metadata: {
             path: '/work/docs', host: 'studio.local', homeDir: '/work', machineId: 'machine_1' } })]);
+        const machine = createMachineFixture({ id: 'machine_1', activeAt: Date.now() });
+        let currentMachine = machine;
+        const publishRoles = (active: string[], metadataVersion: number) => {
+            currentMachine = { ...machine, metadataVersion, metadata: { ...machine.metadata!, rolesV1: { active } } };
+            storage.getState().applyMachines([currentMachine], true, { sourceServerId: browserAccountConnection!.home.id });
+        };
+        if (roleOff) publishRoles(['sessions'], 2);
         browserPreviewBoundary.accessRefusal = refusal;
         const resource: LocalServicePreviewResourceV1 = { previewId: 'preview_1', sessionId: 'session_1', machineId: 'machine_1',
             owner: { kind: 'session', id: 'session_1' }, target: { scheme: 'http', host: 'localhost', port: 5173 },
@@ -860,14 +869,14 @@ describe('BrowserSurfaceHost', () => {
         const opens: unknown[] = [];
         browserActionHttp = async (input, init) => {
             const path = new URL(String(input)).pathname;
-            const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'account-1');
+            const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, scope.accountId, roleOff ? currentMachine : undefined);
             if (machineResponse) return machineResponse;
             if (path !== '/v1/actions/browser.view.open') return null;
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
             const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
             opens.push(command);
             await openAnswer;
-            return Response.json({ v: 1, actionId: 'browser.view.open', requestId: envelope.requestId, execution: opened
+            return Response.json({ v: 1, actionId: 'browser.view.open', requestId: envelope.requestId, execution: opened || roleOff
                 ? { ok: true, result: { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar',
                     events: [{ ...managedDiscoveryOpening({ browserSessionId: command.browserSessionId, viewId: command.viewId }, 'web'),
                         target: command.target, currentUrl: serviceUrl }] } }
@@ -888,6 +897,17 @@ describe('BrowserSurfaceHost', () => {
             pluginBrowserActionContext={{ sessionId, machineId: 'machine_1', serverId: scope.serverId }}
             testID="unrelayed" />);
         try {
+            if (roleOff) {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineDetailPage.roles.devicesOff'));
+                await flushHookEffects();
+                expect(opens).toHaveLength(0);
+                expect(screen.findHostByTestId('unrelayed-view-open-managed')).toBeNull();
+                await act(async () => { publishRoles(['sessions', 'devices'], 3); });
+                await vi.waitFor(() => expect(opens).toHaveLength(1));
+                await vi.waitFor(() => expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById))
+                    .toEqual([expect.objectContaining({ engineKind: 'streamedSurface', currentUrl: serviceUrl })]));
+                return;
+            }
             await vi.waitFor(() => expect(opens).toMatchObject([{ engineOverride: 'managed',
                 target: { kind: 'externalUrl', url: serviceUrl }, currentUrl: serviceUrl }]), { timeout: 2_000 });
             if (opened) {

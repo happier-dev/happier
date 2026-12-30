@@ -416,7 +416,9 @@ function LocalPreviewView(props: Readonly<{
             automation={automation}
             onLifecycle={props.onLifecycle}
             recovery={props.recovery}
-        /> : privateRouteUnavailable && !hasAccessRefusal ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title} machineId={target.machineId} serverId={props.serverId} onOpenInManagedBrowser={openInManagedBrowser} />
+        /> : privateRouteUnavailable && !hasAccessRefusal ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title}
+            machineId={target.machineId} serverId={props.serverId} onOpenInManagedBrowser={openInManagedBrowser}
+            managedBrowserUnavailableReason={recovery?.managedBrowserUnavailableReason} />
                 : <BrowserFrameUnavailable testID={testID} reasonCode={access.reasonCode ?? resolveBrowserViewUnavailableReasonCode(view)} port={access.port} recovery={recovery} />}
         <BrowserLocalPreviewPublicLinkControls target={sharingTarget} pageShown={pageShown} serviceTitle={title} serverId={props.serverId} testID={`${testID}-public-link`} />
     </View>;

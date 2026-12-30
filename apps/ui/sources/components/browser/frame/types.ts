@@ -277,6 +277,7 @@ export type BrowserFrameRecovery = Readonly<{
     }>;
     /** Opens the service in the managed Browser of its own Machine, which needs no route through the Home. */
     onOpenInManagedBrowser?: () => void | Promise<unknown>;
+    managedBrowserUnavailableReason?: string;
     /** The scope's own way to its Services surface, when the scope has one. */
     onOpenServices?: () => void;
     onClose?: () => void;

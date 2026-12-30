@@ -98,7 +98,8 @@ function BrowserFrameUnavailableCard(props: BrowserFrameUnavailableProps & Reado
     const reason = !props.reasonCode ? undefined
         : !ended ? unreachableMachineName ? t('browserShell.unavailable.previewTransportUnavailableNamed', { machine: unreachableMachineName }) : copy.body
             : openAgainFailure ?? consequence;
-    const detail = ended && lastPage ? t('browserShell.unavailable.previewEndedLastPageDetail', { page: lastPage }) : undefined;
+    const detail = ended && lastPage ? t('browserShell.unavailable.previewEndedLastPageDetail', { page: lastPage })
+        : props.reasonCode === 'destination_port_not_allowed' ? props.recovery?.managedBrowserUnavailableReason : undefined;
     const closeAction: SurfaceStateAction | undefined = onClose ? {
         label: t('browserShell.unavailable.closeTab'),
         onPress: onClose,
