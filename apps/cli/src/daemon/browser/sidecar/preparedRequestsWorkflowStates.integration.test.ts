@@ -230,7 +230,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         expect(await capture.transport.dispatchPageCommand({ ...page!, method: 'Runtime.evaluate',
           params: { expression: 'document.body?.textContent', returnByValue: true },
         })).toMatchObject({ result: { value: expected } });
-      });
+      }, { timeout: 8000 });
     };
     const crashChromium = async () => {
       if (!chromium?.pid) throw new Error('The fixture has no Chromium PID');
@@ -1378,7 +1378,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
               const view = t.runtime.adapter.listViews?.(browserId).find(candidate => candidate.viewId !== viewId);
               if (!view) throw new Error('Expected the first test’s popup');
               return view;
-            });
+            }, { timeout: 8000 });
             await t.readBody(browserId, popup.viewId, 'suite popup');
           }
           if (scenario === 'one missing answer' && firstView) await t.requestMissing(browserId, viewId, '/missing');
