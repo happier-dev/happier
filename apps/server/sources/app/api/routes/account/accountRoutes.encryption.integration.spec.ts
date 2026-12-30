@@ -263,7 +263,7 @@ describe("accountRoutes (encryption mode integration)", () => {
         });
     });
 
-    it.each(["empty", "unbound-offline-reader", "stopped-cloud-machine", "signed-out-computer", "signed-out-beside-offline-reader"] as const)(
+    it.each(["empty", "keyless-offline-machine", "stopped-cloud-machine", "signed-out-computer", "signed-out-beside-offline-reader"] as const)(
         "admits the Account binding once and returns the retained Plain proof for reader set %s",
         async readerSet => {
             const incumbent = tweetnacl.sign.keyPair();
@@ -273,7 +273,11 @@ describe("accountRoutes (encryption mode integration)", () => {
                 publicKey, encryptionMode: "e2ee", contentPublicKey,
                 contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
             } });
-            const keepsOldReader = readerSet === "unbound-offline-reader" || readerSet === "signed-out-beside-offline-reader";
+            const offline = readerSet === "keyless-offline-machine" || readerSet === "signed-out-beside-offline-reader"
+                ? { id: `offline-${account.id}`, publicKey: readerSet === "keyless-offline-machine" ? null : tweetnacl.sign.keyPair().publicKey }
+                : null;
+            const expectedCohort = offline?.publicKey
+                ? [computeAccountPqEnrollmentPredecessorInstallationId(offline.id, offline.publicKey)] : [];
             if (readerSet === "signed-out-computer" || readerSet === "signed-out-beside-offline-reader") {
                 // Signing a computer out clears its binding, which must not make it look like one from before the upgrade.
                 const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
@@ -281,13 +285,14 @@ describe("accountRoutes (encryption mode integration)", () => {
                     metadata: "opaque-metadata", active: false } });
                 expect(await endAccountSignIn(account.id, async () => signIn.id)).toBe(true);
             }
-            if (keepsOldReader) {
+            if (offline) {
                 await db.machine.create({ data: {
-                    id: `unbound-${account.id}`,
+                    id: offline.id,
                     accountId: account.id,
                     metadata: "opaque-predecessor-metadata",
                     active: false,
                     installationKeyIsPredecessor: true,
+                    ...(offline.publicKey ? { installationId: `installation-${offline.id}`, installationPublicKey: new Uint8Array(offline.publicKey) } : {}),
                 } });
             }
             if (readerSet === "stopped-cloud-machine") {
@@ -321,7 +326,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 };
                 const prepare = await submit({ operation: "prepare_pq_enrollment" });
                 expect(prepare).toMatchObject({ status: "ready", accountId: account.id,
-                    ed25519Pk: encodeBase64(incumbent.publicKey, "base64url"), predecessorInstallations: [] });
+                    ed25519Pk: encodeBase64(incumbent.publicKey, "base64url"), predecessorInstallations: expectedCohort });
                 if (prepare.status !== "ready") throw new Error("Expected enrollment preparation");
                 const { homeId, accountId, ed25519Pk, predecessorInstallations } = prepare;
                 const binding = { homeId, accountId, ed25519Pk, predecessorInstallations, v: 1 as const, mlDsa65Pk, xWingDraft11Pk };
@@ -348,7 +353,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                     where: { id: account.id }, select: { accountScopedWriteV2At: true },
                 })).accountScopedWriteV2At;
                 const switched = await readSwitch();
-                expect(switched).toEqual(keepsOldReader ? null : expect.any(Date));
+                expect(switched).toEqual(offline?.publicKey ? null : expect.any(Date));
                 const replayed = await inTx(async tx => {
                     await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
                     return completeAccountContentRootUpgradeInTx(tx, account.id);

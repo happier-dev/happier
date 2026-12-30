@@ -2609,8 +2609,14 @@ login uses the Account proof to acknowledge the registered installation before
 discarding the entered recovery key, whether it registers a new Machine or
 re-pairs the existing one. While activation is off, the daemon skips the
 upgrade route on reconnect. When this upgrade is available,
-Account Settings → Devices names the Machines whose content readers still
-hold up the switch, including offline readers.
+Account Settings → Devices names the computers still holding up the switch.
+When the Account first enrolls its new keys, the Home waits for eligible
+0.2 installations used within the previous 30 days. A computer included at
+enrollment can sleep longer and still upgrade automatically when it reconnects.
+A computer last used more than 30 days before enrollment, or without a recorded
+installation identity, needs pairing to get the new key. Run
+`happier auth login --force --keep-machine-id` and pair from the same
+Account to keep the computer's identity, files, and Sessions.
 
 The server admits only Full installations to the Account content-root slot,
 the predecessor enrollment cohort, and the write-switch readiness census.

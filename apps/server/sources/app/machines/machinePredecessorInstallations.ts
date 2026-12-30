@@ -1,5 +1,7 @@
 import { auth } from "@/app/auth/auth";
 import type { Tx } from "@/storage/inTx";
+import type { AccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
+import { computeAccountPqEnrollmentPredecessorInstallationId } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 import { matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 
@@ -22,6 +24,8 @@ export const ownPersistentMachinePredecessorWhere = {
     managedResource: { is: null },
 } as const;
 
+const LEGACY_MACHINE_INACTIVITY_MS = 30 * 24 * 60 * 60 * 1000;
+
 type PredecessorInstallation = Readonly<{
     machineId: string;
     installationId: string;
@@ -29,32 +33,45 @@ type PredecessorInstallation = Readonly<{
 }>;
 
 function readIncumbentPredecessorRows(
-    tx: Pick<Tx, "machine">, accountId: string, only: Readonly<{ id: string } | { encryptionMode: "e2ee" }>,
+    tx: Pick<Tx, "machine">, accountId: string, only: Readonly<{ id: string } | { lastActiveAtOrAfter: Date }>,
 ) {
     return tx.machine.findMany({
         where: {
-            accountId, ...("id" in only ? only : {}), ...ownPersistentMachinePredecessorWhere,
+            accountId, ...ownPersistentMachinePredecessorWhere,
+            ...("id" in only ? only : { lastActiveAt: { gte: only.lastActiveAtOrAfter } }),
             signInId: null, installationKeyIsPredecessor: true,
             installationId: { not: null }, installationPublicKey: { not: null },
-            account: { status: "active", ...("id" in only ? {} : only), legacySignInsRevoked: false },
+            account: { status: "active", ...("id" in only ? {} : { encryptionMode: "e2ee" }), legacySignInsRevoked: false },
         },
         select: { id: true, installationId: true, installationPublicKey: true, dataEncryptionKey: true },
     });
 }
 
 function readIncumbentPredecessor(
-    row: Awaited<ReturnType<typeof readIncumbentPredecessorRows>>[number],
+    row: Readonly<{ id: string; installationId: string | null; installationPublicKey: Uint8Array | null }>,
 ): PredecessorInstallation | null {
     if (!row.installationId || row.installationPublicKey?.byteLength !== 32) return null;
     return { machineId: row.id, installationId: row.installationId, installationPublicKey: row.installationPublicKey };
 }
 
-/** Enrollment of an encrypted Account takes this finite set under the Account mutation fence. Presence is immaterial. */
+/** Enrollment freezes the recently used installations of an encrypted Account under its mutation fence. */
 export async function readMachinePredecessorInstallationsInTx(tx: Tx, accountId: string): Promise<PredecessorInstallation[]> {
-    return (await readIncumbentPredecessorRows(tx, accountId, { encryptionMode: "e2ee" })).flatMap(row => {
+    const lastActiveAtOrAfter = new Date(Date.now() - LEGACY_MACHINE_INACTIVITY_MS);
+    return (await readIncumbentPredecessorRows(tx, accountId, { lastActiveAtOrAfter })).flatMap(row => {
         const installation = isPlainMachineDataKeyMarker(row.dataEncryptionKey) ? null : readIncumbentPredecessor(row);
         return installation ? [installation] : [];
     });
+}
+
+/** The signed enrollment is the authority for which legacy installations can upgrade automatically. */
+export function isMachinePredecessorInstallationEnrolled(
+    binding: AccountPqCurrentBinding,
+    row: Parameters<typeof readIncumbentPredecessor>[0],
+): boolean {
+    const installation = readIncumbentPredecessor(row);
+    return binding.v === 1 && installation !== null && binding.predecessorInstallations.includes(
+        computeAccountPqEnrollmentPredecessorInstallationId(installation.machineId, installation.installationPublicKey),
+    );
 }
 
 /**

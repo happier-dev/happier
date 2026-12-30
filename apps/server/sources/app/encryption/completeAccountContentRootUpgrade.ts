@@ -12,7 +12,8 @@ async function* findBlockingMachineReadersInTx(
     legacySignInsRevoked: boolean,
     { binding }: Readonly<{ binding: Parameters<typeof isMachineContentRootUpgradeReady>[1] }>,
 ): AsyncGenerator<string> {
-    const { ownPersistentMachinePredecessorWhere } = await import("@/app/machines/machinePredecessorInstallations");
+    const { isMachinePredecessorInstallationEnrolled, ownPersistentMachinePredecessorWhere } =
+        await import("@/app/machines/machinePredecessorInstallations");
     const readers = await tx.machine.findMany({
         where: { accountId, ...ownPersistentMachinePredecessorWhere },
         select: { id: true, installationId: true, installationPublicKey: true, signInId: true, installationKeyIsPredecessor: true,
@@ -24,8 +25,10 @@ async function* findBlockingMachineReadersInTx(
     })).map(signIn => signIn.id)) : null;
     for (const reader of readers) {
         if (isPlainMachineDataKeyMarker(reader.dataEncryptionKey)) continue;
-        // Only a computer from before the upgrade works without a recorded sign-in. Any other without one was signed out.
-        if (reader.signInId === null ? legacySignInsRevoked || !reader.installationKeyIsPredecessor : !signIns?.has(reader.signInId)) continue;
+        // Without its own sign-in, a computer blocks only if its installation was enrolled for automatic delivery.
+        if (reader.signInId === null
+            ? legacySignInsRevoked || !reader.installationKeyIsPredecessor || !isMachinePredecessorInstallationEnrolled(binding, reader)
+            : !signIns?.has(reader.signInId)) continue;
         if (!isMachineContentRootUpgradeReady(reader, binding)) yield reader.id;
     }
 }

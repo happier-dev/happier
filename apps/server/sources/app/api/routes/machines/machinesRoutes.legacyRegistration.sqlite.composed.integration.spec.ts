@@ -27,9 +27,10 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, enrollAccountFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { AccountPqEnrollmentMutationResponseV1Schema, computeAccountPqEnrollmentPredecessorInstallationId, createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, enrollAccountFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { openTerminalProvisioningV3Response, sealTerminalProvisioningV3Payload } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { openMachineContentRootDeliveryV1, preparePendingMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
@@ -50,6 +51,8 @@ import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/ev
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
 import { listPendingMachineContentRootIdsInTx } from "@/app/machines/machineContentRootReadiness";
+import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -62,8 +65,12 @@ import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { registerAccountEncryptionRoutes } from "../account/registerAccountEncryptionRoutes";
+import { registerTerminalAuthRequestRoutes } from "../auth/registerTerminalAuthRequestRoutes";
+import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from "../auth/terminalAuthRequestPolicy";
 import { registerAccountSignInRoutes } from "../auth/registerAccountSignInRoutes";
 import { registerRefreshCredentialRoute } from "../auth/registerRefreshCredentialRoute";
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from "@happier-dev/protocol/auth/accountSignIns";
 import { AccountRefreshCredentialResponseV1Schema } from "@happier-dev/protocol/auth/refreshCredential";
 import { machinesRoutes } from "./machinesRoutes";
 
@@ -89,6 +96,11 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         machinesRoutes(app);
         registerAccountSignInRoutes(app);
         registerRefreshCredentialRoute(app);
+        registerAccountEncryptionRoutes(app);
+        const terminalAuthPolicy = resolveTerminalAuthRequestPolicyFromEnv(process.env);
+        registerTerminalAuthRequestRoutes(app, { terminalAuthPolicy,
+            isTerminalAuthExpired: createdAt => Date.now() > terminalAuthRequestExpiresAt(createdAt, terminalAuthPolicy),
+        });
         registerAutomationV3Routes(app);
         registerWorkflowRunStorageRoutes(app);
         await app.ready();
@@ -631,7 +643,9 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         },
     );
 
-    it("gives the Account key to a 0.2 computer that was switched off during the setup, without holding back the first one", async () => {
+    it("still waits for a recently used 0.2 computer after five weeks asleep", async () => {
+        const enrollmentTime = Date.now();
+        const dayMs = 24 * 60 * 60 * 1000;
         const recoverySecret = randomBytes(32);
         const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
@@ -642,10 +656,14 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         });
         await first.storePredecessor(first.installation.publicKey);
         const accountId = first.account.id;
+        const daysAgo = (days: number) => new Date(enrollmentTime - days * dayMs);
+        await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "long unused", active: false,
+            installationKeyIsPredecessor: true, installationId: randomUUID(),
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey, lastActiveAt: daysAgo(45) } });
         const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
         const second = { id: randomUUID(), installationId: randomUUID(), installation: tweetnacl.sign.keyPair(),
             legacyBearer: await issuer.new({ user: accountId, extras: { session: randomUUID() } }) };
-        await db.machine.create({ data: { id: second.id, accountId, metadata: "switched-off", active: false,
+        await db.machine.create({ data: { id: second.id, accountId, metadata: "switched-off", active: false, lastActiveAt: daysAgo(10),
             installationKeyIsPredecessor: true, installationId: second.installationId,
             installationPublicKey: new Uint8Array(second.installation.publicKey) } });
 
@@ -657,6 +675,13 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 if (result.status !== "ready" && result.status !== "enrolled") throw new Error(`Expected the setup, got ${result.status}`);
                 return result;
             } });
+        const { pqEnrollmentPredecessorInstallations } = await db.account.findUniqueOrThrow({
+            where: { id: accountId }, select: { pqEnrollmentPredecessorInstallations: true },
+        });
+        expect.soft(pqEnrollmentPredecessorInstallations).toEqual([
+            computeAccountPqEnrollmentPredecessorInstallationId(first.id, first.installation.publicKey),
+            computeAccountPqEnrollmentPredecessorInstallationId(second.id, second.installation.publicKey),
+        ].sort());
         const holder = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const homeId = await getOrCreateServerIdentityId();
         const send = (machineId: string, bearer: string, payload: object) => app.inject({ method: "POST",
@@ -694,12 +719,162 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         // Content stays readable for the computer that is off: the Account keeps its older write rule until that one has the key.
         expect(await readWriteRule()).toBeNull();
 
-        // A day later the second computer starts with 0.3 and its 0.2 sign-in.
+        const readBlockers = () => app.inject({
+            method: "POST", url: ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1,
+            headers: { authorization: `Bearer ${holder}` }, payload: { includeUpgradeBlockers: true },
+        });
+        const blockers = await readBlockers();
+        expect(blockers.statusCode, blockers.body).toBe(200);
+        expect.soft(AccountSignInsListOutputSchema.parse(blockers.json()).upgradeBlockingMachineIds).toEqual([second.id]);
+
+        const clock = vi.spyOn(Date, "now").mockReturnValue(enrollmentTime + 35 * dayMs);
+        onTestFinished(() => { clock.mockRestore(); });
+        const afterSleep = await readBlockers();
+        expect(afterSleep.statusCode, afterSleep.body).toBe(200);
+        expect.soft(AccountSignInsListOutputSchema.parse(afterSleep.json()).upgradeBlockingMachineIds).toEqual([second.id]);
+        expect(await readWriteRule()).toBeNull();
+
+        // The second computer starts with 0.3 and its existing 0.2 sign-in.
         const late = await connect(second);
         expect(late.statusCode, late.body).toBe(200);
         await receiveKey(second);
-        expect(await readWriteRule()).toEqual(expect.any(Date));
+        expect.soft(await readWriteRule()).toEqual(expect.any(Date));
         for (const computer of [on, second]) expect((await connect(computer)).statusCode, "both keep their sign-in").toBe(200);
+    });
+
+    it("keeps a long unused 0.2 computer and its Session when the user pairs it again", async () => {
+        const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+        const recoverySecret = randomBytes(32);
+        const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const f = await fixture(createSignedAccountContentBinding(contentPublicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)));
+        const accountId = f.account.id;
+        const homeId = await getOrCreateServerIdentityId();
+        const installationId = f.proposal().installationId;
+        const holder = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const holderHeaders = { authorization: `Bearer ${holder}` };
+
+        const dataKey = randomBytes(32);
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
+            suite: "legacy", purpose: "machine", recipientPublicKey: contentPublicKey, dataKey, randomBytes,
+        });
+        await f.storePredecessor(f.installation.publicKey);
+        await db.machine.update({ where: { id: f.id }, data: {
+            lastActiveAt: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000), dataEncryptionKey,
+        } });
+        const session = await db.session.create({
+            data: { accountId, tag: "predecessor-session", metadata: "encrypted-session", encryptionMode: "e2ee" },
+        });
+        const access = await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+            accountId, machineId: f.id, sessionId: session.id, data: "sealed-session-key",
+        }));
+        expect(access).toMatchObject({ ok: true });
+
+        await enrollAccountFromRecoverySecretV1({ homeId, accountId, recoverySecret, randomBytes,
+            credentialIsCurrent: async () => true, mutate: async payload => {
+                const response = await app.inject({
+                    method: "PATCH", url: "/v1/account/encryption", headers: holderHeaders, payload,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return AccountPqEnrollmentMutationResponseV1Schema.parse(response.json());
+            } });
+        const switched = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: {
+            accountScopedWriteV2At: true, pqEnrollmentPredecessorInstallations: true,
+        } });
+        expect.soft(switched.pqEnrollmentPredecessorInstallations).toEqual([]);
+        expect.soft(switched.accountScopedWriteV2At).toEqual(expect.any(Date));
+
+        const proposal = { ...f.proposal(), metadata: "new-registration-metadata",
+            dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64") };
+        const reconnect = await f.register(f.legacyBearer, proposal);
+        expect.soft(reconnect.statusCode).toBe(409);
+        expect.soft(reconnect.json().reason).toBe("machine_registration_sign_in_required");
+        const upgradeUrl = `/v1/machines/${f.id}/content-root-upgrade`;
+        const recipient = await createXWingDraft11Recipient(randomBytes(32));
+        const legacyRequest = { v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
+            installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(recipient.publicKey) };
+        const legacyDelivery = await app.inject({
+            method: "POST", url: upgradeUrl, headers: { authorization: `Bearer ${f.legacyBearer}` }, payload: {
+                op: "request", request: legacyRequest,
+                installationSignature: signMachineContentRootRequestV1(legacyRequest, f.installation.secretKey),
+                accountKeyProof: createMachineContentRootAccountKeyProofV1(legacyRequest, machineKey),
+            },
+        });
+        expect.soft(legacyDelivery.statusCode).toBe(403);
+
+        const terminal = tweetnacl.box.keyPair();
+        const pairingSecret = randomBytes(32);
+        const publicKey = Buffer.from(terminal.publicKey).toString("base64");
+        const createdAtMs = Date.now();
+        const requested = await app.inject({
+            method: "POST", url: "/v1/auth/request", payload: {
+                publicKey, supportsV2: true, claimSecretHash: createHash("sha256").update(pairingSecret).digest("base64url"),
+            },
+        });
+        expect(requested.statusCode, requested.body).toBe(200);
+        const { expiresAt } = z.object({ state: z.literal("requested"), expiresAt: z.number() }).parse(requested.json());
+        const claim = () => app.inject({ method: "POST", url: "/v1/auth/request/claim",
+            payload: { publicKey, claimSecret: encode(pairingSecret) } });
+        const pending = await claim();
+        expect(pending.statusCode, pending.body).toBe(200);
+        expect(pending.json()).toEqual({ state: "requested" });
+
+        const transcript = { terminalEphemeralPublicKey: terminal.publicKey, pairingSecret, createdAtMs, expiresAtMs: expiresAt };
+        const sealed = sealTerminalProvisioningV3Payload({ ...transcript, contentPrivateKey: machineKey, contentRoot, randomBytes });
+        const approved = await app.inject({
+            method: "POST", url: "/v1/auth/response", headers: holderHeaders,
+            payload: { publicKey, responseKind: "dataKey", response: Buffer.from(sealed).toString("base64") },
+        });
+        expect(approved.statusCode, approved.body).toBe(200);
+        const acquired = await claim();
+        expect(acquired.statusCode, acquired.body).toBe(200);
+        const paired = z.object({
+            state: z.literal("authorized"), token: z.string(), response: z.string(),
+        }).parse(acquired.json());
+        const material = openTerminalProvisioningV3Response({
+            ...transcript, recipientSecretKey: terminal.secretKey, nowMs: Date.now(), payload: Buffer.from(paired.response, "base64"),
+        });
+        if (material?.type !== "dataKey" || !material.contentRoot) throw new Error("Expected approved encrypted Account material");
+        expect(material.contentRoot).toEqual(new Uint8Array(contentRoot));
+        expect(material.key).toEqual(new Uint8Array(machineKey));
+
+        const registered = await f.register(paired.token, proposal);
+        expect(registered.statusCode, registered.body).toBe(200);
+        expect(registered.json()).toMatchObject({ machine: { id: f.id } });
+        const signInId = (await auth.verifyToken(paired.token))?.signIn?.id;
+        if (!signInId) throw new Error("Expected the claimed terminal sign-in");
+        const request = { ...legacyRequest, signInId };
+        const accountRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(material.contentRoot));
+        const ack = { v: 1 as const, source: "paired" as const, requestId: computeMachineContentRootRequestIdV1(request),
+            accountXWingPk: encode(accountRecipient.publicKey) };
+        const acknowledged = await app.inject({
+            method: "POST", url: upgradeUrl, headers: { authorization: `Bearer ${paired.token}` }, payload: {
+                op: "acknowledge", ack, request: {
+                    op: "request", request, installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey),
+                },
+                installationSignature: encode(tweetnacl.sign.detached(
+                    createMachineContentRootDirectAcknowledgementInputV1(ack), f.installation.secretKey)),
+            },
+        });
+        expect(acknowledged.statusCode, acknowledged.body).toBe(200);
+        expect(acknowledged.json()).toEqual({ phase: "ready" });
+        const again = await f.register(paired.token, proposal);
+        expect(again.statusCode, again.body).toBe(200);
+        const machines = await db.machine.findMany({ where: { accountId }, select: {
+            id: true, signInId: true, replacedByMachineId: true, metadata: true, dataEncryptionKey: true,
+        } });
+        expect(machines).toEqual([{ id: f.id, signInId, replacedByMachineId: null, metadata: f.proposal().metadata, dataEncryptionKey }]);
+        const envelope = machines[0]?.dataEncryptionKey;
+        if (!envelope) throw new Error("Expected the persisted Machine data key envelope");
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: material.key }))
+            .toEqual(new Uint8Array(dataKey));
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { metadata: true } }))
+            .toEqual({ metadata: session.metadata });
+        expect(await db.accessKey.findMany({ where: { accountId }, select: { machineId: true, sessionId: true, data: true } }))
+            .toEqual([{ machineId: f.id, sessionId: session.id, data: "sealed-session-key" }]);
+        expect(await inTx(tx => hasCurrentSessionScopedMachineAccessInTx({ tx, accountId, machineId: f.id, sessionId: session.id })))
+            .toBe(true);
     });
 
     it("publishes and reopens the retained scheduled snapshot with a ready Machine while the Account stamp is pending", async () => {

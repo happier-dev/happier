@@ -1,7 +1,6 @@
 import { isInitialAccountPqBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { z } from "zod/mini";
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { computeAccountPqEnrollmentPredecessorInstallationId } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { ED25519_SIGNATURE_BYTES, verifyEd25519Signature } from "@happier-dev/protocol/crypto/ed25519";
 import { verifyMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
 import {
@@ -33,7 +32,10 @@ import {
 import { publishRetainedWorkflowRunReadinessWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import type { Tx } from "@/storage/inTx";
 import { isMachineContentRootUpgradeReady } from "./machineContentRootReadiness";
-import { ownPersistentMachineContentReaderWhere, readCurrentMachinePredecessorInstallationInTx, readMachinePredecessorInstallationInTx } from "./machinePredecessorInstallations";
+import {
+    isMachinePredecessorInstallationEnrolled, ownPersistentMachineContentReaderWhere,
+    readCurrentMachinePredecessorInstallationInTx, readMachinePredecessorInstallationInTx,
+} from "./machinePredecessorInstallations";
 
 type Request = Pick<FastifyRequest, "userId" | "authTokenKind" | "authAuthority" | "authLegacySignIn" | "authMachineId"
     | "authTokenEpoch" | "authSignInId" | "authTerminalPairingClaimConsumed" | "method" | "headers">;
@@ -130,9 +132,7 @@ export async function machineContentRootUpgradeInTx(
         && verifyMachineContentRootRequestV1(proposed, installation.installationPublicKey);
 
     const automatic = !direct && (legacy || slot !== null && slot.request.request.signInId === null);
-    if (automatic && (binding.v !== 1 || machine.signInId !== null || !binding.predecessorInstallations.includes(
-        computeAccountPqEnrollmentPredecessorInstallationId(machineId, installation.installationPublicKey),
-    ))) return forbidden;
+    if (automatic && (machine.signInId !== null || !isMachinePredecessorInstallationEnrolled(binding, machine))) return forbidden;
     if (automatic && !legacy && !await readMachinePredecessorInstallationInTx(tx, accountId, machineId)) return forbidden;
     if (!operation) {
         if (slot && !isCurrentRequest) return forbidden;
