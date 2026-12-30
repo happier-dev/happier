@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { offeredMonths, readTitledMonth } from './repeatDates';
+import { formatClockTimeInput } from '@/components/workflows/triggers/triggerSchedule';
+import { describeRepeatEdition, offeredMonths, readTitledMonth } from './repeatDates';
 
 const at = Date.parse('2026-12-30T10:00:00Z');
 const timeZone = 'Europe/Berlin';
+
+describe('one coming date', () => {
+    it.each([[7, 0], [22, 5]])('says the time as the At field beside it does', (hour, minute) => {
+        const edition = describeRepeatEdition(Date.UTC(2027, 0, 4, hour, minute), 'UTC', true);
+        expect(edition.time).toBe(formatClockTimeInput({ hour, minute }));
+        expect(edition.weekdayTime).toContain(edition.time);
+    });
+});
 
 describe('the months another one can be made of', () => {
     it('starts before the month the result is about, whatever today is, and leaves out what is already here', () => {

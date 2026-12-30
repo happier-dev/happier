@@ -1,5 +1,4 @@
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
-import { HAPPIER_CLOCK_TIME_FORMAT } from '@happier-dev/plugin-ui/presentation';
 
 import type { TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -36,11 +35,14 @@ export type RepeatEdition = Readonly<{
     about: string | null;
 }>;
 
+/** The clock as the window's own At field shows and takes it, so its sheets and that field say one time one way. */
+const AT_FIELD_CLOCK: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+
 const part = (at: number, timeZone: string, options: Intl.DateTimeFormatOptions) => formatWithCachedDateTimeFormatter(at, undefined, { ...options, timeZone });
 
 export function describeRepeatEdition(at: number, timeZone: string, monthly: boolean): RepeatEdition {
     const covers = monthly ? previousCalendarMonth(at, timeZone) : undefined;
-    const time = part(at, timeZone, HAPPIER_CLOCK_TIME_FORMAT);
+    const time = part(at, timeZone, AT_FIELD_CLOCK);
     return {
         at,
         month: part(at, timeZone, { month: 'long' }),
