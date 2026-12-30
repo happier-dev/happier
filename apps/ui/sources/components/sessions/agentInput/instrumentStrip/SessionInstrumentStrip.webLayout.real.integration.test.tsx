@@ -840,7 +840,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
             <SessionInstrumentStrip
               connectionStatus={{ text: 'Unread', color: '#888', dotColor: '#888' }}
               statusBadges={[
-                { key: 'work', placement: 'withStatus', label, testID: 'goal', tone: 'success', emphasis: 'prominent',
+                { key: 'work', placement: 'withStatus', label, testID: 'goal', tone: 'complete', emphasis: 'prominent',
                   icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null },
                 { key: 'note', label: 'Note', testID: 'note', emphasis: 'prominent' },
               ]}
