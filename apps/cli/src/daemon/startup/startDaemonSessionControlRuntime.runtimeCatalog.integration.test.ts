@@ -21670,8 +21670,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 { sessionRuntimeControls: adaptAgentSessionRuntimeAuthControl(codex.runtimeAuth) });
         }
         const terminalReceipt = Promise.withResolvers<void>();
-        let runnerWaitingForReceipt = false;
-        let terminalReceiptReturned = false;
+        const runnerWaitingForReceipt = Promise.withResolvers<'waiting for terminal receipt'>();
+        const manualHoldReleased = Promise.withResolvers<'runner hold released'>();
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
             if (method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
                 const action = Reflect.get(request as object, 'action');
@@ -21690,13 +21690,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 if (action === 'restart_prepare') return { status: manualAtBoundary ? 'busy' : 'ready' };
                 if (action === 'restart_prepare_at_boundary' && manualAtBoundary) {
-                    runnerWaitingForReceipt = true;
+                    runnerWaitingForReceipt.resolve('waiting for terminal receipt');
                     // The running process cannot finish releasing foreground work until the daemon replies.
                     await terminalReceipt.promise;
                     return { status: 'ready' };
                 }
                 if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+                    if (manualAtBoundary) manualHoldReleased.resolve('runner hold released');
                     return { status: 'released' };
                 }
                 const recipient = method.startsWith(`${peerSessionId}:`) ? peerRunner! : runner;
@@ -22680,32 +22681,38 @@ describe('startDaemonSessionControlRuntime', () => {
                 return;
             }
             if (queuedAtTurnEnd) {
-                expect(await Promise.race([deferred.promise, retirement, settlement])).toBe('turn boundary');
-                pending.push('cedar', 'elm');
-                const receipt = lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
                 if (manualAtBoundary) {
-                    void receipt.then(() => {
-                        terminalReceiptReturned = true;
-                        terminalReceipt.resolve();
-                    }, () => {});
-                    await vi.waitFor(() => expect(runnerWaitingForReceipt).toBe(true));
-                    await vi.waitFor(() => {
-                        expect(terminalReceiptReturned, 'the daemon returns the terminal receipt while the runner still owns the foreground').toBe(true);
-                    });
+                    expect(await Promise.race([runnerWaitingForReceipt.promise, retirement, manualHoldReleased.promise]))
+                        .toBe('waiting for terminal receipt');
+                    expect(await move).toMatchObject({ ok: true, action: 'restart_requested' });
+                    expect(runnerLive).toBe(true);
+                } else {
+                    expect(await Promise.race([deferred.promise, retirement, settlement])).toBe('turn boundary');
                 }
-                expect(await receipt).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
-                if (!manualAtBoundary) {
+                pending.push('cedar', 'elm');
+                const receipt = await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+                expect(receipt).toMatchObject({ status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } });
+                if (manualAtBoundary) {
+                    expect(pending).toEqual(['birch', 'cedar', 'elm']);
+                    expect(vendor).not.toHaveBeenCalled();
+                    terminalReceipt.resolve();
+                    expect(await Promise.race([retirement, manualHoldReleased.promise])).toBe('runner exit');
+                } else {
                     const delay = Number(scenario.split(' ').at(-2));
                     if (delay > 0) await new Promise<void>(resolve => setTimeout(resolve, delay));
                     // The old runner asks for input as soon as the lifecycle response lets it.
                     void exit.promise.then(() => stopPredecessor.abort());
                     const nextOnOldRunner = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
                     expect(nextOnOldRunner?.message).toBeUndefined();
+                    expect(await Promise.race([retirement, settlement])).toBe('runner exit');
                 }
-                expect(await Promise.race([retirement, settlement])).toBe('runner exit');
                 await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
                 expect(await settlement).toBeNull();
+                expect(await replacementInput.promise).toBe(true);
                 expect(spawn).toHaveBeenCalledOnce();
+                if (manualAtBoundary) {
+                    expect(await launchedSelection.promise).toMatchObject({ activeProfileId: accountB, generation: 2 });
+                }
                 expect(vendor.mock.calls).toEqual([[accountB, 'birch'], [accountB, 'cedar'], [accountB, 'elm']]);
                 expect(pending).toEqual([]);
                 return;
