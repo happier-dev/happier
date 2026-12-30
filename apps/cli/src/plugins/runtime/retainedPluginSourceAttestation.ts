@@ -15,6 +15,7 @@ import { resolvePublishedPinnedRunnerSnapshotById } from '@happier-dev/cli-commo
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../projection/registry/sources/generatedBundledPluginManifests';
 import { readPluginManifest, readAdmittedGenerationNpmPackageName } from '../manifest/read';
 import { ingestCanonicalPluginManifest } from '../manifest/ingest';
+import type { CanonicalPluginManifest } from '../manifest/types';
 import { resolveInstalledPluginSource } from '../discovery/sources/resolve';
 import { readBundledPluginManifestInput } from '../projection/registry/builtIn/manifestFile';
 import { createBundledActivationSourceResolver } from './bundledActivationSource';
@@ -59,7 +60,10 @@ export async function readRetainedExternalDevelopmentSource(params: Readonly<{
 }
 
 /** Source-mode first-party declarations belong to the runner's tracked CLI assets. */
-export function readRetainedFirstPartyDevelopmentManifest(params: Readonly<{ pluginId: string; runtimeRoot?: string }>) {
+export function readRetainedFirstPartyDevelopmentManifest(params: Readonly<{ pluginId: string; runtimeRoot?: string }>): Readonly<{
+    manifest: CanonicalPluginManifest;
+    diagnostics: readonly PluginCompatibilityDiagnostic[] | undefined;
+}> {
     const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === params.pluginId);
     if (!locator) throw new Error('Retained first-party development declaration is unavailable');
     const ingestion = ingestCanonicalPluginManifest(readBundledPluginManifestInput(locator, params.runtimeRoot), {
