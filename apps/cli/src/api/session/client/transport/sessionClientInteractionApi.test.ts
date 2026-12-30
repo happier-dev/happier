@@ -19,7 +19,7 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
 import { quietClaimedFollowReport, type UserMessage } from '@/api/types';
-import { buildTrustedHostSessionInputAdmissionV1, assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import * as sessionEncryption from '@/session/transport/encryption/sessionEncryptionContext';
 import { encryptSessionPayload, encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
@@ -730,6 +730,50 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(axiosPostMock.mock.calls.map(([url, body]) => [String(url).replace(/^.*\/v2\//, '/v2/'), body]))
       .toEqual([['/v2/sessions/s1/pending/unconfirmed/delivery/block', { reason: 'provider_rejected_before_acceptance' }]]);
+  });
+
+  it.each(['missing', 'different'] as const)('refuses to start the Run on a return with a %s native marker', async (proof) => {
+    const recipient = { kind: 'execution_run', runId: 'starter-run' } as const;
+    const sidechainId = 'starter-history';
+    const localId = 'returned-run';
+    const marker = { kind: 'execution_run', sessionId: 's1', runId: 'child-run', localId } as const;
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine',
+      ...(proof === 'different' ? { startedWorkReturn: { ...marker, runId: 'another-child' } } : {}) };
+    const meta = withSessionInputRequestV1({}, { v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {},
+      returnedAnswer: { outcome: 'answer', delivery: 'wake', startedWork: marker } });
+    const socket = createSocketStub();
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const, pendingInput: 'v1' as const,
+      pendingInputProtocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3, publisherAuthority: 'v1' as const, sessionConnectionEpoch: 1, socket };
+    const decisions: unknown[] = [];
+    socketAckMock.mockImplementation((event, body) => {
+      if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+        return { v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId, authorAccountId: null,
+          deliveryState: { mode: 'provider', unresolved: true }, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+          message: { id: null, seq: null, localId, messageRole: 'user', inputAdmissionReceipt,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Child finished' }, meta } },
+            requestedAction: { v: 1, kind: 'enqueue' }, providerAction: 'send', createdAt: 1_000, updatedAt: 1_000 } };
+      }
+      if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+        decisions.push(body.decision);
+        return { v: 1, result: { status: 'rejected', code: 'session_input_untrusted_assertion' } };
+      }
+      expect(event).toBe(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2);
+      return { v: 2, recipient, localId, result: { ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 2 } };
+    });
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain' }),
+    });
+    const consume = vi.fn(() => true);
+    expect(await api.materializeNextExecutionRunPendingMessageSafely({
+      recipient, sidechainId, isCurrent: () => true, foregroundState: () => 'ready',
+      getMetadataSnapshot: () => null, consume, wasAcceptedDuringMaterialization: () => false,
+      hasCustody: () => false, markCustody: vi.fn(),
+    })).toEqual({ type: 'no_pending' });
+    expect(decisions).toEqual([expect.objectContaining({ kind: 'reject', code: 'session_input_untrusted_assertion' })]);
+    expect(consume).not.toHaveBeenCalled();
   });
 
   it('blocks a Run input the Home cannot confirm and delivers the next input to that Run', async () => {

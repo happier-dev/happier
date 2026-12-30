@@ -3,6 +3,8 @@ import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG } from '@happier-dev/protocol
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { eventRouter } from '@/app/events/eventRouter';
+import { buildNewMessageUpdate } from '@/app/events/eventPayloadBuilders';
+import { serializePendingMaterializedMessage } from '@/app/session/pending/serializePendingMaterializedMessage';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -32,7 +34,7 @@ import { buildTrustedHostSessionInputAdmissionV1, withSessionInputRequestV1, wit
     withSessionInputRequest, withSessionInputAuthority, settleSessionInputRequestV2, deriveWorkflowSessionInputLocalIdV2,
     settleSessionMessageProvenanceV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
     type SessionInputRequestV1, type SessionInputEnqueueResultV1, SessionInputEnqueueResultV1Schema,
-    SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+    assertSessionInputAdmissionReceiptForAuthorityV1, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -159,6 +161,77 @@ describe('original Session input reply custody', () => {
         });
         expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: 'external-input' } } }))
             .toMatchObject({ acceptedTurnCounted: false, autonomousExchangeState: null, autonomousExchangeRootSessionId: null, autonomousExchangeRootLocalId: null });
+    });
+
+    it('shares a settled Run return without exposing the native admission marker', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', seq: 3 } });
+        const localId = 'returned-run';
+        const turnId = 'turn-after-return';
+        const sidechainId = 'starter-history';
+        const marker = { kind: 'execution_run', sessionId: session.id, runId: 'child-run', localId } as const;
+        const shared = { v: 1, issuer: 'authenticatedMachine' } as const;
+        const receipt = { ...shared, startedWorkReturn: marker };
+        const authority = settleSessionInputRequestV1({
+            request: { v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {},
+                returnedAnswer: { outcome: 'answer', delivery: 'wake', startedWork: marker } },
+            currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: receipt,
+        });
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Child finished' },
+            meta: withSessionInputAuthorityV1({}, authority) } };
+        const message = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId, messageRole: 'user',
+            sidechainId, targetExecutionRunId: 'starter-run', content, inputAdmissionReceipt: receipt,
+            acceptedTurnId: turnId, acceptedTurnKind: 'newTurn' } });
+        const witness = { turnId, inputIds: [localId] };
+        await db.sessionMessage.createMany({ data: [
+            { sessionId: session.id, seq: 2, sidechainId, messageRole: 'agent', content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', data: { type: 'message', message: 'The starter read the result', sidechainId } },
+                meta: { runtimeEventKind: 'transcript-message-committed', happierExecutionRunInputTurnV1: { ...witness, state: 'active' } },
+            } } },
+            { sessionId: session.id, seq: 3, sidechainId, messageRole: 'event', content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', data: { type: 'task_complete', sidechainId } },
+                meta: { happierExecutionRunInputTurnV1: { ...witness, state: 'completed' } },
+            } } },
+        ] });
+
+        const materialized = { ...message, localId, messageRole: 'user' as const, inputAdmissionReceipt: receipt };
+        expect.soft(buildNewMessageUpdate(materialized, session.id, 1, 'update').body.message.inputAdmissionReceipt).toEqual(shared);
+        expect.soft(serializePendingMaterializedMessage(materialized).inputAdmissionReceipt).toEqual(shared);
+        expect(serializePendingMaterializedMessage(materialized, { nativeAdmission: true }).inputAdmissionReceipt).toEqual(receipt);
+
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const readPage = async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => {
+                const page = await app.inject({ method: 'GET', headers,
+                    url: `/v1/sessions/${session.id}/messages?scope=sidechain&sidechainId=${sidechainId}&afterSeq=${afterSeq}&limit=${limit}` });
+                expect(page.statusCode).toBe(200);
+                return page.json().messages;
+            };
+            const page = await readPage({ afterSeq: 0, limit: 10 });
+            expect.soft(page.find((row: { localId?: string }) => row.localId === localId)?.inputAdmissionReceipt).toEqual(shared);
+            const response = await app.inject({ method: 'GET', headers, url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}` });
+            expect(response.statusCode).toBe(200);
+            const found = parseTranscriptLookupMessageFromUnknown(response.json().message);
+            if (!found) throw new Error('Expected the committed return');
+            expect.soft(found.inputAdmissionReceipt).toEqual(shared);
+            const result = await readSessionInputResult({ localId }, {
+                resolveSession: async () => ({ ok: true, address: { serverId: 'home', sessionId: session.id }, transcript: {
+                    openContent: entry => entry.t === 'plain' ? entry.v : null,
+                    readPage,
+                } }),
+                readOriginal: async () => ({ type: 'found', message: found }),
+                readReply: async () => { throw new Error('Unexpected discussion reply read'); },
+            });
+            expect.soft(result).toMatchObject({ ok: true, result: { kind: 'final_text', text: 'The starter read the result' } });
+        });
+        expect.soft(() => assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: shared })).not.toThrow();
+        expect(() => assertSessionInputAdmissionReceiptForAuthorityV1({ authority,
+            inputAdmissionReceipt: { ...receipt, startedWorkReturn: { ...marker, runId: 'other-child' } },
+        })).toThrow(/does not match the authenticated occurrence/);
+        const { returnedAnswer: _returnedAnswer, ...withoutClaim } = authority;
+        expect(() => assertSessionInputAdmissionReceiptForAuthorityV1({ authority: withoutClaim, inputAdmissionReceipt: receipt }))
+            .toThrow(/does not match the authenticated occurrence/);
     });
 
     it('joins a committed steer to the exact completed incumbent even after its final assistant row', async () => {

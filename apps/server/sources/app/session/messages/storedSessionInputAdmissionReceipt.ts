@@ -103,5 +103,10 @@ export function projectSessionInputAdmissionReceipt(
             }
         }
     }
-    return { inputAdmissionReceipt: getStoredReceiptSchema().parse(publicReceipt) };
+    const receipt = getStoredReceiptSchema().parse(publicReceipt);
+    if (!options?.nativeAdmission && receipt.issuer === 'authenticatedMachine' && receipt.startedWorkReturn !== undefined) {
+        const { startedWorkReturn: _privateStartedWorkReturn, ...attribution } = receipt;
+        return { inputAdmissionReceipt: attribution };
+    }
+    return { inputAdmissionReceipt: receipt };
 }

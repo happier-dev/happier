@@ -62,7 +62,7 @@ import {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { SessionCatchUpRequest } from '../../sessionChangesSyncOnConnect';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
-import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputAdmissionReceiptV1Schema, assertSessionInputAdmissionReceiptForRequest, assertSessionInputStartedWorkReturnV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readProtectedPendingInputAdmission, readSessionInputAuthority, readSessionInputSenderSessionIdV1, projectSettledSessionInputMeta, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V5, PENDING_INPUT_PROTOCOL_VERSION_V7, PENDING_INPUT_PROTOCOL_VERSION_V8 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionBroadcastContainerSchema } from '@happier-dev/protocol/updates';
@@ -373,6 +373,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
             request,
             inputAdmissionReceipt: createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).parse(params.message.inputAdmissionReceipt),
         });
+        assertSessionInputStartedWorkReturnV1(request.v === 1 ? request.returnedAnswer : undefined, inputAdmissionReceipt);
     } catch {
         const validation = buildInputSettlementValidation(request);
         const result = await settlePendingQueueV2Admission({

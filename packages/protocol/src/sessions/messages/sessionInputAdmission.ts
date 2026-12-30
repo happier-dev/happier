@@ -815,7 +815,11 @@ export function assertSessionInputAdmissionReceiptForRequest(params: Readonly<{
     throw new TypeError('Account admission receipts cannot attest protected Workflow input');
   }
   if (request.v === 1) assertFollowInputReceipt(request, receipt);
-  assertSessionInputStartedWorkReturnV1(request.v === 1 ? request.returnedAnswer : undefined, receipt);
+  // Shared transcript receipts omit this private fact. An included fact must
+  // still match, and native admission checks missing proof as well.
+  if (receipt.issuer === 'authenticatedMachine' && receipt.startedWorkReturn !== undefined) {
+    assertSessionInputStartedWorkReturnV1(request.v === 1 ? request.returnedAnswer : undefined, receipt);
+  }
   assertDiscussionInputReceipt(request, receipt);
   return receipt;
 }
