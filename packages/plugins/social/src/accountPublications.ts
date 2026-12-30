@@ -153,7 +153,7 @@ export function scheduleFromAccount(request: SingleScheduleInput | ComposeSchedu
 export async function scheduleFromAccount(request: SingleScheduleInput | ComposeScheduleInput, context: Context) {
     const { project, scheduledAt, siteId } = request;
     const { actions } = context.services;
-    const childOptions = { signal: context.signal, ...(context.ui ? { machineId: project.machineId } : {}) };
+    const childOptions = { signal: context.signal, machineId: project.machineId };
     if (!('targets' in request)) {
         const account = request.contributedAccount ? null : await brokerTarget(context);
         if (!account) return actions.execute(child.schedule, request, childOptions);

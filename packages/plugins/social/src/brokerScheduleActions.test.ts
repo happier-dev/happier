@@ -378,17 +378,21 @@ it.each([SOCIAL_ACTIONS.schedule, SOCIAL_ACTIONS.scheduledUpdate, SOCIAL_ACTIONS
     },
 );
 
-it('targets the Project computer and preserves the refusal when the child arrives on a different computer', async () => {
+it.each(['ui', 'cli'] as const)('targets the Project computer from %s and preserves a child Project mismatch', async surface => {
     const fixture = harness('local');
     const context = fixture.context(1000);
     const wrongComputer = { ...context, chosenMachine: { machineId: 'other-machine', installationId: 'installation' } };
-    const execute = vi.fn(async (_child, input: Parameters<typeof actions[typeof SOCIAL_ACTIONS.scheduleOnComputer]['run']>[0]) =>
-        actions[SOCIAL_ACTIONS.scheduleOnComputer].run(input, wrongComputer));
-    const app = {
-        ...context, ui: {}, services: { ...context.services, actions: { execute } },
+    const execute = vi.fn(async (_child, input: Parameters<typeof actions[typeof SOCIAL_ACTIONS.scheduleOnComputer]['run']>[0],
+        options?: ActionExecutionOptions) => {
+        if (options?.machineId !== project.machineId) throw new PluginError({ code: 'plugin_action_machine_required' });
+        return actions[SOCIAL_ACTIONS.scheduleOnComputer].run(input, wrongComputer);
+    });
+    const requester = {
+        ...context, surface, ...(surface === 'ui' ? { ui: {} } : { chosenMachine: undefined }),
+        services: { ...context.services, actions: { execute } },
     } as unknown as PluginAccountActionContext;
     const input = { account, project, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000 };
-    await expect(actions[SOCIAL_ACTIONS.schedule].run(input, app)).rejects.toMatchObject({ code: 'scheduled_project_mismatch' });
+    await expect(actions[SOCIAL_ACTIONS.schedule].run(input, requester)).rejects.toMatchObject({ code: 'scheduled_project_mismatch' });
     expect(execute).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ localId: SOCIAL_ACTIONS.scheduleOnComputer }), input,
         expect.objectContaining({ machineId: project.machineId }),
