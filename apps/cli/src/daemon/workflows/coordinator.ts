@@ -3962,7 +3962,7 @@ async function executeActionBlock(
   const reportedUsage = () => completed?.usage ? { usage: completed.usage } : {};
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
     result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string,
-    refusalBeforeEffect?: WorkflowJsonValue, runtimeIssueV1?: WorkflowCoordinatorInvocation['runtimeIssueV1']) => {
+    capturedActionOutput?: WorkflowJsonValue, runtimeIssueV1?: WorkflowCoordinatorInvocation['runtimeIssueV1']) => {
     if (!persisted) await ensurePersisted();
     if (actionId === REVIEW_START_ACTION_ID_V1 && code === EMPTY_REVIEW_REASON && scope.length === 0
       && !leaf.onFailure && !context.definition.onRunFailure?.length && !frame.readsPriorOutcomes
@@ -3975,8 +3975,8 @@ async function executeActionBlock(
     }
     row = await context.deps.store.commitFact({ key: row!.key, lifecycle: state, reason: code,
       ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
-      ...(refusalBeforeEffect !== undefined && row!.execution?.kind === 'action'
-        ? { execution: { ...row!.execution, output: refusalBeforeEffect } } : {}),
+      ...(capturedActionOutput !== undefined && row!.execution?.kind === 'action'
+        ? { execution: { ...row!.execution, output: capturedActionOutput } } : {}),
       ...retainPaidWorkUsage(), ...reportedUsage(),
       ...(result === undefined ? {} : { result }), ...(failureCause === undefined ? {} : { failureCause }),
       ...(runtimeIssueV1 === undefined ? {} : { runtimeIssueV1 }),
@@ -4691,11 +4691,13 @@ async function executeActionBlock(
       completed.kind === 'failed' ? completed.error : undefined, refusalBeforeEffect,
       runtimeIssue?.success ? runtimeIssue.data : undefined);
   }
+  // A paired teardown needs its private capture even when the Workflow rejects the result.
+  const capturedOutput = !resultHeld ? captureResult?.(completed.value) : undefined;
+  const failOutputSchema = () => fail('schema_mismatch', 'failed', false, undefined, undefined, undefined, capturedOutput);
   const outputSchema = readWorkflowActionOutputSchemaV1(frozen.actionContract);
-  if (!isWorkflowJsonObject(outputSchema)) return await fail('schema_mismatch');
+  if (!isWorkflowJsonObject(outputSchema)) return await failOutputSchema();
   const validated = resultHeld ? { ok: true as const, value: completed.value }
     : validateExecutionRunProfileResult(completed.value, { kind: 'json', schema: outputSchema });
-  const capturedOutput = validated.ok && !resultHeld ? captureResult?.(validated.value) : undefined;
   const capturedExecution = {
     ...(capturedOutput !== undefined && row.execution?.kind === 'action'
       ? { execution: { ...row.execution, output: capturedOutput } } : {}),
@@ -4740,7 +4742,7 @@ async function executeActionBlock(
   const actionResult = validated.ok ? validated.value : null;
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: !recovery && leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
-  if (!validated.ok && !reviewRequired) return await fail('schema_mismatch');
+  if (!validated.ok && !reviewRequired) return await failOutputSchema();
   if (reviewRequired) {
     row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
       ...capturedExecution,
@@ -4753,7 +4755,7 @@ async function executeActionBlock(
     requireHoldAnswer(row);
     if (row.lifecycle !== 'completed') throw new WorkflowRuntimeInterruption();
   } else {
-    if (!validated.ok) return await fail('schema_mismatch');
+    if (!validated.ok) return await failOutputSchema();
     const advances = canAdvanceCompletedFrontier(leaf, scope, context, parentKey, memberOrdinal);
     if (recovery) {
       const receipt = NotificationsNotifyMeResultV1Schema.safeParse(actionResult);

@@ -218,7 +218,7 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     // A managed query selects a live data link rather than a historical receipt.
     // Its provider/custody path must therefore begin from the exact current
     // Environment and Link, even though the query itself is read-only.
-    const input = matched[0]!.input;
+    let input = matched[0]!.input;
     const actionId = formatQualifiedPluginActionId({ pluginId: request.pluginId, localId: request.localId });
     const reviewed = readHostReviewedChildOperationV1(request.context, actionId, request.input);
     const admittedReviewedChild = isHostAdmittedReviewedChildPolicyV1(reviewed, actionId, request.input);
@@ -388,6 +388,9 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             || !isDeepStrictEqual(retained.deleteAction, { pluginId: request.pluginId, localId: request.localId })
             || !isDeepStrictEqual(retained.providerIdentity, input.providerIdentity)
             || !isDeepStrictEqual(retained.providerEnvironment, input.providerEnvironment))) return refuse('target_mismatch');
+        if ((branchCreationCorrelation || runCreation) && input.preparedNative === undefined && content.preparedNative !== undefined) {
+            input = { ...input, preparedNative: content.preparedNative };
+        }
         if (runCreation) {
             if (!content.providerIdentity || workflowDataCreationTargetsSourceBranch(runCreation, content.providerIdentity)
                 || content.providerIdentity.providerAccountId !== runCreation.result.providerIdentity.providerAccountId
