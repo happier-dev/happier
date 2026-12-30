@@ -21,7 +21,6 @@ import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/mac
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -847,7 +846,6 @@ function MachineProcessesTree(
   const renderHeader = (slots: CollectionHeaderSlots) => (
     <ListPresentationProvider value="page">
       <View style={styles.tableHeader}>
-      <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>
       {online === false && answer ? (
         <ItemGroup header="none" surface="none">
           <MachineOfflineNotice
@@ -897,7 +895,6 @@ function MachineProcessesTree(
       ) : null}
       {/* The toolbar controls the table, so it stands right over its sheet (lab b2). */}
       <ItemGroup header="none" surface="none">{renderToolbar(slots.search)}</ItemGroup>
-      </HappierColumnEdgeContext.Provider>
       </View>
     </ListPresentationProvider>
   );
@@ -965,10 +962,6 @@ function MachineProcessesTree(
               sheets (lab b2); the Collection adds no second inset inside it. */}
           <ListPresentationProvider value="page">
           <ItemGroup header="none" surface="none">
-          {/* The table lies flat on the page: its row fills stand on the row gutter, so its text stands on the page's
-              text edge with the tiles and the title (lab b2), as any page table's does. */}
-          <View style={styles.tableStage}>
-          <HappierColumnEdgeContext.Provider value={HAPPIER_COLLECTION_LIST_METRICS.rowInset}>
             <ProcessesCollection
               testID="machine-processes-table"
               header={renderHeader}
@@ -1002,8 +995,6 @@ function MachineProcessesTree(
               empty={empty}
               selection={focusRequest ? { focusRequest } : {}}
             />
-          </HappierColumnEdgeContext.Provider>
-          </View>
           </ItemGroup>
           </ListPresentationProvider>
         </View>
@@ -1028,13 +1019,8 @@ function LeavingRow(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // What leads the table keeps the page's sheet edge.
   tableHeader: {
     gap: theme.space.s16,
-    marginHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
-  },
-  tableStage: {
-    marginHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset - HAPPIER_PAGE_METRICS.sheetInsetPx,
   },
   toolbar: {
     flexDirection: 'row',
