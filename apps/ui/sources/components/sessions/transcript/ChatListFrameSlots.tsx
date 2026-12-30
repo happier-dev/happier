@@ -6,13 +6,17 @@ import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_cons
 import { useTranscriptFindClearance } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { SessionGoalCard, SessionGoalOpeningLine } from '@/components/sessions/workState/SessionGoalInConversation';
 import { TranscriptSessionActivityLine } from './TranscriptSessionActivityLine';
 import { SessionReportsChip } from './SessionReportsChip';
 import { SessionWorkHappenedCard } from '@/components/sessions/work/SessionWorkHappened';
 import { ProjectSetupSessionReturn } from '@/components/projects/projectSetup/ProjectSetupReturn';
 import { ProjectSetupSessionReviews } from '@/components/projects/projectSetup/ProjectSetupSessionReview';
 
-export const ListHeader = React.memo(() => {
+export const ListHeader = React.memo((props: Readonly<{
+    /** The conversation whose first message stands right below; null while older messages can still come. */
+    startOf?: Readonly<{ sessionId: string; serverId: string | null }> | null;
+}>) => {
     // While the inline Find capsule floats over the transcript, the first row starts below it. The band
     // opens and closes with the capsule (its overlay popover timing), not as a jump; at once under
     // reduced motion (a height cannot cross-fade).
@@ -39,6 +43,7 @@ export const ListHeader = React.memo(() => {
     return (
         <View>
             <Animated.View testID="transcript-top-gutter" style={gutterStyle} />
+            {props.startOf ? <SessionGoalOpeningLine {...props.startOf} /> : null}
         </View>
     );
 });
@@ -51,6 +56,8 @@ export const ChatListFooterWithKeyboardInset = React.memo((props: {
 }) => {
     return (
         <View>
+            {/* What the Session's Goal still needs, under the latest message (lab `s=8&w=goal`). */}
+            <SessionGoalCard sessionId={props.sessionId} serverId={props.serverId ?? null} />
             {props.showToolCalls === false && props.serverId ? (
                 <TranscriptSessionActivityLine sessionId={props.sessionId} serverId={props.serverId} />
             ) : null}

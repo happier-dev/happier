@@ -2,9 +2,11 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowPreview } from '../preview/workflowStepDetails';
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 
-import { resolveWorkflowConditionHeadline, resolveWorkflowConditionProse } from './workflowConditionPresentation';
+import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline, resolveWorkflowConditionProse } from './workflowConditionPresentation';
 import { formatWorkflowValueReference } from './workflowValuePresentation';
 
 function builtinOpinionCondition(id: string) {
@@ -63,4 +65,22 @@ describe('second-opinion condition prose', () => {
             sentence: `${source} is not agree`, references: [comparison.left, comparison.right],
         });
     });
+});
+
+it('names the current Goal revision in Sentence and Run comparison detail', async () => {
+    const previousLanguage = getPreferredLanguage();
+    onTestFinished(() => setPreferredLanguageFromSettings(previousLanguage));
+    await preloadTranslationsForSettings('en');
+    setPreferredLanguageFromSettings('en');
+    const when = { kind: 'compare', operator: 'eq',
+        left: { kind: 'session_context_field', field: 'goal.currentRevision' },
+        right: { kind: 'literal', value: 'revision-at-admission' },
+    } satisfies WorkflowCondition;
+    const definition = { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'if', id: 'same-goal', when, then: [], otherwise: [] },
+    ] } satisfies WorkflowDefinitionV1;
+    expect.soft(formatWorkflowConditionSentence(definition, when)).toContain('Goal revision');
+    expect.soft(resolveWorkflowConditionHeadline(definition, when, 'run').sentence).toContain('Goal revision');
+    const section = projectWorkflowPreview(definition).details.get('same-goal')?.sections.find(item => item.id === 'when');
+    expect(section?.rows[0]?.label).toContain('Goal revision');
 });

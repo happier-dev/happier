@@ -196,12 +196,10 @@ export function registerBashHandler(
         const settle = (result: BashResponse): BashResponse => {
             if (!runner || result.exitCode === undefined || result.exitCode < 0 || result.errorCode) return result;
             const acceptedCodes = CommandSuccessExitCodesV1Schema.safeParse(data.successExitCodes).data;
-            const resultReading = !isAcceptedCommandExitCodeV1(result.exitCode, acceptedCodes)
+            const reading = !isAcceptedCommandExitCodeV1(result.exitCode, acceptedCodes)
                 ? { kind: 'unavailable' as const, reason: 'command_failed' as const }
                 : parseWorkflowReadingReportV1(result.stdout ?? '', result.stdoutTruncated);
-            const reading = revision || resultReading.kind === 'unavailable' ? resultReading
-                : { kind: 'unavailable' as const, reason: 'revision_unavailable' as const };
-            return { ...result, report: { reading, runner, revision: revision ?? 'unavailable',
+            return { ...result, report: { reading, runner, ...(revision === undefined ? {} : { revision }),
                 environment: `${process.platform}/${process.arch}` } };
         };
         try {

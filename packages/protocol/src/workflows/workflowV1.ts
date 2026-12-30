@@ -2,6 +2,7 @@ import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './w
 import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
 import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportActionV1,
   omitWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
@@ -550,7 +551,10 @@ export type WorkflowAgentLeafV1 = WorkflowStep;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
 function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown; report?: unknown }>, context: z.core.$RefinementCtx) {
   if (value.report !== undefined && !isWorkflowReadingReportActionV1(value.actionId)) {
-    context.addIssue({ code: 'custom', path: ['report'], message: 'This Action does not produce a Workflow reading' });
+    const readOnly = value.input.requiredReadOnly;
+    if (value.actionId !== ACTION_INVOKE_ACTION_ID_V1 || readOnly?.kind !== 'literal' || readOnly.value !== true) {
+      context.addIssue({ code: 'custom', path: ['report'], message: 'This step does not declare a Workflow reading source' });
+    }
   }
   if (value.canvasDiscussionPublication && value.actionId !== DISCUSSION_CREATE_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['canvasDiscussionPublication'], message: 'Canvas publication requires the Discussion create Action' });

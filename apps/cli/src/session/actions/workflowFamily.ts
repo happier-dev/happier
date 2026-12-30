@@ -186,7 +186,10 @@ export type CliWorkflowTriggerList = NonNullable<CliWorkflowFamily['workflowTrig
 type ApprovalRunCredentials = ReturnType<NonNullable<CliActionDepsParams['readWorkflowApprovalRunCredentials']>>;
 
 type WorkflowActionArgs = Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0] & Readonly<{
-  pluginOrigin?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowSessionConversation>>>;
+  pluginOrigin?: Readonly<{
+    conversation: NonNullable<Awaited<ReturnType<typeof resolveWorkflowSessionConversation>>>;
+    authorized: import('@/daemon/workflows/invocationRecoveryObserver').WorkflowAuthorizedSession;
+  }>;
 }>;
 
 export function createCliWorkflowFamily(
@@ -916,12 +919,13 @@ export function createCliWorkflowFamily(
               return await materialize({ ...target, signal: args.context.signal });
             }
             if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-            const startTarget = { ...target, signal: args.context.signal,
+            const startTarget = { ...target, signal: args.context.signal, originSession: { caller: args.context },
               ...(resolveHostStampedAuthority(args.context) === 'account_automation' ? { requireAccountAuthorship: true as const } : {}) };
             const observe = async () => {
               if (pluginOrigin) {
                 return resolveWorkflowMaterializer({ ...startTarget,
-                  roleSelection: projectWorkflowConversationRoleSelection(pluginOrigin, target.machineId) });
+                  originSession: { caller: args.context, observation: pluginOrigin.authorized },
+                  roleSelection: projectWorkflowConversationRoleSelection(pluginOrigin.conversation, target.machineId) });
               }
               // A global plugin Action has a selected workspace but no Session whose role defaults it can inherit.
               if (args.context.surface !== 'agent'
@@ -1274,7 +1278,7 @@ export function createCliWorkflowFamily(
           if (!projectTarget?.project) return unavailable();
           return { ...args, context: authorization
             ? { ...context, workflowStartProject: projectTarget.project }
-            : { ...context, externalActionTarget: projectTarget }, pluginOrigin };
+            : { ...context, externalActionTarget: projectTarget }, pluginOrigin: { conversation: pluginOrigin, authorized: origin } };
         }
         const isTrustedCallingSession = normalizeStringValue(args.context.defaultSessionId) === normalizeStringValue(params.sessionId);
         if ((args.actionId === 'workflow.run.start' || workflowActionAddressesRepositoryV1(args.actionId, args.input))

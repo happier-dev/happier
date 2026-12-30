@@ -2,14 +2,19 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SentenceChoice } from '@/components/workflows/sentence/SentenceChoice';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { GoalConditionFields, GoalConditionLine, type GoalConditionLineState } from './GoalConditionLines';
+import { describeGoalComparison, describeGoalSourceName, GOAL_COMPARATORS, readGoalTargetNumber, type GoalComparator } from './sessionGoalConditionViews';
 
 export type SessionGoalConditionView = Readonly<{
     id: string;
@@ -18,9 +23,13 @@ export type SessionGoalConditionView = Readonly<{
     state: GoalConditionLineState;
     /** Opens the step of the run that gave this answer; absent where nothing has looked yet. */
     onOpen?: () => void;
+    /** Only for a condition a person answers: what they last said, null before the first answer. */
+    personAnswer?: GoalPersonAnswer | null;
     /** It was looked at and nobody could say: the person may leave it out. */
     stuck?: true;
 }>;
+
+export type GoalPersonAnswer = 'yes' | 'no';
 
 export type SessionGoalPastAnswerView = Readonly<{
     id: string;
@@ -37,7 +46,45 @@ export type SessionGoalPastAnswerView = Readonly<{
     onOpen?: () => void;
 }>;
 
-export type SessionGoalConditionDraft = Readonly<{ id: string; name: string; target: string }>;
+export type SessionGoalConditionDraft = Readonly<{
+    id: string;
+    name: string;
+    /** Words, or only the number where `source` reads one. */
+    target: string;
+    /** Who says whether it holds. */
+    proof: 'self' | 'independent' | 'person';
+    /** Where the number comes from. */
+    source?: Readonly<{
+        from: WorkflowGoalMeasurementSourceV1;
+        comparator: GoalComparator;
+        unit: string;
+        /** What the source said it measures; null where it wasn't read before it was saved. */
+        measures: Readonly<{ measure: string; subject: string }> | null;
+        /** Chosen in this edit: only then does a reading say what is measured. */
+        chosen?: true;
+    }>;
+}>;
+
+export type SessionGoalReadingMeaning = Readonly<{ measure: string; subject: string; unit: string }>;
+export type SessionGoalScriptSource = Extract<WorkflowGoalMeasurementSourceV1, { kind: 'project_script' }>;
+
+const SCRIPT_ITEM = 'script:';
+
+const SOURCE_WORDS = {
+    command: 'goalControl.conditions.commandSays', reading: 'goalControl.conditions.serviceSays', project_script: 'goalControl.conditions.scriptSays',
+} as const;
+
+function describeSource(source: WorkflowGoalMeasurementSourceV1): string {
+    return t(SOURCE_WORDS[source.kind], { name: describeGoalSourceName(source) });
+}
+
+const PROOF_WORDS = {
+    self: 'goalControl.conditions.agentChecks', independent: 'goalControl.conditions.secondAgentChecks', person: 'goalControl.conditions.personSays',
+} as const;
+
+function isProof(id: string): id is SessionGoalConditionDraft['proof'] {
+    return id in PROOF_WORDS;
+}
 
 /** A Goal's own "How we'll know it worked": one line per condition, and what earlier wording was told. */
 export function SessionGoalConditions(props: Readonly<{
@@ -47,78 +94,108 @@ export function SessionGoalConditions(props: Readonly<{
     onEdit?: ((conditionId: string) => void) | null;
     /** Takes one condition out of the Goal, once the person has read what that means. */
     onLeaveOut?: ((conditionId: string) => void) | null;
+    onAnswer?: ((conditionId: string, answer: GoalPersonAnswer) => void) | null;
     disabled?: boolean;
+    /** At the end of the conversation: marks first, the ways beside them, no heading and no history. */
+    card?: Readonly<{ working: boolean }>;
 }>) {
-    const { onEdit, onLeaveOut } = props;
+    const { card, onAnswer, onEdit, onLeaveOut } = props;
+    // Both can be on screen at once.
+    const id = card ? 'transcript-goal' : 'session-goal';
     const [pastOpen, setPastOpen] = React.useState(false);
     const [asked, setAsked] = React.useState<string | null>(null);
     if (props.conditions.length === 0 && props.past.length === 0) return null;
     // What was taken out stays in sight, so the Goal never looks fuller than it is.
     const leftOut = props.past.filter(answer => answer.leftOut);
     const past = props.past.filter(answer => !answer.leftOut);
+    const ways = (condition: SessionGoalConditionView) => !((onAnswer && condition.personAnswer !== undefined) || (onLeaveOut && condition.stuck)) ? null : (
+        <View style={card ? styles.cardWays : styles.ways}>
+            {!onAnswer || condition.personAnswer === undefined ? null : condition.personAnswer === 'yes' ? (
+                // A press too many can be taken back.
+                <RoundButton
+                    testID={`${id}-condition-${condition.id}-not-yet`}
+                    size="small" display="ghost" disabled={props.disabled}
+                    title={t('goalControl.conditions.notYet')}
+                    onPress={() => onAnswer(condition.id, 'no')}
+                />
+            ) : (
+                <RoundButton
+                    testID={`${id}-condition-${condition.id}-looked`}
+                    size="small" display="secondary" disabled={props.disabled}
+                    title={t('goalControl.conditions.iLooked')}
+                    onPress={() => onAnswer(condition.id, 'yes')}
+                />
+            )}
+            {onLeaveOut && condition.stuck ? (
+                <RoundButton
+                    testID={`${id}-condition-${condition.id}-leave-out`}
+                    size="small" display="ghost" disabled={props.disabled}
+                    title={t('goalControl.conditions.leaveOut')}
+                    onPress={() => setAsked(condition.id)}
+                />
+            ) : null}
+        </View>
+    );
+    const question = (condition: SessionGoalConditionView) => (
+        <View testID={`${id}-condition-${condition.id}-leave-out-ask`} style={[styles.ask, card ? styles.cardAsk : null]}>
+            <View style={card ? styles.cardAskWords : null}>
+                <Text style={styles.askTitle}>{t('goalControl.conditions.saysLess')}</Text>
+                <Text style={styles.askBody}>{props.conditions.length > 1
+                    ? t('goalControl.conditions.saysLessKeeps', { names: props.conditions.filter(item => item.id !== condition.id).map(item => item.name).join(', ') })
+                    : t('goalControl.conditions.saysLessNothing')}</Text>
+            </View>
+            <View style={styles.askWays}>
+                <RoundButton
+                    testID={`${id}-condition-${condition.id}-leave-out-yes`}
+                    size="small" disabled={props.disabled}
+                    title={t('goalControl.conditions.leaveOut')}
+                    onPress={() => { setAsked(null); onLeaveOut?.(condition.id); }}
+                />
+                <RoundButton
+                    testID={`${id}-condition-${condition.id}-leave-out-no`}
+                    size="small" display="ghost"
+                    title={t('goalControl.conditions.keepIn')}
+                    onPress={() => setAsked(null)}
+                />
+            </View>
+        </View>
+    );
     return (
-        <View testID="session-goal-conditions" style={styles.root}>
-            <Heading />
-            <View style={styles.lines}>
+        <View testID={`${id}-conditions`} style={styles.root}>
+            {card ? null : <Heading />}
+            <View style={card ? null : styles.lines}>
                 {props.conditions.map((condition, index) => (
-                    <View key={condition.id} style={index > 0 ? styles.ruled : null}>
+                    <View key={condition.id} style={[card ? styles.cardRow : null, index > 0 ? styles.ruled : null]}>
                         <GoalConditionLine
-                            testID={`session-goal-condition-${condition.id}`}
+                            testID={`${id}-condition-${condition.id}`}
                             name={condition.name}
                             target={condition.target}
                             state={condition.state}
+                            card={card !== undefined}
+                            working={card?.working}
                             onEdit={onEdit ? () => onEdit(condition.id) : undefined}
                             onOpen={condition.onOpen}
                         />
-                        {onLeaveOut && condition.stuck && asked !== condition.id ? (
-                            <View style={styles.ways}>
-                                <RoundButton
-                                    testID={`session-goal-condition-${condition.id}-leave-out`}
-                                    size="small" display="ghost" disabled={props.disabled}
-                                    title={t('goalControl.conditions.leaveOut')}
-                                    onPress={() => setAsked(condition.id)}
-                                />
-                            </View>
-                        ) : null}
-                        {onLeaveOut && asked === condition.id ? (
-                            <View testID={`session-goal-condition-${condition.id}-leave-out-ask`} style={styles.ask}>
-                                <Text style={styles.askTitle}>{t('goalControl.conditions.saysLess')}</Text>
-                                <Text style={styles.askBody}>{props.conditions.length > 1
-                                    ? t('goalControl.conditions.saysLessKeeps', { names: props.conditions.filter(item => item.id !== condition.id).map(item => item.name).join(', ') })
-                                    : t('goalControl.conditions.saysLessNothing')}</Text>
-                                <View style={styles.askWays}>
-                                    <RoundButton
-                                        testID={`session-goal-condition-${condition.id}-leave-out-yes`}
-                                        size="small" disabled={props.disabled}
-                                        title={t('goalControl.conditions.leaveOut')}
-                                        onPress={() => { setAsked(null); onLeaveOut(condition.id); }}
-                                    />
-                                    <RoundButton
-                                        testID={`session-goal-condition-${condition.id}-leave-out-no`}
-                                        size="small" display="ghost"
-                                        title={t('goalControl.conditions.keepIn')}
-                                        onPress={() => setAsked(null)}
-                                    />
-                                </View>
-                            </View>
-                        ) : null}
+                        {asked === condition.id ? null : ways(condition)}
+                        {onLeaveOut && asked === condition.id ? question(condition) : null}
                     </View>
                 ))}
                 {leftOut.map((answer, index) => (
-                    <View key={answer.id} style={index > 0 || props.conditions.length > 0 ? styles.ruled : null}>
+                    <View key={answer.id} style={[card ? styles.cardRow : null, index > 0 || props.conditions.length > 0 ? styles.ruled : null]}>
                         <GoalConditionLine
-                            testID={`session-goal-left-out-${answer.id}`}
+                            testID={`${id}-left-out-${answer.id}`}
                             leftOut
+                            card={card !== undefined}
                             name={answer.name}
                             target={answer.target}
                             state={{ kind: 'notKnown', label: [answer.changed, answer.state?.label].filter(Boolean).join('. ') }}
                             onOpen={answer.onOpen}
                         />
-                        {answer.reason ? <Text testID={`session-goal-left-out-${answer.id}-reason`} style={styles.quiet}>{answer.reason}</Text> : null}
+                        {answer.reason ? <Text testID={`${id}-left-out-${answer.id}-reason`} style={styles.quiet}>{answer.reason}</Text> : null}
                     </View>
                 ))}
             </View>
-            {past.length > 0 ? (
+            {!card && past.length > 0 ? (
                 <View style={styles.link}>
                     <TextLinkButton
                         testID="session-goal-conditions-past"
@@ -131,14 +208,14 @@ export function SessionGoalConditions(props: Readonly<{
             {pastOpen ? past.map(answer => (
                 <View key={answer.id} style={styles.lines}>
                     <GoalConditionLine
-                        testID={`session-goal-past-${answer.id}`}
+                        testID={`${id}-past-${answer.id}`}
                         name={answer.name}
                         target={answer.target}
                         state={answer.state}
                         onOpen={answer.onOpen}
                     />
                     <Text style={styles.quiet}>{answer.changed}</Text>
-                    {answer.reason ? <Text testID={`session-goal-past-${answer.id}-reason`} style={styles.quiet}>{answer.reason}</Text> : null}
+                    {answer.reason ? <Text testID={`${id}-past-${answer.id}-reason`} style={styles.quiet}>{answer.reason}</Text> : null}
                 </View>
             )) : null}
         </View>
@@ -152,29 +229,45 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     /** The line the person pressed to get here. */
     focusId?: string | null;
     disabled?: boolean;
+    /** Scripts of this Session's project that report a number. */
+    scripts?: readonly SessionGoalScriptSource[];
+    /** The script's last number and the way to read it; what it measures goes to the condition. */
+    renderReading?: (request: Readonly<{
+        conditionId: string;
+        source: SessionGoalScriptSource;
+        unit: string;
+        measures: Readonly<{ measure: string; subject: string }> | null;
+        chosen: boolean;
+        onReading: (reading: SessionGoalReadingMeaning) => void;
+        disabled: boolean;
+    }>) => React.ReactNode;
 }>) {
     const { drafts, onChange } = props;
+    const change = (id: string, patch: Partial<SessionGoalConditionDraft>) =>
+        onChange(drafts.map(item => item.id === id ? { ...item, ...patch } : item));
     const add = () => {
         const taken = new Set(drafts.map(draft => draft.id));
         let next = drafts.length + 1;
         while (taken.has(`condition-${next}`)) next += 1;
-        onChange([...drafts, { id: `condition-${next}`, name: '', target: '' }]);
+        onChange([...drafts, { id: `condition-${next}`, name: '', target: '', proof: 'self' }]);
     };
     return (
         <View testID="session-goal-conditions-editor" style={styles.root}>
             {drafts.length > 0 ? <Heading /> : null}
-            {drafts.map(draft => (
-                <GoalConditionFields
-                    key={draft.id}
-                    testID={`session-goal-condition-edit-${draft.id}`}
-                    name={draft.name}
-                    target={draft.target}
-                    autoFocus={props.focusId === draft.id}
-                    disabled={props.disabled}
-                    onChange={patch => onChange(drafts.map(item => item.id === draft.id ? { ...item, ...patch } : item))}
-                    onRemove={() => onChange(drafts.filter(item => item.id !== draft.id))}
-                />
-            ))}
+            {drafts.length > 0 ? <View style={styles.drafts}>
+                {drafts.map(draft => (
+                    <ConditionDraft
+                        key={draft.id}
+                        draft={draft}
+                        autoFocus={props.focusId === draft.id}
+                        disabled={props.disabled === true}
+                        scripts={props.scripts ?? []}
+                        renderReading={props.renderReading}
+                        onChange={patch => change(draft.id, patch)}
+                        onRemove={() => onChange(drafts.filter(item => item.id !== draft.id))}
+                    />
+                ))}
+            </View> : null}
             <View style={styles.link}>
                 <TextLinkButton
                     testID="session-goal-condition-add"
@@ -185,6 +278,98 @@ export function SessionGoalConditionsEditor(props: Readonly<{
                     onPress={add}
                 />
             </View>
+        </View>
+    );
+}
+
+function ConditionDraft({ draft, autoFocus, disabled, scripts, renderReading, onChange, onRemove }: Readonly<{
+    draft: SessionGoalConditionDraft;
+    autoFocus: boolean;
+    disabled: boolean;
+    scripts: readonly SessionGoalScriptSource[];
+    renderReading: React.ComponentProps<typeof SessionGoalConditionsEditor>['renderReading'];
+    onChange: (patch: Partial<SessionGoalConditionDraft>) => void;
+    onRemove: () => void;
+}>) {
+    const { source } = draft;
+    const testID = `session-goal-condition-edit-${draft.id}`;
+    const chosen = source ? describeSource(source.from) : t(PROOF_WORDS[draft.proof]);
+    const chosenId = !source ? draft.proof : source.from.kind === 'project_script' ? `${SCRIPT_ITEM}${describeGoalSourceName(source.from)}` : 'source';
+    const items = [
+        // A second agent is chosen where Keep going is; a condition that already asks for one keeps it.
+        ...(['self', ...(draft.proof === 'independent' ? ['independent'] as const : []), 'person'] as const)
+            .map(id => ({ id: id as string, title: t(PROOF_WORDS[id]) })),
+        ...scripts.map(script => ({ id: `${SCRIPT_ITEM}${describeGoalSourceName(script)}`, title: describeSource(script) })),
+    ];
+    // What an agent chose, or a script the project no longer has, stays until somebody chooses another.
+    if (!items.some(item => item.id === chosenId)) items.push({ id: chosenId, title: chosen });
+    const choose = (id: string) => {
+        if (id === chosenId) return;
+        const script = scripts.find(candidate => `${SCRIPT_ITEM}${describeGoalSourceName(candidate)}` === id);
+        if (script) return onChange({ proof: 'self', source: { from: script, comparator: source?.comparator ?? 'lte', unit: source?.unit ?? '', measures: null, chosen: true },
+            ...(source ? {} : { target: readGoalTargetNumber(draft.target) ?? '' }) });
+        if (!isProof(id)) return;
+        const number = source && readGoalTargetNumber(draft.target);
+        onChange({ proof: id, ...(source ? { source: undefined,
+            target: number ? describeGoalComparison(source.comparator, [number, source.unit.trim()].filter(Boolean).join(' ')) : '' } : {}) });
+    };
+    return (
+        <View style={styles.draft}>
+            <GoalConditionFields testID={testID} name={draft.name} target={source ? null : draft.target} autoFocus={autoFocus} disabled={disabled} onChange={onChange} onRemove={onRemove} />
+            {source ? (
+                <View style={styles.comparison}>
+                    <SentenceChoice
+                        testID={`${testID}-comparator`}
+                        title={t('goalControl.conditions.howCompared')}
+                        label={describeGoalComparison(source.comparator)}
+                        items={GOAL_COMPARATORS.map(id => ({ id, title: describeGoalComparison(id) }))}
+                        selectedId={source.comparator}
+                        disabled={disabled}
+                        onSelect={id => {
+                            const comparator = GOAL_COMPARATORS.find(candidate => candidate === id);
+                            if (comparator) onChange({ source: { ...source, comparator } });
+                        }}
+                    />
+                    <FieldTextInput
+                        testID={`${testID}-number`}
+                        style={styles.number}
+                        keyboardType="numbers-and-punctuation"
+                        value={draft.target}
+                        autoFocus={autoFocus}
+                        selectTextOnFocus={autoFocus}
+                        onChangeText={target => onChange({ target })}
+                        accessibilityLabel={t('goalControl.conditions.number')}
+                        placeholder={t('goalControl.conditions.number')}
+                    />
+                    {source.from.kind === 'project_script' ? (
+                        <FieldTextInput
+                            testID={`${testID}-unit`}
+                            style={styles.unit}
+                            autoCapitalize="none"
+                            value={source.unit}
+                            onChangeText={unit => onChange({ source: { ...source, unit } })}
+                            accessibilityLabel={t('goalControl.conditions.unit')}
+                            placeholder={t('goalControl.conditions.unit')}
+                        />
+                    ) : <Text style={styles.quiet}>{source.unit}</Text>}
+                </View>
+            ) : null}
+            <View style={styles.source}>
+                <SentenceChoice
+                    testID={`${testID}-proof`}
+                    title={t('goalControl.conditions.whoSays')}
+                    label={source && draft.proof !== 'self' ? `${chosen}, ${t(PROOF_WORDS[draft.proof])}` : chosen}
+                    items={items}
+                    selectedId={chosenId}
+                    disabled={disabled}
+                    onSelect={choose}
+                />
+            </View>
+            {source?.from.kind === 'project_script'
+                ? renderReading?.({ conditionId: draft.id, source: source.from, unit: source.unit.trim(), measures: source.measures, chosen: source.chosen === true, disabled,
+                    onReading: ({ unit, ...measures }) => onChange({ source: { ...source, measures, unit: source.unit.trim() || unit }, ...(draft.name.trim() ? {} : { name: measures.measure }) }) }) : null}
+            {source && (readGoalTargetNumber(draft.target) === null || !source.unit.trim())
+                ? <Text testID={`${testID}-number-needed`} style={styles.quiet}>{t('goalControl.conditions.numberNeeded')}</Text> : null}
         </View>
     );
 }
@@ -209,7 +394,17 @@ const styles = StyleSheet.create((theme) => ({
     askTitle: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
     askBody: { ...Typography.variant('body'), color: theme.colors.text.secondary },
     askWays: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8, paddingTop: theme.space.s8 },
+    cardRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 11, rowGap: 10, paddingVertical: 10 },
+    cardWays: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+    cardAsk: { flexGrow: 1, flexBasis: '100%', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 11, marginBottom: 0 },
+    cardAskWords: { flexGrow: 1, flexShrink: 1, flexBasis: 280, gap: 2 },
     quiet: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
     ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     link: { alignSelf: 'flex-start' },
+    drafts: { gap: theme.space.s16 },
+    source: { flexDirection: 'row', minWidth: 0 },
+    draft: { gap: theme.space.s4, alignItems: 'stretch' },
+    comparison: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6 },
+    number: { width: 104 },
+    unit: { width: 88 },
 }));

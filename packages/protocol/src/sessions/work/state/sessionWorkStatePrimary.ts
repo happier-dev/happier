@@ -23,9 +23,18 @@ export function matchesSessionGoalRevisionV1(workState: SessionWorkStateV1 | nul
 
 export function areSessionGoalConditionsMetV1(goal: SessionWorkStateItemV1): boolean {
   if (!goal.conditions?.length) return true;
-  const met = new Set(goal.conditionAnswers?.filter(answer => answer.revision === goal.revision && answer.verdict === 'met')
-    .map(answer => answer.conditionId));
-  return goal.conditions.every(condition => met.has(condition.id));
+  const answers = goal.conditionAnswers?.filter(answer => answer.revision === goal.revision);
+  const checks = new Map(answers?.filter(answer => 'invocation' in answer).map(answer => [answer.conditionId, answer]));
+  const people = new Map(answers?.filter(answer => 'person' in answer).map(answer => [answer.conditionId, answer.person]));
+  return goal.conditions.every(condition => {
+    const check = checks.get(condition.id);
+    if (condition.proof !== 'person') return check?.verdict === 'met';
+    const person = people.get(condition.id);
+    if (person?.answer !== 'yes') return false;
+    if (condition.kind === 'qualitative') return true;
+    return check?.verdict === 'met' && check.evidence?.some(reference => reference.kind === 'person'
+      && reference.accountId === person.accountId && reference.answeredAt === person.answeredAt);
+  });
 }
 
 export function readSessionGoalMutationRefusalV1(

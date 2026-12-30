@@ -1522,6 +1522,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
             let authorization: SocketRpcAuthorizationContext | undefined;
             let actingAccountId: string | undefined;
+            // Conditions are sealed on this route. Forward the person's identity only from Home admission.
+            const presentGoalAnswerCaller = () => isPresentUserLiveApprovalOriginCaller(params.socket)
+                && !viewer && !sessionActionOrigin && !params.ephemeralRunnerAdmission && !archiveSigner
+                && !requestAuthentication.sentByEmbedVisitor && !requestAuthentication.apiTokenGrant
+                && !requestAuthentication.sessionRuntimePrincipal && !verifiedExternalAction;
             let sessionWriteTargetUserId: string | null = null;
             let requesterApprovalMachine: Readonly<{
                 machineId: string;
@@ -2322,6 +2327,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                                 && decision.access.level === 'owner'
                             ? { authority: "sessionOwner" as const } : {}),
                     };
+                if (authorization.kind === 'session.write' && sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
+                    && presentGoalAnswerCaller()) actingAccountId = sessionActionRequesterAccountId;
                 if (authorization.kind === 'session.write' && (sharedRunStart && attachedWorkAdmission
                     || (sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_GOAL_SET
                         || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
@@ -2763,6 +2770,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
+            if (machineRpcMethod === RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS && presentGoalAnswerCaller()) {
+                actingAccountId = actorAccountId;
+            }
             if (machineAdmission && structuredMessageRouting) machineAdmission = { ...machineAdmission, structuredMessageRouting };
             const targetUserId = requesterApprovalMachine?.machineOwnerAccountId ?? sessionWriteTargetUserId
                 ?? machineAdmission?.custodianAccountId ?? actorAccountId;
@@ -2981,6 +2991,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ...(liveApprovalOrigin ? { callerAuthority: 'present_user' as const } : {}),
                 ...(appClientContinuation ? { callerAuthority: requestAuthentication.authority, allowCallerTarget: true } : {}),
                 ...(sessionBrowserAuthorization || authorization?.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_MCP_APP
+                    || (actingAccountId && (sessionAuthorization?.method === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
+                        || machineRpcMethod === RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS))
                     ? { callerAuthority: requestAuthentication.authority } : {}),
                 ...(explicitMachineStopRequest
                     ? { transportResponseEnvelopeVersion: 1 as const }

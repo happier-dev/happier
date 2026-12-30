@@ -1,13 +1,11 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { WorkflowReadingV1Schema, type WorkflowReadingV1 } from './workflowReadingV1.js';
+import { WorkflowReadingV1Schema, WorkflowRevisionAddressedReadingV1Schema, type WorkflowReadingV1 } from './workflowReadingV1.js';
 
 /** Private execution result before Workflow binds its exact invocation address. */
 export const WorkflowRunnerReadingV1Schema = lazyZodSchema(() => z.strictObject({
   reading: WorkflowReadingV1Schema,
-  revision: z.string().check(z.minLength(1)),
-  environment: z.string().check(z.minLength(1)),
-  runner: z.string().check(z.minLength(1)),
+  ...z.omit(WorkflowRevisionAddressedReadingV1Schema.shape.source, { invocation: true }).shape,
 }));
 export type WorkflowRunnerReadingV1 = z.infer<typeof WorkflowRunnerReadingV1Schema>;
 

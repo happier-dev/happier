@@ -126,7 +126,12 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
         case 'session_context':
             return t('workflows.input.sessionContext', { turns: reference.recentTurns });
         case 'session_context_field':
-            return reference.field === 'usage.tokensUsed' ? t('workflows.input.tokensUsed') : t('workflows.input.goalTokenBudget');
+            switch (reference.field) {
+                case 'usage.tokensUsed': return t('workflows.input.tokensUsed');
+                case 'goal.tokenBudget': return t('workflows.input.goalTokenBudget');
+                case 'goal.currentRevision':
+                case 'goal.revision': return t('workflows.input.goalRevision');
+            }
         default:
             return t('workflows.input.unavailableValue');
     }

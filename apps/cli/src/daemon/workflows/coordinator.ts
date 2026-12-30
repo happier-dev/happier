@@ -1541,11 +1541,11 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             ...(deps.sessionContext ? { sessionContext: {
               ...(deps.sessionContext.resolveSessionContext ? { resolveSessionContext: (recentTurns: number) =>
                 holds.track(() => deps.sessionContext!.resolveSessionContext!(recentTurns)) } : {}),
-              ...(deps.sessionContext.resolveSessionContextField ? { resolveSessionContextField: (field: 'usage.tokensUsed' | 'goal.tokenBudget') =>
+              ...(deps.sessionContext.resolveSessionContextField ? { resolveSessionContextField: (field: Parameters<NonNullable<WorkflowValueResolutionRuntime['resolveSessionContextField']>>[0]) =>
                 holds.track(() => deps.sessionContext!.resolveSessionContextField!(field)) } : {}),
               ...(deps.sessionContext.createSessionContextFieldResolver ? { createSessionContextFieldResolver: () => {
                 const resolve = deps.sessionContext!.createSessionContextFieldResolver!();
-                return (field: 'usage.tokensUsed' | 'goal.tokenBudget') => holds.track(() => resolve(field));
+                return (field: Parameters<typeof resolve>[0]) => holds.track(() => resolve(field));
               } } : {}),
               ...(deps.sessionContext.resolveDiscussionContext ? { resolveDiscussionContext: (scope: 'addressing_message' | 'so_far') =>
                 holds.track(() => deps.sessionContext!.resolveDiscussionContext!(scope)) } : {}),
@@ -4172,14 +4172,14 @@ async function executeActionBlock(
   let completed: Awaited<ReturnType<typeof resumeActionCompletionV1>> | undefined;
   const reportedUsage = () => completed?.usage ? { usage: completed.usage } : {};
   let reading: WorkflowCoordinatorInvocation['reading'];
-  const projectSettledResult = (invocation: WorkflowCoordinatorInvocation, output: WorkflowJsonValue | undefined) => {
-    const settled = projectSettledActionReadingV1(actionId, output, declaresWorkflowReadingReportV1(leaf));
-    if (settled.reading) {
-      const { reading: value, ...execution } = settled.reading;
-      reading = { reading: value, source: { ...execution, invocation: {
-        runId: invocation.runId, invocationRecordId: invocation.recordId, invocationAttempt: String(invocation.attempt),
-      } } };
-    }
+  const projectSettledResult = (invocation: WorkflowCoordinatorInvocation, output: WorkflowJsonValue | undefined, succeeded: boolean) => {
+    const settled = projectSettledActionReadingV1(actionId, output, {
+      declared: declaresWorkflowReadingReportV1(leaf),
+      succeeded,
+      input: invocation.execution?.kind === 'action' ? invocation.execution.input : undefined,
+      invocation: { runId: invocation.runId, invocationRecordId: invocation.recordId, invocationAttempt: String(invocation.attempt) },
+    });
+    reading = settled.reading;
     return settled.result;
   };
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
@@ -4832,7 +4832,7 @@ async function executeActionBlock(
       return await fail(settlement.code, 'outcome_uncertain', false, undefined, settlement.failureCause);
     }
     if (settlement.kind === 'failed') {
-      const result = projectSettledResult(row, settlement.result);
+      const result = projectSettledResult(row, settlement.result, false);
       await trySettleStaleSessionAttentionFailure({
         actionId,
         context,
@@ -4924,7 +4924,7 @@ async function executeActionBlock(
   }
   assertWorkflowAbortSignal(context);
   const result = completed.kind === 'outcome_uncertain' || completed.kind === 'observation_pending'
-    ? completed.value : projectSettledResult(row, completed.value);
+    ? completed.value : projectSettledResult(row, completed.value, completed.kind === 'completed');
   const settledBrowserId = row.execution?.kind === 'action' && completed.kind !== 'cancelled'
     ? projectExternalActionBrowserSessionIdV1(actionId, row.execution.input) : undefined;
   if (settledBrowserId && !runsAfterWorkflowFailure(leaf)) {

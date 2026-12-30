@@ -2229,6 +2229,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         olderPaginationIsLoadingOlder: olderPagination.isLoadingOlder,
         olderPaginationLoadFailed: olderPagination.loadFailed,
         olderPaginationCanContinue: canContinueOlderPagination,
+        historyStartReached: !targetWindowActive && !olderPagination.hasMore,
         onContinuationHeightChange: setContinuationHeight,
         onRetryOlderPagination: olderPagination.retryLoad,
         onContinueOlderPagination: olderPagination.continueOlderLoad,

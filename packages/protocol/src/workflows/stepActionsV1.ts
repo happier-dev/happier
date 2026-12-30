@@ -8,11 +8,7 @@ import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from './workflowEffectActio
 import type { PreNormalizedActionSpec } from '../actions/actionSpecs.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { WorkflowDiscussionRoundProjectInputV1Schema, WorkflowDiscussionRoundProjectResultV1Schema } from './workflowDiscussionRoundV1.js';
-import {
-  CommandSuccessExitCodesV1Schema,
-  WorkflowMachineCommandRunnerOutputV1Schema,
-} from './commandOutputV1.js';
-import { WorkflowReadingReportDeclarationV1Schema } from './workflowReportDeclarationV1.js';
+import { WorkflowMachineCommandRunnerOutputV1Schema } from './commandOutputV1.js';
 export {
   CommandSuccessExitCodesV1Schema,
   getWorkflowActionOutputKindV1,
@@ -22,6 +18,9 @@ export {
   type WorkflowMachineCommandOutputV1,
 } from './commandOutputV1.js';
 
+import { WorkflowMachineCommandInputV1Schema } from './workflowMachineCommandInputV1.js';
+export { WorkflowMachineCommandInputV1Schema };
+
 export { WORKFLOW_EFFECT_ACTION_IDS_V1, type WorkflowEffectActionIdV1 } from './workflowEffectActionIdsV1.js';
 
 export const WorkflowWebhookInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -29,14 +28,6 @@ export const WorkflowWebhookInputV1Schema = lazyZodSchema(() => z.strictObject({
   body: StrictJsonValueSchema,
 }));
 export const WorkflowWebhookOutputV1Schema = lazyZodSchema(() => z.strictObject({ status: z.number().check(z.int()), body: z.string() }));
-export const WorkflowMachineCommandInputV1Schema = lazyZodSchema(() => z.strictObject({
-  command: z.string().check(z.minLength(1), z.refine((value) => !value.includes('\0'), 'Commands cannot contain NUL')),
-  stdin: z.optional(StrictJsonValueSchema),
-  env: z.optional(z.record(z.string().check(z.minLength(1), z.refine((key) => !/[=\0]/u.test(key), 'Invalid environment key')),
-    z.string().check(z.refine((value) => !value.includes('\0'), 'Environment values cannot contain NUL')))),
-  successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
-  report: z.optional(WorkflowReadingReportDeclarationV1Schema),
-}));
 /** What a person reads before a Workflow's Code step runs. */
 const WorkflowCodeStepReviewV1Schema = lazyZodSchema(() => z.strictObject({
   runId: z.string().check(z.minLength(1)), step: z.string(), code: z.string(),

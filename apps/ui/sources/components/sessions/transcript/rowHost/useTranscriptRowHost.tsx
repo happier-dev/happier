@@ -944,6 +944,8 @@ export type TranscriptItemsEdgeSlotsDeps = Readonly<{
     olderPaginationIsLoadingOlder: boolean;
     olderPaginationLoadFailed: boolean;
     olderPaginationCanContinue: boolean;
+    /** Nothing older exists: the first row is the conversation's first message. */
+    historyStartReached: boolean;
     onContinuationHeightChange?: (height: number) => void;
     onRetryOlderPagination: () => void;
     onContinueOlderPagination: () => void;
@@ -965,6 +967,7 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
         olderPaginationIsLoadingOlder,
         olderPaginationLoadFailed,
         olderPaginationCanContinue,
+        historyStartReached,
         onContinuationHeightChange,
         onRetryOlderPagination,
         onContinueOlderPagination,
@@ -976,16 +979,18 @@ export function useTranscriptItemsEdgeSlots(deps: TranscriptItemsEdgeSlotsDeps) 
     } = deps;
     const loading = olderPaginationIsLoadingOlder || isLoadingOlder;
     const showHistory = !showFirstPaintPlaceholder && !loading;
+    const startOf = React.useMemo(() => showHistory && historyStartReached ? { sessionId, serverId: serverId ?? null } : null,
+        [historyStartReached, serverId, sessionId, showHistory]);
     const listHeaderNode = React.useMemo(() => (
         <>
-            <ListHeader />
+            <ListHeader startOf={startOf} />
             {showHistory && (olderPaginationLoadFailed
                 ? <OlderLoadRetryOverlay onRetry={onRetryOlderPagination} />
                 : olderPaginationCanContinue
                     ? <OlderLoadContinuationOverlay onContinue={onContinueOlderPagination} onHeightChange={onContinuationHeightChange} />
                     : null)}
         </>
-    ), [showHistory, olderPaginationLoadFailed, olderPaginationCanContinue, onRetryOlderPagination, onContinueOlderPagination, onContinuationHeightChange]);
+    ), [showHistory, startOf, olderPaginationLoadFailed, olderPaginationCanContinue, onRetryOlderPagination, onContinueOlderPagination, onContinuationHeightChange]);
     const listFooterNode = React.useMemo(() => (
         <ChatListFooterWithKeyboardInset
             serverId={serverId}

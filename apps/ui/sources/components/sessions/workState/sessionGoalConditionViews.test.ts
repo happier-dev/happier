@@ -5,7 +5,7 @@ import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/wo
 
 import { t } from '@/text';
 
-import { buildSessionGoalConditionViews, goalConditionDrafts, goalConditionsFromDrafts } from './sessionGoalConditionViews';
+import { buildSessionGoalConditionViews, readGoalConditionPeople, goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts } from './sessionGoalConditionViews';
 
 const words: WorkflowGoalConditionV1 = { id: 'offer', name: 'Offer and dates', kind: 'qualitative', words: 'The same everywhere', mustStay: false, proof: 'self' };
 const orders: WorkflowGoalConditionV1 = {
@@ -48,6 +48,33 @@ describe('the conditions of a Goal', () => {
         ] })).toEqual([...missing, t('goalControl.conditions.covered', { passed: 33, total: 34 })]);
     });
 
+    it('shows what a person said, who and when, and a no leaves the condition open', () => {
+        const mine: WorkflowGoalConditionV1 = { ...words, proof: 'person' };
+        const said = (answer: 'yes' | 'no') => ({
+            conditionId: 'offer', revision: 'r2', verdict: answer === 'yes' ? 'met' as const : 'not_met' as const,
+            person: { accountId: 'ana', answeredAt: 1_000, answer }, condition: { kind: 'qualitative' as const, name: words.name, words: words.words },
+        });
+        const at = (answer?: 'yes' | 'no'): SessionWorkStateItem => ({ ...goal, conditions: [mine, words], ...(answer ? { conditionAnswers: [said(answer)] } : {}) });
+        const people = { nameOf: (id: string) => id === 'ana' ? 'Ana' : null, now: 1_000 };
+        const first = (item: SessionWorkStateItem) => buildSessionGoalConditionViews(item, () => {}, people).items[0]!;
+        expect(first(at())).toMatchObject({ state: { kind: 'notKnown', needsYou: true }, personAnswer: null });
+        expect(first(at('yes'))).toMatchObject({ state: { kind: 'met', label: expect.stringMatching(/^Ana ./) }, personAnswer: 'yes' });
+        expect(buildSessionGoalConditionViews(at('yes'), () => {}, { ...people, isYou: () => true }).items[0]!.state.label).not.toContain('Ana');
+        expect(first(at('no'))).toMatchObject({ state: { kind: 'notKnown', label: t('goalControl.conditions.notYet') }, personAnswer: 'no' });
+        expect(first(at('yes')).onOpen).toBeUndefined();
+        expect(buildSessionGoalConditionViews(at('yes'), () => {}, people).items[1]).not.toHaveProperty('personAnswer');
+        expect(readGoalConditionPeople(at('yes'))).toEqual(['ana']);
+    });
+
+    it('does not let a person\'s yes hide a number that is wrong', () => {
+        const snapshot = { kind: 'measure' as const, name: orders.name, unit: 'orders', comparator: 'gte' as const, target: '120' };
+        const view = buildSessionGoalConditionViews({ ...goal, conditions: [orders], conditionAnswers: [
+            { conditionId: 'orders', revision: 'r2', invocation, verdict: 'not_met', condition: snapshot },
+            { conditionId: 'orders', revision: 'r2', verdict: 'met', person: { accountId: 'ana', answeredAt: 1, answer: 'yes' }, condition: snapshot },
+        ] }, () => {}).items[0]!;
+        expect(view).toMatchObject({ state: { kind: 'notMet' }, personAnswer: 'yes' });
+    });
+
     it('keeps what earlier words were told, newest first, with those words', () => {
         const past = (text: string, changedAt: number) => ({ changedAt, answer: {
             conditionId: 'offer', revision: 'r1', invocation, verdict: 'met' as const,
@@ -61,17 +88,17 @@ describe('the conditions of a Goal', () => {
         const removed = { changedAt: 3, reason: 'The sale is over', conditionId: 'orders',
             condition: { kind: 'measure' as const, name: orders.name, unit: 'orders', comparator: 'gte' as const, target: '120' } };
         const left = goal.conditions!.filter(condition => condition.id !== 'orders');
-        const [entry] = buildSessionGoalConditionViews({ ...goal, conditions: left, conditionHistory: [removed] }, () => {}, 3).past;
+        const [entry] = buildSessionGoalConditionViews({ ...goal, conditions: left, conditionHistory: [removed] }, () => {}, { nameOf: () => null, now: 3 }).past;
         expect(entry).toMatchObject({ name: orders.name, target: t('goalControl.conditions.targetGte', { value: '120 orders' }), reason: 'The sale is over' });
         expect(entry).toMatchObject({ leftOut: true, state: { kind: 'notKnown' } });
         expect(entry!.onOpen).toBeUndefined();
         // Put back later, it is a condition again and the old entry is only history.
-        expect(buildSessionGoalConditionViews({ ...goal, conditions: [...left, { ...left[0]!, id: 'orders' }], conditionHistory: [removed] }, () => {}, 3).past[0]!.leftOut).toBeUndefined();
+        expect(buildSessionGoalConditionViews({ ...goal, conditions: [...left, { ...left[0]!, id: 'orders' }], conditionHistory: [removed] }, () => {}, { nameOf: () => null, now: 3 }).past[0]!.leftOut).toBeUndefined();
     });
 
     it('saves nothing when the person changed nothing', () => {
         expect(goalConditionsFromDrafts(goal.conditions!, goalConditionDrafts(goal))).toBeNull();
-        expect(goalConditionsFromDrafts([], [{ id: 'condition-1', name: ' ', target: '' }])).toBeNull();
+        expect(goalConditionsFromDrafts([], [{ id: 'condition-1', name: ' ', target: '', proof: 'self' }])).toBeNull();
     });
 
     it('keeps measuring a line whose name or number changes, and reads other words as words', () => {
@@ -80,9 +107,52 @@ describe('the conditions of a Goal', () => {
         expect(save({ name: 'Orders' })).toEqual([words, { ...orders, name: 'Orders' }]);
         expect(save({ target: 'At least 200.5 orders' })).toEqual([words, { ...orders, target: '200.5', precision: 1 }]);
         expect(save({ target: 'more than 99 orders' })).toEqual([words, { ...orders, comparator: 'gt', target: '99' }]);
+        expect(save({ proof: 'self' })).toEqual([words, { ...orders, proof: 'self' }]);
         expect(save({ target: 'More than last year' })).toEqual([words, {
             id: 'orders', name: 'Orders from the sale', kind: 'qualitative', words: 'More than last year', mustStay: true, proof: 'person',
         }]);
+    });
+
+    it('saves a number a script reads once there is a number and its unit, read or not', () => {
+        const from = { kind: 'project_script' as const, report: { kind: 'reading' as const }, input: {
+            workspace: { serverId: 's', workspaceId: 'w', machineId: 'm', rootPath: '/repo' }, selection: { kind: 'named' as const, name: 'bench' } } };
+        const measures = { measure: 'duration', subject: 'checkout' };
+        const draft = (target: string, unit: string, known: typeof measures | null = measures) => ({ id: 'condition-1', name: '', target, proof: 'self' as const,
+            source: { from, comparator: 'lte' as const, unit, measures: known } });
+        expect([draft('2', ''), draft('fast', 's'), draft('', 's'), draft('2', 's', null)].map(one => goalConditionDraftsReady([one])))
+            .toEqual([false, false, false, true]);
+        // Saved before it was ever read, as from a phone while the computer is off.
+        const [unread] = goalConditionsFromDrafts([], [draft('2', 's', null)])!;
+        expect(unread).toMatchObject({ kind: 'measure', name: 'bench', unit: 's', target: '2', source: from });
+        expect(unread).not.toHaveProperty('measure');
+        expect(unread).not.toHaveProperty('subject');
+        expect(goalConditionsFromDrafts([unread!], goalConditionDrafts({ ...goal, conditions: [unread!] }))).toBeNull();
+        const [saved] = goalConditionsFromDrafts([], [draft('2,5', 's')])!;
+        expect(saved).toMatchObject({ kind: 'measure', name: 'duration', ...measures, unit: 's', comparator: 'lte', target: '2.5', source: from, proof: 'self' });
+        // A value just over the target must not be rounded down to it.
+        expect(saved).toHaveProperty('precision', 6);
+        const kept: SessionWorkStateItem = { ...goal, conditions: [saved!] };
+        const [again] = goalConditionDrafts(kept);
+        expect(goalConditionsFromDrafts(kept.conditions!, [again!])).toBeNull();
+        expect(goalConditionsFromDrafts(kept.conditions!, [{ ...again!, target: '3' }])).toEqual([{ ...saved, target: '3' }]);
+        // Without its script the number can't be read any more: what is left is words.
+        const { source: _taken, ...words } = again!;
+        expect(goalConditionsFromDrafts(kept.conditions!, [{ ...words, target: 'At most 2.5 s' }]))
+            .toEqual([expect.objectContaining({ kind: 'qualitative', words: 'At most 2.5 s' })]);
+    });
+
+    it('says why a number could not be read, and opens that reading', () => {
+        const failed = { ...invocation, invocationRecordId: 'reading-1' };
+        const open = vi.fn();
+        const at = (code: string, evidenceReason: 'source_failed' | 'missing_report') => buildSessionGoalConditionViews({ ...goal, conditions: [orders], conditionAnswers: [{
+            conditionId: 'orders', revision: 'r2', invocation, verdict: 'not_known', evidenceReason, sourceFailure: { invocation: failed, code },
+            condition: { kind: 'measure', name: orders.name, unit: 'orders', comparator: 'gte', target: '120' },
+        }] }, open).items[0]!;
+        expect(at('machine_offline', 'source_failed').state).toMatchObject({ kind: 'notKnown', detail: t('goalControl.conditions.readingFailed') });
+        expect(at('approval_rejected', 'source_failed').state.detail).toBe(t('goalControl.conditions.notAllowed'));
+        expect(at('x', 'missing_report').state.detail).toBe(t('goalControl.conditions.noReport'));
+        at('x', 'source_failed').onOpen!();
+        expect(open).toHaveBeenCalledWith(failed);
     });
 
     it('takes a line out', () => {

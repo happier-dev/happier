@@ -548,6 +548,31 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         expect(onSetGoal).toHaveBeenCalledWith({ objective: 'Give them all away', resumeInactiveWithInitialGoal: false }, expect.anything());
     });
 
+    it('sends a person\'s answer for the Goal they read, stays open, and says so when it was not saved', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const mine = { id: 'mine', name: 'Copy', kind: 'qualitative' as const, words: 'Reads well', mustStay: false, proof: 'person' as const };
+        const at = (goalCapabilities: Record<string, boolean>): SessionWorkStateSnapshot => ({ ...base, items: [{ ...base.items[0]!, goalCapabilities,
+            revision: 'r1', conditions: [mine, { ...mine, id: 'checked', proof: 'self' as const }] }] });
+        const requestClose = vi.fn();
+        const onSetGoal = vi.fn(async (): Promise<{ ok: true } | { ok: false; error: string; errorCode: string }> => ({ ok: true }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot: at({ canEdit: true }), onSetGoal, requestClose });
+        expect(hasTestId(tree, 'session-goal-condition-checked-looked')).toBe(false);
+        const yes = () => act(async () => { await findByTestId(tree, 'session-goal-condition-mine-looked', 'onPress').props.onPress(); });
+        await yes();
+        expect(onSetGoal).toHaveBeenCalledWith({ conditionAnswer: { conditionId: 'mine', revision: 'r1', answer: 'yes' } }, expect.anything());
+        expect(alert).not.toHaveBeenCalled();
+        expect(requestClose).not.toHaveBeenCalled();
+
+        onSetGoal.mockResolvedValueOnce({ ok: false, error: 'goal_revision_conflict', errorCode: 'goal_revision_conflict' });
+        await yes();
+        expect(alert).toHaveBeenCalledWith('session.workState.notChangedTitle', 'goalControl.conditions.answerNotSaved');
+
+        const reader = await renderGoalControl({ nativeGoalOwner: false, snapshot: at({ canEdit: false }) });
+        expect(hasTestId(reader, 'session-goal-condition-mine')).toBe(true);
+        expect(hasTestId(reader, 'session-goal-condition-mine-looked')).toBe(false);
+    });
+
     it('opens the pressed line to change it, and leaves a condition nobody can answer out only after asking', async () => {
         installTriggerHost([]);
         const base = goalSnapshot();

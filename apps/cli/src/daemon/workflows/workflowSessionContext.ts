@@ -10,6 +10,7 @@ import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { WorkflowSessionContextGoalV1Schema, WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import type { WorkflowSessionContextV1 } from '@happier-dev/protocol/workflows';
+import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getSessionTranscriptWithContext } from '@/session/services/getSessionTranscript';
@@ -79,6 +80,8 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
       const goalItem = readSessionWorkStatePrimaryGoalV1(workState);
       // Project known goal fields through the existing owner schema and exclude native usage.
       const goal = goalItem ? StrippedWorkflowSessionContextGoalSchema.parse({ ...goalItem,
+        ...(goalItem.conditions ? { conditions: goalItem.conditions.map(projectWorkflowGoalCriterionV1) } : {}),
+
         ...(goalItem.goalCapabilities ? { goalCapabilities: StrippedWorkflowSessionContextGoalCapabilitiesSchema.parse(goalItem.goalCapabilities) } : {}),
       }) : undefined;
       const [usage, projection] = await Promise.all([
@@ -192,6 +195,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
       try {
         params.signal?.throwIfAborted();
         const context = await (session ??= read(0, false));
+        if (field === 'goal.currentRevision') return context.goal?.revision ?? null;
         let value = context.goal?.tokenBudget;
         if (field === 'usage.tokensUsed') {
           // read established this exact origin before any usage disclosure.

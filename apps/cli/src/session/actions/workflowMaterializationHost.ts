@@ -26,6 +26,8 @@ import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { WorkflowAuthorizedSession } from '@/daemon/workflows/authorizedSession';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 /** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
 type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;
@@ -35,6 +37,7 @@ type OriginRoleSelection = RoleSelection & Readonly<{ engineFromOtherMachine?: t
 type MachineTarget = Omit<WorkflowMaterializationMachineTargetV1, 'roleSelection'> & Readonly<{
   roleSelection?: OriginRoleSelection | (() => Promise<OriginRoleSelection>);
   caller?: ActionExecutorContext;
+  originSession?: Readonly<{ caller: ActionExecutorContext; observation?: WorkflowAuthorizedSession }>;
   requireAccountAuthorship?: true;
   minSettingsVersion?: number | null;
   forceSettingsRefresh?: boolean;
@@ -99,13 +102,29 @@ async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, '
 
 /** CLI boundary adapter for the shared exact-Machine materialization owner. */
 export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializationHostDeps) {
-  return createPortableWorkflowMaterializationHostV1({ ...deps,
-    readAuthorizedSession: (sessionId, signal) => readWorkflowSession(deps, sessionId, signal),
+  return (target: MachineTarget) => createPortableWorkflowMaterializationHostV1({ ...deps,
+    readAuthorizedSession: async (sessionId, signal) => {
+      const origin = target.originSession;
+      if (origin?.observation?.target.sessionId === sessionId) return origin.observation;
+      const caller = origin?.caller;
+      const authorization = caller?.externalActionExecutionAuthorization;
+      if (caller?.defaultSessionId !== sessionId || !authorization && !caller.externalActionCredential) {
+        return readWorkflowSession(deps, sessionId, signal);
+      }
+      const requester = readRequesterAccountActionTransportContext(authorization);
+      if (requester) {
+        const authorized = await readWorkflowSession(requester, sessionId, signal);
+        return authorized && await requester.isCurrent() ? authorized : null;
+      }
+      // The launch's existing target observation does not grant custody of its Goal content.
+      const authorized = await readWorkflowSession(deps, sessionId, signal);
+      return authorized && { target: authorized.target, machineId: authorized.machineId };
+    },
     isHomeEquivalent: async serverId => {
       const { isServerProfileHomeIdentity } = await import('@/server/serverProfiles');
       return deps.serverId ? isServerProfileHomeIdentity(deps.serverId, serverId) : false;
     },
-  });
+  })(target);
 }
 
 /** The first Restricted Run can derive host facts locally and use the controller's sealed policy. */

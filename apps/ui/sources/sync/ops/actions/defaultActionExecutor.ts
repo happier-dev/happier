@@ -143,6 +143,7 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } 
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { sessionGoalGet, sessionGoalSet, sessionGoalClear } from '@/sync/ops/sessionGoals';
+import { SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import {
   sessionUsageLimitWaitResumeEnable, sessionUsageLimitWaitResumeCancel, sessionUsageLimitCheckNow,
   sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit,
@@ -4271,16 +4272,22 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionGoalGet: async ({ sessionId, serverId, signal }) => await withAccountLifetime(signal,
       lifetime => sessionGoalGet(sessionId, { serverId, signal: lifetime })),
     sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, resumeInactiveWithInitialGoal, serverId, signal,
-      conditions, conditionChangeReason, expectedRevision }) =>
-      await withAccountLifetime(signal, lifetime => sessionGoalSet(sessionId, {
+      conditions, conditionAnswer, conditionChangeReason, expectedRevision, context }) => {
+      if (conditionAnswer && (!context || !isPresentUserHostInvocation(context))) {
+        return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
+          error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
+      }
+      return await withAccountLifetime(signal, lifetime => sessionGoalSet(sessionId, {
         ...(objective !== undefined ? { objective } : {}),
         ...(status !== undefined ? { status } : {}),
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
         ...(conditions === undefined ? {} : { conditions }),
+        ...(conditionAnswer === undefined ? {} : { conditionAnswer }),
         ...(conditionChangeReason === undefined ? {} : { conditionChangeReason }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(resumeInactiveWithInitialGoal !== undefined ? { resumeInactiveWithInitialGoal } : {}),
-      }, { serverId, signal: lifetime })),
+      }, { serverId, signal: lifetime }));
+    },
     sessionGoalClear: async ({ sessionId, serverId, signal }) => await withAccountLifetime(signal,
       lifetime => sessionGoalClear(sessionId, { serverId, signal: lifetime })),
     sessionUsageLimitWaitResumeEnable: async ({ sessionId, serverId, ...input }) =>
@@ -7652,6 +7659,8 @@ function deferActionPort<T>(create: () => T): () => T {
   const resolveMachineAdmissionContext = async (actionId: ActionId, input: unknown,
     context: ActionExecutorContext & Pick<UiActionExecutorContext, 'acquiredWorkflowComputer'>):
     Promise<ActionExecutorContext | ActionExecuteFailure | null> => {
+    // The person's Account socket carries Session write permission for their answer, including when its Machine writes it.
+    if (actionId === SESSION_GOAL_ACTION_IDS_V1.set && readRecord(input).conditionAnswer !== undefined) return null;
     if (context.surface === 'plugin' && !isSessionSpawnNewActionIdV1(actionId)
       && actionId !== REVIEW_START_ACTION_ID_V1 && actionId !== SESSION_ROLLBACK_ACTION_ID_V1
       && actionId !== WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 && actionId !== WORKFLOW_DEFINITION_GET_ACTION_ID_V1) return null;

@@ -2369,6 +2369,21 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(NativeStyleSheet.flatten(column?.props.style)?.flexDirection).toBe('row');
     });
 
+    it('opens an authored Goal revision comparison with its localized name', async () => {
+        const harness = await loadHarness();
+        const draft = buildDraft(harness, [{
+            kind: 'if', id: 'same-goal',
+            when: { kind: 'compare', operator: 'eq', left: { kind: 'session_context_field', field: 'goal.currentRevision' },
+                right: { kind: 'literal', value: 'revision-at-admission' } },
+            then: [step('continue', 'Continue')], otherwise: [],
+        }]);
+        const screen = await renderList(harness, { draft });
+        const text = screen.getTextContent();
+        expect(text).toContain('workflows.input.goalRevision');
+        expect(text).not.toContain('goal.currentRevision');
+        expect(text).not.toContain('workflows.input.goalTokenBudget');
+    });
+
     it('reads a guarded comparison and a stop condition as sentences, not their guards (DESIGN-5 M4)', async () => {
         const harness = await loadHarness();
         const used = { kind: 'session_context_field', field: 'usage.tokensUsed' };

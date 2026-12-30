@@ -1,15 +1,42 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { serializeActionSpec } from './actionCatalog.js';
 import { reviewStartExecutionRunCompletion } from './specs/executionRunCompletion.js';
 import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
 import { withExecutionRunStartFailureDetails } from '../execution/runs/responseSchemas.js';
 import { readActionCompletionRunObservationV1, prepareActionCompletionV1,
-  freezeActionCompletionContractV1, resumeActionCompletionV1 } from './actionCompletion.js';
+  freezeActionCompletionContractV1, projectSettledActionReadingV1, resumeActionCompletionV1 } from './actionCompletion.js';
 
 describe('Action completion contract', () => {
+  it('carries a selected catalog result with the Action and invocation retained at settlement', () => {
+    const action = PluginContributionIdentityV1Schema.parse({ pluginId: 'example.metrics', localId: 'latency' });
+    const invocation = { runId: 'run-metrics', invocationRecordId: 'reading-attempt', invocationAttempt: '2' };
+    const input = { action, requiredReadOnly: true };
+    const reading = {
+      kind: 'value', measure: 'latency', unit: 's', subject: 'checkout', period: { from: 100, to: 200 },
+      coverage: 'complete', value: 1.8,
+    } as const;
+    const context = { invocation, input, declared: true, succeeded: true };
+
+    expect(projectSettledActionReadingV1(ACTION_INVOKE_ACTION_ID_V1, reading, context)).toEqual({
+      result: reading, reading: { reading, source: { kind: 'catalog', invocation, action } },
+    });
+    expect(projectSettledActionReadingV1(ACTION_INVOKE_ACTION_ID_V1, reading, { ...context, declared: false }))
+      .toEqual({ result: reading });
+    expect(projectSettledActionReadingV1(ACTION_INVOKE_ACTION_ID_V1, reading, { ...context, succeeded: false }))
+      .toEqual({ result: reading });
+    expect(projectSettledActionReadingV1(ACTION_INVOKE_ACTION_ID_V1, reading, { ...context, input: { action } }))
+      .toEqual({ result: reading });
+    const malformed = { reading: 'not a reading' };
+    expect(projectSettledActionReadingV1(ACTION_INVOKE_ACTION_ID_V1, malformed, context)).toEqual({
+      result: malformed, reading: { reading: { kind: 'unavailable', reason: 'malformed_report' },
+        source: { kind: 'catalog', invocation, action } },
+    });
+  });
   it('retains a refused reviewer launch through the strict Review terminal output', () => {
     const refusal = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'review_engine_unavailable',
       error: 'Reconnect the reviewer account.', requestId: 'launch-request',

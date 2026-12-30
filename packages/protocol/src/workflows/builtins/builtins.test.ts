@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import * as catalog from './catalog.js';
+import * as keepGoing from './keepGoing.js';
+import { WorkflowGoalConditionV1Schema } from '../workflowGoalConditionsV1.js';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '../../actions/projectActionFamily.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../../actions/projectActionIdsV1.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample, workflowStarterRequiresSession } from './examples.js';
 import { validateWorkflowDefinition } from '../workflowValidationV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../workflowDefinitionRefV1.js';
-import { WorkflowDefinitionBaseSchema, type WorkflowBlock } from '../workflowV1.js';
+import { WorkflowActionLeafV1Schema, WorkflowDefinitionBaseSchema, type WorkflowBlock } from '../workflowV1.js';
 import { AutomationTriggerDefinitionInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { evaluateAutomationEventFilterV1 } from '../../automations/automationEventV1.js';
 import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from './starterActionsV1.js';
@@ -35,6 +40,110 @@ function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
     return [block];
   });
 }
+
+describe('Keep going measurement sources', () => {
+  const condition = {
+    kind: 'measure', id: 'performance: p95', name: 'Checkout latency',
+    measure: 'p95', unit: 's', subject: 'checkout', comparator: 'lt', target: '2', precision: 2,
+    mustStay: false, proof: 'self',
+  } as const;
+  const report = { kind: 'reading' } as const;
+  const range = { from: 100, to: 200 };
+  const action = { pluginId: 'example.measurements', localId: 'latency' };
+  const inputs = { deployment: 'production' };
+  const reading = {
+    kind: 'reading', range,
+    binding: { action, inputs, measure: condition.measure, unit: condition.unit, subject: condition.subject,
+      granularity: 'hour', rangeInput: 'period' },
+  } as const;
+  const command = { kind: 'command', input: { command: 'bench checkout', successExitCodes: [0, 3] }, report } as const;
+  const script = {
+    kind: 'project_script', report,
+    input: { workspace: { serverId: 'home', workspaceId: 'work', machineId: 'device', rootPath: '/project' },
+      selection: { kind: 'named', name: 'checkout-bench' } },
+  } as const;
+  const cases = [
+    { source: reading, expected: { actionId: ACTION_INVOKE_ACTION_ID_V1, report, input: {
+      action: { kind: 'literal', value: action },
+      input: { kind: 'literal', value: { ...inputs, period: range } },
+      requiredReadOnly: { kind: 'literal', value: true },
+    } } },
+    { source: command, expected: { actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1, report, input: {
+      command: { kind: 'literal', value: 'bench checkout' },
+      successExitCodes: { kind: 'literal', value: [0, 3] },
+    } } },
+    { source: script, expected: { actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, report, input: {
+      workspace: { kind: 'literal', value: script.input.workspace },
+      selection: { kind: 'literal', value: script.input.selection },
+    } } },
+  ] as const;
+
+  it.each([0, 1, 3])('places %i ordinary source Actions in each check round', (count) => {
+    const authored = [condition, ...cases.slice(0, count).map(({ source }, index) => ({
+      ...condition, id: `measure ${index}`, source,
+    }))];
+    const conditions = authored.map(value => WorkflowGoalConditionV1Schema.parse(value));
+    const definition = catalog.resolveBuiltinWorkflowDefinitionV1('keep-going')!.definition;
+    const goal = { id: 'goal', revision: 'goal-revision', conditions };
+    const bound = keepGoing.bindKeepGoingGoalSourcesV1(definition, goal);
+    expect(validateWorkflowDefinition(bound).issues).toEqual([]);
+    if (count === 0) {
+      expect(bound).toBe(definition);
+      return;
+    }
+    const round = bound.blocks[0];
+    if (round?.kind !== 'loop') throw new Error('missing_keep_going_round');
+    expect(round.body.map(block => block.id)).toEqual(['continue', 'goal-sources', 'check', 'goal-met']);
+    const sourceBranch = round.body[1];
+    if (sourceBranch?.kind !== 'if') throw new Error('missing_goal_sources');
+    expect(sourceBranch).toMatchObject({
+      when: { kind: 'compare', operator: 'eq', left: { kind: 'session_context_field', field: 'goal.currentRevision' },
+        right: { kind: 'literal', value: goal.revision } },
+      otherwise: [],
+    });
+    const sources = keepGoing.readKeepGoingGoalSourcesV1(conditions);
+    expect(sources.map(({ conditionId, blockId }) => [conditionId, blockId])).toEqual(
+      cases.slice(0, count).map((_, index) => [`measure ${index}`, `goal-source-${index + 2}`]),
+    );
+    expect(sourceBranch.then.map(block => block.id)).toEqual(sources.map(source => source.blockId));
+    for (const [index, { expected }] of cases.slice(0, count).entries()) {
+      expect(sourceBranch.then[index]).toMatchObject({ kind: 'action', onFailure: { then: 'continue' }, ...expected });
+    }
+    const checker = round.body[2];
+    if (checker?.kind !== 'step') throw new Error('missing_goal_check');
+    const snapshot = {
+      goalId: goal.id, revision: goal.revision, conditions: authored.map(item => ({ ...condition, id: item.id })),
+      sources: sources.map(({ conditionId, blockId, source }) => ({ conditionId, blockId,
+        ...(source.kind === 'reading' ? { reading: { action, range, measure: condition.measure, subject: condition.subject, unit: condition.unit } } : {}),
+      })),
+    };
+    expect(checker.input[1]).toEqual({ kind: 'literal', value: snapshot });
+    expect(keepGoing.KeepGoingGoalSourceSnapshotV1Schema.parse(snapshot)).toEqual(snapshot);
+    expect(keepGoing.KeepGoingGoalSourceSnapshotV1Schema.safeParse({ ...snapshot, conditions: authored }).success).toBe(false);
+  });
+
+  it('reserves catalog reading custody for Actions constrained to read-only invocation', () => {
+    const { expected } = cases[0];
+    const leaf = { id: 'measurement', kind: 'action', ...expected };
+    expect(WorkflowActionLeafV1Schema.safeParse(leaf).success).toBe(true);
+    const { requiredReadOnly: _requiredReadOnly, ...input } = expected.input;
+    expect(WorkflowActionLeafV1Schema.safeParse({ ...leaf, input }).success).toBe(false);
+    expect(WorkflowActionLeafV1Schema.safeParse({ ...leaf, input, report: undefined }).success).toBe(true);
+  });
+
+  it('only accepts declared reports and named Project Scripts for measures', () => {
+    expect(WorkflowGoalConditionV1Schema.safeParse({ ...condition, source: command }).success).toBe(true);
+    const nativeScript = { ...script.input, selection: { kind: 'native',
+      source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'bench' } } };
+    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1[PROJECT_SCRIPT_RUN_ACTION_ID_V1].safeParse(nativeScript).success).toBe(true);
+    expect(WorkflowGoalConditionV1Schema.safeParse({ ...condition, source: { ...script, input: nativeScript } }).success).toBe(false);
+    for (const source of [
+      { ...command, report: undefined },
+      { ...reading, binding: { ...reading.binding, inputs: { period: range } } },
+      { kind: 'review', round: 'earlier-round' },
+    ]) expect(WorkflowGoalConditionV1Schema.safeParse({ ...condition, source }).success).toBe(false);
+  });
+});
 
 describe('built-in workflow catalog', () => {
   it('offers a schedulable Hunt through one repository-scoped review admission', () => {

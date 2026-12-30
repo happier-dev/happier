@@ -1480,13 +1480,15 @@ describe("registerSocketRpcHandlers", () => {
         expect(issued.binding.requestEnvelopeDigest).toBe(computeExternalActionSocketRpcRequestDigestV1({
             method, params: opaqueParams, requestId: issued.binding.requestId, target: { kind: 'session', sessionId: 'sess_1' },
         }));
-        const denied = vi.fn();
-        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
-            method: `sess_1:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`,
-            params: {},
-            actingAccountId: 'user-1',
-        }, denied);
-        expect(denied).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        for (const goalMethod of [SESSION_RPC_METHODS.SESSION_GOAL_SET, SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]) {
+            const denied = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                method: `sess_1:${goalMethod}`,
+                params: {},
+                actingAccountId: 'user-1',
+            }, denied);
+            expect(denied).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        }
         expect(effect).toHaveBeenCalledOnce();
     });
 
@@ -4564,6 +4566,48 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(delivered).toMatchObject({ method, params: 'sealed-goal' });
         expect(delivered?.authorization).toEqual({ kind: 'session.write', sessionId: 'sess_1' });
         expect(delivered).toHaveProperty('actingAccountId', accountId);
+    });
+
+    it.each([
+        { name: 'the owner', accountId: 'session-owner', authority: 'present_user', accessLevel: 'edit', clientType: 'user-scoped' },
+        { name: 'a shared editor', accountId: 'goal-editor', authority: 'present_user', accessLevel: 'edit', clientType: 'user-scoped' },
+        { name: 'a shared reader', accountId: 'goal-reader', authority: 'present_user', accessLevel: 'view', clientType: 'user-scoped' },
+        { name: 'the owner in automation mode', accountId: 'session-owner', authority: 'account_automation', accessLevel: 'edit', clientType: 'user-scoped' },
+        { name: 'a Machine-scoped daemon with the owner’s Account credentials', accountId: 'session-owner',
+            authority: 'present_user', accessLevel: 'edit', clientType: 'machine-scoped' },
+    ] as const)('forwards a Goal answer with the authority admitted for $name', async ({ accountId, authority, accessLevel, clientType }) => {
+        if (authority === 'account_automation') {
+            accountFindUniqueMock.mockResolvedValue({ status: 'active', tokenEpoch: 3, machineDriveReach: null, Machine: [] });
+        }
+        if (accountId !== 'session-owner') {
+            sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: 'goal-grant', accountId, accessLevel }));
+        }
+        await retainSessionMachineFixture();
+        const method = `sess_1:${SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS}`;
+        const emitWithAck = vi.fn(async (_event: string, _request: Record<string, unknown>) => ({ applied: true }));
+        const target = { id: 'target-socket', timeout: () => ({ emitWithAck }) };
+        const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [target] } });
+        const socket = createFakeSocket({ data: { clientType, userId: accountId, clientPurpose: 'sync',
+            ...(clientType === 'machine-scoped' ? { machineId: 'machine-1' } : {}),
+            authTokenLegacy: false, authTokenKind: authority === 'present_user' ? 'account' : 'terminal', authAuthority: authority } });
+        registerSocketRpcHandlers({ userId: accountId, socket: socket as unknown as Socket, io });
+        const callback = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method, params: 'sealed-goal-answer', actingAccountId: 'caller-forged',
+        }, callback);
+        if (accessLevel === 'view') {
+            expect(callback).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+            expect(emitWithAck).not.toHaveBeenCalled();
+            return;
+        }
+        expect(callback).toHaveBeenCalledWith({ ok: true, result: { applied: true } });
+        const delivered = emitWithAck.mock.calls[0]?.[1];
+        expect(delivered?.authorization).toEqual({ kind: 'session.write', sessionId: 'sess_1' });
+        if (authority === 'present_user' && clientType === 'user-scoped') {
+            expect(delivered).toMatchObject({ actingAccountId: accountId, callerAuthority: authority });
+        } else {
+            expect(delivered).not.toHaveProperty('actingAccountId');
+        }
     });
 
     it("uses a dedicated cluster fetch timeout for session-scoped rpc discovery", async () => {

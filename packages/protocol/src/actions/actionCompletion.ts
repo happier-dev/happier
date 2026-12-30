@@ -1,7 +1,9 @@
-import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from './actionIds.js';
 import { isWorkflowReadingReportActionV1 } from '../workflows/workflowReportDeclarationV1.js';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
-import { WorkflowRunnerReadingV1Schema, type WorkflowRunnerReadingV1 } from '../workflows/commandOutputV1.js';
+import { WorkflowRunnerReadingV1Schema } from '../workflows/commandOutputV1.js';
+import { WorkflowReadingV1Schema, type WorkflowAddressedReadingV1 } from '../workflows/workflowReadingV1.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '../execution/runs/startRequest.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -292,9 +294,31 @@ export function freezeActionCompletionContractV1(declaration: ActionCompletionDe
 export function projectSettledActionReadingV1(
   actionId: string,
   value: JsonValue | undefined,
-  declared: boolean,
-): Readonly<{ result: JsonValue | undefined; reading?: WorkflowRunnerReadingV1 }> {
-  if (!declared || !isWorkflowReadingReportActionV1(actionId)) return { result: value };
+  context: Readonly<{
+    declared: boolean;
+    succeeded: boolean;
+    invocation: WorkflowAddressedReadingV1['source']['invocation'];
+    input: JsonValue | undefined;
+  }>,
+): Readonly<{ result: JsonValue | undefined; reading?: WorkflowAddressedReadingV1 }> {
+  if (!context.declared) return { result: value };
+  if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+    if (!context.succeeded || !isJsonObject(context.input)
+      || context.input.requiredReadOnly !== true) return { result: value };
+    const selected = PluginContributionIdentityV1Schema.safeParse(context.input.action);
+    if (!selected.success) return { result: value };
+    const parsed = WorkflowReadingV1Schema.safeParse(value);
+    return {
+      result: value,
+      reading: {
+        reading: parsed.success ? parsed.data : {
+          kind: 'unavailable', reason: value === undefined ? 'missing_report' : 'malformed_report',
+        },
+        source: { kind: 'catalog', invocation: context.invocation, action: selected.data },
+      },
+    };
+  }
+  if (!isWorkflowReadingReportActionV1(actionId)) return { result: value };
   let result = value;
   let report: JsonValue | undefined;
   if (actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1 && isJsonObject(value)) {
@@ -315,11 +339,11 @@ export function projectSettledActionReadingV1(
   }
 
   const parsed = WorkflowRunnerReadingV1Schema.safeParse(report);
-  const reading: WorkflowRunnerReadingV1 = parsed.success ? parsed.data : {
-    reading: { kind: 'unavailable', reason: report === undefined ? 'missing_report' : 'malformed_report' },
+  const { reading, ...execution } = parsed.success ? parsed.data : {
+    reading: { kind: 'unavailable', reason: report === undefined ? 'missing_report' : 'malformed_report' } as const,
     revision: 'unavailable', environment: 'unavailable', runner: 'unavailable',
   };
-  return { result, reading };
+  return { result, reading: { reading, source: { ...execution, invocation: context.invocation } } };
 }
 
 export function prepareActionCompletionV1(

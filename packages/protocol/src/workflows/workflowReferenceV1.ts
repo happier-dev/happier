@@ -229,7 +229,7 @@ export type WorkflowValueReference =
   | WorkflowLoopTrailingCountReference
   | Readonly<{ kind: 'discussion_context'; scope: 'addressing_message' | 'so_far' }>
   | Readonly<{ kind: 'session_context'; recentTurns: number }>
-  | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' }>
+  | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' | 'goal.currentRevision' }>
   | Readonly<{ kind: 'session_context_field'; field: 'goal.revision'; producer: WorkflowAuthoredProducerRef }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
   | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
@@ -253,6 +253,13 @@ export const WorkflowInputReferenceV1Schema = z.strictObject({
   kind: z.literal('input'), name: WorkflowInputNameSchema, path: z.optional(WorkflowResultPathSchema),
 });
 
+export const WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 = {
+  'usage.tokensUsed': 'number',
+  'goal.tokenBudget': 'number',
+  'goal.currentRevision': 'string',
+  'goal.revision': 'string',
+} as const satisfies Readonly<Record<Extract<WorkflowValueReference, { kind: 'session_context_field' }>['field'], 'number' | 'string'>>;
+
 export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('literal'), value: StrictJsonValueSchema }),
   WorkflowInputReferenceV1Schema,
@@ -265,7 +272,7 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
   z.strictObject({ kind: z.literal('discussion_context'), scope: z.enum(['addressing_message', 'so_far']) }),
   z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()) }),
   z.discriminatedUnion('field', [
-    z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget']) }),
+    z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget', 'goal.currentRevision']) }),
     z.strictObject({ kind: z.literal('session_context_field'), field: z.literal('goal.revision'),
       producer: WorkflowAuthoredProducerRefSchema }),
   ]),

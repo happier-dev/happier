@@ -15,7 +15,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 
 import { GoalBudgetDisclosure } from './GoalBudgetDisclosure';
 import { SessionGoalContinuationSection } from './SessionGoalContinuationSection';
-import { SessionGoalConditions, SessionGoalConditionsEditor, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView } from './SessionGoalConditions';
+import { SessionGoalConditions, SessionGoalConditionsEditor, type GoalPersonAnswer, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView } from './SessionGoalConditions';
+import { goalConditionDraftsReady } from './sessionGoalConditionViews';
 import { SessionGoalStandingSection } from './SessionGoalStandingSection';
 import type { SessionGoalStanding } from './useSessionGoalStanding';
 import type { SessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
@@ -25,6 +26,11 @@ import { resolveGoalActionCapabilities, resolveGoalPauseResumeAction, resolveGoa
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import type { SessionGoalControlEntry } from './openSessionGoalControl';
 import { resolveEditableGoalItem } from './sessionGoalSelectors';
+
+// The project's scripts and everything that runs them load once somebody edits a goal.
+const SessionGoalScriptConditions = React.lazy(async () => ({
+    default: (await import('./SessionGoalScriptConditions')).SessionGoalScriptConditions,
+}));
 
 type GoalSaveBudgetDraft = Readonly<{
     tokenBudgetChanged: boolean;
@@ -78,6 +84,9 @@ export function SessionGoalControlContent(props: Readonly<{
         drafts: readonly SessionGoalConditionDraft[];
         onDraftsChange: (drafts: readonly SessionGoalConditionDraft[]) => void;
         onReset: () => void;
+        /** The Session whose project can offer scripts; absent on surfaces that only show the goal. */
+        session?: Readonly<{ sessionId: string; serverId: string }> | null;
+        onAnswer?: (conditionId: string, answer: GoalPersonAnswer) => void;
         onLeaveOut?: (conditionId: string) => void;
     }> | null;
     /** The control that opened the card already names the goal's state ("Goal blocked"): the header says only "Goal". */
@@ -123,7 +132,10 @@ export function SessionGoalControlContent(props: Readonly<{
             {t('goalControl.standing.othersHere')}
         </Text>
     ) : null;
-    const canSave = props.draftObjective.trim().length > 0 && !props.busy;
+    const conditionsEditing = { drafts: props.conditions?.drafts ?? [], onChange: props.conditions?.onDraftsChange ?? (() => {}), focusId, disabled: props.busy === true };
+    const conditionsEditor = <SessionGoalConditionsEditor {...conditionsEditing} />;
+    const canSave = props.draftObjective.trim().length > 0 && !props.busy
+        && (!props.conditions || goalConditionDraftsReady(props.conditions.drafts));
     const { onDraftObjectiveChange, goal } = props;
     // U-13: narrow deps to the values actually read — this popover re-renders on every workflow
     // progress tick, so depending on the whole `props` object recreated the callback each render.
@@ -302,6 +314,7 @@ export function SessionGoalControlContent(props: Readonly<{
                 <SessionGoalConditions
                     conditions={props.conditions.items}
                     past={props.conditions.past}
+                    onAnswer={canChangeConditions ? props.conditions.onAnswer ?? null : null}
                     onEdit={canChangeConditions ? edit : null}
                     onLeaveOut={canChangeConditions ? props.conditions.onLeaveOut ?? null : null}
                     disabled={props.busy}
@@ -324,12 +337,11 @@ export function SessionGoalControlContent(props: Readonly<{
                 </View>
             ) : null}
             {editing && props.conditions ? (
-                <SessionGoalConditionsEditor
-                    drafts={props.conditions.drafts}
-                    onChange={props.conditions.onDraftsChange}
-                    focusId={focusId}
-                    disabled={props.busy === true}
-                />
+                <React.Suspense fallback={conditionsEditor}>
+                    {props.conditions.session
+                        ? <SessionGoalScriptConditions {...props.conditions.session} {...conditionsEditing} />
+                        : conditionsEditor}
+                </React.Suspense>
             ) : null}
             {editing ? budgetDisclosure : null}
             {!props.goal && editing ? othersHereLine : null}

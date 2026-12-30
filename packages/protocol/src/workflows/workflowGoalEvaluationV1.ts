@@ -1,3 +1,4 @@
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import type { ReviewVerdictKindV1 } from '../reviews/reviewHumanV1.js';
 import type { ReviewRoundBindingV1 } from '../reviews/reviewRoundBindingV1.js';
 import type { WorkflowAddressedReadingV1 } from './workflowReadingV1.js';
@@ -5,19 +6,25 @@ import { atWorkflowDecimalPrecision, compareWorkflowDecimal, parseWorkflowMeasur
   type WorkflowExactDecimal } from './workflowDecimalV1.js';
 import { readCompleteWorkflowMetricWindowV1, type CompleteMetricPeriod } from './workflowMetricAnomalyV1.js';
 import type { WorkflowGoalConditionV1, WorkflowGoalConditionVerdictV1, WorkflowGoalEvidenceReasonV1,
-  WorkflowGoalEvidenceReferenceV1, WorkflowGoalVerdictV1 } from './workflowGoalConditionsV1.js';
+  WorkflowGoalEvidenceReferenceV1, WorkflowGoalSourceFailureV1, WorkflowGoalVerdictV1 } from './workflowGoalConditionsV1.js';
 
 export * from './workflowGoalConditionsV1.js';
 
-type Source = WorkflowAddressedReadingV1['source'];
+type ReadingSource = WorkflowAddressedReadingV1['source'];
+type Source = Exclude<ReadingSource, { kind: 'catalog' }>;
 type InvocationAddress = Source['invocation'];
 type Period = CompleteMetricPeriod['period'];
-type Basis = Omit<Source, 'invocation'> & Readonly<{ workload?: string; fixtures?: string; harness?: string }>;
+type ExecutionBasis = Omit<Source, 'invocation'> & Readonly<{ workload?: string; fixtures?: string; harness?: string }>;
+type Basis = ExecutionBasis & Readonly<{ revision: string }>;
+type Person = Omit<Extract<WorkflowGoalEvidenceReferenceV1, { kind: 'person' }>, 'kind'>;
 
 type CriterionAddress = Readonly<{ conditionId: string; caseId?: string }>;
 type Selection = CriterionAddress & Readonly<{
   invocation?: InvocationAddress;
   period?: Period;
+  readingBasis?: ExecutionBasis;
+  readingCatalogAction?: PluginContributionIdentityV1;
+  person?: Person;
   opinion?: InvocationAddress;
   review?: ReviewRoundBindingV1;
   reviewerId?: string;
@@ -30,6 +37,8 @@ export type WorkflowGoalEvidenceV1 = CriterionAddress & Readonly<{ revision: str
   | Readonly<{ independentCheck: { invocation: InvocationAddress; revision: string;
       status: WorkflowGoalConditionVerdictV1['status']; detail: string } }>
   | Readonly<{ review: { round: ReviewRoundBindingV1; reviewedHead: string; reviewerId: string; verdict: ReviewVerdictKindV1 } }>
+  | Readonly<{ person: Person & Readonly<{ answer: 'yes' | 'no' }> }>
+  | Readonly<{ sourceFailure: WorkflowGoalSourceFailureV1 }>
   | Readonly<{ disposition: 'skipped' | 'cancelled' }>
 );
 
@@ -47,11 +56,11 @@ type Measurement = Readonly<{ value: WorkflowExactDecimal; basis: ReadingBasis; 
 type Assessment = Readonly<{ outcome: Outcome; measurement?: Measurement }>;
 
 const unknown = (reason: WorkflowGoalEvidenceReasonV1): Outcome => ({ status: 'not_known', reason });
-const invocation = (source: Source): WorkflowGoalEvidenceReferenceV1 => ({ kind: 'invocation', invocation: source.invocation });
+const invocation = (source: Pick<ReadingSource, 'invocation'>): WorkflowGoalEvidenceReferenceV1 => ({ kind: 'invocation', invocation: source.invocation });
 const sameInvocation = (left: InvocationAddress, right: InvocationAddress) =>
   left.runId === right.runId && left.invocationRecordId === right.invocationRecordId && left.invocationAttempt === right.invocationAttempt;
 
-function sourceMatches(source: Source, expected: Basis): boolean {
+function sourceMatches(source: Source, expected: ExecutionBasis): boolean {
   return source.revision === expected.revision && source.environment === expected.environment && source.runner === expected.runner;
 }
 
@@ -79,22 +88,34 @@ function outcomeFromComparison(comparator: Measure['comparator'], difference: nu
 function evaluateReading(
   condition: Measure,
   addressed: WorkflowAddressedReadingV1,
-  period: Period,
-  basis: Basis,
-  target: WorkflowExactDecimal,
+  selection: Selection,
+  goalBasis: Basis,
+  target: WorkflowExactDecimal | undefined,
 ): Assessment {
   const { reading, source } = addressed;
   const evidence = [invocation(source)];
   const unavailable = (reason: WorkflowGoalEvidenceReasonV1): Assessment => ({ outcome: { ...unknown(reason), evidence } });
-  if (!sourceMatches(source, basis)) return unavailable('basis_changed');
+  const catalogAction = selection.readingCatalogAction;
+  const basis = selection.readingBasis ?? goalBasis;
+  const catalog = 'kind' in source;
+  if (catalog) {
+    if (!catalogAction || buildQualifiedPluginContributionKey(source.action) !== buildQualifiedPluginContributionKey(catalogAction)) {
+      return unavailable('source_changed');
+    }
+  } else {
+    if (catalogAction) return unavailable('source_changed');
+    if (!sourceMatches(source, basis)) return unavailable('basis_changed');
+  }
+  const period = selection.period;
   if (reading.kind === 'unavailable') return unavailable(reading.reason);
+  if (!period || !target) return unavailable('selection_missing');
   if (reading.unit !== condition.unit) return unavailable('unit_changed');
-  if (reading.measure !== condition.measure) return unavailable('measure_changed');
-  if (reading.subject !== condition.subject) return unavailable('subject_changed');
+  if (condition.measure !== undefined && reading.measure !== condition.measure) return unavailable('measure_changed');
+  if (condition.subject !== undefined && reading.subject !== condition.subject) return unavailable('subject_changed');
   if (reading.period.from !== period.from || reading.period.to !== period.to) return unavailable('range_out_of_bounds');
-  if ((basis.workload !== undefined && reading.workload !== basis.workload)
+  if (!catalog && ((basis.workload !== undefined && reading.workload !== basis.workload)
     || (basis.fixtures !== undefined && reading.fixtures !== basis.fixtures)
-    || (basis.harness !== undefined && reading.harness !== basis.harness)) return unavailable('basis_changed');
+    || (basis.harness !== undefined && reading.harness !== basis.harness))) return unavailable('basis_changed');
   if (reading.samples && reading.samples.observed < reading.samples.expected) return unavailable('reading_partial');
 
   let value: number;
@@ -124,6 +145,17 @@ function evaluateSelectedProof(
   evidence: readonly WorkflowGoalEvidenceV1[],
   basis: Basis,
 ): Outcome {
+  const person = selection.person;
+  if (proof === 'person' && person) {
+    const answer = evidence.find(item => 'person' in item && item.person.accountId === person.accountId
+      && item.person.answeredAt === person.answeredAt);
+    if (!answer || !('person' in answer)) {
+      return unknown(evidence.some(item => 'person' in item) ? 'proof_changed' : 'proof_missing');
+    }
+    const reference: WorkflowGoalEvidenceReferenceV1[] = [{ kind: 'person', accountId: person.accountId, answeredAt: person.answeredAt }];
+    return answer.person.answer === 'yes' ? { status: 'met', evidence: reference }
+      : { status: 'not_met', reason: 'person_answered_no', evidence: reference };
+  }
   if (proof === 'independent' && selection.opinion
     && (!selection.invocation || !sameInvocation(selection.invocation, selection.opinion))) {
     const selectedOpinion = selection.opinion;
@@ -174,10 +206,12 @@ function evaluateSelection(
   const address = selection.invocation;
   let assessment: Assessment;
   if (condition.kind === 'measure') {
-    if (!address || !selection.period || !target) return { outcome: unknown('selection_missing') };
+    if (!address) return { outcome: unknown('selection_missing') };
+    const failure = evidence.find(item => 'sourceFailure' in item && sameInvocation(item.sourceFailure.invocation, address));
+    if (failure && 'sourceFailure' in failure) return { outcome: { ...unknown('source_failed'), sourceFailure: failure.sourceFailure } };
     const readings = evidence.filter(item => 'reading' in item);
     const accepted = readings.find(item => sameInvocation(item.reading.source.invocation, address));
-    assessment = accepted ? evaluateReading(condition, accepted.reading, selection.period, basis, target)
+    assessment = accepted ? evaluateReading(condition, accepted.reading, selection, basis, target)
       : { outcome: unknown(readings.length ? 'source_changed' : 'reading_missing') };
   } else if (condition.proof === 'self') {
     if (!address) return { outcome: unknown('selection_missing') };
@@ -207,6 +241,7 @@ function aggregateOutcomes(outcomes: readonly Outcome[]): Outcome {
     ...(decisive?.reason === undefined ? {} : { reason: decisive.reason }),
     ...(decisive?.detail === undefined ? {} : { detail: decisive.detail }),
     ...(decisive?.value === undefined ? {} : { value: decisive.value }),
+    ...(decisive?.sourceFailure === undefined ? {} : { sourceFailure: decisive.sourceFailure }),
     ...(evidence.length ? { evidence } : {}),
   };
 }
@@ -232,7 +267,11 @@ export function assessWorkflowGoalV1({ conditions, expected, evidence }: Workflo
   const scopes = conditions.flatMap(condition => {
     const target = condition.kind === 'measure'
       ? atWorkflowDecimalPrecision(parseWorkflowMeasurementDecimal(condition.target), condition.precision) : undefined;
-    return (condition.caseIds ?? [undefined]).map(caseId => {
+    const conditionSelections = selections.get(conditionKey({ conditionId: condition.id }));
+    const personAnswersCondition = condition.kind === 'qualitative' && condition.proof === 'person'
+      && conditionSelections?.some(selection => selection.person !== undefined);
+    const cases = personAnswersCondition ? [undefined] : condition.caseIds ?? [undefined];
+    return cases.map(caseId => {
       const key = conditionKey({ conditionId: condition.id, caseId });
       return { condition, caseId, target, assessments: evaluateScope(condition,
         selections.get(key) ?? [], allEvidence.get(key) ?? [], expected, target) };
@@ -254,11 +293,12 @@ export function assessWorkflowGoalV1({ conditions, expected, evidence }: Workflo
       ...(outcomes.reason === undefined ? {} : { reason: outcomes.reason }),
       ...(outcomes.detail === undefined ? {} : { detail: outcomes.detail }),
       ...(outcomes.value === undefined ? {} : { value: outcomes.value }),
+      ...(outcomes.sourceFailure === undefined ? {} : { sourceFailure: outcomes.sourceFailure }),
       ...(outcomes.evidence === undefined ? {} : { evidence: outcomes.evidence }),
-      ...(condition.caseIds ? {
+      ...(summarized[0]?.caseId !== undefined ? {
         cases: summarized.map(item => ({ ...item, caseId: item.caseId! })),
         coverage: { passed: summarized.filter(item => item.status === 'met').length,
-          checked: summarized.filter(item => item.status !== 'not_known').length, total: condition.caseIds.length },
+          checked: summarized.filter(item => item.status !== 'not_known').length, total: summarized.length },
       } : {}),
     };
   });

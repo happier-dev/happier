@@ -15,6 +15,18 @@ const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
 let goal: Record<string, unknown>;
 
 describe('production workflow session context', () => {
+  it('compares a missing Goal revision unequal to a string revision', async () => {
+    goal.kind = 'task';
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+    const runtime = { inputs: {}, resolveResult: async () => null,
+      resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }), ...reader };
+    const left = { kind: 'session_context_field', field: 'goal.currentRevision' } as const;
+    const right = { kind: 'literal', value: 'revision-at-admission' } as const;
+    await expect(reader.resolveSessionContextField(left.field)).resolves.toBeNull();
+    await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left, right }, runtime)).resolves.toBe(false);
+    await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'neq', left, right }, runtime)).resolves.toBe(true);
+  });
+
   it('reads each demanded source once per condition and observes new facts next evaluation', async () => {
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
     const runtime = { inputs: {}, resolveResult: async () => null,

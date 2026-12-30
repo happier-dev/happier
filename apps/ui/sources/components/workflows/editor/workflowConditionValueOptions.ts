@@ -1,3 +1,4 @@
+import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -215,6 +216,8 @@ export function resolveWorkflowConditionValueFacts(
       return projection !== null && sameStrictJsonValue(reference.path.slice(pathIndex), projection.valuePath)
         ? factsForResultAnswer(projection) : UNKNOWN;
     }
+    case 'session_context_field':
+      return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'string' ? TEXT : NUMBER;
     case 'step_failure':
       return reference.field === 'errorCode' ? TEXT : UNKNOWN;
     case 'workspace':

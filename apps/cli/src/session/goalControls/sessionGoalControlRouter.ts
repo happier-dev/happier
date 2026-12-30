@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { admitSessionGoalEditV1, completeSessionGoalByPersonV1, matchesAdmittedSessionGoalEditV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
-import { type AdmittedSessionGoalEditV1, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalSetRequestV1Schema, SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { type AdmittedSessionGoalEditV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalSetRequestV1Schema, SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { ActionExecutorContext, SessionGoalSetRequestV1 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
@@ -44,6 +44,8 @@ type RouteSessionGoalControlParams = Readonly<{
   signal?: AbortSignal;
   actionRequestId?: string;
   executionAuthority?: ActionExecutorContext['authority'];
+  /** Home-stamped person whose Session control the Machine has admitted. */
+  conditionAnswerAccountId?: string;
   callMachineGoalRpc?: (input: Readonly<{
     machineId: string;
     operation: SessionGoalControlOperation;
@@ -259,13 +261,19 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   if (request && !sessionGoalMutationHasNativeField(request)) {
     if (!inactiveSession) return stableError('unsupported_session_runtime_method');
     if (!params.credentials) return stableError('not_authenticated');
+    const { conditionAnswer, ...fields } = request;
+    const accountId = params.conditionAnswerAccountId;
+    if (conditionAnswer && !accountId) return stableError(SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON);
     const now = Date.now();
+    const admitted = { ...fields, ...(conditionAnswer && accountId ? {
+      conditionAnswer: { ...conditionAnswer, accountId, answeredAt: now },
+    } : {}) };
     let result: ReturnType<typeof writeSessionGoalConditionFieldsV1> | undefined;
     await updateSessionMetadataWithRetry({
       token: params.token, credentials: params.credentials, sessionId: params.sessionId, rawSession: inactiveSession,
       ...(params.signal ? { currentness: { signal: params.signal } } : {}),
       updater: current => {
-        result = writeSessionGoalConditionFieldsV1(current, request, now);
+        result = writeSessionGoalConditionFieldsV1(current, admitted, now);
         return result.ok ? result.metadata : current;
       },
     });

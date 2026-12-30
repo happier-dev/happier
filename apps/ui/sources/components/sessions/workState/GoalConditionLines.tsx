@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -35,9 +36,14 @@ export function GoalConditionLine(props: Readonly<{
     leftOut?: boolean;
     onEdit?: () => void;
     onOpen?: () => void;
+    /** In the conversation's card: its mark first, then what it is, and what was found below that. */
+    card?: boolean;
+    /** The agent is at work, so what doesn't hold yet is on its way. */
+    working?: boolean;
     testID?: string;
 }>) {
     const { state, leftOut } = props;
+    if (props.card) return <GoalConditionCardLine {...props} />;
     const named = (
         <>
             <Text style={[styles.name, leftOut ? styles.leftOut : null]}>{props.name}</Text>
@@ -82,6 +88,40 @@ export function GoalConditionLine(props: Readonly<{
     );
 }
 
+function GoalConditionCardLine(props: React.ComponentProps<typeof GoalConditionLine>) {
+    const { theme } = useUnistyles();
+    const { state, leftOut } = props;
+    // Here the mark says whether it holds, so a reading stands alone: "33 of 34".
+    const words = !state ? null : !state.detail ? state.label : state.kind === 'notKnown' ? `${state.label}: ${state.detail}` : state.detail;
+    const found = words === null ? null
+        : <Text testID={props.testID ? `${props.testID}-state` : undefined} style={styles.cardState}>{words}</Text>;
+    return (
+        <View testID={props.testID} style={styles.cardLine}>
+            <View style={styles.cardMark}>
+                {props.working && !leftOut && state?.kind !== 'met' && !state?.needsYou
+                    ? <ActivitySpinner size={MARK_PX} color={theme.colors.text.secondary} />
+                    : state ? <GoalConditionMark state={state} leftOut={leftOut === true} /> : null}
+            </View>
+            <View style={styles.cardWords}>
+                <Text style={[styles.cardName, leftOut ? styles.leftOut : null]}>
+                    {props.name}
+                    {props.target && props.target !== props.name ? <Text style={styles.cardTarget}>{`  ${props.target}`}</Text> : null}
+                </Text>
+                {found === null || !props.onOpen ? found : (
+                    <HappierPressable
+                        testID={props.testID ? `${props.testID}-open` : undefined}
+                        accessibilityRole="button"
+                        accessibilityLabel={[props.name, state?.label, state?.detail].filter(Boolean).join(', ')}
+                        onPress={props.onOpen}
+                    >
+                        {found}
+                    </HappierPressable>
+                )}
+            </View>
+        </View>
+    );
+}
+
 function GoalConditionMark({ state, leftOut }: Readonly<{ state: GoalConditionLineState; leftOut: boolean }>) {
     const { theme } = useUnistyles();
     if (leftOut) return <Icon name="cloud-slash" size={MARK_PX} color={theme.colors.text.tertiary} />;
@@ -100,7 +140,8 @@ function GoalConditionMark({ state, leftOut }: Readonly<{ state: GoalConditionLi
 /** The same line while it is changed: two fields and a way to take it out. */
 export function GoalConditionFields(props: Readonly<{
     name: string;
-    target: string;
+    /** Null where the target is a number that is compared, which has its own row. */
+    target: string | null;
     onChange: (patch: Readonly<{ name?: string; target?: string }>) => void;
     onRemove: () => void;
     /** The person pressed this line to change it: its field is ready to type in. */
@@ -118,7 +159,7 @@ export function GoalConditionFields(props: Readonly<{
                 accessibilityLabel={t('session.planOutput.checkName')}
                 placeholder={t('session.planOutput.checkName')}
             />
-            <FieldTextInput
+            {props.target === null ? null : <FieldTextInput
                 testID={props.testID ? `${props.testID}-target` : undefined}
                 style={styles.field}
                 value={props.target}
@@ -127,7 +168,7 @@ export function GoalConditionFields(props: Readonly<{
                 onChangeText={target => props.onChange({ target })}
                 accessibilityLabel={t('session.planOutput.checkMeasure')}
                 placeholder={t('session.planOutput.checkMeasure')}
-            />
+            />}
             <IconButton
                 testID={props.testID ? `${props.testID}-remove` : undefined}
                 iconName="x"
@@ -151,6 +192,12 @@ const styles = StyleSheet.create((theme) => ({
     stateBeside: { flexShrink: 0, maxWidth: '100%' },
     stateBelow: { width: '100%' },
     stateWords: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
+    cardLine: { flexGrow: 1, flexShrink: 1, flexBasis: 200, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 11 },
+    cardMark: { width: MARK_PX, alignItems: 'center' },
+    cardWords: { flex: 1, minWidth: 0 },
+    cardName: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
+    cardTarget: { ...Typography.variant('body') },
+    cardState: { ...Typography.variant('body'), color: theme.colors.text.secondary },
     needsYou: { width: MARK_PX, alignItems: 'center' },
     needsYouDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: theme.colors.state.attention.foreground },
     fields: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },

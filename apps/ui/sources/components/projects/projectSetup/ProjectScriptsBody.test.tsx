@@ -420,6 +420,8 @@ async function render(
     savedWorkerPreference?: boolean | 'enabled';
     refuseOrganizationWrite?: boolean;
     onCommit?: React.ProfilerOnRenderCallback;
+    /** Another surface over the same project scripts. */
+    surface?: React.ReactElement;
   }> = {},
 ) {
   const workspaceRefs = host.workspaceRefs ?? [{ id: workspace.workspaceId, serverId: workspace.serverId,
@@ -639,7 +641,7 @@ async function render(
       } } : {}),
     },
   });
-  const scripts = (
+  const scripts = host.surface ?? (
     <ProjectScriptsBody
       workspace={workspace}
       presentation={presentation}
@@ -709,6 +711,64 @@ function textOf(
           : '';
   return collect(node?.props.children);
 }
+
+describe('a Goal condition that reads its number from a project script', () => {
+  it('offers only reporting scripts, reads one and keeps what it measures, and says why a later read failed', async () => {
+    isolateManifestDrafts();
+    const { SessionGoalScriptConditions } = await import('@/components/sessions/workState/SessionGoalScriptConditions');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    shared.inspection = { definition: presentDefinition({ version: 1, scripts: { ...declared.scripts,
+      bench: { source: nativeRef('bench'), report: { kind: 'reading' } } } }), detection, importCandidates: [] };
+    const run = (revision: number, end?: Partial<ActionOperationSnapshotV1>): ActionOperationSnapshotV1 => ({
+      ...operation(end ? end.error ? 'failed' : 'succeeded' : 'accepted', revision), ...end,
+      domainRef: { kind: 'projectCommand', purpose: 'script', serverId: workspace.serverId, machineId: 'm1', workspaceRefId: 'w1', cwd: '/repo',
+        sourceWorkspace: workspace, script: { name: 'bench', source: nativeRef('bench') } } });
+    shared.responses['projects.script.run'] = { operation: run(1) };
+    let drafts: React.ComponentProps<typeof SessionGoalScriptConditions>['drafts'] = [{ id: 'fast', name: '', target: '', proof: 'self' }];
+    function Goal() {
+      const [value, setValue] = React.useState(drafts);
+      drafts = value;
+      return <SessionGoalScriptConditions sessionId="goal-session" serverId={workspace.serverId} drafts={value} onChange={setValue} />;
+    }
+    storage.setState({ sessions: { 'goal-session': createSessionFixture({ id: 'goal-session', serverId: workspace.serverId,
+      metadata: { machineId: 'm1', path: '/repo', host: 'h' } }) } });
+    const screen = await render('rail', 'session-goal-conditions-editor', { surface: <Goal /> });
+    const choice = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'session-goal-condition-edit-fast-proof-menu')!;
+    await vi.waitFor(() => expect(choice().props.items.map((item: { id: string }) => item.id)).toEqual(['self', 'person', 'script:bench']));
+
+    await act(async () => { choice().props.onSelect('script:bench'); });
+    await vi.waitFor(() => expect(screen.findByTestId('session-goal-script-read')?.props.disabled).toBeFalsy());
+    await screen.pressByTestIdAsync('session-goal-script-read');
+    await vi.waitFor(() => expect(shared.calls.filter(call => call.actionId === 'projects.script.run').map(call => call.input.selection))
+      .toEqual([{ kind: 'named', name: 'bench' }]));
+
+    const report = (reading: object) => ({ reading, revision: 'abc', environment: 'linux', runner: 'm1' });
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run(2, { result: { kind: 'success',
+      report: report({ kind: 'value', measure: 'duration', subject: 'checkout', unit: 's', period: { from: 1, to: 2 }, value: 3.4, coverage: 'complete' }) } })] }));
+    await vi.waitFor(() => expect(drafts[0]).toMatchObject({ name: 'duration', source: { unit: 's', measures: { measure: 'duration', subject: 'checkout' } } }));
+    expect(screen.getTextContent()).toContain('goalControl.conditions.lastRead');
+
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run(3, { result: { kind: 'success',
+      report: report({ kind: 'unavailable', reason: 'missing_report' }) } })] }));
+    await vi.waitFor(() => expect(screen.findByTestId('session-goal-script-open')).toBeTruthy());
+    expect(drafts[0]?.source).toMatchObject({ unit: 's', measures: { measure: 'duration', subject: 'checkout' } });
+
+    // A number written in another unit isn't taken over: the line says which unit the script uses.
+    await act(async () => { screen.findByTestId('session-goal-condition-edit-fast-unit')!.props.onChangeText('ms'); });
+    await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [run(4, { result: { kind: 'success',
+      report: report({ kind: 'value', measure: 'duration', subject: 'checkout', unit: 's', period: { from: 3, to: 4 }, value: 3.1, coverage: 'complete' }) } })] }));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('(s)'));
+    expect(drafts[0]?.source?.unit).toBe('ms');
+    await screen.unmount();
+
+    // Saved before it was read: a later reading is shown, and the condition stays as it was saved.
+    const saved = { ...drafts[0]!, source: { from: drafts[0]!.source!.from, comparator: 'lte' as const, unit: 's', measures: null } };
+    drafts = [saved];
+    const reopened = await render('rail', 'session-goal-conditions-editor', { surface: <Goal /> });
+    await vi.waitFor(() => expect(reopened.getTextContent()).toContain('goalControl.conditions.lastRead'));
+    expect(drafts).toEqual([saved]);
+  });
+});
 
 describe('ProjectScriptsBody setup affordance', () => {
   it('keeps the full picker available when this checkout has no previous Script run', async () => {

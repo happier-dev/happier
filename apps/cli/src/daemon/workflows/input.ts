@@ -172,7 +172,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
     reference: Extract<WorkflowValueReference, { kind: 'loop_trailing_count' }>,
   ) => Promise<number>;
   resolveSessionContext?: (recentTurns: number) => Promise<WorkflowSessionContextV1>;
-  resolveSessionContextField?: (field: 'usage.tokensUsed' | 'goal.tokenBudget') => Promise<number>;
+  resolveSessionContextField?: (field: Exclude<Extract<WorkflowValueReference, { kind: 'session_context_field' }>['field'], 'goal.revision'>) => Promise<string | number | null>;
   /** Captures only demanded sources for one condition; the next evaluation starts fresh. */
   createSessionContextFieldResolver?: () => NonNullable<WorkflowValueResolutionRuntime['resolveSessionContextField']>;
   /** C3 supplies authorized content and its frontier; Workflow never reads history itself. */

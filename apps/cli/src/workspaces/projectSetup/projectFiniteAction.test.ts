@@ -4744,6 +4744,7 @@ describe('authenticated finite Project Action owner', () => {
             if (!recordId) throw new Error('Missing completed benchmark invocation');
             const reopened = await (await openStore()).readInvocationBindingRow(recordId);
             const report = WorkflowAddressedReadingV1Schema.parse(reopened?.progress.reading);
+            if (!('revision' in report.source)) throw new Error('Expected the named script execution source');
             const address = { runId, invocationRecordId: recordId, invocationAttempt: '0' };
             expect(workerRevision).toBeTruthy();
             expect(workerRevision).not.toBe(primaryRevision);

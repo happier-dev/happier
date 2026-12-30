@@ -1,3 +1,4 @@
+import { SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { DaemonSessionGoalClearRequestV1Schema, DaemonSessionGoalGetRequestV1Schema, DaemonSessionGoalSetRequestV1Schema, SessionUsageLimitCheckNowRequestV1Schema, SessionUsageLimitConsumeResetCreditRequestV1Schema, DaemonSessionSkillCatalogListRequestV1Schema, SessionUsageLimitWaitResumeCancelRequestV1Schema, SessionUsageLimitWaitResumeEnableRequestV1Schema, DaemonSessionVendorPluginCatalogListRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
@@ -426,6 +427,10 @@ async function executeGoalControl(params: Readonly<{
     : DaemonSessionGoalSetRequestV1Schema.safeParse(params.raw));
   if (!parsed.success) return invalidParameters();
   const conditionRequest = parsedConditions?.success ? parsedConditions.data : undefined;
+  if (conditionRequest?.conditionAnswer && (params.context?.callerAuthority !== 'present_user' || !params.context.actingAccountId)) {
+    return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
+      error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
+  }
   const expectedRevision = 'expectedRevision' in parsed.data ? parsed.data.expectedRevision : undefined;
   if (params.guarded && expectedRevision === undefined) return invalidParameters();
   return await withActionDeps({ sessionId: parsed.data.sessionId, access: 'control', deps: params.deps, context: params.context }, async resolved => {
@@ -439,6 +444,7 @@ async function executeGoalControl(params: Readonly<{
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
       ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget') ? { tokenBudget: parsed.data.tokenBudget } : {}),
       ...(conditionRequest?.conditions === undefined ? {} : { conditions: conditionRequest.conditions }),
+      ...(conditionRequest?.conditionAnswer === undefined ? {} : { conditionAnswer: conditionRequest.conditionAnswer }),
       ...(conditionRequest?.conditionChangeReason === undefined ? {} : { conditionChangeReason: conditionRequest.conditionChangeReason }),
       resumeInactiveWithInitialGoal: params.wakeEpoch === true || conditionRequest?.resumeInactiveWithInitialGoal === true,
     };

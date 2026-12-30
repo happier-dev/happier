@@ -2,15 +2,15 @@ import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { CommandSuccessExitCodesV1Schema } from '../workflows/commandOutputV1.js';
-import { WorkflowReadingReportDeclarationV1Schema } from '../workflows/workflowReportDeclarationV1.js';
 import { actionCliDerivedDefault, type ActionCliBindContext } from './actionCliProjection.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
 import { ProjectExecutionChoiceV1Schema, type ProjectExecutionChoiceV1 } from '../workspaces/projectWorkerPreferencesV1.js';
-import { ProjectNativeRefV1Schema, ProjectMemoryDemandV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
+import { ProjectMemoryDemandV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
 import { QualifiedProjectTrustProjectV1Schema, ProjectTrustRevocationInputV1Schema, ProjectTrustRevocationListRowV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { ProjectCommandActionOutputV1Schema, createProjectCommandActionCompletionV1 } from './actionCompletion.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './actionSpecs.js';
+import { ProjectScriptRunInputV1Schema, ProjectScriptSelectionV1Schema } from './projectScriptRunInputV1.js';
 import { redactObservationInputPaths } from './specs/observationRedaction.js';
 import { phrase } from './specs/approvalPhrase.js';
 import { actionInputServerId } from './specs/definition.js';
@@ -148,10 +148,6 @@ export type ProjectPagesListInputV1 = z.infer<typeof ProjectPagesListInputV1Sche
 export const ProjectPagesListOutputV1Schema = lazyZodSchema(() => z.strictObject({ pages: z.array(ProjectPageDescriptorV1Schema) }));
 export type ProjectPagesListOutputV1 = z.infer<typeof ProjectPagesListOutputV1Schema>;
 const projectComputeExecEnvSchema = ProjectComputeExecEnvV1Schema;
-const projectScriptSelectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('named'), name: nonempty }),
-  z.strictObject({ kind: z.literal('native'), source: ProjectNativeRefV1Schema }),
-]));
 const testInboxAddressInput = lazyZodSchema(() => z.strictObject({}));
 export const TestInboxCodeReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   projectService: z.strictObject({ ...WorkspaceAddressV1Schema.shape, serviceId: nonempty }),
@@ -169,15 +165,7 @@ export const PROJECT_ACTION_INPUT_SCHEMAS_V1 = {
   'projects.trust.list': lazyZodSchema(() => z.strictObject({ project: z.optional(QualifiedProjectTrustProjectV1Schema) })),
   'projects.trust.revoke': ProjectTrustRevocationInputV1Schema,
   'projects.prepare': ProjectPrepareInputV1Schema,
-  'projects.script.run': lazyZodSchema(() => z.strictObject({
-    workspace,
-    selection: projectScriptSelectionSchema,
-    environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
-    choice: z.optional(ProjectExecutionChoiceV1Schema), expectedEffectDigest: z.optional(nonempty),
-    memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
-    successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
-    report: z.optional(WorkflowReadingReportDeclarationV1Schema),
-  })),
+  'projects.script.run': ProjectScriptRunInputV1Schema,
   'projects.compute.exec': lazyZodSchema(() => z.strictObject({
     workspace, executable: nonempty, argv: z.array(z.string()), cwd: nonempty,
     env: z.optional(projectComputeExecEnvSchema),
@@ -207,7 +195,7 @@ function checkPlacementMutualExclusivity(
 const ProjectScriptRunCliInputV1Schema = lazyZodSchema(() => z.strictObject({
   workspace: z.optional(workspace),
   name: z.optional(nonempty),
-  selection: z.optional(projectScriptSelectionSchema),
+  selection: z.optional(ProjectScriptSelectionV1Schema),
   on: z.optional(nonempty),
   pool: z.optional(nonempty),
   choice: z.optional(ProjectExecutionChoiceV1Schema),

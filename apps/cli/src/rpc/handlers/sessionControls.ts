@@ -1,6 +1,7 @@
+import type { SessionGoalConditionFieldsWriteV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
-import { hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalControlFailureV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalControlFailureV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { admitSessionGoalEditV1, type CommittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
@@ -488,9 +489,8 @@ export function registerSessionControlHandlers(
     return { workState: readWorkState(opts.getSessionMetadata) };
   });
 
-  const writeGoalConditions = async (request: SessionGoalSetRequestV1, signal?: AbortSignal) => {
-    const { conditions, conditionChangeReason, expectedRevision } = request;
-    const answer = await opts.goalConditionWriter?.updateGoalConditions({ conditions, conditionChangeReason, expectedRevision }, signal);
+  const writeGoalConditions = async (request: SessionGoalConditionFieldsWriteV1, signal?: AbortSignal) => {
+    const answer = await opts.goalConditionWriter?.updateGoalConditions(request, signal);
     if (!answer) return unsupported(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS);
     if (answer.ok === false && typeof answer.errorCode === 'string') return { ...answer, error: answer.errorCode };
     return answer;
@@ -504,12 +504,20 @@ export function registerSessionControlHandlers(
       const writesConditions = hasSessionGoalConditionMutationV1(parsed.data);
       if (writesConditions !== (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS)) return invalidInput();
       if (writesConditions && !opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
+      const { conditions, conditionAnswer, conditionChangeReason, expectedRevision } = parsed.data;
+      if (conditionAnswer) {
+        if (context?.callerAuthority !== 'present_user' || !context.actingAccountId || context.sessionActionOrigin) {
+          return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
+            error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
+        }
+        return await writeGoalConditions({ conditionAnswer: { ...conditionAnswer, accountId: context.actingAccountId,
+          answeredAt: Date.now() } }, context.signal);
+      }
       if (writesConditions && !sessionGoalMutationHasNativeField(parsed.data)) {
-        return await writeGoalConditions(parsed.data, context?.signal);
+        return await writeGoalConditions({ conditions, conditionChangeReason, expectedRevision }, context?.signal);
       }
       // A compound native edit settles in the owner metadata write for its provider acknowledgement.
       if (writesConditions && !opts.goalConditionWriter?.canWriteOwnerMetadata()) return unsupported(method);
-      const expectedRevision = parsed.data.expectedRevision;
       const goalEdit = writesConditions ? admitSessionGoalEditV1(readWorkState(opts.getSessionMetadata), parsed.data) : undefined;
       if (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT && expectedRevision === undefined) return invalidInput();
       const presentPerson = context?.callerAuthority === 'present_user' && !context.sessionActionOrigin;

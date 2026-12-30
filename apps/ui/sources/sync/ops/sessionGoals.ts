@@ -17,7 +17,7 @@ export type { SessionGoalOperationResult } from './sessionGoalOperationResult';
 
 export type SessionGoalMutationRequest = Readonly<{
     resumeInactiveWithInitialGoal?: boolean;
-}> & Pick<SessionGoalSetRequestV1, 'objective' | 'status' | 'tokenBudget' | 'conditions' | 'conditionChangeReason' | 'expectedRevision'>;
+}> & Pick<SessionGoalSetRequestV1, 'objective' | 'status' | 'tokenBudget' | 'conditions' | 'conditionAnswer' | 'conditionChangeReason' | 'expectedRevision'>;
 
 type SessionGoalOptions = Readonly<{ serverId?: string | null; signal?: AbortSignal }>;
 
@@ -83,6 +83,7 @@ export async function sessionGoalSet(sessionId: string, request: SessionGoalMuta
         ...(request.status ? { status: request.status } : {}),
         ...('tokenBudget' in request ? { tokenBudget: request.tokenBudget } : {}),
         ...(request.conditions === undefined ? {} : { conditions: request.conditions }),
+        ...(request.conditionAnswer === undefined ? {} : { conditionAnswer: request.conditionAnswer }),
         ...(request.conditionChangeReason === undefined ? {} : { conditionChangeReason: request.conditionChangeReason }),
         ...(hasSessionGoalConditionMutationV1(request) && request.expectedRevision !== undefined
             ? { expectedRevision: request.expectedRevision } : {}),

@@ -49,15 +49,26 @@ export const WorkflowReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion(
 export type WorkflowReadingV1 = z.infer<typeof WorkflowReadingV1Schema>;
 export const WorkflowReadingV1ProtocolSchema = projectZodProtocolSchema(WorkflowReadingV1Schema);
 
-/** The Workflow host attaches these facts from the invocation which actually ran. */
-export const WorkflowAddressedReadingV1Schema = lazyZodSchema(() => z.strictObject({
+const revisionReadingSource = z.strictObject({
+  invocation: WorkflowAcceptedInvocationAddressV1Schema,
+  revision: z.optional(name),
+  environment: name,
+  runner: name,
+});
+
+export const WorkflowRevisionAddressedReadingV1Schema = lazyZodSchema(() => z.strictObject({
   reading: WorkflowReadingV1Schema,
-  source: z.strictObject({
+  source: revisionReadingSource,
+}));
+export type WorkflowRevisionAddressedReadingV1 = z.infer<typeof WorkflowRevisionAddressedReadingV1Schema>;
+
+/** The Workflow host attaches these facts from the invocation which actually ran. */
+export const WorkflowAddressedReadingV1Schema = lazyZodSchema(() => z.extend(WorkflowRevisionAddressedReadingV1Schema, {
+  source: z.union([revisionReadingSource, z.strictObject({
+    kind: z.literal('catalog'),
     invocation: WorkflowAcceptedInvocationAddressV1Schema,
-    revision: name,
-    environment: name,
-    runner: name,
-  }),
+    action: asProtocolZod(PluginContributionIdentityV1Schema),
+  })]),
 }));
 export type WorkflowAddressedReadingV1 = z.infer<typeof WorkflowAddressedReadingV1Schema>;
 
@@ -74,7 +85,7 @@ export function prepareWorkflowReadingInvocationV1(
 
 export function resolveWorkflowReadingV1(
   reading: WorkflowReadingV1,
-  binding: WorkflowReadingBindingV1,
+  binding: Pick<WorkflowReadingBindingV1, 'measure' | 'unit' | 'subject'>,
   range: z.infer<typeof WorkflowMetricPeriodV1Schema>,
 ): WorkflowReadingV1 {
   if (reading.kind === 'unavailable') return reading;

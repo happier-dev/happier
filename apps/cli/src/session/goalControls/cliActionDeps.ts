@@ -1,3 +1,4 @@
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import type { logger } from '@/ui/logger';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -5,7 +6,7 @@ import type { ActionExecutorDeps, ActionExecutorContext, SessionGoalSetRequestV1
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { hasSessionGoalConditionMutationV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { hasSessionGoalConditionMutationV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
@@ -41,6 +42,15 @@ export function createCliGoalActionDeps(
   ): Promise<unknown> => {
     const preparationStartedAt = performance.now();
     const signal = options?.signal ?? options?.context?.signal;
+    const context = options?.context;
+    if (request.conditionAnswer && (!context || context.sessionActionOrigin
+      || (!isPresentUserHostInvocation(context) && !(initialSessionGoalTransport
+        && context.actingAccountId && context.authority === 'present_user'
+        && (!context.actionCaller || context.actionCaller.kind === 'host')
+        && !context.externalActionExecutionAuthorization)))) {
+      return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
+        error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
+    }
     const authority = options?.context ? options.context.authority ?? 'account_automation' : undefined;
     signal?.throwIfAborted();
     if (!params.credentials) {
@@ -145,6 +155,7 @@ export function createCliGoalActionDeps(
       operation,
       ...(signal ? { signal } : {}),
       ...(authority ? { executionAuthority: authority } : {}),
+      ...(admittedTransport && options?.context?.actingAccountId ? { conditionAnswerAccountId: options.context.actingAccountId } : {}),
       ...(actionRequestId ? { actionRequestId } : {}),
       resumeInactiveWithInitialGoal: operation === 'set' && typeof request.objective === 'string'
         && options?.resumeInactiveWithInitialGoal !== false,
@@ -174,12 +185,13 @@ export function createCliGoalActionDeps(
     },
 
     sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, expectedRevision,
-      conditions, conditionChangeReason, ...options }) => {
+      conditions, conditionAnswer, conditionChangeReason, ...options }) => {
       return await callRoutedSessionGoalControl(sessionId, 'set', {
         ...(typeof objective === 'string' ? { objective } : {}),
         ...(status ? { status } : {}),
         ...(expectedRevision !== undefined ? { expectedRevision } : {}),
         ...(conditions === undefined ? {} : { conditions }),
+        ...(conditionAnswer === undefined ? {} : { conditionAnswer }),
         ...(conditionChangeReason === undefined ? {} : { conditionChangeReason }),
         ...(typeof tokenBudget !== 'undefined' ? { tokenBudget: tokenBudget ?? null } : {}),
       }, options);

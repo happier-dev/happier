@@ -1,5 +1,6 @@
 import { readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
+import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from './workflowReferenceV1.js';
 import { declaresWorkflowReadingReportV1, isWorkflowReadingReportActionV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
@@ -676,7 +677,7 @@ function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueRefer
     case 'loop_trailing_count':
       return readWorkflowAuthoredComparisonField(reference)?.type === 'number';
     case 'session_context_field':
-      return reference.field !== 'goal.revision';
+      return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'number';
     case 'input': {
       const input = state.workflowInputByName.get(reference.name);
       return input?.valueType === 'number' && !input.multiple && !reference.path?.length;
@@ -731,7 +732,7 @@ function validateCondition(
       const right = current.right;
       const operandType = (reference: WorkflowValueReference) => {
         if (reference.kind === 'loop_trailing_count') return readWorkflowAuthoredComparisonField(reference)?.type;
-        if (reference.kind === 'session_context_field') return 'number';
+        if (reference.kind === 'session_context_field') return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field];
         return reference.kind === 'literal' ? typeof reference.value : undefined;
       };
       const leftType = operandType(left);
@@ -1212,7 +1213,7 @@ function guardedExistsProducers(condition: WorkflowCondition): ReadonlySet<strin
   while (pending.length > 0) {
     const current = pending.pop()!;
     if (current.kind === 'all') pending.push(...current.conditions);
-    else if (current.kind === 'exists' && 'producer' in current.value) available.add(current.value.producer.blockId);
+    else if (current.kind === 'exists' && 'producer' in current.value && current.value.producer) available.add(current.value.producer.blockId);
   }
   return available;
 }

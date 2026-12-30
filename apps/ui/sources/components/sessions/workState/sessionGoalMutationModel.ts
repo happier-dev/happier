@@ -16,7 +16,7 @@ export type SessionWorkStateGoalSetRequest = Readonly<{
     status?: 'active' | 'paused' | 'complete';
     tokenBudget?: number | null;
     resumeInactiveWithInitialGoal?: boolean;
-}> & Pick<SessionGoalSetRequestV1, 'conditions' | 'conditionChangeReason' | 'expectedRevision'>;
+}> & Pick<SessionGoalSetRequestV1, 'conditions' | 'conditionAnswer' | 'conditionChangeReason' | 'expectedRevision'>;
 
 /**
  * After the goal RPC is acknowledged we keep the popover in a "setting goal…" pending state until

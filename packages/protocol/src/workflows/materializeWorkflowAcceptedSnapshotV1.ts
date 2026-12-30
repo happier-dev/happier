@@ -74,6 +74,7 @@ import type { ReviewNewRoundScopeV1 } from '../reviews/reviewNewRoundScopeV1.js'
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
 import { buildSessionConfigOptionOverridesFromServerStart } from '../sessions/metadata/metadataOverridesV1.js';
 import { isKeepGoingTriggerTargetV1 } from './triggers/triggerTargetV1.js';
+import type { bindKeepGoingGoalSourcesV1 } from './builtins/keepGoing.js';
 
 export type WorkflowMaterializationContextV1 = Readonly<{
   /** Host-stamped admitting caller; private input, never authored Workflow content. */
@@ -110,6 +111,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   resolveSessionTarget?: ResolveWorkflowSessionTargetV1;
   /** Effective Role policy for an admitted existing Session, read with the same authorization as its placement. */
   readSessionWorkspaceWrites?: (sessionId: string) => Promise<'allow' | 'deny' | undefined>;
+  readOriginGoal?: (sessionId: string) => Promise<Parameters<typeof bindKeepGoingGoalSourcesV1>[1] | null>;
   /** Admission against the original caller's canonical Session corpus, not Account access. */
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1, signal?: AbortSignal) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string;
@@ -912,7 +914,22 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   })));
   const normalized = input.definitionValidation ?? validateWorkflowDefinition(input.definition, { context: input.ingressContext });
   if (!normalized.valid || !normalized.normalizedDefinition) return invalidDefinition(normalized.issues);
-  const root = normalized.normalizedDefinition;
+  let root = normalized.normalizedDefinition;
+  const keepGoingOriginSessionId = input.context.origin?.originSessionId;
+  const source = input.context.source;
+  if (purpose === 'run' && !replay && !input.testStepPath && !input.context.testSelection && keepGoingOriginSessionId
+    && source.kind === 'catalog' && isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: source.ref })) {
+    const goal = await input.effects.readOriginGoal?.(keepGoingOriginSessionId);
+    if (goal) {
+      const { bindKeepGoingGoalSourcesV1 } = await import('./builtins/keepGoing.js');
+      const bound = bindKeepGoingGoalSourcesV1(root, goal);
+      if (bound !== root) {
+        const checked = validateWorkflowDefinition(bound, { context: input.ingressContext });
+        if (!checked.valid || !checked.normalizedDefinition) return invalidDefinition(checked.issues);
+        root = checked.normalizedDefinition;
+      }
+    }
+  }
   const locatorRepairStep = purpose === 'run' && !replay ? readWorkflowLocatorRepairSearchStepV1(root)?.step : undefined;
   // One finite admission observes each consumed source once; a later operation
   // opens it afresh. Unchanged frozen replay never opens the mutable catalog.

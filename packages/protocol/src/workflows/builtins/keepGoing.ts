@@ -1,14 +1,25 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
-import { WorkflowGoalCheckConditionAnswerV1Schema } from '../workflowGoalConditionsV1.js';
-import type { WorkflowDefinitionV1 } from '../workflowV1.js';
-import { SESSION_GOAL_ACTION_IDS_V1 } from '../../actions/actionIds.js';
+import { projectWorkflowGoalCriterionV1, WorkflowGoalCheckConditionAnswerV1Schema, WorkflowGoalConditionIdV1Schema,
+  WorkflowGoalCriterionV1Schema, type WorkflowGoalConditionV1, type WorkflowGoalMeasurementSourceV1 } from '../workflowGoalConditionsV1.js';
+import { WorkflowBlockIdProtocolSchema } from '../workflowBlockIdProtocol.js';
+import { WorkflowMetricPeriodV1Schema } from '../workflowMetricSeriesV1.js';
+import { prepareWorkflowReadingInvocationV1, WorkflowReadingMetadataV1Schema } from '../workflowReadingV1.js';
+import type { WorkflowActionLeafV1, WorkflowDefinitionV1 } from '../workflowV1.js';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1 } from '../../actions/actionIds.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../../actions/projectActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
+import type { JsonValue } from '../../json/strictJsonValue.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { agent, input, literal, result, SECOND_OPINION_RESULT_V1 } from './definitionParts.js';
 
 const { $schema: _schema, ...conditionAnswerSchema } = z.toJSONSchema(WorkflowGoalCheckConditionAnswerV1Schema,
   { target: 'draft-07', io: 'input' });
 
+const KEEP_GOING_ROUND_BLOCK_ID = 'turns';
+export const KEEP_GOING_GOAL_SOURCES_BLOCK_ID = 'goal-sources';
 export const KEEP_GOING_CHECK_STEP_ID = 'check';
 export const KEEP_GOING_OPINION_STEP_ID = 'second-opinion';
 export const KEEP_GOING_OPINION_PENDING = 'independent_opinion_pending';
@@ -18,6 +29,78 @@ export const KEEP_GOING_CHECK_PROMPT =
   + 'Use not_known for a condition you cannot establish from the evidence you have.';
 export const KEEP_GOING_OPINION_PROMPT =
   'Before this goal is marked complete, check whether it is really met, including each condition that requires independent proof. Agree only if you can establish all of them.';
+
+/** Metadata retained by the check, with no executable input from the evidence-producing Actions. */
+export const KeepGoingGoalSourceSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+  goalId: z.string().check(z.minLength(1)),
+  revision: z.string().check(z.minLength(1)),
+  conditions: z.array(WorkflowGoalCriterionV1Schema),
+  sources: z.array(z.strictObject({
+    conditionId: WorkflowGoalConditionIdV1Schema,
+    blockId: asProtocolZod(WorkflowBlockIdProtocolSchema),
+    reading: z.optional(z.extend(z.omit(WorkflowReadingMetadataV1Schema, { period: true }), {
+      range: WorkflowMetricPeriodV1Schema, action: asProtocolZod(PluginContributionIdentityV1Schema),
+    })),
+  })),
+}));
+export type KeepGoingGoalSourceSnapshotV1 = z.infer<typeof KeepGoingGoalSourceSnapshotV1Schema>;
+
+export function readKeepGoingGoalSourcesV1(conditions: readonly WorkflowGoalConditionV1[] | undefined): readonly Readonly<{
+  conditionId: string;
+  blockId: string;
+  name: string;
+  source: WorkflowGoalMeasurementSourceV1;
+}>[] {
+  return conditions?.flatMap((condition, index) => condition.kind === 'measure' && condition.source ? [{
+    conditionId: condition.id, blockId: `goal-source-${index + 1}`, name: condition.name, source: condition.source,
+  }] : []) ?? [];
+}
+
+/** Materialize the admitted Goal's sources as part of the authored round before the ordinary Workflow admission. */
+export function bindKeepGoingGoalSourcesV1(
+  definition: WorkflowDefinitionV1,
+  goal: Readonly<{ id: string; revision: string; conditions?: readonly WorkflowGoalConditionV1[] }>,
+): WorkflowDefinitionV1 {
+  if (!goal.conditions) return definition;
+  const sources = readKeepGoingGoalSourcesV1(goal.conditions);
+  if (sources.length === 0) return definition;
+  const leaves = sources.map(({ blockId, name, source }): WorkflowActionLeafV1 => {
+    const common = { kind: 'action', id: blockId, name: `Measure ${name}`, onFailure: { then: 'continue' } } as const;
+    if (source.kind === 'reading') {
+      const { action, input: nativeInput, requiredReadOnly } = prepareWorkflowReadingInvocationV1(source.binding, source.range);
+      return { ...common, actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' },
+        input: { action: literal(action), input: literal(nativeInput), requiredReadOnly: literal(requiredReadOnly) } };
+    }
+    const input: Readonly<Record<string, JsonValue | undefined>> = source.input;
+    return {
+      ...common,
+      actionId: source.kind === 'command' ? MACHINES_COMMAND_RUN_ACTION_ID_V1 : PROJECT_SCRIPT_RUN_ACTION_ID_V1,
+      input: Object.fromEntries(Object.entries(input).flatMap(([field, value]) => value === undefined ? [] : [[field, literal(value)]])),
+      report: source.report,
+    };
+  });
+  const sourceBranch = {
+    kind: 'if', id: KEEP_GOING_GOAL_SOURCES_BLOCK_ID, name: 'Measure current Goal',
+    when: { kind: 'compare', operator: 'eq', left: { kind: 'session_context_field', field: 'goal.currentRevision' },
+      right: literal(goal.revision) },
+    then: leaves, otherwise: [],
+  } satisfies WorkflowDefinitionV1['blocks'][number];
+  const checkedGoal = literal({
+    goalId: goal.id, revision: goal.revision, conditions: goal.conditions.map(projectWorkflowGoalCriterionV1),
+    sources: sources.map(({ conditionId, blockId, source }) => ({ conditionId, blockId,
+      ...(source.kind === 'reading' ? { reading: {
+        range: source.range, action: source.binding.action,
+        measure: source.binding.measure, subject: source.binding.subject, unit: source.binding.unit,
+      } } : {}),
+    })),
+  } satisfies KeepGoingGoalSourceSnapshotV1);
+  return { ...definition, blocks: definition.blocks.map(block =>
+    block.kind === 'loop' && block.id === KEEP_GOING_ROUND_BLOCK_ID
+      ? { ...block, body: block.body.flatMap(leaf => leaf.kind === 'step' && leaf.id === KEEP_GOING_CHECK_STEP_ID
+        ? [sourceBranch, { ...leaf, input: [...leaf.input, checkedGoal] }]
+        : [leaf]) }
+      : block) };
+}
 
 const checkVerdict = result(KEEP_GOING_CHECK_STEP_ID, ['verdict']);
 const pendingOpinion = (scope: Parameters<typeof result>[2]) => ({
@@ -37,7 +120,7 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
   ],
   blocks: [
     {
-      kind: 'loop', id: 'turns', name: 'Keep going until done',
+      kind: 'loop', id: KEEP_GOING_ROUND_BLOCK_ID, name: 'Keep going until done',
       repetition: { kind: 'until', maxIterations: { kind: 'input', name: 'maxRounds' },
         stopWhen: { kind: 'any', conditions: [
           { kind: 'any', conditions: [
@@ -122,5 +205,5 @@ export const KEEP_GOING_WORKFLOW_V1: WorkflowDefinitionV1 = {
       ],
     },
   ],
-  finalOutput: result('turns', ['outcome']),
+  finalOutput: result(KEEP_GOING_ROUND_BLOCK_ID, ['outcome']),
 };

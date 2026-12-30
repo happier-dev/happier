@@ -142,6 +142,7 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             ...(typeof goalMutation.status === 'string' ? { status: goalMutation.status } : {}),
             ...(goalMutation.expectedRevision === undefined ? {} : { expectedRevision: goalMutation.expectedRevision }),
             ...(goalMutation.conditions === undefined ? {} : { conditions: goalMutation.conditions }),
+            ...(goalMutation.conditionAnswer === undefined ? {} : { conditionAnswer: goalMutation.conditionAnswer }),
             ...(goalMutation.conditionChangeReason === undefined ? {} : { conditionChangeReason: goalMutation.conditionChangeReason }),
             ...(Object.prototype.hasOwnProperty.call(data, 'tokenBudget') && (typeof tokenBudget === 'number' || tokenBudget === null)
               ? { tokenBudget }

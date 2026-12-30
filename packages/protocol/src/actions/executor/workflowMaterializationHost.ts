@@ -14,6 +14,8 @@ import { ActionSessionAddressV1Schema } from '../sessionTargetV1.js';
 import { freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
+import { readCurrentSessionGoalItemV1 } from '../../sessions/work/state/sessionWorkStatePrimary.js';
+import { readSessionWorkStateV1FromMetadata } from '../../sessions/work/state/sessionWorkStateV1.js';
 
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
@@ -311,6 +313,13 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       readUnpreparedAgent: (checked: object): string | undefined => unpreparedAgentByCheck.get(checked),
       roleSelection: typeof target.roleSelection === 'function' ? undefined : target.roleSelection,
       effects: {
+        readOriginGoal: async (sessionId) => {
+          const authorized = await readSession(sessionId);
+          throwIfAborted(target.signal);
+          const state = readSessionWorkStateV1FromMetadata(authorized?.metadata);
+          const goal = state && readCurrentSessionGoalItemV1(state.items);
+          return goal?.revision ? { id: goal.id, revision: goal.revision, conditions: goal.conditions } : null;
+        },
         readRoleSelection: async (roleId) => {
           if (roleId === undefined) return readAmbientRoleSelection();
           throwIfAborted(target.signal);

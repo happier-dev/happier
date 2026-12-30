@@ -139,6 +139,9 @@ describe('routeSessionGoalControl', () => {
       reason: 'Caller-supplied proof.',
     } };
     await expect(route('set', suppliedReceipt)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    await expect(route('set', { conditionAnswer: {
+      conditionId: 'review', revision: revised.revision, answer: 'yes',
+    } })).resolves.toMatchObject({ ok: false, errorCode: 'goal_person_answer_requires_present_person' });
     await expect(route('set', { status: 'complete', expectedRevision: revised.revision })).resolves.toMatchObject({
       ok: false, errorCode: 'goal_conditions_open',
     });

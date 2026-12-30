@@ -766,6 +766,29 @@ needs native evaluation, inspection retains the definitions it did find and repo
 partial coverage with a diagnostic for that file. Finding a definition does not
 mean its tool is installed or its setup has succeeded.
 
+In 0.3 development builds, a script can report a number, for example how long a
+page takes to load. Add `"report": { "kind": "reading" }` beside its `source`, and
+let the script write one JSON object to the file named in
+`HAPPIER_SCRIPT_REPORT_PATH`:
+
+```json
+{
+  "kind": "value",
+  "measure": "Checkout page load",
+  "subject": "checkout",
+  "unit": "s",
+  "period": { "from": 1767052800000, "to": 1767052860000 },
+  "value": 3.4,
+  "coverage": "complete"
+}
+```
+
+`period` is when it was measured, in milliseconds since 1970. Keep `measure`,
+`subject` and `unit` the same in every run: a Goal that reads the script compares
+only like with like. In the Goal, edit **How we’ll know it worked**, choose the
+script under **Who says so** and write the number it should reach and its unit.
+**Read it now** runs the script once to show what it reports.
+
 Import candidates distinguish available, unavailable, unresolved and ambiguous
 offers. Only verified available, unambiguous commands are preselected; other
 offers stay in the inspection results without being preselected. A declared tool

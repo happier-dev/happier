@@ -395,7 +395,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         const before = reopen();
         expect(before).toMatchObject({ revision: expect.any(String), status: 'active', tokensUsed: 2 });
         const conditions = [{ id: 'check', name: 'Private condition', kind: 'qualitative', words: 'The service returns a successful response.',
-            mustStay: false, proof: 'self' }] as const;
+            mustStay: false, proof: 'person' }] as const;
         const content = mode === 'plain' ? resolveSessionRpcContent({ mode })
             : resolveSessionRpcContent({ mode, ctx: { encryptionKey: SESSION_KEY, encryptionVariant: 'legacy' } });
         const method = `${session.id}:${SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS}`;
@@ -417,7 +417,40 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         expect(reopen()).toMatchObject({ title: 'Private objective', conditions, status: 'paused', tokensUsed: 82,
             timeUsedSeconds: 21, revision: expect.any(String) });
         expect(reopen()?.revision).not.toBe(before?.revision);
-        if (mode === 'e2ee') expect(JSON.stringify(row)).not.toContain('Private condition');
+        const revision = reopen()?.revision;
+        const answer = { conditionId: conditions[0].id, revision, answer: 'yes' };
+        const authorization = { kind: 'session.write', sessionId: session.id } as const;
+        async function sendAnswer(callerAuthority: 'present_user' | 'account_automation', stamp: string | undefined, index: string) {
+            const callId = index.repeat(32);
+            const params = await socketRpcCodec.encodeParams(content, { conditionAnswer: answer }, { method, callId });
+            const receipt = await client.rpcHandlerManager.handleRequest({ method, params, callerAuthority, authorization,
+                ...(stamp ? { actingAccountId: stamp } : {}) }, undefined, 'authenticated_home_socket');
+            return await socketRpcCodec.decodeResult(content, { ok: true, result: receipt }, callId);
+        }
+        expect(await sendAnswer('present_user', 'answering-account', 'a')).toMatchObject({ workState: { items: expect.any(Array) } });
+        expect(reopen()?.conditionAnswers).toMatchObject([{ conditionId: conditions[0].id, revision, verdict: 'met',
+            person: { accountId: 'answering-account', answeredAt: expect.any(Number), answer: 'yes' } }]);
+        const saved = reopen();
+        expect(await sendAnswer('account_automation', 'answering-account', 'b')).toMatchObject({ errorCode: 'goal_person_answer_requires_present_person' });
+        expect(await sendAnswer('account_automation', undefined, 'd')).toMatchObject({ errorCode: 'goal_person_answer_requires_present_person' });
+        expect(await sendAnswer('present_user', undefined, 'e')).toMatchObject({ errorCode: 'goal_person_answer_requires_present_person' });
+        expect(reopen()).toEqual(saved);
+        const editId = 'c'.repeat(32);
+        const edited = [{ ...conditions[0], words: 'Both services return 200.' }];
+        const editParams = await socketRpcCodec.encodeParams(content, { conditions: edited, expectedRevision: revision }, { method, callId: editId });
+        const editReceipt = await client.rpcHandlerManager.handleRequest({ method, params: editParams,
+            callerAuthority: 'present_user', authorization }, undefined, 'authenticated_home_socket');
+        expect(await socketRpcCodec.decodeResult(content, { ok: true, result: editReceipt }, editId))
+            .toMatchObject({ workState: { items: expect.any(Array) } });
+        const reopened = reopen();
+        expect(reopened?.conditionAnswers ?? []).toEqual([]);
+        expect(reopened).toMatchObject({ conditions: edited, conditionHistory: [
+            { answer: { conditionId: conditions[0].id, revision, person: {
+                accountId: 'answering-account', answeredAt: expect.any(Number), answer: 'yes',
+            } } },
+        ] });
+        expect(await sendAnswer('present_user', 'answering-account', 'f')).toMatchObject({ errorCode: 'goal_revision_conflict' });
+        if (mode === 'e2ee') expect(JSON.stringify(row)).not.toContain('answering-account');
     });
 
     it('publishes cold layout-1 pending requests and their settlement through the owner tuple', async () => {

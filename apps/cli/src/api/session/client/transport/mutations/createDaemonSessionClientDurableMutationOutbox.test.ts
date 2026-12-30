@@ -333,6 +333,7 @@ describe('daemon session client durable mutation outbox', () => {
                 token: credentials.token, credentials, sessionId: row.id,
                 rawSession: { ...observedRow, active: false, machineId: 'goal-machine' },
                 metadata: observedMetadata, currentMachineId: 'goal-machine', operation, request,
+                conditionAnswerAccountId: 'signed-in-actor',
                 resolveAdapter: async () => null,
                 callLiveSessionRpc: async () => { throw new Error('Save-only must leave the Session inactive'); },
                 stageWorkStateMutation: (mutation, options) => custody.stageWorkState({
@@ -340,7 +341,7 @@ describe('daemon session client durable mutation outbox', () => {
                 }),
             });
             const request = { conditions: [{ id: 'check', name: 'Private condition', kind: 'qualitative',
-                words: 'The service returns a successful response.', mustStay: false, proof: 'self' }] } satisfies SessionGoalSetRequestV1;
+                words: 'The service returns a successful response.', mustStay: false, proof: 'person' }] } satisfies SessionGoalSetRequestV1;
             const readGoal = async () => SessionGoalGetResponseV1Schema.parse(await route('get')).workState?.items[0];
             await expect(route('set', request)).resolves.toMatchObject({ ok: true });
             const saved = await readGoal();
@@ -353,15 +354,23 @@ describe('daemon session client durable mutation outbox', () => {
                 expect(row.ownerMetadata?.t).toBe('encrypted');
                 expect(JSON.stringify(row)).not.toContain('Private condition');
             }
-            const staleRow = { ...row };
-            const staleMetadata = reopenMetadata();
             const staleRevision = saved?.revision;
             if (typeof staleRevision !== 'string') throw new Error('Goal without a revision');
+            const answer = { conditionId: 'check', revision: staleRevision, answer: 'no' } as const;
+            await expect(route('set', { conditionAnswer: answer })).resolves.toMatchObject({ ok: true });
+            const person = { accountId: 'signed-in-actor', answeredAt: expect.any(Number), answer: 'no' };
+            expect(await readGoal()).toMatchObject({ conditionAnswers: [{ conditionId: 'check', verdict: 'not_met', person }] });
+            const staleRow = { ...row };
+            const staleMetadata = reopenMetadata();
             sessionReadAvailable = true;
             const changed = { conditions: [{ ...request.conditions[0]!, words: 'Both services return a successful response.' }] };
             await expect(route('set', changed)).resolves.toMatchObject({ ok: true });
             const edited = await readGoal();
-            expect(edited).toMatchObject(changed);
+            expect(edited).toMatchObject({ ...changed, conditionHistory: [
+                { answer: { conditionId: 'check', revision: staleRevision, verdict: 'not_met', person } },
+            ] });
+            await expect(route('set', { conditionAnswer: answer }, staleRow, staleMetadata))
+                .resolves.toMatchObject({ ok: false, errorCode: 'goal_revision_conflict' });
             const suppliedReceipt = { expectedRevision: staleRevision, conditionAnswer: {
                 conditionId: 'check', revision: staleRevision,
                 invocation: { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' }, verdict: 'met',

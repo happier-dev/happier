@@ -378,6 +378,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
       runId, invocationId: attempt.index.id,
     }, worker));
     const addressed = WorkflowAddressedReadingV1Schema.parse(invocation.progress.reading);
+    if (!('revision' in addressed.source)) throw new Error('Expected the command execution source');
     const address = { runId, invocationRecordId: invocation.index.id, invocationAttempt: invocation.index.attempt };
     expect(addressed).toMatchObject({
       reading: { kind: 'value', value: 3, period, coverage: 'complete', samples: { observed: 34, expected: 34 } },

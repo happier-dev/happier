@@ -1637,13 +1637,17 @@ export class RpcHandlerManager {
                     || callerInputAuthorization?.binding.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1)) {
                 this.machineAdmissionSignals.set(verifyMachineAdmissionCurrent, controller.signal);
             }
-            const actingAccountId = source === 'authenticated_home_socket'
-                && this.scopeKind === 'session'
-                && (request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`
-                    || request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`
-                    || request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.EXECUTION_RUN_SEND}`)
-                && request.authorization?.kind === 'session.write'
-                && request.authorization.sessionId === this.scopePrefix
+            const admitsSessionActor = this.scopeKind === 'session'
+                && request.method === `${this.scopePrefix}:${targetMethod}`
+                && (targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET
+                    || targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
+                    || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START
+                    || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
+                && request.authorization?.kind === 'session.write' && request.authorization.sessionId === this.scopePrefix;
+            const admitsMachineGoalActor = this.scopeKind === 'machine'
+                && request.method === `${this.scopePrefix}:${RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS}`
+                && (!machineAdmission?.success || machineAdmission.data.actorAccountId === request.actingAccountId);
+            const actingAccountId = source === 'authenticated_home_socket' && (admitsSessionActor || admitsMachineGoalActor)
                 && typeof request.actingAccountId === 'string' && request.actingAccountId.length > 0
                 ? request.actingAccountId : undefined;
             const qualifiesProjectCopyTarget = projectWriterTarget && writerTargetInputAuthorizationMatchesRequest

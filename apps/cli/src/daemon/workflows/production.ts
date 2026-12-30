@@ -4614,7 +4614,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return await publishWorkflowGoalCheck({
           ...input, credentials: params.execution.credentials, machineId: params.machineId,
         });
-      }),
+      }, durableStore),
       sessionContext: { ...createProductionWorkflowSessionContextReader({
         credentials: params.execution.credentials,
         machineId: params.machineId,

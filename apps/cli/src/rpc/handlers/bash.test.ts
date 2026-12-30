@@ -299,14 +299,14 @@ describe('registerBashHandler', () => {
             vi.unstubAllEnvs();
         }
     });
-    it.each(['valid', 'missing', 'malformed', 'truncated', 'failed', 'accepted-nonzero', 'revision-unavailable', 'ordinary'] as const)(
+    it.each(['valid', 'missing', 'malformed', 'truncated', 'failed', 'accepted-nonzero', 'without-repository', 'without-commit', 'ordinary'] as const)(
         'settles a %s report independently from the worker process exit', async (scenario) => {
             const directory = await mkdtemp(join(tmpdir(), 'happier-bash-report-'));
             try {
                 const { handlers, registrar } = createRegistrar();
                 registerBashHandler(registrar as never, directory);
-                if (scenario !== 'revision-unavailable') {
-                    runScmExecutable(directory, 'git', ['init', '--quiet']);
+                if (scenario !== 'without-repository') runScmExecutable(directory, 'git', ['init', '--quiet']);
+                if (scenario !== 'without-repository' && scenario !== 'without-commit') {
                     runScmExecutable(directory, 'git', ['-c', 'user.name=Report test', '-c', 'user.email=report@example.test',
                         'commit', '--quiet', '--allow-empty', '-m', 'report']);
                 }
@@ -329,12 +329,15 @@ describe('registerBashHandler', () => {
                     expect(output).not.toHaveProperty('report');
                 } else {
                     const reasons = { missing: 'missing_report', malformed: 'malformed_report', truncated: 'truncated_report',
-                        failed: 'command_failed', 'revision-unavailable': 'revision_unavailable' };
-                    const revision = scenario === 'revision-unavailable' ? 'unavailable'
-                        : runScmExecutable(directory, 'git', ['rev-parse', 'HEAD']);
-                    expect(output).toMatchObject({ report: { runner: 'machine', revision,
-                        reading: scenario === 'valid' || scenario === 'accepted-nonzero'
-                            ? reading : { kind: 'unavailable', reason: reasons[scenario] } } });
+                        failed: 'command_failed' };
+                    expect(output).toMatchObject({ report: { runner: 'machine',
+                        reading: scenario in reasons
+                            ? { kind: 'unavailable', reason: reasons[scenario as keyof typeof reasons] } : reading } });
+                    if (scenario === 'without-repository' || scenario === 'without-commit') {
+                        expect(output).not.toHaveProperty('report.revision');
+                    } else {
+                        expect(output).toHaveProperty('report.revision', runScmExecutable(directory, 'git', ['rev-parse', 'HEAD']));
+                    }
                 }
             } finally { await rm(directory, { recursive: true, force: true }); }
         },

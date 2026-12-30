@@ -6,6 +6,8 @@ import {
   SessionWorkStateItemV1Schema,
   SessionWorkStateV1Schema,
   writeSessionWorkStateV1ToMetadata,
+  type SessionGoalAdmittedPersonAnswerV1,
+  type SessionGoalCheckAnswerV1,
   type SessionGoalConditionAnswerV1,
   type SessionGoalConditionHistoryEntryV1,
   type SessionWorkStateItemV1,
@@ -297,9 +299,14 @@ export function completeSessionGoalByPersonV1(
   return { ok: true as const, ...replaceGoalInSnapshot(metadata, goal, finished) };
 }
 
+export type SessionGoalConditionFieldsWriteV1 =
+  Pick<SessionGoalSetRequestV1, 'conditions' | 'conditionChangeReason' | 'expectedRevision'> & Readonly<{
+    conditionAnswer?: SessionGoalAdmittedPersonAnswerV1;
+  }>;
+
 export function writeSessionGoalConditionFieldsV1(
   metadata: Record<string, unknown>,
-  request: Pick<SessionGoalSetRequestV1, 'conditions' | 'conditionChangeReason' | 'expectedRevision'>,
+  request: SessionGoalConditionFieldsWriteV1,
   now: number,
 ) {
   const workState = readSessionWorkStateV1FromMetadata(metadata);
@@ -308,7 +315,21 @@ export function writeSessionGoalConditionFieldsV1(
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
   }
   if (!workState || !goal) return { ok: false as const, errorCode: 'goal_objective_required' as const };
+  const input = request.conditionAnswer;
+  if (input && input.revision !== goal.revision) {
+    return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
+  }
   const conditions = request.conditions ?? goal.conditions;
+  if (input) {
+    const condition = conditions?.find(item => item.id === input.conditionId);
+    if (condition?.proof !== 'person') return { ok: false as const, errorCode: 'invalid_parameters' as const };
+    const { conditionId, revision, accountId, answeredAt, answer } = input;
+    const saved = publishGoalConditionAnswers(metadata, workState, goal, revision, [{
+      conditionId, revision, person: { accountId, answeredAt, answer },
+      verdict: answer === 'yes' ? 'met' : 'not_met', condition: snapshotGoalCondition(condition),
+    }], now);
+    return saved.ok ? { ok: true as const, metadata: saved.metadata, workState: saved.workState } : saved;
+  }
   if (conditions === goal.conditions || pluginJsonValuesEqual(conditions, goal.conditions)) {
     return { ok: true as const, metadata, workState };
   }
@@ -360,8 +381,6 @@ export function settleSessionGoalEditV1<TMetadata extends Record<string, unknown
 }
 
 type CheckedCondition = NonNullable<SessionWorkStateItemV1['conditions']>[number];
-type Answer = Omit<SessionGoalConditionAnswerV1, 'condition'>;
-
 function snapshotGoalCondition(condition: CheckedCondition): SessionGoalConditionAnswerV1['condition'] {
   const { name } = condition;
   return condition.kind === 'qualitative'
@@ -369,13 +388,18 @@ function snapshotGoalCondition(condition: CheckedCondition): SessionGoalConditio
     : { kind: condition.kind, name, unit: condition.unit, comparator: condition.comparator, target: condition.target };
 }
 
-export function withCheckedCondition(answer: Answer, condition: CheckedCondition): SessionGoalConditionAnswerV1 {
+export function withCheckedCondition(answer: Omit<SessionGoalCheckAnswerV1, 'condition'>, condition: CheckedCondition): SessionGoalCheckAnswerV1 {
   return { ...answer, condition: snapshotGoalCondition(condition) };
 }
 
-function goalConditionReceiptKey({ conditionId, invocation }: SessionGoalConditionAnswerV1): string {
-  // A single accepted check answers multiple conditions at the same invocation address.
-  return JSON.stringify([conditionId, invocation.runId, invocation.invocationRecordId, invocation.invocationAttempt]);
+function goalConditionReceiptKey(answer: SessionGoalConditionAnswerV1): string {
+  const { conditionId, revision } = answer;
+  if ('person' in answer) {
+    const { accountId, answeredAt, answer: selection } = answer.person;
+    return JSON.stringify([conditionId, revision, 'person', accountId, answeredAt, selection]);
+  }
+  const { runId, invocationRecordId, invocationAttempt } = answer.invocation;
+  return JSON.stringify([conditionId, revision, 'check', runId, invocationRecordId, invocationAttempt]);
 }
 
 function takeNewGoalConditionAnswers(
@@ -421,7 +445,7 @@ function archiveGoalScope(
 export type SessionGoalCheckBatchV1 = Readonly<{
   goalId: string;
   revision: string;
-  answers: readonly SessionGoalConditionAnswerV1[];
+  answers: readonly SessionGoalCheckAnswerV1[];
 }>;
 
 /** Publishes one admitted check. A late check can only append its retained scope to history. */
@@ -433,16 +457,30 @@ export function writeSessionGoalCheckAnswersV1(
   if (!workState || !goal || goal.id !== batch.goalId) {
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
   }
-  const current = goal.revision === batch.revision;
+  return publishGoalConditionAnswers(metadata, workState, goal, batch.revision, batch.answers, now);
+}
+
+function publishGoalConditionAnswers(
+  metadata: Record<string, unknown>, workState: SessionWorkStateV1, goal: SessionWorkStateItemV1,
+  revision: string, answers: readonly SessionGoalConditionAnswerV1[], now: number,
+) {
+  const current = goal.revision === revision;
   const previous = goal.conditionAnswers ?? [];
   const history = goal.conditionHistory ?? [];
-  const fresh = takeNewGoalConditionAnswers(batch.answers, previous, history);
+  const fresh = takeNewGoalConditionAnswers(answers, previous, history);
   if (!fresh.length) return { ok: true as const, current, workState, metadata };
 
-  const publishedIds = new Set(fresh.map(answer => answer.conditionId));
-  const nextGoal = current
-    ? { ...goal, updatedAt: now, conditionAnswers: [...previous.filter(answer => !publishedIds.has(answer.conditionId)), ...fresh] }
-    : { ...goal, updatedAt: now, conditionHistory: [...history, ...fresh.map(answer => ({ answer, changedAt: now }))] };
+  const receiptSlot = (answer: SessionGoalConditionAnswerV1) => JSON.stringify([answer.conditionId, 'person' in answer]);
+  const published = new Set(fresh.map(receiptSlot));
+  const archived = current
+    ? previous.filter(answer => 'person' in answer && published.has(receiptSlot(answer)))
+    : fresh;
+  const nextGoal = {
+    ...goal,
+    updatedAt: now,
+    ...(current ? { conditionAnswers: [...previous.filter(answer => !published.has(receiptSlot(answer))), ...fresh] } : {}),
+    ...(archived.length ? { conditionHistory: [...history, ...archived.map(answer => ({ answer, changedAt: now }))] } : {}),
+  };
   const settled = current ? mergeGoalStanding(nextGoal, goal) : nextGoal;
   return { ok: true as const, current, ...replaceGoalInSnapshot(metadata, goal, settled) };
 }

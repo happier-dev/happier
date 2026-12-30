@@ -3596,6 +3596,7 @@ export type ActionExecutorDeps = Readonly<{
     status?: SessionGoalSetRequestV1['status'];
     expectedRevision?: SessionGoalSetRequestV1['expectedRevision'];
     conditions?: SessionGoalSetRequestV1['conditions'];
+    conditionAnswer?: SessionGoalSetRequestV1['conditionAnswer'];
     conditionChangeReason?: SessionGoalSetRequestV1['conditionChangeReason'];
     tokenBudget?: number | null;
     serverId?: string | null;

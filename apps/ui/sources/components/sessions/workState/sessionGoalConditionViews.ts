@@ -1,6 +1,8 @@
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
 import type { SessionGoalConditionAnswerV1, SessionGoalConditionHistoryEntryV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import type { WorkflowAcceptedInvocationAddressV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import type { WorkflowGoalConditionV1, WorkflowGoalEvidenceReasonV1, WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 import { t } from '@/text';
@@ -16,11 +18,49 @@ const TARGET_WORDS = {
     gte: 'goalControl.conditions.targetGte', gt: 'goalControl.conditions.targetGt',
 } as const;
 
+export type GoalComparator = keyof typeof TARGET_WORDS;
+export const GOAL_COMPARATORS: readonly GoalComparator[] = ['lte', 'lt', 'gte', 'gt', 'eq'];
+
+/** "At most 2 s"; without a number, "At most". */
+export function describeGoalComparison(comparator: GoalComparator, value = ''): string {
+    return t(TARGET_WORDS[comparator], { value }).trim();
+}
+
 /** What a condition should be, as the line shows it and as the person edits it. */
 export function describeGoalConditionTarget(condition: ConditionWords): string {
     return condition.kind === 'qualitative'
         ? condition.words
-        : t(TARGET_WORDS[condition.comparator], { value: `${condition.target} ${condition.unit}` });
+        : describeGoalComparison(condition.comparator, `${condition.target} ${condition.unit}`);
+}
+
+/** The script, the command, or what the connected service measures. */
+export function describeGoalSourceName(source: WorkflowGoalMeasurementSourceV1): string {
+    if (source.kind === 'command') return source.input.command;
+    if (source.kind === 'reading') return source.binding.measure;
+    return source.input.selection.kind === 'named' ? source.input.selection.name : source.input.selection.source.target;
+}
+
+const DECIMAL = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u;
+/** Kept finer than anybody writes a target, so a value just over it isn't rounded down to it. */
+const COMPARED_DECIMALS = 6;
+
+/** The number as it is stored, however the person's keyboard writes its point; null when it isn't one. */
+export function readGoalTargetNumber(target: string): string | null {
+    const number = target.trim().replace(',', '.');
+    return DECIMAL.test(number) ? number : null;
+}
+
+/** Why a number is missing or doesn't count, in the reader's language; undefined where the value says it. */
+export function describeGoalReadingProblem(reason: WorkflowGoalEvidenceReasonV1 | undefined, failureCode?: string): string | undefined {
+    if (isActionApprovalDeclinedErrorCode(failureCode)) return t('goalControl.conditions.notAllowed');
+    switch (reason) {
+        case 'missing_report': return t('goalControl.conditions.noReport');
+        case 'malformed_report': case 'truncated_report': case 'report_unreadable': return t('goalControl.conditions.badReport');
+        case 'command_failed': return t('goalControl.conditions.scriptFailed');
+        case 'unit_changed': case 'measure_changed': case 'subject_changed': return t('goalControl.conditions.reportsOther');
+        case 'reading_partial': case 'reading_truncated': return t('goalControl.conditions.incomplete');
+        default: return failureCode || reason === 'source_failed' ? t('goalControl.conditions.readingFailed') : undefined;
+    }
 }
 
 type MeasuredCondition = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
@@ -34,7 +74,7 @@ function readMeasuredTarget(before: MeasuredCondition, target: string): Measured
         const value = target.slice(prefix.length, target.length - suffix.length).trim();
         if (!value.endsWith(before.unit)) continue;
         const number = value.slice(0, value.length - before.unit.length).trim();
-        if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(number)) continue;
+        if (!DECIMAL.test(number)) continue;
         return { ...before, comparator, target: number, precision: Math.max(before.precision, number.split('.')[1]?.length ?? 0) };
     }
     return null;
@@ -55,7 +95,8 @@ function describeAnswer(
     if (answer?.verdict === 'met' && (proof === 'independent' || proof === 'person')) return undefined;
     if (answer?.evidenceReason === 'opinion_disagreed') return t('goalControl.standing.secondOpinion');
     if (answer === undefined || answer.verdict === 'not_known') {
-        if (kind === 'measure') return t('goalControl.conditions.noMeasurement');
+        if (kind === 'measure') return describeGoalReadingProblem(answer?.evidenceReason, answer?.sourceFailure?.code)
+            ?? t('goalControl.conditions.noMeasurement');
         if (proof === 'person') return t('goalControl.conditions.needsPerson');
         if (proof === 'independent' && answer) return t('goalControl.conditions.needsSecondAgent');
     }
@@ -65,13 +106,45 @@ function describeAnswer(
 function answerState(
     answer: SessionGoalConditionAnswerV1 | undefined,
     kind: ConditionWords['kind'],
+    people: ConditionPeople,
     proof?: WorkflowGoalConditionV1['proof'],
 ): GoalConditionLineState {
+    if (answer && 'person' in answer) {
+        const { accountId, answer: said, answeredAt } = answer.person;
+        const name = people.nameOf(accountId);
+        const when = formatRelativeTime(answeredAt, people.now);
+        // A person's no leaves the condition open; nothing has failed.
+        if (said === 'no') return { kind: 'notKnown', needsYou: true, label: t('goalControl.conditions.notYet'), detail: [name, when].filter(Boolean).join(', ') };
+        const looked = people.isYou?.(accountId) ? t('goalControl.conditions.youLooked')
+            : name ? t('goalControl.conditions.theyLooked', { name }) : t('goalControl.conditions.met');
+        return { kind: 'met', label: `${looked}, ${when}` };
+    }
     const state = answer?.verdict === 'met' ? { kind: 'met', label: t('goalControl.conditions.met') } as const
         : answer?.verdict === 'not_met' ? { kind: 'notMet', label: t('goalControl.conditions.notMet') } as const
         : { kind: 'notKnown', label: t('goalControl.conditions.notKnown') } as const;
     const detail = describeAnswer(answer, kind, proof);
-    return detail === undefined ? state : { ...state, detail };
+    return {
+        ...state,
+        ...(detail === undefined ? {} : { detail }),
+        ...(state.kind === 'notKnown' && proof === 'person' ? { needsYou: true } : {}),
+    };
+}
+
+/** Who answered, as the reader knows them, and the moment the ages are told from. */
+export type ConditionPeople = Readonly<{ nameOf: (accountId: string) => string | null; isYou?: (accountId: string) => boolean; now: number }>;
+
+/** Where an answer comes from: the reading that was compared, or the check that gave it. A person's has no run. */
+function readGoalAnswerInvocation(answer: SessionGoalConditionAnswerV1 | undefined): WorkflowAcceptedInvocationAddressV1 | undefined {
+    if (!answer || 'person' in answer) return undefined;
+    const reading = answer.sourceFailure?.invocation
+        ?? answer.evidence?.find(reference => reference.kind === 'invocation')?.invocation;
+    return answer.condition.kind === 'measure' && reading ? reading : answer.invocation;
+}
+
+/** Everybody whose answer to this Goal is kept. */
+export function readGoalConditionPeople(goal: SessionWorkStateItem | null): readonly string[] {
+    const answers = [...goal?.conditionAnswers ?? [], ...(goal?.conditionHistory ?? []).map(entry => entry.answer)];
+    return [...new Set(answers.flatMap(answer => answer && 'person' in answer ? [answer.person.accountId] : []))];
 }
 
 /**
@@ -81,14 +154,21 @@ function answerState(
 export function buildSessionGoalConditionViews(
     goal: SessionWorkStateItem,
     openInvocation: (invocation: WorkflowAcceptedInvocationAddressV1) => void,
-    now: number = Date.now(),
+    people: ConditionPeople = { nameOf: () => null, now: Date.now() },
 ): Readonly<{ items: readonly SessionGoalConditionView[]; past: readonly SessionGoalPastAnswerView[] }> {
     const items = (goal.conditions ?? []).map((condition): SessionGoalConditionView => {
-        const answer = goal.conditionAnswers?.find(candidate => candidate.conditionId === condition.id && candidate.revision === goal.revision);
+        const answers = goal.conditionAnswers?.filter(candidate => candidate.conditionId === condition.id && candidate.revision === goal.revision);
+        const check = answers?.find(candidate => !('person' in candidate));
+        const said = answers?.find(candidate => 'person' in candidate);
+        // A number somebody confirms has to be right as well.
+        const answer = condition.kind === 'measure' && check && check.verdict !== 'met' ? check : said ?? check;
+        const invocation = readGoalAnswerInvocation(answer);
         return {
-            id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition), state: answerState(answer, condition.kind, condition.proof),
-            ...(answer ? { onOpen: () => openInvocation(answer.invocation) } : {}),
-            ...(answer?.verdict === 'not_known' ? { stuck: true as const } : {}),
+            id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition), state: answerState(answer, condition.kind, people, condition.proof),
+            ...(invocation ? { onOpen: () => openInvocation(invocation) } : {}),
+            ...(condition.proof === 'person' ? { personAnswer: said && 'person' in said ? said.person.answer : null } : {}),
+            // Asked and not answered: by a person who hasn't looked, or by a check that couldn't tell.
+            ...(answer?.verdict === 'not_known' || (condition.proof === 'person' && !(said && 'person' in said && said.person.answer === 'yes')) ? { stuck: true as const } : {}),
         };
     });
     const earlier: readonly SessionGoalConditionHistoryEntryV1[] = goal.conditionHistory ?? [];
@@ -98,27 +178,40 @@ export function buildSessionGoalConditionViews(
     const past = earlier.map((entry, index): SessionGoalPastAnswerView => {
         const conditionId = entry.answer?.conditionId ?? entry.conditionId;
         const leftOut = conditionId !== undefined && !current.has(conditionId) && lastKept.get(conditionId) === index ? { leftOut: true as const } : {};
-        const when = formatRelativeTime(entry.changedAt, now);
+        const when = formatRelativeTime(entry.changedAt, people.now);
         const reason = entry.reason === undefined ? {} : { reason: entry.reason };
         if (entry.answer === undefined) {
             return {
                 id: `${entry.conditionId}-${index}`, name: entry.condition.name, target: describeGoalConditionTarget(entry.condition),
-                state: answerState(undefined, entry.condition.kind),
+                state: answerState(undefined, entry.condition.kind, people),
                 changed: t('goalControl.conditions.removed', { when }), ...leftOut, ...reason,
             };
         }
         const { answer } = entry;
+        const invocation = readGoalAnswerInvocation(answer);
         return {
             id: `${answer.conditionId}-${index}`, name: answer.condition.name, target: describeGoalConditionTarget(answer.condition),
-            state: answerState(answer, answer.condition.kind), changed: t(leftOut.leftOut ? 'goalControl.conditions.removed' : 'goalControl.conditions.changed', { when }), ...leftOut, ...reason,
-            onOpen: () => openInvocation(answer.invocation),
+            state: answerState(answer, answer.condition.kind, people), changed: t(leftOut.leftOut ? 'goalControl.conditions.removed' : 'goalControl.conditions.changed', { when }), ...leftOut, ...reason,
+            ...(invocation ? { onOpen: () => openInvocation(invocation) } : {}),
         };
     }).reverse();
     return { items, past };
 }
 
 export function goalConditionDrafts(goal: SessionWorkStateItem | null): readonly SessionGoalConditionDraft[] {
-    return (goal?.conditions ?? []).map(condition => ({ id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition) }));
+    return (goal?.conditions ?? []).map(condition => ({
+        id: condition.id, name: condition.name, proof: condition.proof,
+        ...(condition.kind === 'measure' && condition.source ? {
+            target: condition.target,
+            source: { from: condition.source, comparator: condition.comparator, unit: condition.unit,
+                measures: condition.measure && condition.subject ? { measure: condition.measure, subject: condition.subject } : null },
+        } : { target: describeGoalConditionTarget(condition) }),
+    }));
+}
+
+/** A number that is read needs something to compare it with; whether it was read yet doesn't matter. */
+export function goalConditionDraftsReady(drafts: readonly SessionGoalConditionDraft[]): boolean {
+    return drafts.every(draft => !draft.source || (draft.source.unit.trim() !== '' && readGoalTargetNumber(draft.target) !== null));
 }
 
 /** The list to save, or null when the person changed nothing. A line without words isn't a condition. */
@@ -130,13 +223,31 @@ export function goalConditionsFromDrafts(
         const name = draft.name.trim();
         const target = draft.target.trim();
         const before = saved.find(condition => condition.id === draft.id);
-        if (before && before.name === name && describeGoalConditionTarget(before) === target) return [before];
+        if (draft.source) {
+            const { from, comparator, measures } = draft.source;
+            const unit = draft.source.unit.trim();
+            const number = readGoalTargetNumber(target);
+            if (!unit || number === null) return before ? [before] : [];
+            const called = name || measures?.measure || describeGoalSourceName(from);
+            const next: WorkflowGoalConditionV1 = {
+                id: draft.id, name: called, kind: 'measure', mustStay: before?.mustStay ?? false, proof: draft.proof,
+                ...(before?.caseIds ? { caseIds: before.caseIds } : {}),
+                ...measures, unit, comparator, target: number, source: from,
+                precision: before?.kind === 'measure' && before.target === number ? before.precision
+                    : Math.max(COMPARED_DECIMALS, number.split('.')[1]?.length ?? 0),
+            };
+            return [before && sameStrictJsonValue(before, next) ? before : next];
+        }
+        const sourceTaken = before?.kind === 'measure' && before.source !== undefined;
+        if (before && !sourceTaken && before.name === name && describeGoalConditionTarget(before) === target) {
+            return [before.proof === draft.proof ? before : { ...before, proof: draft.proof }];
+        }
         if (!name && !target) return [];
-        const measured = before?.kind === 'measure' ? readMeasuredTarget(before, target) : null;
+        const measured = before?.kind === 'measure' && !sourceTaken ? readMeasuredTarget(before, target) : null;
         // Any other words for a measured target are words the agent reads.
-        return [measured ? { ...measured, name: name || measured.name }
+        return [measured ? { ...measured, name: name || measured.name, proof: draft.proof }
             : { id: draft.id, name: name || target, kind: 'qualitative', words: target || name,
-                mustStay: before?.mustStay ?? false, proof: before?.proof ?? 'self' }];
+                mustStay: before?.mustStay ?? false, proof: draft.proof }];
     });
     const changed = conditions.length !== saved.length || conditions.some((condition, index) => condition !== saved[index]);
     return changed ? conditions : null;

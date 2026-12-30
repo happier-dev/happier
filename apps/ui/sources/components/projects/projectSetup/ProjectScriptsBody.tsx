@@ -59,7 +59,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
 import { useProjectSourceName } from '@/components/projects/sources/useProjectSources';
-import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
+import { readProjectEffectiveDefinition, readProjectManifestInEffect } from './projectEffectiveDefinition';
 import { readProjectSetupLayers } from './projectSetupLayers';
 import { openProjectSharedSetupUpdate } from './ProjectSharedSetupUpdateSheet';
 import { PendingSharedSetupRow } from './PendingSharedSetupRow';
@@ -187,10 +187,7 @@ export function ProjectScriptsBody({
   const page = presentation === 'page';
   const currentReadValue = read && read.key === key && 'value' in read ? read.value : null;
   const inspectedEffective = currentReadValue ? readProjectEffectiveDefinition(currentReadValue) : null;
-  const inspectedManifest = currentReadValue
-    ? (inspectedEffective?.kind === 'available' ? inspectedEffective.value.effectiveManifest : null)
-      ?? (currentReadValue.definition.document?.status === 'valid' ? currentReadValue.definition.document.manifest : null)
-    : null;
+  const inspectedManifest = currentReadValue ? readProjectManifestInEffect(currentReadValue) : null;
   const inspectedScripts = React.useMemo(
     () => Object.entries(inspectedManifest?.scripts ?? {}),
     [inspectedManifest],

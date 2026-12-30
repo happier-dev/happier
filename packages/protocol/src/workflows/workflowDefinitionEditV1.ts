@@ -968,7 +968,7 @@ function removePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
     next = rest as TDraft;
   }
   const observation = next.observationFingerprint;
-  if (observation !== undefined && 'producer' in observation && observation.producer.blockId === blockId) {
+  if (observation !== undefined && 'producer' in observation && observation.producer?.blockId === blockId) {
     const { observationFingerprint: _dropped, ...rest } = next;
     next = rest as TDraft;
   }

@@ -670,6 +670,35 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
+  it('keeps App automation from borrowing the signed-in person for a Goal answer', async () => {
+    const sessionId = 'goal-person-answer';
+    installSession(sessionId, { machineId: 'machine-a', flavor: 'claude' });
+    const running = storage.getState().sessions[sessionId]!;
+    storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: { ...running,
+      agentState: { ...running.agentState, capabilities: { sessionGoalSetSupported: true } } } } });
+    const expectedMethod = `${sessionId}:${SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS}`;
+    const previousAnswer = daemonAnswer;
+    const asked: SocketRpcRequestPayload[] = [];
+    daemonAnswer = request => {
+      asked.push(request);
+      if (request.method !== expectedMethod) throw new Error(`Unexpected call: ${request.method}`);
+      return { ok: true };
+    };
+    try {
+      const executor = createDefaultActionExecutor();
+      const conditionAnswer = { conditionId: 'policy-check', revision: 'goal-2', answer: 'yes' } as const;
+      const automated = await executor.execute('session.goal.set', { sessionId, conditionAnswer },
+        { ...context(), authority: 'account_automation' });
+      expect(automated).toMatchObject({ ok: false, errorCode: 'goal_person_answer_requires_present_person' });
+      expect(asked).toEqual([]);
+      const answered = await executor.execute('session.goal.set', { sessionId, conditionAnswer }, context());
+      expect(answered).toMatchObject({ ok: true });
+      expect(asked.map(request => request.method)).toEqual([expectedMethod]);
+    } finally {
+      daemonAnswer = previousAnswer;
+    }
+  });
+
   it('asks a running Session itself for its goal and a rewind when the computer runs it without the person’s sign-in', async () => {
     const sessionId = 'session-controls-without-sign-in';
     const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;

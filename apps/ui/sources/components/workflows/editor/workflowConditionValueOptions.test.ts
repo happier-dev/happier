@@ -15,6 +15,13 @@ const step = (id: string): WorkflowStep => ({ kind: 'step', id, name: id,
     document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
 
 describe('workflow prompt reference scope', () => {
+    it('treats a saved current Goal revision as text and leaves it out of the picker', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'goal-revision', blocks: [step('consumer')] });
+        const reference = WorkflowValueReferenceSchema.parse({ kind: 'session_context_field', field: 'goal.currentRevision' });
+        expect(resolveWorkflowConditionValueFacts(draft, reference)).toEqual({ type: 'text' });
+        expect(listWorkflowConditionValueOptions(draft, 'consumer').map(option => option.reference)).not.toContainEqual(reference);
+    });
+
     it('offers the reading path for the Command that declared it', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'report-values', blocks: [
             { kind: 'action', id: 'command', actionId: 'machines.command.run', input: {} },

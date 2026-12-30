@@ -1,3 +1,4 @@
+import { SessionGoalAdmittedPersonAnswerV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { z } from 'zod/mini';
 
 import { refuseDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
@@ -97,6 +98,7 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
       completeByPerson: z.literal(true),
       expectedRevision: asHostProtocolZod(SessionGoalExpectedRevisionV1Schema),
     }),
+    z.strictObject({ conditionAnswer: asHostProtocolZod(SessionGoalAdmittedPersonAnswerV1Schema) }),
     z.strictObject({
       conditions: asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditions),
       conditionChangeReason: asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditionChangeReason),

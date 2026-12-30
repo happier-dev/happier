@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -21,7 +21,8 @@ import { useSessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
 import { useSessionGoalStanding } from './useSessionGoalStanding';
 import { useSessionGoalStart } from './useSessionGoalStart';
 import type { SessionGoalConditionDraft } from './SessionGoalConditions';
-import { buildSessionGoalConditionViews, goalConditionDrafts, goalConditionsFromDrafts } from './sessionGoalConditionViews';
+import { goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts } from './sessionGoalConditionViews';
+import { useSessionGoalConditionLines, useSessionGoalLineChanges } from './useSessionGoalConditionLines';
 import {
     GOAL_CONFIRMATION_TIMEOUT_MS,
     IDLE_GOAL_CONFIRMATION,
@@ -120,6 +121,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         goal,
         enabled: open && continuation !== null && renderGoalControls,
     });
+    const viewerAccountId = continuation?.accountLifetime?.scope.accountId;
     const goalStart = useSessionGoalStart({ standing, start, onStarted: params.onDone ?? params.onRequestClose });
     // What the person writes belongs to the Goal they were looking at. A change made elsewhere is refused
     // instead of lost, and never replaces their words.
@@ -204,14 +206,19 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         return () => clearTimeout(timer);
     }, [confirmation]);
 
+    const conditionLines = useSessionGoalConditionLines({
+        goal: renderGoalControls ? goal : null, serverId: continuationServerId, viewerAccountId, onOpening: closeGoalControl,
+    });
+    const lineChanges = useSessionGoalLineChanges({ goal, active: open, onSetGoal });
     const pending = confirmation.phase === 'pending';
     const confirmationSlow = pending && confirmation.slow;
-    const mutating = busy || pending;
+    const mutating = busy || pending || lineChanges.busy;
     // While a mutation is in flight or pending confirmation the draft is committed; do not treat it
     // as unsaved work for the dirty-close guard.
     const trimmedBudget = draftBudget.trim();
     const budgetChanged = savedBudget !== (budgetEnabled && trimmedBudget ? Number(trimmedBudget) : null);
-    const unsaved = draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged || changedConditions !== null;
+    const unsaved = draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged || changedConditions !== null
+        || (edit?.conditions !== undefined && !goalConditionDraftsReady(edit.conditions));
     const dirty = open && !mutating && unsaved;
 
     const guardedRequestClose = React.useCallback(async () => {
@@ -266,28 +273,6 @@ export function useSessionWorkStateGoalController(params: Readonly<{
             if (lifetime.active) setBusy(false);
         }
     }, [closeGoalControl, dirty, goal, onSetGoal]);
-
-    // A press on one line changes that line, so the control stays open and shows it there.
-    const changeInPlace = React.useCallback(async (request: SessionWorkStateGoalSetRequest, changedMeanwhile: string) => {
-        if (!onSetGoal) return;
-        const lifetime = mutationLifetimeRef.current;
-        if (!lifetime.active) return;
-        setBusy(true);
-        const result = await onSetGoal(request, lifetime.cancellation.signal)
-            .catch((error: unknown) => ({ ok: false as const, error: getErrorMessage(error) || t('session.workState.goal.errorUnknown') }));
-        if (!lifetime.active) return;
-        setBusy(false);
-        if (result.ok) return;
-        const presentation = resolveSessionGoalFailurePresentation(result, { conditionEdit: true });
-        Modal.alert(presentation.title, 'errorCode' in result && result.errorCode === 'goal_revision_conflict' ? changedMeanwhile : presentation.message);
-    }, [onSetGoal]);
-    const leaveOutCondition = React.useCallback((conditionId: string) => {
-        void changeInPlace({
-            conditions: (goal?.conditions ?? []).filter(condition => condition.id !== conditionId),
-            expectedRevision: goal?.revision ?? null,
-            resumeInactiveWithInitialGoal: false,
-        }, t('goalControl.conditions.leaveOutNotSaved'));
-    }, [changeInPlace, goal]);
 
     const clearGoal = React.useCallback(async () => {
         if (!onClearGoal) return;
@@ -360,12 +345,6 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     );
     const mainSections: { key: string; node: React.ReactNode }[] = [];
     if (renderGoalControls) {
-        const conditionViews = goal === null ? { items: [], past: [] } : buildSessionGoalConditionViews(goal, invocation => {
-            closeGoalControl();
-            router.push(createWorkflowInvocationRoute(
-                invocation.runId, invocation.invocationRecordId, continuationServerId, invocation.invocationAttempt,
-            ) as Href);
-        });
         mainSections.push({
             key: 'goal',
             node: (
@@ -382,11 +361,13 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     onDraftBudgetChange={setDraftBudget}
                     onResetBudget={resetBudget}
                     conditions={{
-                        ...conditionViews,
+                        ...conditionLines,
                         drafts: edit?.conditions ?? goalConditionDrafts(goal),
                         onDraftsChange: (conditions) => write({ conditions }),
                         onReset: resetEdit,
-                        onLeaveOut: leaveOutCondition,
+                        session: continuation && continuationServerId ? { sessionId: continuation.sessionId, serverId: continuationServerId } : null,
+                        onAnswer: lineChanges.answer,
+                        onLeaveOut: lineChanges.leaveOut,
                     }}
                     onSave={(budgetDraft) => {
                         const objective = draftObjective.trim();

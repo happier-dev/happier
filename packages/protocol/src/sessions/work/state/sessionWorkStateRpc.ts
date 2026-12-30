@@ -17,7 +17,7 @@ import {
 import { SessionUsageLimitRecoveryResumePromptModeV1Schema } from '../../state/valueSchemas/usageLimitRecovery.js';
 import { ConnectedAccountServiceKeyIngressSchema } from '../../../connect/connectedServiceBindings.js';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '../../../connect/connectedServiceSchemas.js';
-import { SessionGoalConditionChangeReasonV1Schema, SessionGoalConditionsV1Schema, SessionWorkStateIdentifierV1Schema, SessionWorkStateStatusV1Schema, SessionWorkStateV1Schema } from './sessionWorkStateV1.js';
+import { SessionGoalConditionAnswerInputV1Schema, SessionGoalConditionChangeReasonV1Schema, SessionGoalConditionsV1Schema, SessionWorkStateIdentifierV1Schema, SessionWorkStateStatusV1Schema, SessionWorkStateV1Schema } from './sessionWorkStateV1.js';
 import { PendingLocalIdSchema } from '../../pending/pendingLocalId.js';
 
 export const SessionWorkStateGetRequestV1Schema = lazyZodSchema(() => z.looseObject({}));
@@ -67,12 +67,14 @@ export const sessionGoalMutationHasNativeField = (value: Readonly<{
   || Object.prototype.hasOwnProperty.call(value, 'tokenBudget')
 );
 
-export function hasSessionGoalConditionMutationV1(value: Readonly<{ conditions?: unknown }>): boolean {
-  return value.conditions !== undefined;
+export function hasSessionGoalConditionMutationV1(value: Readonly<{ conditions?: unknown; conditionAnswer?: unknown }>): boolean {
+  return value.conditions !== undefined || value.conditionAnswer !== undefined;
 }
 
-const sessionGoalMutationHasField = (value: Readonly<{ objective?: unknown; status?: unknown; tokenBudget?: unknown; conditions?: unknown }>): boolean =>
+const sessionGoalMutationHasField = (value: Readonly<{ objective?: unknown; status?: unknown; tokenBudget?: unknown; conditions?: unknown; conditionAnswer?: unknown }>): boolean =>
   sessionGoalMutationHasNativeField(value) || hasSessionGoalConditionMutationV1(value);
+
+export const SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON = 'goal_person_answer_requires_present_person';
 
 export const SessionGoalConditionMutationV1Schema = lazyZodSchema(() => z.strictObject({
   conditions: z.optional(SessionGoalConditionsV1Schema),
@@ -83,6 +85,14 @@ function sessionGoalConditionReasonHasConditions(value: Readonly<{
   conditions?: unknown; conditionChangeReason?: unknown;
 }>): boolean {
   return value.conditionChangeReason === undefined || value.conditions !== undefined;
+}
+
+function sessionGoalConditionAnswerIsSeparate(value: Readonly<{
+  objective?: unknown; status?: unknown; tokenBudget?: unknown; conditions?: unknown;
+  conditionAnswer?: unknown; conditionChangeReason?: unknown; expectedRevision?: unknown;
+}>): boolean {
+  return value.conditionAnswer === undefined
+    || (value.conditions === undefined && value.expectedRevision === undefined && !sessionGoalMutationHasNativeField(value));
 }
 
 export const SessionGoalExpectedRevisionV1Schema = lazyZodSchema(() => z.nullable(SessionWorkStateIdentifierV1Schema));
@@ -101,11 +111,13 @@ const SessionGoalMutationFieldsV1Schema = lazyZodSchema(() => z.looseObject({
   tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
   expectedRevision: z.optional(SessionGoalExpectedRevisionV1Schema),
   ...SessionGoalConditionMutationV1Schema.shape,
+  conditionAnswer: z.optional(SessionGoalConditionAnswerInputV1Schema),
 }));
 
 export const SessionGoalSetRequestV1Schema = lazyZodSchema(() => SessionGoalMutationFieldsV1Schema.check(
   z.refine(sessionGoalMutationHasField, { message: 'At least one goal mutation field is required' }),
   z.refine(sessionGoalConditionReasonHasConditions, { message: 'A Goal condition change reason requires conditions' }),
+  z.refine(sessionGoalConditionAnswerIsSeparate, { message: 'A person answer must be a separate Goal mutation' }),
 ));
 export type SessionGoalSetRequestV1 = z.infer<typeof SessionGoalSetRequestV1Schema>;
 
@@ -468,7 +480,8 @@ export const DaemonSessionGoalSetConditionsRequestV1Schema = lazyZodSchema(() =>
   ...DaemonSessionGoalSetRequestV1Schema.shape,
   resumeInactiveWithInitialGoal: z.optional(z.boolean()),
 }).check(z.refine(hasSessionGoalConditionMutationV1),
-  z.refine(sessionGoalConditionReasonHasConditions, { message: 'A Goal condition change reason requires conditions' })));
+  z.refine(sessionGoalConditionReasonHasConditions, { message: 'A Goal condition change reason requires conditions' }),
+  z.refine(sessionGoalConditionAnswerIsSeparate, { message: 'A person answer must be a separate Goal mutation' })));
 export type DaemonSessionGoalSetConditionsRequestV1 = z.infer<typeof DaemonSessionGoalSetConditionsRequestV1Schema>;
 
 /** Wake intent cannot be silently ignored by a V1 daemon. */

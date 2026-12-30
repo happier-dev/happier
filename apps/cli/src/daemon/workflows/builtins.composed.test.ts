@@ -319,6 +319,8 @@ type Fixtures = {
   readPluginWorkflows?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['readPluginWorkflows'];
   contributedActions?: readonly ActionDefinitionV1[];
   invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
+  machineCommandRun?: ActionExecutorDeps['machineCommandRun'];
+  bypassCommandApprovals?: boolean;
   prepareWorkspace?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['prepareWorkspace'];
   reviewSessionAccess?: (observation: number) => boolean;
   freshSessionId?: string | (() => string);
@@ -499,12 +501,14 @@ function harness(fixtures: Fixtures = {}) {
   ) => {
     const guardedCompletion = request?.status === 'complete'
       && readSessionWorkStateV1FromMetadata(goalMetadata)?.items.some(item => item.kind === 'goal' && item.conditions?.length);
-    const get = guardedCompletion ? vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const writesConditionMetadata = !!request?.conditionAnswer || (request?.conditions !== undefined && request.objective === undefined);
+    const usesMetadataCas = guardedCompletion || writesConditionMetadata;
+    const get = usesMetadataCas ? vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (!url.endsWith('/v1/account/encryption/currentness')) throw new Error(`Unexpected Goal read: ${url}`);
       return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
         contentKeyFingerprint: null, updatedAt: 1 } };
     }) : undefined;
-    const patch = guardedCompletion ? vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+    const patch = usesMetadataCas ? vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
       if (!url.endsWith('/v2/sessions/origin') || (body.mode !== 'owner_migration' && body.mode !== 'owner')) {
         throw new Error(`Unexpected Goal update: ${url}`);
       }
@@ -581,6 +585,7 @@ function harness(fixtures: Fixtures = {}) {
     ...(fixtures.deploymentAction ? { deploymentAction: fixtures.deploymentAction,
       resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(fixtures.deploymentAction) } : {}),
     internalTaskAction: fixtures.internalTaskAction,
+    ...(fixtures.machineCommandRun ? { machineCommandRun: fixtures.machineCommandRun } : {}),
     sessionTranscriptGet: fixtures.sessionTranscriptGet,
     ...(fixtures.invokeContributedAction ? {
       listContributedActionDefinitions,
@@ -826,6 +831,7 @@ function harness(fixtures: Fixtures = {}) {
     ...(fixtures.machineAdmission ? { machineAdmission: fixtures.machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
     surface: 'agent', serverId: fixtures.serverId ?? 'home', authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
     ...(fixtures.actionsSettings ? { actionsSettings: fixtures.actionsSettings } : {}),
+    ...(fixtures.bypassCommandApprovals ? { bypassApprovals: true } : {}),
     ...(fixtures.readApprovalProfile || fixtures.deepSecEngine ? { serverIdentityId: 'home', runtimeAccountId: accountId } : {}),
     defaultSessionId: params.originSessionId ?? null,
     sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
@@ -944,7 +950,7 @@ function harness(fixtures: Fixtures = {}) {
         goalMetadata = saved.metadata;
       }
       return saved.current;
-    }),
+    }, { readCurrent: params => store.readCurrent(params) }),
     resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace,
       originalCommittedRevision: fixtures.originalCommittedRevision, scm: {
       inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
@@ -963,6 +969,9 @@ function harness(fixtures: Fixtures = {}) {
         truncated: false,
       }),
       resolveSessionContextField: async (field) => {
+        if (field === 'goal.currentRevision') {
+          return readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal')?.revision ?? null;
+        }
         const value = field === 'usage.tokensUsed' ? fixtures.usage : fixtures.budget;
         if (value === undefined) throw new WorkflowInputResolutionError('missing_reference');
         return value;
@@ -1014,7 +1023,11 @@ function harness(fixtures: Fixtures = {}) {
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     editReviewBody: reviewRecords.editBody,
     readRunUsage, runRetained, retainSnapshot, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
-    saveGoal: (request: SessionGoalSetRequestV1) => goalControl('set', request),
+    saveGoal: async (request: SessionGoalSetRequestV1) => {
+      const result = await goalControl('set', request);
+      if (SessionGoalGetResponseV1Schema.safeParse(result).data?.workState) goalInitialized = true;
+      return result;
+    },
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
       .then(({ reviewRound }) => reviewRound),
@@ -1037,6 +1050,14 @@ function harness(fixtures: Fixtures = {}) {
           source: { kind: 'catalog', ref: 'builtin:keep-going', version: keepGoing.version },
         } : {}),
         contributedActions: fixtures.contributedActions,
+        ...(definition === builtin('keep-going') ? {
+          source: { kind: 'catalog' as const, ref: 'builtin:keep-going' as const, version: 1 },
+          effects: { readOriginGoal: async (sessionId: string) => {
+            if (sessionId !== 'origin') return null;
+            const goal = readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal');
+            return goal?.revision ? { id: goal.id, revision: goal.revision, conditions: goal.conditions } : null;
+          } },
+        } : {}),
         ...(fixtures.reviewSessionAccess
           ? { admission: { kind: 'user' }, observeSessionAccess: () => fixtures.reviewSessionAccess!(++sessionAccessObservations) }
           : {}),
@@ -5030,6 +5051,182 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(goal).toMatchObject({ status: 'active' });
     expect(goal?.kind === 'goal' && goal.conditionAnswers).toBeUndefined();
     expect(h.goalReceiptWrites).toBe(0);
+  });
+
+  const latencyCondition = (id: string, command?: string) => ({
+    id, name: id, kind: 'measure', measure: 'p95', subject: id, comparator: 'lt', target: '2', unit: 's',
+    precision: 1, proof: 'self', mustStay: false,
+    ...(command === undefined ? {} : { source: { kind: 'command', input: { command }, report: { kind: 'reading' } } }),
+  } as const);
+
+  const commandMeasurement = (subject: string, value: number) => ({
+    exitCode: 0, stdout: '', stderr: '',
+    report: { revision: 'checked-out-commit', environment: 'browser', runner: 'fixture-machine',
+      reading: { kind: 'value', measure: 'p95', subject, unit: 's', period: { from: 0, to: 1 },
+        value, coverage: 'complete' } },
+  } as const);
+
+  it.each([
+    { count: 0, value: 1.8, verdict: 'not_known' },
+    { count: 1, value: 3, verdict: 'not_met' },
+    { count: 1, value: 1.8, verdict: 'met' },
+    { count: 3, value: 1.8, verdict: 'met' },
+  ] as const)('uses $count sourced Goal readings once before the verdict ($value s → $verdict)', async ({ count, value, verdict }) => {
+    const subjects = Array.from({ length: Math.max(1, count) }, (_, index) => `page-${index + 1}`);
+    const calls: string[] = [];
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: subjects.map(subject => latencyCondition(subject, count ? subject : undefined)),
+      checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result),
+      machineCommandRun: async ({ command }) => {
+        calls.push(command);
+        return commandMeasurement(command, value);
+      },
+      observeNativeStart: async () => {
+        expect(calls).toEqual(count ? subjects : []);
+      },
+    });
+    const run = await h.run(builtin('keep-going'), { maxRounds: 1 });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const readingRows = h.store.list().filter(row => row.reading !== undefined);
+    expect(readingRows).toHaveLength(count);
+    expect(h.store.list().filter(row => row.blockId.startsWith('goal-source-'))).toHaveLength(count);
+    expect(h.store.list().filter(row => row.blockId === 'goal-sources')).toHaveLength(count ? 1 : 0);
+    expect(calls).toHaveLength(count);
+    expect(h.launches).toHaveLength(1);
+    expect(h.events).toEqual(['check']);
+    expect(goal).toMatchObject({ status: verdict === 'met' ? 'complete' : 'active',
+      conditionAnswers: subjects.map(conditionId => ({ conditionId, verdict,
+        ...(count ? { value: { value, unit: 's', period: { from: 0, to: 1 } } } : {}) })) });
+    expect(run.finalOutput).toMatchObject(verdict === 'met'
+      ? { kind: 'stop_condition', arm: 0 } : { kind: 'exhausted', rounds: 1 });
+  });
+
+  it('saves an unread Command condition and uses its first report on Keep going', async () => {
+    const command = vi.fn(async () => {
+      const { report, ...output } = commandMeasurement('checkout', 1.8);
+      const { revision: _revision, ...withoutRevision } = report;
+      return { ...output, report: withoutRevision };
+    });
+    const { measure: _measure, subject: _subject, ...condition } = latencyCondition('checkout', 'checkout');
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result), machineCommandRun: command });
+    await expect(h.saveGoal({ objective: 'Finish the objective', conditions: [condition] })).resolves.toMatchObject({
+      workState: { items: [expect.objectContaining({ conditions: [condition] })] },
+    });
+    expect(command).not.toHaveBeenCalled();
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'complete', conditions: [condition], conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'met', value: { value: 1.8, unit: 's' } },
+    ] });
+    expect(command).toHaveBeenCalledTimes(1);
+    const source = h.store.list().find(row => row.blockId === 'goal-source-1');
+    expect(source?.reading?.source).not.toHaveProperty('revision');
+  });
+
+  it('uses the exact settled contribution for a Goal catalog reading', async () => {
+    const action = { pluginId: 'com.acme.metrics', localId: 'read' };
+    const definition = ActionDefinitionV1Schema.parse({
+      kindVersion: 1, id: 'com.acme.metrics/actions/read', title: 'Read latency', description: null, safety: 'safe',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+      inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+    });
+    const invokeContributedAction = vi.fn<NonNullable<ActionExecutorDeps['invokeContributedAction']>>(
+      async () => ({ ok: true, result: commandMeasurement('checkout', 1.8).report.reading }),
+    );
+    const h = harness({ happierGoal: true, contributedActions: [definition], invokeContributedAction,
+      goalConditions: [{ ...latencyCondition('checkout'), source: {
+        kind: 'reading', binding: { action, inputs: {}, rangeInput: 'requestedPeriod',
+          granularity: 'hour', measure: 'p95', unit: 's', subject: 'checkout' },
+        range: { from: 0, to: 1 },
+      } }], checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result) });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(invokeContributedAction).toHaveBeenCalledTimes(1);
+    expect(invokeContributedAction.mock.calls[0]?.[0]).toMatchObject({
+      action, input: { requestedPeriod: { from: 0, to: 1 } }, context: { admittedReadOnlyContributedAction: true },
+    });
+    const reader = h.store.list().find(row => row.blockId === 'goal-source-1');
+    const invocation = { runId: reader?.runId, invocationRecordId: reader?.recordId, invocationAttempt: String(reader?.attempt) };
+    expect(reader?.reading).toMatchObject({ source: { kind: 'catalog', invocation, action } });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'complete', conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'met', value: { value: 1.8 }, evidence: [{ kind: 'invocation', invocation }] },
+    ] });
+  });
+
+  it('runs each admitted Goal source once again in the next check round', async () => {
+    const command = vi.fn(async () => commandMeasurement('checkout', 3));
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: [latencyCondition('checkout', 'checkout')], checks: [{ verdict: 'done' }, { verdict: 'done' }],
+      rawAgentOutput: result => JSON.stringify(result), machineCommandRun: command });
+    const run = await h.run(builtin('keep-going'), { maxRounds: 2 });
+    expect(run.finalOutput).toMatchObject({ kind: 'exhausted', rounds: 2 });
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(h.launches).toHaveLength(2);
+    const rows = h.store.list().filter(row => row.reading !== undefined);
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(row => JSON.stringify(row.path.scope))).size).toBe(2);
+  });
+
+  it('preserves the Command approval refusal on its Goal condition without dispatching', async () => {
+    const command = vi.fn(async () => commandMeasurement('checkout', 1.8));
+    const h = harness({ happierGoal: true,
+      goalConditions: [latencyCondition('checkout', 'checkout')], checks: [{ verdict: 'done' }],
+      rawAgentOutput: result => JSON.stringify(result), machineCommandRun: command });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(command).not.toHaveBeenCalled();
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const invocation = h.store.list().find(row => row.blockId === 'goal-source-1');
+    expect(invocation).toMatchObject({ lifecycle: 'failed', reason: 'approvals_not_supported' });
+    expect(goal).toMatchObject({ status: 'active', conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'not_known', evidenceReason: 'source_failed', sourceFailure: {
+        code: 'approvals_not_supported', invocation: { invocationRecordId: invocation?.recordId },
+      } },
+    ] });
+  });
+
+  it('keeps a failed Goal reading typed and counts a sibling reading', async () => {
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: [latencyCondition('checkout', 'checkout'), latencyCondition('catalog', 'catalog')],
+      checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result),
+      machineCommandRun: async ({ command }) => command === 'checkout'
+        ? { exitCode: 1, stdout: '', stderr: 'Unavailable',
+          report: { revision: 'checked-out-commit', environment: 'browser', runner: 'fixture-machine',
+            reading: { kind: 'unavailable', reason: 'command_failed' } } }
+        : commandMeasurement(command, 1.8),
+    });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const failed = h.store.list().find(row => row.blockId === 'goal-source-1');
+    expect(failed).toMatchObject({ lifecycle: 'failed', reason: 'command_failed',
+      reading: { reading: { kind: 'unavailable', reason: 'command_failed' } } });
+    expect(goal).toMatchObject({ status: 'active', conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'not_known', evidenceReason: 'source_failed', sourceFailure: {
+        code: 'command_failed',
+        invocation: { runId: failed?.runId, invocationRecordId: failed?.recordId, invocationAttempt: String(failed?.attempt) },
+      } },
+      { conditionId: 'catalog', verdict: 'met' },
+    ] });
+    expect(h.store.list().filter(row => row.reading)).toHaveLength(2);
+  });
+
+  it('keeps a Goal reading issued before an edit in history', async () => {
+    const original = latencyCondition('checkout', 'checkout');
+    const changed = { ...original, target: '1' };
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: [original], checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result),
+      machineCommandRun: async () => {
+        await expect(h.saveGoal({ conditions: [changed] })).resolves.toMatchObject({
+          workState: { items: [expect.objectContaining({ conditions: [changed] })] },
+        });
+        return commandMeasurement('checkout', 1.8);
+      },
+    });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'active', conditions: [changed],
+      conditionHistory: [{ answer: { conditionId: 'checkout', verdict: 'met' } }] });
+    expect(goal?.conditionAnswers ?? []).toEqual([]);
   });
 
   it('keeps person and unaddressed measure conditions open despite the checker claiming success', async () => {

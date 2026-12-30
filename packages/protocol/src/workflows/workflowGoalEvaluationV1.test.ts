@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateWorkflowGoalV1, WorkflowGoalConditionV1Schema, WorkflowGoalVerdictV1Schema,
-  type WorkflowGoalConditionV1, type WorkflowGoalEvaluationInputV1 } from './workflowGoalEvaluationV1.js';
+  type WorkflowGoalConditionV1, type WorkflowGoalEvaluationInputV1, type WorkflowGoalEvidenceV1 } from './workflowGoalEvaluationV1.js';
 import { compareWorkflowGoalCandidatesV1, type WorkflowGoalVersionV1 } from './workflowGoalComparisonV1.js';
+import { SessionGoalSetRequestV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
 import type { WorkflowAddressedReadingV1 } from './workflowReadingV1.js';
 
 const period = { from: 100, to: 200 };
@@ -19,7 +20,7 @@ const reference = (id: string, version = basis) => ({
 
 function reading(value: number, version = basis, id = 'read', condition: typeof latency | {
   measure: string; unit: string; subject: string;
-} = latency): WorkflowAddressedReadingV1 {
+} = latency): WorkflowAddressedReadingV1 & { source: ReturnType<typeof reference> } {
   return {
     source: reference(id, version),
     reading: { kind: 'value', period, value, coverage: 'complete',
@@ -52,6 +53,40 @@ describe('workflow Goal evaluation', () => {
     const verdict = evaluate(reading(value), { conditions: [condition] });
     expect(WorkflowGoalVerdictV1Schema.parse(verdict)).toMatchObject({
       revision: 'goal-2', status, conditions: [{ conditionId: 'speed', status, value }],
+    });
+  });
+
+  describe('saving an unread Goal source', () => {
+    const { measure, subject, ...unread } = latency;
+    const script = {
+      kind: 'project_script',
+      input: { workspace: { serverId: 'home', workspaceId: 'project', machineId: 'worker', rootPath: '/project' },
+        selection: { kind: 'named', name: 'checkout-bench' } },
+      report: { kind: 'reading' },
+    } as const;
+
+    it.each([
+      { unit: 's', declared: {}, status: 'met', value: 1.8 },
+      { unit: 'ms', declared: {}, status: 'not_known', reason: 'unit_changed' },
+      { unit: 's', declared: { measure: 'mean' }, status: 'not_known', reason: 'measure_changed' },
+      { unit: 's', declared: { subject: 'home' }, status: 'not_known', reason: 'subject_changed' },
+    ] as const)('compares a named Script report in $unit with saved labels $declared ($status $reason)',
+      ({ unit, declared, ...expected }) => {
+        const condition = { ...unread, ...declared, source: script };
+        const saved = SessionGoalSetRequestV1Schema.parse({ conditions: [condition] }).conditions;
+        const observed = reading(1.8, basis, 'read', { measure, subject, unit });
+        expect(evaluate(observed, { conditions: saved }).conditions[0]).toMatchObject(expected);
+        expect(saved).toEqual([condition]);
+      });
+
+    it.each(['reading', 'omitted'] as const)('requires both labels when the source is %s', kind => {
+      const readingSource = { kind: 'reading', range: period, binding: {
+        action: { pluginId: 'com.acme.metrics', localId: 'latency' },
+        inputs: {}, measure, unit: 's', subject, granularity: 'hour', rangeInput: 'period',
+      } };
+      const condition = { ...unread, subject, ...(kind === 'reading' ? { source: readingSource } : {}) };
+      expect(SessionGoalSetRequestV1Schema.safeParse({ conditions: [condition] }).success).toBe(false);
+      expect(SessionGoalSetRequestV1Schema.safeParse({ conditions: [{ ...condition, measure }] }).success).toBe(true);
     });
   });
 
@@ -135,6 +170,86 @@ describe('workflow Goal evaluation', () => {
       expect(evaluateWorkflowGoalV1({ ...revised, evidence: passing.map(item => ({ ...item, revision: 'goal-2' })) }))
         .toMatchObject({ status: 'met', conditions: [{ coverage: { passed: 33, checked: 33, total: 33 } }] });
     });
+
+  it('reports the selected source failure while retaining evidence from the other conditions', () => {
+    const next = { ...latency, id: 'secondary' };
+    const accepted = invocation('read');
+    const failing = invocation('secondary source');
+    const wrongAttempt = { ...failing, invocationAttempt: '2' };
+    const evaluate = (failed: WorkflowGoalEvidenceV1) => evaluateWorkflowGoalV1({ conditions: [latency, next],
+      expected: { revision: 'goal-2', basis, selections: [
+        { conditionId: latency.id, invocation: accepted, period },
+        { conditionId: next.id, invocation: failing },
+      ] },
+      evidence: [{ conditionId: latency.id, revision: 'goal-2', reading: reading(1) },
+        { conditionId: next.id, revision: 'goal-2', sourceFailure: { code: 'ignored', invocation: wrongAttempt } }, failed],
+    });
+    const address = { conditionId: next.id, revision: 'goal-2' };
+    const failure = { code: 'permission_denied', invocation: failing };
+    expect(WorkflowGoalVerdictV1Schema.parse(evaluate({ ...address, sourceFailure: failure })))
+      .toMatchObject({ status: 'not_known', conditions: [
+        { status: 'met', value: 1 }, { status: 'not_known', reason: 'source_failed', sourceFailure: failure },
+      ] });
+    expect(evaluate({ ...address, reading: { ...reading(1), source: reference('secondary source'),
+      reading: { kind: 'unavailable', reason: 'command_failed' } } })).toMatchObject({
+      status: 'not_known', conditions: [{ status: 'met' }, { status: 'not_known', reason: 'command_failed' }],
+    });
+  });
+
+  it('accepts a catalog reading from the selected action without treating it as a repository report', () => {
+    const action = { pluginId: 'publisher.monitoring', localId: 'latency' };
+    const catalog: WorkflowAddressedReadingV1 = { ...reading(1), source: {
+      kind: 'catalog', invocation: invocation('read'), action,
+    }, reading: { kind: 'value', coverage: 'complete', period, value: 1,
+      measure: latency.measure, unit: latency.unit, subject: latency.subject } };
+    const selection = { conditionId: latency.id, invocation: invocation('read'), period, readingCatalogAction: action };
+    const evaluateSelected = (observed: WorkflowAddressedReadingV1, selected = selection) => evaluate(observed, {
+      expected: { revision: 'goal-2', basis, selections: [selected] },
+    }).conditions[0];
+    expect(evaluateSelected(catalog)).toMatchObject({ status: 'met', value: 1 });
+    expect(evaluateSelected(catalog, { ...selection,
+      readingCatalogAction: { ...action, pluginId: 'other.monitoring' } }))
+      .toMatchObject({ status: 'not_known', reason: 'source_changed' });
+    expect(evaluateSelected(reading(1))).toMatchObject({ status: 'not_known', reason: 'source_changed' });
+  });
+
+  it.each([
+    ['yes', 'goal-2', 'met', undefined],
+    ['no', 'goal-2', 'not_met', 'person_answered_no'],
+    ['yes', 'goal-1', 'not_known', 'revision_changed'],
+  ] as const)('uses a person’s %s at %s for the whole qualitative condition', (answer, revision, status, reason) => {
+    const condition = { ...payments, proof: 'person' as const, caseIds: ['online', 'in-store'] };
+    const person = { accountId: 'account-answering', answeredAt: 123 };
+    const result = evaluateWorkflowGoalV1({ conditions: [condition],
+      expected: { revision: 'goal-2', basis, selections: [{ conditionId: condition.id, person }] },
+      evidence: [{ conditionId: condition.id, revision, person: { ...person, answer } }],
+    });
+    expect(result).toMatchObject({ status, conditions: [{ conditionId: condition.id, status,
+      ...(reason ? { reason } : {}) }] });
+    expect(result.conditions[0]).not.toHaveProperty('coverage');
+    if (revision === 'goal-2') {
+      expect(result.conditions[0]?.evidence).toEqual([{ kind: 'person', ...person }]);
+    }
+  });
+
+  it('uses the admitted basis for each reading and requires its selected person answer', () => {
+    const condition = { ...latency, proof: 'person' } as const;
+    const person = { accountId: 'account-answering', answeredAt: 123 };
+    const localBasis = { ...basis, environment: 'selected environment' };
+    const selection = { conditionId: condition.id, invocation: invocation('read'), period, readingBasis: localBasis, person };
+    const observed = { conditionId: condition.id, revision: 'goal-2', reading: reading(1, localBasis) };
+    const answered = { conditionId: condition.id, revision: 'goal-2', person: { ...person, answer: 'yes' as const } };
+    const verdict = (evidence: WorkflowGoalEvaluationInputV1['evidence']) => evaluateWorkflowGoalV1({ conditions: [condition],
+      expected: { revision: 'goal-2', basis, selections: [selection] }, evidence });
+    expect(WorkflowGoalVerdictV1Schema.parse(verdict([observed, answered]))).toMatchObject({ status: 'met', conditions: [{ evidence: [
+      { kind: 'invocation', invocation: invocation('read') }, { kind: 'person', ...person },
+    ] }] });
+    expect(verdict([answered])).toMatchObject({ status: 'not_known', conditions: [{ reason: 'reading_missing' }] });
+    expect(verdict([observed, { ...answered, person: { ...person, answer: 'no' } }])).toMatchObject({
+      status: 'not_met', conditions: [{ reason: 'person_answered_no' }],
+    });
+    expect(verdict([observed, { ...answered, revision: 'goal-1' }])).toMatchObject({ status: 'not_known' });
+  });
 
   it.each([
     ['independent', 'none', 'not_known'],

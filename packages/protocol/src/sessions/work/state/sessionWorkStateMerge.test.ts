@@ -11,6 +11,7 @@ import {
   writeSessionGoalCheckAnswersV1,
   writeSessionGoalConditionFieldsV1,
 } from './sessionWorkStateMerge.js';
+import { readSessionGoalMutationRefusalV1 } from './sessionWorkStatePrimary.js';
 
 function readItems(value: unknown): readonly unknown[] {
   if (!value || typeof value !== 'object' || !('items' in value)) {
@@ -446,6 +447,57 @@ describe('Happier Goal conditions on native Goals', () => {
     const retried = mergeSessionWorkStateV1({ existing: edited, nextOwned });
     expect(edited.items[0]?.revision).not.toEqual(initial.items[0]?.revision);
     expect(retried).toEqual(edited);
+  });
+
+  it('archives each replaced person answer and reopens the condition when Yes changes to No', () => {
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [{ ...condition, proof: 'person' }] }] },
+    });
+    const revision = initial.sessionWorkStateV1.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const first = { conditionId: condition.id, revision, accountId: 'first-person', answeredAt: 2, answer: 'yes' } as const;
+    const second = { ...first, accountId: 'second-person', answeredAt: 3, answer: 'no' } as const;
+    const third = { ...first, answeredAt: 4 } as const;
+    const yes = writeSessionGoalConditionFieldsV1(initial, { conditionAnswer: first }, 2);
+    if (!yes.ok) throw new Error(yes.errorCode);
+    expect(readSessionGoalMutationRefusalV1(yes.workState, revision, { status: 'complete' })).toBeUndefined();
+    const no = writeSessionGoalConditionFieldsV1(yes.metadata, { conditionAnswer: second }, 3);
+    if (!no.ok) throw new Error(no.errorCode);
+    expect(readSessionGoalMutationRefusalV1(no.workState, revision, { status: 'complete' })).toBe('goal_conditions_open');
+    expect(no.workState?.items[0]?.conditionAnswers).toMatchObject([
+      { conditionId: condition.id, verdict: 'not_met', person: { accountId: 'second-person', answeredAt: 3, answer: 'no' } },
+    ]);
+    const answeredAgain = writeSessionGoalConditionFieldsV1(no.metadata, { conditionAnswer: third }, 4);
+    if (!answeredAgain.ok) throw new Error(answeredAgain.errorCode);
+    expect(answeredAgain.workState?.items[0]?.conditionHistory).toMatchObject([
+      { changedAt: 3, answer: { conditionId: condition.id, person: { accountId: 'first-person', answeredAt: 2, answer: 'yes' } } },
+      { changedAt: 4, answer: { conditionId: condition.id, person: { accountId: 'second-person', answeredAt: 3, answer: 'no' } } },
+    ]);
+  });
+
+  it('preserves the retained measurement for the answered condition and its sibling', () => {
+    const measure = { id: 'latency', name: 'Latency', kind: 'measure', measure: 'responseDuration', subject: 'Primary service',
+      target: '2', comparator: 'lt', unit: 'seconds', precision: 1, proof: 'person', mustStay: false } as const;
+    const sibling = { ...measure, id: 'sibling-latency', subject: 'Secondary service', proof: 'self' } as const;
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [measure, sibling] }] },
+    });
+    const revision = initial.sessionWorkStateV1.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const invocation = { runId: 'run-1', invocationRecordId: 'measure-1', invocationAttempt: '1' };
+    const receipts = [measure, sibling].map((item) => withCheckedCondition({
+      conditionId: item.id, revision, invocation, verdict: 'met', value: { value: 1.8, unit: 'seconds', period: { from: 1, to: 2 } },
+    }, item));
+    const measured = writeSessionGoalCheckAnswersV1(initial, { goalId: goal.id, revision, answers: receipts }, 2);
+    if (!measured.ok) throw new Error(measured.errorCode);
+    const answered = writeSessionGoalConditionFieldsV1(measured.metadata, {
+      conditionAnswer: { conditionId: measure.id, revision, accountId: 'person', answeredAt: 3, answer: 'yes' },
+    }, 3);
+    if (!answered.ok) throw new Error(answered.errorCode);
+    expect(answered.workState?.items[0]?.conditionAnswers).toEqual([
+      ...receipts, expect.objectContaining({ conditionId: measure.id, person: { accountId: 'person', answeredAt: 3, answer: 'yes' } }),
+    ]);
+    expect(readSessionGoalMutationRefusalV1(answered.workState, revision, { status: 'complete' })).toBe('goal_conditions_open');
   });
 
   it('archives all superseded answers and the removed unchecked condition with the supplied reason', () => {
