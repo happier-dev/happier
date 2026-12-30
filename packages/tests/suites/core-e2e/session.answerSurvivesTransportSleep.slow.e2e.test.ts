@@ -242,7 +242,7 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
     await waitFor(() => {
       const shown = client.readSessionAgentState(sessionId)?.requests?.[request.requestId];
       if (!shown || shown.turnId !== request.turnId) return false;
-      createdAt = shown.createdAt;
+      createdAt = shown.createdAt ?? undefined;
       return typeof createdAt === 'number';
     }, { timeoutMs: 60_000, context: 'the App projects the exact native request creation time' });
     if (createdAt === undefined) throw new Error('The App lacks the native request creation time');

@@ -3876,7 +3876,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         { method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, cancel: true },
     ])("preserves uncertainty if retention is refused or the caller cancels ($method, cancel=$cancel)", async ({ method, cancel }) => {
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'sqlite');
-        onTestFinished(() => vi.unstubAllEnvs());
+        onTestFinished(() => { vi.unstubAllEnvs(); });
         sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
             id: 'share-1', accountId: 'shared-user', accessLevel: 'edit', canApprovePermissions: true,
         }));
