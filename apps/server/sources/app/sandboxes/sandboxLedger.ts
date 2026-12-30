@@ -450,9 +450,10 @@ export async function extendHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
     const { kind, entry } = holder;
     const rental = readBrokerRentalLeaseResource(lease.resource);
-    if (rental && (!entry || kind === 'team' && (!rental.entryDigest
-        || entry.broker?.signedEntry.entry.settings.rentalTeamId !== lease.teamId
-        || !matchesSignedBrokerRentalTerms(entry, rental.entryDigest)))) throw new SandboxCreditError('lease_unavailable');
+    // The Broker retains the original credential for an allocated computer. The Home checks the live Team offer for funding.
+    if (rental && (!entry || kind === 'team' && (!rental.entryDigest || !entry.broker
+        || entry.broker.signedEntry.entry.settings.rentalTeamId !== lease.teamId
+        || !matchesSignedBrokerRentalTerms(entry, entry.broker.entryDigest)))) throw new SandboxCreditError('lease_unavailable');
     if (input.ifExpiresAt && input.ifExpiresAt.getTime() !== lease.expiresAt.getTime()) return { expiresAt: lease.expiresAt };
     const baseAt = Math.max(lease.expiresAt.getTime(), input.now.getTime());
     const maxSeconds = input.latestEndAt === undefined ? undefined : Math.floor((input.latestEndAt - baseAt) / 1000);

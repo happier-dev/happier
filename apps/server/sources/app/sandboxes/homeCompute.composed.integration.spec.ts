@@ -44,6 +44,7 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { linkManagedEnrollmentInTx } from '@/app/machines/managed/managedMutations';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { routeHomeBrokerRentalHold } from '@/app/deployments/privateBroker/admitHomeBrokerRental';
+import { recordHomeBrokerRentalLease } from '@/app/deployments/privateBroker/homeBrokerRentalLifecycle';
 import { brokerFailure } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
 import { getPlanQuotaSnapshot } from '@/app/plans/planQuotaSnapshot';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -51,7 +52,7 @@ import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageServi
 import { migrateAccountManagedMachinePresetsForModeInTx, readAccountManagedMachinePresetEncryptionMigrationInventoryInTx } from '@/app/machines/managed/machinePresetService';
 import { readHomeProviderRefusalInTx } from './homeComputeProviders';
 import { sealTeamComputeProviderKey } from './homeComputeProviderStorage';
-import { readHomeProviderUsageInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from './sandboxLedger';
+import { extendHostedSandboxLeaseInTx, readHomeProviderUsageInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from './sandboxLedger';
 import { db } from '@/storage/db';
 import { expectHostedForegroundPairingRefusals } from './hostedForegroundPairing.testkit';
 import { inTx } from '@/storage/inTx';
@@ -1207,23 +1208,51 @@ it('offers a Broker-held Team provider and reserves only the seated member’s T
         });
         expect(await offer()).not.toHaveProperty('providers');
         const routedIds: string[] = [];
-        const run = () => routeHomeBrokerRentalHold({ homeId, accountId: member.id, operationId: randomUUID(),
-            entries: [{ providerId: offered.id, entryDigest }], funding: { kind: 'home', teamId: team.id, size: 'small' },
+        const run = (digest = entryDigest) => routeHomeBrokerRentalHold({ homeId, accountId: member.id, operationId: randomUUID(),
+            entries: [{ providerId: offered.id, entryDigest: digest }], funding: { kind: 'home', teamId: team.id, size: 'small' },
             retention: { kind: 'run', endsAt: Date.now() + 120_000 },
         }, new AbortController().signal, {
             admitInTx: async () => {},
             submit: async ({ managedId }) => { routedIds.push(managedId); return { status: 200, body: {} }; },
             onDefiniteAbsenceInTx: async () => {},
         });
-        await expect(run()).resolves.toMatchObject({ hold: { accountId: member.id, teamId: team.id, provider: offered.id } });
+        const started = await run();
+        expect(started).toMatchObject({ hold: { accountId: member.id, teamId: team.id, provider: offered.id } });
+        if (!started.hold) throw new Error('Expected the Team rental to have a hold');
+        const { hold } = started;
+        await recordHomeBrokerRentalLease(homeId, hold, true);
+
+        const successor = { ...terms, entryVersion: 2, sealedSecretDigest: randomBytes(32).toString('base64url') };
+        const successorDigest = computeBrokerEntryDigestV1(successor);
+        const successorSignature = Buffer.from(await signAccountMlDsa65(createBrokerEntrySigningInputV1(successor), seed, randomBytes)).toString('base64url');
+        const replacement = { ...offered, broker: { entryDigest: successorDigest, signedEntry: { entry: successor, signature: successorSignature } } };
+        await db.teamComputeProvider.update({ where: { id: offered.id }, data: { entry: replacement, revision: 2 } });
+
+        const nextPaidEnd = hold.expiresAt.getTime() + 60_000;
+        const renew = (ifExpiresAt: Date, latestEndAt: number) => inTx(tx => extendHostedSandboxLeaseInTx(tx, {
+            managedMachineId: hold.managedMachineId, now: hold.expiresAt, ifExpiresAt, latestEndAt,
+        }));
+        await expect(renew(hold.expiresAt, nextPaidEnd)).resolves.toEqual({ expiresAt: new Date(nextPaidEnd) });
+        await expect(renew(hold.expiresAt, nextPaidEnd + 60_000)).resolves.toEqual({ expiresAt: new Date(nextPaidEnd) });
+        expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: hold.id } })).toMatchObject({
+            status: 'running', expiresAt: new Date(nextPaidEnd), resource: { entryDigest },
+        });
+        await expect(run()).rejects.toMatchObject({ code: 'broker_rental_entry_changed' });
+        await expect(run(successorDigest)).resolves.toMatchObject({ provider: { entryDigest: successorDigest } });
+
+        await db.teamComputeProvider.update({ where: { id: offered.id }, data: {
+            entry: { ...replacement, broker: { ...replacement.broker, withdrawn: true } }, revision: 3,
+        } });
+        await expect(renew(new Date(nextPaidEnd), nextPaidEnd + 60_000)).rejects.toMatchObject({ code: 'lease_unavailable' });
+        await db.teamComputeProvider.update({ where: { id: offered.id }, data: { entry: replacement, revision: 4 } });
         await db.team.update({ where: { id: team.id }, data: {
             managedDefaults: { computeMemberLimit: { revision: 1, standardHoursPerMemberPerMonth: null, payerSpendLimits: { dailySpendUsd: 0 } } },
         } });
-        await expect(run()).rejects.toMatchObject({ code: 'spend_limit_reached' });
+        await expect(run(successorDigest)).rejects.toMatchObject({ code: 'spend_limit_reached' });
         await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: member.id } });
-        await expect(run()).rejects.toMatchObject({ code: 'insufficient_credits' });
-        expect(routedIds).toHaveLength(1);
-        expect(await db.hostedSandboxLease.count()).toBe(1);
+        await expect(run(successorDigest)).rejects.toMatchObject({ code: 'insufficient_credits' });
+        expect(routedIds).toHaveLength(2);
+        expect(await db.hostedSandboxLease.count()).toBe(2);
     } finally {
         seed.fill(0);
     }
