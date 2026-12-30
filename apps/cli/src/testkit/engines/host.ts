@@ -423,6 +423,8 @@ export async function openSession(
   engine: SimulatedEngine & {
     onAgentState?(state: AgentState): void;
     beforeInputMetadataRefresh?(): Promise<void>;
+    managedQuietIntervalMs?: number | null;
+    hasSessionManager?(): boolean;
   },
   text: string | null,
   stored?: Metadata,
@@ -498,6 +500,13 @@ export async function openSession(
         await engine.beforeInputMetadataRefresh!();
         return false;
       } } : {}),
+      ...(engine.managedQuietIntervalMs !== undefined ? {
+        hasSessionManager: engine.hasSessionManager ?? (() => true),
+        getServerIdentityId: () => 'home',
+        getAgentStateRequestStore: () => null,
+        readQuestionWaitTurnId: () => null,
+        isForegroundTurnWaitingForPerson: ApiSessionClient.prototype.isForegroundTurnWaitingForPerson,
+      } : {}),
       // The offline Home fixture has no archived pending input.
       hasArchivedPendingProviderInput: () => false,
       // On resume, Home supplies the existing committed identities before native notifications arrive.
@@ -662,7 +671,9 @@ export async function openSession(
     runPermissionModePromptLoopFn: runPermissionModePromptLoop,
   });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
-  const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials, ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
+  const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials,
+    ...(engine.managedQuietIntervalMs === undefined ? {} : { tellLeadWhenQuietAfterMs: engine.managedQuietIntervalMs }),
+    ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
     readConnectedServiceReplacement: homeSession?.readConnectedServiceReplacement,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
@@ -897,6 +908,8 @@ export async function startRun(
     resultContract?: Parameters<ExecutionRunHostBridge['start']>[0]['resultContract'];
     notifyParentOnCompletion?: boolean;
     delegatedByParent?: true;
+    requestedBy?: Parameters<ExecutionRunHostBridge['start']>[0]['requestedBy'];
+    tellLeadWhenQuietAfterMs?: number | null;
     attached?: ReturnType<typeof createRunParentSession>;
     exposeDrafts?: true;
     resolveComposerAttachmentForDispatch?: import('@/agent/runtime/turns/prepareSessionInputForProviderDispatch').ComposerAttachmentDispatchResolver;
@@ -1023,6 +1036,8 @@ export async function startRun(
     allowedTools: runOptions?.allowedTools,
     acpSessionModeId: engine.acpSessionModeId,
     notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
+    requestedBy: runOptions?.requestedBy,
+    ...(runOptions?.tellLeadWhenQuietAfterMs !== undefined ? { tellLeadWhenQuietAfterMs: runOptions.tellLeadWhenQuietAfterMs } : {}),
     ...(runOptions?.delegatedByParent && session ? { intent: 'delegate' as const, launchOrigin: { kind: 'session' as const, sessionId: session.sessionId } } : {}),
     ioMode: runOptions?.ioMode ?? 'request_response',
     ...(homeUrl || runOptions?.provedStarter ? { requesterWorkAttributionV1: attribution } : {}),

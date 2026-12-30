@@ -62,9 +62,12 @@ import { ListAccountSessionFollowsResponseV1Schema } from '@happier-dev/protocol
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionFollowRuleInvalidation } from './sessionFollowRuleCache';
+import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createSessionFollowSourceFactsRead } from './sessionFollowSourceFacts';
 export type { SessionFollowAccountOccurrence } from './sessionFollowRuleSourceEvidence';
+type DispatchableSessionFollowOccurrence = (SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence) &
+  Pick<SessionFollowAccountOccurrence, 'helperQuiet'>;
 export type SessionFollowReceiverRangeResult = Readonly<{ receiverSessionIds: readonly string[] }>;
 export type SessionFollowReceiverRangeRequest = Readonly<{ destinationSessionId: string;
   observations: readonly SessionFollowSessionPendingObservationV1[]; sourceSessionId?: string;
@@ -533,7 +536,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       }
       // A request map is a currentness fence, never one aggregate semantic occurrence.
       const requestOccurrence = 'sourceRequests' in occurrence ? occurrence : null;
-      const originals: (SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence)[] = requestOccurrence
+      const originals: DispatchableSessionFollowOccurrence[] = requestOccurrence
         ? requestOccurrence.sourceRequests.requests.flatMap(request => {
           const evidence = requestOccurrence.requestEvidence.find(item => item.requestId === request.requestId)?.evidence;
           return evidence?.event.kind === 'needs_you' ? [{ ...requestOccurrence,
@@ -547,6 +550,9 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           personalRequestPassComplete = false;
           continue;
         }
+        const isQuiet = evidence.event.kind === 'helper_quiet';
+        const quiet = isQuiet ? original.helperQuiet : undefined;
+        if (isQuiet && fromSourceRange && !quiet) continue;
         const requestOriginal = 'sourceRequests' in original ? original.sourceRequests.requests[0] : undefined;
         const pending = requestOriginal ? preparedSource?.requests?.get(requestOriginal.requestId) : undefined;
         const question = pending && requestOriginal && pending.createdAt === requestOriginal.createdAt
@@ -575,9 +581,9 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         const { opened } = ruleSource;
         const evaluation = { accountId: input.accountId, evaluator: 'sourcePublisher' in original ? 'source' as const : 'receiver' as const,
           production: 'sourcePublisher' in original ? 'source' as const : 'recovery' as const, sourceSessionId: original.sourceSessionId, evidence,
-          rules: opened.rules.filter(rule => !rule.inception || ordinary.originalCreatedAt !== undefined
+          rules: isQuiet ? [] : opened.rules.filter(rule => !rule.inception || ordinary.originalCreatedAt !== undefined
             && ordinary.originalCreatedAt >= rule.inception.createdAt),
-          ...(opened.defaultPreferences && ordinary.currentAccountFacts ? { defaults: { preferences: opened.defaultPreferences,
+          ...(!isQuiet && opened.defaultPreferences && ordinary.currentAccountFacts ? { defaults: { preferences: opened.defaultPreferences,
             relationships: ordinary.currentAccountFacts.defaultRelationships,
             hasPersistentFollow: ordinary.currentAccountFacts.hasPersistentFollow } } : {}),
           ...(ordinary.currentAccountFacts ? { personalFollowSuppressed: ordinary.currentAccountFacts.personalFollowSuppressed } : {}),
@@ -604,6 +610,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         const candidates = new Map<string, { policies: FollowPolicyV1[]; managerPolicy?: FollowPolicyV1; witnesses: SessionFollowSourceOccurrenceWitnessV1[];
           relations: SessionFollowRelationWitnessV1[]; currentHandler?: Extract<SessionQuestionHandlerV1, { kind: 'session' }> }>();
         for (const route of ordinary.routes) {
+          if (isQuiet && route.relation !== 'manager') continue;
           if (receiverSessionId && route.destinationSessionId !== receiverSessionId) continue;
           if (route.relation === 'manager' && question?.currentHandler
             && (question.currentHandler.kind !== 'session' || question.currentHandler.sessionId !== route.destinationSessionId)) continue;
@@ -790,10 +797,12 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           const representedRequests = 'sourceRequests' in delivery.original ? delivery.original.sourceRequests : null;
           const witnesses = representedRequests ? candidate.witnesses.map(witness => witness.sourceRequests
             ? { ...witness, sourceRequests: representedRequests } : witness) : candidate.witnesses;
-          // Own Sessions report in the lead's current mode; another person's Session has the owner asked first, as a wake does.
-          const admission = buildTrustedHostSessionInputAdmissionV1('agent', undefined,
-            evidence.ownerAccountId === input.accountId ? undefined : 'default');
           const features = await input.resolveServerFeaturesSnapshot?.();
+          // The source's committed record names the admitted person on this Home.
+          if (quiet && quiet.requester.persona.serverId !== (readServerIdentityIdFromFeaturesSnapshot(features)
+            ?? await resolveServerProfileHomeIdentityId(input.serverId))) continue;
+          const admission = buildTrustedHostSessionInputAdmissionV1('agent', quiet?.requester,
+            evidence.ownerAccountId !== input.accountId ? 'default' : quiet?.permissionCeiling);
           checkpoint({ ...diagnostic, destinationSessionId }, 'admission', 'started');
           const send: Parameters<typeof sendSessionMessage>[0] = {
             credentials: input.credentials, idOrPrefix: destinationSessionId, wait: false,

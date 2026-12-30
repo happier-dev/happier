@@ -4,6 +4,8 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { randomUUID } from 'node:crypto';
+import { createHelperQuietDeadline, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
+import { composeExecutionRunQuietWorkerUpdate } from './executionRunWorkerUpdate';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
@@ -193,6 +195,7 @@ import {
   notifyDetachedExecutionRunChanged,
   openFiniteReviewWork,
   readPendingExecutionRunWorkerUpdates,
+  retainExecutionRunWorkerUpdate,
   reconcileRetainedExecutionRunRecord,
   reconcileRetainedExecutionRunRecords,
   releaseRetainedExecutionRunHost,
@@ -672,6 +675,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly readModelProjection: ExecutionRunHostBridgeOptions['readModelProjection'];
   private readonly prepareManagedEndpoint: ExecutionRunHostBridgeOptions['prepareManagedEndpoint'];
   /** Rebuildable projection of the marker owner's retained terminal completions. */
+  private readonly quietDeadlines = new WeakMap<ExecutionRunBackendController, ReturnType<typeof createHelperQuietDeadline>>();
   private readonly workerUpdates = new Map<string, RetainedExecutionRunWorkerUpdate>();
   /** Taking consumes this process's wake offer. The report stays retained until acceptance. */
   private readonly takenWorkerUpdateWakes = new Set<string>();
@@ -1119,9 +1123,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       readAppliedChildSelection: () => readExecutionRunAppliedChildSelection(this.runs.get(runId)),
       readStartLimits: () => this.readStartLimits(runId),
     });
+    const quietAfterMs = this.runs.get(runId)?.launch?.tellLeadWhenQuietAfterMs;
+    const quiet = controller.kind === 'backend' && typeof quietAfterMs === 'number'
+      ? createHelperQuietDeadline({ intervalMs: quietAfterMs, now: this.getNowMs,
+        onQuiet: evidence => this.returnQuietRunUpdate(runId, evidence) })
+      : undefined;
+    if (quiet && controller.kind === 'backend') {
+      this.quietDeadlines.set(controller, quiet);
+      runtimeLifetimeSignal.addEventListener('abort', quiet.stop, { once: true });
+    }
     const unsubscribeRuntimeEvents = controller.kind === 'backend'
       ? controller.backend.subscribeRuntimeEvents?.(event => {
-        if (transcript && event.kind === 'transcript-message-committed' && event.role === 'assistant'
+        if (event.kind === 'recovery-waiting' || event.kind === 'recovery-wait-ended') {
+          quiet?.changeWait('recovery', event.kind === 'recovery-waiting');
+        } else if (event.kind !== 'recovery-released') quiet?.observe(event);
+        if (transcript && event.kind === 'transcript-message-committed' && 'sessionId' in event && event.role === 'assistant'
           && event.sidechainId === undefined && isSessionScopedRuntimeTranscriptEvent(event)) {
           void runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => projectRuntimeTranscriptEvent({
             session: transcript, provider: this.parentProvider, event: { ...event, sidechainId },
@@ -1213,7 +1229,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ...turn, turnId: event.turnId, finishedAtMs: event.emittedAtMs,
         }, undefined, true),
       })) : undefined;
-    return () => { detachedTurns?.dispose(); unsubscribeRuntimeEvents?.(); occurrence.dispose(); };
+    return () => {
+      if (quiet && controller.kind === 'backend') {
+        quiet.stop();
+        this.quietDeadlines.delete(controller);
+        runtimeLifetimeSignal.removeEventListener('abort', quiet.stop);
+      }
+      detachedTurns?.dispose();
+      unsubscribeRuntimeEvents?.();
+      occurrence.dispose();
+    };
   }
 
   private async handleBackendRuntimeEnded(
@@ -2221,6 +2246,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const unregisterChanges = store.subscribeToRunRequestChanges?.(({ runId, controllerOccurrenceId }) => {
       const controller = this.controllers.get(runId);
       if (controller?.kind === 'backend' && controller.controllerOccurrenceId === controllerOccurrenceId) {
+        this.observeQuietRunPermissionWait(runId, controller);
         this.emitPublicStateUpdated(runId);
       }
     });
@@ -2632,7 +2658,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const store = readPermissionStore();
           if (!store || !opts.runId || (store === this.permissionResponseTargetStore && store.subscribeToRunRequestChanges)) return store;
           return observeExecutionRunPermissionStore(
-            store, () => this.emitPublicStateUpdated(opts.runId!), opts.start?.publishDetachedRunTranscript,
+            store, () => {
+              this.observeQuietRunPermissionWait(opts.runId!);
+              this.emitPublicStateUpdated(opts.runId!);
+            }, opts.start?.publishDetachedRunTranscript,
           );
         },
       } : {}),
@@ -3858,11 +3887,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return this.settleRunRequests(run, controller?.kind === 'backend'
             ? controller.currentInputPermissionRequestStore?.store : undefined);
         },
-        onWorkerUpdateRetained: async (input) => {
-          this.workerUpdates.set(input.localId, input);
-          await this.publishWorkerUpdate(input);
-          if (!input.parentRunId) for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
-        },
+        onWorkerUpdateRetained: input => this.acceptRetainedWorkerUpdate(input),
         profileCatalog: this.readRunProfileCatalog(runId),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
       });
@@ -3967,6 +3992,28 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private buildRunInputAdmission(runId: string): ReturnType<typeof buildTrustedHostSessionInputAdmissionV1> {
     const launch = this.runs.get(runId)?.launch;
     return buildTrustedHostSessionInputAdmissionV1(null, launch?.actionRequestAttributionV1, launch?.workPermissionAuthority?.admittedPermissionCeiling);
+  }
+
+  private observeQuietRunPermissionWait(runId: string, controller = this.controllers.get(runId)): void {
+    if (controller?.kind !== 'backend') return;
+    this.quietDeadlines.get(controller)?.changeWait('answer', (controller.backend.readPendingPermissionRequests?.().length ?? 0) > 0);
+  }
+
+  private returnQuietRunUpdate(runId: string, evidence: HelperQuietEvidence): void {
+    const run = this.runs.get(runId);
+    if (!run || run.status !== 'running') return;
+    const update = runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () =>
+      composeExecutionRunQuietWorkerUpdate(run, randomUUID(), redactTranscriptSecrets(evidence)));
+    if (!update) return;
+    void this.enqueueMarkerWrite(runId, () => retainExecutionRunWorkerUpdate(update))
+      .then(() => this.acceptRetainedWorkerUpdate(update))
+      .catch(() => logger.warnLocalFile('[EXECUTION RUN] Quiet update could not be retained', { runId }));
+  }
+
+  private async acceptRetainedWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
+    this.workerUpdates.set(input.localId, input);
+    await this.publishWorkerUpdate(input);
+    if (!input.parentRunId) for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
   }
 
   private async publishWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {

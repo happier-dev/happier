@@ -1827,6 +1827,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             return;
         }
         if (recordsNativeConversationWork(event)) providerWorkObserved = true;
+        if (event.kind === 'tool-call' || event.kind === 'tool-result' || event.kind === 'file-edit'
+            || event.kind === 'message-delta' || event.kind === 'transcript-message-committed') {
+            const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
+            for (const listener of runtimeEventListeners) listener(evidence);
+        }
         switch (event.kind) {
             case 'tool-call':
             case 'tool-progress':

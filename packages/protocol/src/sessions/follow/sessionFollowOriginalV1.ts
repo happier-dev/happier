@@ -18,9 +18,26 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { AGENT_PERMISSION_INTENTS_V1 } from '../../runtime/permissionIntentV1.js';
+import { ActionRequestAttributionV1Schema } from '../../actions/actionRequestAttributionSchemaV1.js';
+
+const SessionHelperQuietBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  type: z.literal('helper-quiet-v1'),
+  summary: z.string().check(z.minLength(1)),
+  requester: ActionRequestAttributionV1Schema,
+  permissionCeiling: z.enum(AGENT_PERMISSION_INTENTS_V1),
+}));
+export type SessionHelperQuietBodyV1 = z.infer<typeof SessionHelperQuietBodyV1Schema>;
+
+/** This ACP extension is skippable by older transcript readers. */
+export function readSessionHelperQuietBodyV1(body: unknown): SessionHelperQuietBodyV1 | null {
+  const parsed = SessionHelperQuietBodyV1Schema.safeParse(body);
+  return parsed.success ? parsed.data : null;
+}
 
 type WithoutPublisher<Occurrence> = Occurrence extends unknown ? Omit<Occurrence, 'sourcePublisher'> : never;
-export type SessionFollowOriginalOccurrenceV1 = WithoutPublisher<SessionFollowRuleSourceOccurrenceV1>;
+export type SessionFollowOriginalOccurrenceV1 = WithoutPublisher<SessionFollowRuleSourceOccurrenceV1>
+  & { helperQuiet?: SessionHelperQuietBodyV1 };
 export type SessionFollowOriginalReadV1 = Readonly<{ status: 'occurrence'; occurrence: SessionFollowOriginalOccurrenceV1 }>
   | Readonly<{ status: 'not_semantic' }> | Readonly<{ status: 'unavailable' }>;
 
@@ -79,17 +96,21 @@ export function readOpenedSessionFollowOriginalV1(input: Pick<SourceFacts, 'serv
     if (body.data.sidechainId || body.data.role === 'agent' && 'sidechainId' in body.data.content
       && body.data.content.sidechainId) return { status: 'not_semantic' };
     let event: FollowEventV1 | null;
+    let helperQuiet: SessionHelperQuietBodyV1 | null = null;
     if (body.data.role === 'user') {
       event = readVerifiedSessionFollowHumanInputOriginalV1({ sessionId: sourceSessionId.data,
         ownerAccountId: input.ownerAccountId, row: row.data, meta: body.data.meta }) ? { kind: 'person_wrote' } : null;
     } else {
       if (row.data.messageRole === 'user') return { status: 'unavailable' };
       const content = body.data.content;
+      if (row.data.messageRole === 'agent' && !row.data.inputAdmissionReceipt && content.type === 'acp') {
+        helperQuiet = readSessionHelperQuietBodyV1(content.data);
+      }
       event = content.type === 'acp' || content.type === 'codex'
         ? readSessionFollowSemanticSourceEventV1(content.data)
         : content.type === 'event' ? readSessionFollowSemanticSourceEventV1(content) : null;
     }
-    if (!event) return { status: 'not_semantic' };
+    if (!event || event.kind === 'helper_quiet' && !helperQuiet) return { status: 'not_semantic' };
     if (event.kind === 'finished' || event.kind === 'failed_or_stopped') {
       const sourceTurn = body.data.role === 'agent'
         ? readSessionFollowTerminalSourceTurnV1({ content: body.data.content, meta: body.data.meta }) : null;
@@ -101,7 +122,7 @@ export function readOpenedSessionFollowOriginalV1(input: Pick<SourceFacts, 'serv
     const sourceMessage = SessionFollowSourceMessageV1Schema.safeParse({ localId: row.data.localId, seq: row.data.seq });
     if (!sourceMessage.success) return { status: 'unavailable' };
     const evidence = captureSemanticSessionFollowRuleSourceEvidenceV1({ ...input, event });
-    return evidence ? { status: 'occurrence', occurrence: { sourceSessionId: sourceSessionId.data, sourceMessage: sourceMessage.data, evidence } }
+    return evidence ? { status: 'occurrence', occurrence: { sourceSessionId: sourceSessionId.data, sourceMessage: sourceMessage.data, evidence, ...(helperQuiet ? { helperQuiet } : {}) } }
       : { status: 'unavailable' };
   } catch { return { status: 'unavailable' }; }
 }
@@ -133,6 +154,7 @@ export function readSessionFollowSemanticSourceEventV1(body: Readonly<{
   type: string; sidechainId?: unknown; message?: unknown; data?: unknown;
 }>): FollowEventV1 | null {
   if (body.sidechainId) return null;
+  if (body.type === 'helper-quiet-v1') return readSessionHelperQuietBodyV1(body) ? { kind: 'helper_quiet' } : null;
   if (body.type === 'event') {
     const event = createStoredReadSchema(TranscriptRawAgentEventV1Schema).safeParse(body.data);
     return event.success && event.data.type === 'worker-report' ? { kind: 'update_posted' }

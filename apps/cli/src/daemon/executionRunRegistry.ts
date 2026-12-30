@@ -43,7 +43,7 @@ import { retirePendingRunReviewSignIns } from './connectedServices/runs/pendingR
 import { hasPersistedExecutionRunRecoveryWait } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
-import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
+import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, isExecutionRunQuietWorkerUpdateId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
@@ -58,7 +58,7 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 import type { StoredCredentials } from '@/persistence';
 
 const retainedStateEntryPattern = /^state-[a-f0-9]{64}\.sealed$/;
-const workerUpdateEntryPattern = /^worker-update-[a-f0-9]{64}\.sealed$/;
+const workerUpdateEntryPattern = /^worker-update-(?:quiet-)?[a-f0-9]{64}\.sealed$/;
 let settledHostLossOccurrences = new Set<string>();
 
 type RetainedExecutionRunExpiry = Pick<ExecutionRunState, 'runId' | 'status' | 'finishedAtMs' | 'retentionPolicy'>;
@@ -1004,7 +1004,7 @@ const RetainedWorkerUpdateSchema = z.strictObject({
 export type RetainedExecutionRunWorkerUpdate = z.infer<typeof RetainedWorkerUpdateSchema>;
 
 function resolveWorkerUpdateEntry(runId: string, localId: string): string {
-  return `worker-update-${digestEntryIdentity([runId, localId])}.sealed`;
+  return `worker-update-${isExecutionRunQuietWorkerUpdateId(localId) ? 'quiet-' : ''}${digestEntryIdentity([runId, localId])}.sealed`;
 }
 
 function retainedExecutionRunWorkerUpdatePath(runId: string, localId: string): string {

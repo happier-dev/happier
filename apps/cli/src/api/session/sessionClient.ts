@@ -3937,7 +3937,8 @@ export class ApiSessionClient extends EventEmitter {
         const sourcePublisher = await this.readCurrentPublisherPrecondition();
         if (!sourcePublisher || this.closed) return;
         const { notifyDaemonSessionActivityChanged } = await import('@/daemon/controlClient');
-        const fallback = input.evidence.event.kind === 'finished' || input.evidence.event.kind === 'needs_you' ? null
+        const fallback = input.evidence.event.kind === 'finished' || input.evidence.event.kind === 'needs_you'
+            || input.evidence.event.kind === 'helper_quiet' ? null
             : (await import('@/notifications/activity/personalFollowMessageFallback')).capturePersonalFollowMessageFallback({ credentials: await this.readCurrentOwnerCredentials(),
             server: this.serverBinding, sessionId: this.sessionId, sourceMessage: { localId: input.localId, seq: input.seq },
             evidence: input.evidence, sourcePublisher, authorAccountId: input.authorAccountId,
@@ -4993,6 +4994,21 @@ export class ApiSessionClient extends EventEmitter {
     /** Accepted Home-local Project identity from this Session's server projection. */
     getProjectKey(): Session['projectKey'] {
         return this.projectKey;
+    }
+
+    hasSessionManager(): boolean {
+        return readSessionManagerSessionIdV1(this.rolePromptOrganization) !== null;
+    }
+
+    isForegroundTurnWaitingForPerson(turnId: string): boolean {
+        if (this.readQuestionWaitTurnId() === turnId) return true;
+        if (!this.agentState) return false;
+        return readActiveForegroundAgentRequests(this.agentState, resolveCatalogAgentRequestCoverageOptions({ metadata: this.metadata }))
+            .some(([, request]) => {
+                if (request.turnId && request.turnId !== turnId) return false;
+                const event = readForegroundAgentRequestFollowEvent(request);
+                return event?.kind === 'needs_you' && event.mode !== 'continue';
+            });
     }
 
     /** Current server-owned worker/origin projection, never role metadata lineage. */

@@ -13,7 +13,7 @@ import {
 import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
-import type { FollowEventKindV1 } from '../follow/sessionFollowPolicyV1.js';
+import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
 import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
 
 export { classifyWorkerUpdateEventV1, WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from './classifyWorkerUpdateEventV1.js';
@@ -108,7 +108,7 @@ export type WorkerUpdateTranscriptPointerV1 = z.infer<typeof WorkerUpdateTranscr
 
 const WorkerUpdateFieldsV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  wake: z.enum(['finished', 'needs_you', 'stalled', 'published']),
+  wake: z.enum(['finished', 'needs_you', 'stalled', 'published', 'quiet']),
   engine: z.optional(z.strictObject({
     agentId: z.string().check(z.minLength(1)),
     modelId: z.optional(z.string().check(z.minLength(1))),
@@ -130,12 +130,12 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
   z.extend(WorkerUpdateFieldsV1Schema, {
     workerKind: z.literal('session'),
     workerId: WorkerUpdateSessionIdV1Schema,
-    ownerState: z.enum(['settled', 'failed', 'cancelled', 'needs_input', 'stalled', 'published']),
+    ownerState: z.enum(['settled', 'failed', 'cancelled', 'needs_input', 'stalled', 'published', 'running']),
   }),
   z.extend(WorkerUpdateFieldsV1Schema, {
     workerKind: z.literal('execution_run'),
     workerId: ExecutionRunIdSchema,
-    ownerState: ExecutionRunTerminalStatusSchema,
+    ownerState: z.union([ExecutionRunTerminalStatusSchema, z.literal('running')]),
     executionRunOutcome: z.optional(z.strictObject({
       error: z.optional(z.strictObject({
         code: z.string().check(z.minLength(1)),
@@ -150,6 +150,11 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
     ownerState: WorkflowRunStateV1Schema,
   }),
 ]).check(z.superRefine((update, context) => {
+  const isQuiet = update.workerKind !== 'workflow_run' && update.ownerState === 'running';
+  if ((update.wake === 'quiet') !== isQuiet || (isQuiet && update.workerKind === 'execution_run'
+    && update.executionRunOutcome !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['wake'], message: 'A quiet update describes an active helper' });
+  }
   const sourceSessionId = update.workerKind === 'session' ? update.workerId
     : update.transcriptPointer?.kind === 'execution_run' ? update.transcriptPointer.sessionId : null;
   if (!workerDeliverablesBelongToSessionV1(update.deliverables, sourceSessionId)) {
@@ -169,14 +174,14 @@ export type WorkerUpdateV1 = z.infer<typeof WorkerUpdateV1Schema>;
 export function composeExecutionRunWorkerUpdateHeadlineV1(
   status: Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>['ownerState'],
 ): string {
-  return `Background run ${status}`;
+  return status === 'running' ? 'Background run is quiet' : `Background run ${status}`;
 }
 
 /** One terminal Run projection for retained parent reports and content-free Follow outcomes. */
 export function composeExecutionRunWorkerUpdateV1(input: Readonly<{
   runId: string;
   sessionId: string;
-  status: Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>['ownerState'];
+  status: z.infer<typeof ExecutionRunTerminalStatusSchema>;
   canInspect: boolean;
 }> & Partial<Pick<Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>,
   'result' | 'deliverables' | 'deviations' | 'nextStep' | 'truncated' | 'engine' | 'runtimeIssueV1' | 'executionRunOutcome'>>): WorkerUpdateV1 {
@@ -212,6 +217,7 @@ export function composeSessionWorkerUpdateHeadlineV1(update: Readonly<
     case 'failed': return 'Failed';
     case 'cancelled': return 'Stopped';
     case 'stalled': return 'Stalled';
+    case 'running': return 'Helper is quiet';
     case 'published': return 'Published an update';
     case 'needs_input': return 'Needs you';
     case 'settled': return 'Finished its turn';
@@ -219,8 +225,9 @@ export function composeSessionWorkerUpdateHeadlineV1(update: Readonly<
 }
 
 /** Transitional scheduling projection. Outcome and policy readers use the classifier above. */
-export function resolveWorkerUpdateWakeV1(event: FollowEventKindV1): WorkerUpdateV1['wake'] {
+export function resolveWorkerUpdateWakeV1(event: FollowEventV1['kind']): WorkerUpdateV1['wake'] {
   if (event === 'needs_you' || event === 'failed_or_stopped') return 'needs_you';
   if (event === 'stalled') return 'stalled';
+  if (event === 'helper_quiet') return 'quiet';
   return event === 'update_posted' ? 'published' : 'finished';
 }

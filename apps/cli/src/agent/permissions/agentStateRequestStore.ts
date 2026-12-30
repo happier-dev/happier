@@ -559,6 +559,7 @@ export class AgentStateRequestStore {
     }
 
     private readonly declaredRequestCoverage?: AgentStateRequestCoverageOptions;
+    private readonly foregroundRequestListeners = new Set<() => void>();
     private readonly runRequestListeners = new Set<(request: RunPermissionRequestIdentity) => void>();
 
     private readonly pendingPublications = new Map<string, Readonly<{
@@ -796,7 +797,7 @@ export class AgentStateRequestStore {
             this.appliedCompletions.delete(requestId);
             fact.settle(saved);
             if (saved) for (const row of fact.rows) {
-                this.emitRunRequestChange(row.requestId);
+                this.emitRequestChange(row.requestId);
                 this.markPermissionRequestCompletedBestEffort(row.requestId);
                 this.dispatchResponseTargetBestEffort(this.readCompletedResponseTarget(row.requestId));
             }
@@ -872,10 +873,21 @@ export class AgentStateRequestStore {
         return () => { this.runRequestListeners.delete(listener); };
     }
 
-    private emitRunRequestChange(requestId: string): void {
-        if (this.runRequestListeners.size === 0) return;
+    subscribeToForegroundRequestChanges(listener: () => void): () => void {
+        this.foregroundRequestListeners.add(listener);
+        return () => { this.foregroundRequestListeners.delete(listener); };
+    }
+
+    private emitRequestChange(requestId: string): void {
+        if (!this.runRequestListeners.size && !this.foregroundRequestListeners.size) return;
         const request = readRunScopedExecutionPermissionRequestIdentity(requestId);
-        if (!request) return;
+        if (!request) {
+            for (const listener of this.foregroundRequestListeners) {
+                try { listener(); }
+                catch (error) { logger.debug(`${this.logPrefix} Foreground request observer failed (non-fatal)`, error); }
+            }
+            return;
+        }
         for (const listener of this.runRequestListeners) {
             try { listener(request); }
             catch (error) { logger.debug(`${this.logPrefix} Run request observer failed (non-fatal)`, error); }
@@ -1150,7 +1162,7 @@ export class AgentStateRequestStore {
             if (!didRunUpdater || !shouldNotify) return;
             const current = this.target.readState()?.requests?.[params.requestId];
             if (!current || !publishedRequest || !isSameAgentStateRequestOccurrence(current, publishedRequest)) return;
-            this.emitRunRequestChange(params.requestId);
+            this.emitRequestChange(params.requestId);
             this.publishPermissionTranscript(params.requestId, current);
             this.notifyPermissionRequestPushBestEffort({
                 permissionId: params.requestId,
@@ -1428,7 +1440,7 @@ export class AgentStateRequestStore {
         publication?.cancel();
         completedRequestIds.add(params.requestId);
         for (const requestId of completedRequestIds) {
-            this.emitRunRequestChange(requestId);
+            this.emitRequestChange(requestId);
             this.markPermissionRequestCompletedBestEffort(requestId);
         }
         return true;
@@ -1906,7 +1918,7 @@ export class AgentStateRequestStore {
             this.confirmAppliedCompletions();
         }
         for (const requestId of completedRequestsById.keys()) {
-            this.emitRunRequestChange(requestId);
+            this.emitRequestChange(requestId);
             this.markPermissionRequestCompletedBestEffort(requestId);
             this.dispatchResponseTargetBestEffort(this.readCompletedResponseTarget(requestId));
         }

@@ -38,7 +38,13 @@ export type ExecutionRunHostInputResult = AgentSessionSendResult & Readonly<{
 export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => void;
 
 /** Host-only recovery progress and scope-neutral detached evidence extend the SDK events. */
-export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
+type DetachedQuietEvidenceEvent<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
+    ? Event['kind'] extends 'tool-call' | 'tool-result' | 'file-edit' | 'message-delta' | 'transcript-message-committed'
+        ? Omit<Event, 'sessionId' | 'sequence'>
+        : never
+    : never;
+
+export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent | DetachedQuietEvidenceEvent
     | Readonly<{
         kind: 'recovery-waiting';
         turnId: string;

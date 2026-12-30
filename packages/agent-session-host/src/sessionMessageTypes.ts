@@ -74,6 +74,7 @@ export type ACPMessageData = AcpSidechainMeta & (
   | { type: 'permission-request'; permissionId: string; toolName: string; description: string; options?: unknown }
   | { type: 'permission-response'; permissionId: string; approved: boolean; decision?: string; toolName?: string }
   | { type: 'token_count'; [key: string]: unknown }
+  | import('@happier-dev/protocol/sessions/follow/sessionFollowOriginalV1').SessionHelperQuietBodyV1
   | TypedAgentSessionEventMessage
   | SourceFactConsumedMessage
   | (TranscriptEventLifecycle & { type: 'context-compaction' } & ContextCompactionEventFields)

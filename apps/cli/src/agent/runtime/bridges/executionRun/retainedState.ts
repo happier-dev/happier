@@ -69,6 +69,7 @@ const RetainedRunStateSchema = z.strictObject({
     modelSelectionSource: z.optional(AgentSessionModelSelectionSourceV1Schema),
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
     runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
+    tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
     actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
     workPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
     modelId: z.optional(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),

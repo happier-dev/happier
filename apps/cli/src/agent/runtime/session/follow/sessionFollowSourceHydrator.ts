@@ -31,6 +31,7 @@ import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/cont
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { readSessionHelperQuietBodyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowOriginalV1';
 import { readSessionFollowSemanticSourceEvent } from './sessionFollowRuleSourceEvidence';
 import { SessionFollowSourceMessageV1Schema, SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 
@@ -575,6 +576,10 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
             : null
         : null;
       let workerText: Readonly<{ text: string; seq: number; agentId?: string }> | null = null;
+      const quietOriginal = isManager && 'kind' in observation && 'event' in observation.delivery
+        && observation.delivery.event.kind === 'helper_quiet' && 'sourceMessage' in observation.delivery.original
+        ? observation.delivery.original.sourceMessage : null;
+      let quietReport: Readonly<{ text: string; seq: number }> | null = null;
       let publishedReport: Readonly<{ text: string; seq: number } & Pick<WorkerUpdateV1, 'deliverables' | 'deviations' | 'nextStep'>> | null = null;
       let reachedObservedTranscript = observation.observed.transcriptSeq <= observation.delivered.transcriptSeq;
       let workerAdmission: Pick<SessionFollowHydratedUpdate, 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn'> = workerState === 'needs_input' && observation.observed.turn?.status === 'waiting' ? {
@@ -600,13 +605,12 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         },
       } : {};
       const composeWorkerUpdate = (): WorkerUpdateV1 | undefined => {
-        if (!workerState && !publishedReport) return undefined;
-        if (!reachedObservedTranscript) return undefined;
-        const ownerState = publishedReport ? 'published' : workerState;
+        if (!reachedObservedTranscript || quietOriginal && !quietReport) return undefined;
+        const ownerState = quietReport ? 'running' : publishedReport ? 'published' : workerState;
         if (!ownerState) return undefined;
         const event = classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState });
         if (!event) return undefined;
-        const result = publishedReport ?? workerText;
+        const result = quietReport ?? publishedReport ?? workerText;
         const wake = resolveWorkerUpdateWakeV1(event);
         const headline = composeSessionWorkerUpdateHeadlineV1({ ownerState, wake });
         return WorkerUpdateV1Schema.parse({
@@ -894,6 +898,12 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           break;
         }
         const row = opened.row;
+        if (quietOriginal && row.seq === quietOriginal.seq && storedRow.localId === quietOriginal.localId) {
+          const content = recordValue(row.content);
+          const report = row.role === 'agent' && content?.type === 'acp' ? readSessionHelperQuietBodyV1(content.data) : null;
+          if (!report) return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
+          quietReport = { text: report.summary, seq: row.seq };
+        }
         if ('kind' in observation && 'sourceMessage' in observation.delivery.original
           && row.seq === observation.delivery.original.sourceMessage.seq && row.role === 'agent'
           && recordValue(row.content)?.type === 'event'

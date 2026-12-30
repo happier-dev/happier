@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { createHelperQuietDeadline, DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS, formatHelperQuietForLead } from '../activity/helperQuietDeadline';
 import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -22,6 +24,7 @@ import type React from 'react';
 
 import type { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { RuntimeSessionTurnMutationV1 } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
 import { createRegisteredSessionStateFieldMutation } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
@@ -505,6 +508,46 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       : state?.actionRequestAttributionV1;
   };
   const pendingInputSettlementsByLocalId = new Map<string, Promise<void>>();
+
+  const quietInterval = params.opts.tellLeadWhenQuietAfterMs === undefined
+    ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : params.opts.tellLeadWhenQuietAfterMs;
+  let helperQuiet: ReturnType<typeof createHelperQuietDeadline> | undefined;
+  let unsubscribeHelperRequests: (() => void) | undefined;
+  const retireHelperQuiet = () => {
+    helperQuiet?.stop();
+    helperQuiet = undefined;
+    unsubscribeHelperRequests?.();
+    unsubscribeHelperRequests = undefined;
+  };
+  const beginHelperQuietTurn = (turnId: string) => {
+    retireHelperQuiet();
+    const session = params.session;
+    if (quietInterval === null || !session.hasSessionManager?.()) return;
+    const quiet = createHelperQuietDeadline({
+      intervalMs: quietInterval,
+      now: Date.now,
+      onQuiet: (evidence) => {
+        if (!session.hasSessionManager() || session.isForegroundTurnWaitingForPerson(turnId)) return;
+        const serverId = session.getServerIdentityId();
+        if (!serverId) return;
+        const requester = readClosingRowRequester(turnId) ?? {
+          requestRef: turnId, requester: null, persona: { serverId, sessionId: session.sessionId },
+          origin: null, fromAnotherPerson: true as const,
+        };
+        const witness = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
+        const permissionCeiling = witness?.turnId === turnId
+          ? witness.causalPermissionAuthority?.admittedPermissionCeiling ?? 'default' : 'default';
+        void session.enqueueAgentMessageCommitted('happier', {
+          type: 'helper-quiet-v1', summary: formatHelperQuietForLead(redactTranscriptSecrets(evidence)), requester, permissionCeiling,
+        }, { localId: randomUUID() }).then(result => result.whenCommitted)
+          .catch(() => logger.debug('[Session Follow] Quiet occurrence could not be retained'));
+      },
+    });
+    const readWait = () => quiet.changeWait('answer', session.isForegroundTurnWaitingForPerson(turnId));
+    helperQuiet = quiet;
+    readWait();
+    unsubscribeHelperRequests = session.getAgentStateRequestStore()?.subscribeToForegroundRequestChanges(readWait);
+  };
   const retireTurnTranscriptState = (turnId: string): void => {
     for (const localId of runtimeTranscriptStateByTurnId.get(turnId)?.userLocalIds ?? []) {
       pendingInputSettlementsByLocalId.delete(localId);
@@ -1041,6 +1084,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       if (hostReadyCapture?.turnId === null && message.startedBy === 'host') {
         hostReadyCapture.turnId = message.turnId;
       }
+      if (activeRuntimeTranscriptTurnId !== message.turnId) beginHelperQuietTurn(message.turnId);
       activeRuntimeTranscriptTurnId = message.turnId;
       const state = readTurnTranscriptState(message.turnId);
       if (consumeAdoptedSessionTurn(message.turnId, environment)) {
@@ -1089,6 +1133,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           ? withoutKnownPerson({ ...either, ...(fromAnotherPerson ? { fromAnotherPerson } : {}) }, event.delivery.turnId) : requester;
         state.hasAcceptedInput = true;
       }
+    }
+    if (message.kind === 'runtime-ended' || ((message.kind === 'turn-complete' || message.kind === 'turn-cancelled'
+      || message.kind === 'turn-failed') && activeRuntimeTranscriptTurnId === message.turnId)) {
+      retireHelperQuiet();
+    } else if (helperQuiet && (message.kind === 'turn-start' || isForegroundTurnRuntimeTranscriptEvent(message))) {
+      helperQuiet.observe(message);
     }
     if (message.kind === 'transcript-message-committed'
       && message.role === 'user' && message.turnId) {
@@ -1361,6 +1411,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const unsubscribeRuntimeEventsOnce = (): void => {
     if (runtimeEventsUnsubscribed) return;
     runtimeEventsUnsubscribed = true;
+    retireHelperQuiet();
     sessionTurnLifecycle.dispose();
     unsubscribeRuntimeEvents();
   };

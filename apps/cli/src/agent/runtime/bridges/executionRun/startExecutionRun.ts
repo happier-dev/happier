@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
@@ -935,6 +936,10 @@ async function startAdmittedExecutionRunInWorkspace(
   const projectContext = args.params.retainedProjectContext ?? args.params.projectContext;
 
   const retainedLaunchOrigin = resolveRetainedLaunchOrigin(args.params);
+  const tellLeadWhenQuietAfterMs = args.params.sessionId && args.params.intent !== 'side_question'
+    && (args.params.workerUpdateParentRunId || (retainedLaunchOrigin?.kind === 'session' && retainedLaunchOrigin.sessionId === args.params.sessionId))
+    ? args.params.tellLeadWhenQuietAfterMs === undefined ? DEFAULT_TELL_LEAD_WHEN_QUIET_AFTER_MS : args.params.tellLeadWhenQuietAfterMs
+    : undefined;
   const launch = {
     ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
     ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),
@@ -953,6 +958,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ? { runtimeDescriptorV1: args.params.runtimeDescriptorV1 }
       : {}),
     ...(retainedLaunchOrigin ? { launchOrigin: retainedLaunchOrigin } : {}),
+    ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
     ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
     workPermissionAuthority: readExecutionRunWorkAuthority(args.params, args.params.causalPermissionAuthority),
     ...(args.params.admittedRunPromptBehaviorOverrides !== undefined

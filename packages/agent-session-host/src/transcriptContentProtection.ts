@@ -143,6 +143,7 @@ const BODY_CONTENT_FIELDS = {
     'terminal-output': ['data'],
     'permission-request': ['description', 'options'],
     'context-compaction': ['sanitizedErrorPreview'],
+    'helper-quiet-v1': ['summary'],
     task_started: [],
     task_complete: [],
     turn_failed: [],

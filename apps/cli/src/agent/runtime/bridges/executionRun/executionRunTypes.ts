@@ -203,6 +203,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   runClass: 'bounded' | 'long_lived';
   ioMode: 'request_response' | 'streaming';
   notifyParentOnCompletion?: boolean;
+  /** Admitted start value for a Run with a lead. */
+  tellLeadWhenQuietAfterMs?: number | null;
   /** Captured at creation by the owning Account host; never accepted from Run request input. */
   runReportPolicy?: FollowPolicyV1;
   profileId?: string | null;
@@ -355,6 +357,7 @@ export type ExecutionRunState = Readonly<{
     acpSessionModeId?: string;
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     launchOrigin?: ExecutionRunLaunchOrigin;
+    tellLeadWhenQuietAfterMs?: number | null;
     /** What whoever last gave this Run work may do at most. The host's own next turns and the finished update keep to it. */
     workPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     /** Whoever last gave this Run work; its finished update returns under their name. */

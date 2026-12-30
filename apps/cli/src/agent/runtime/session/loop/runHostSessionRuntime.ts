@@ -820,6 +820,7 @@ type TerminalDisplayController = Readonly<{
 export type HostSessionRuntimeRunOptions = {
   pendingBirthAdmission?: import('@/daemon/agentRuntime/foregroundAdmissionContract').BirthPending['capability'];
   credentials: import('@/persistence').StoredCredentials;
+  tellLeadWhenQuietAfterMs?: number | null;
   /** Machine admitted by the daemon for this Session Host launch. */
   admittedMachineId?: string;
   /** Caller content is composed by the session PromptPlan owner, never delivered separately. */

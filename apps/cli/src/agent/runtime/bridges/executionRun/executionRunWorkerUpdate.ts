@@ -1,4 +1,5 @@
-import { composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WorkerUpdateV1Schema, composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { formatHelperQuietForLead, type HelperQuietEvidence } from '@/agent/runtime/session/activity/helperQuietDeadline';
 import type { RetainedExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import type { ExecutionRunState } from './executionRunTypes';
 import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
@@ -37,6 +38,31 @@ function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntime
 function composeDelegateAnswer({ summary, deliverables }: DelegateOutputV1): string {
   return [summary, ...deliverables.filter(item => item.details || item.title !== summary)
     .flatMap(item => [`**${item.title}**`, ...(item.details ? [item.details] : [])])].join('\n\n');
+}
+
+const quietWorkerUpdatePrefix = 'execution-run-quiet:';
+export function isExecutionRunQuietWorkerUpdateId(localId: string): boolean {
+  return localId.startsWith(quietWorkerUpdatePrefix);
+}
+
+function startedBy(run: ExecutionRunState) {
+  const attribution = run.launch?.actionRequestAttributionV1;
+  return { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+    causalPermissionAuthority: readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority) };
+}
+
+export function composeExecutionRunQuietWorkerUpdate(
+  run: ExecutionRunState, occurrenceId: string, evidence: HelperQuietEvidence,
+): RetainedExecutionRunWorkerUpdate | null {
+  if (!run.sessionId) return null;
+  const update = WorkerUpdateV1Schema.parse({
+    v: 1, workerKind: 'execution_run', workerId: run.runId, ownerState: 'running', wake: 'quiet',
+    headline: 'Background run is quiet', result: formatHelperQuietForLead(evidence),
+    transcriptPointer: { kind: 'execution_run', sessionId: run.sessionId, runId: run.runId },
+    canInspect: run.retentionPolicy === 'resumable',
+  });
+  return { sessionId: run.sessionId, localId: quietWorkerUpdatePrefix + occurrenceId, update,
+    ...startedBy(run), ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: true };
 }
 
 /** A projection of canonical terminal Run state; no additional result or status owner. */
@@ -101,18 +127,16 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     canInspect: run.retentionPolicy === 'resumable',
   });
   const localId = deriveExecutionRunWorkerUpdateLocalId(terminalEventId);
-  const attribution = run.launch?.actionRequestAttributionV1;
-  const startedBy = { ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
-    causalPermissionAuthority: readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority) };
+  const returnAuthority = startedBy(run);
   // Start has no addressed input reply obligation. Its own terminal occurrence
   // wakes the launching Session through the existing WorkerUpdate turn intake.
-  if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, ...startedBy, wakeParent: true };
+  if (launchedByParentSession) return { sessionId: run.sessionId, localId, update, ...returnAuthority, wakeParent: true };
   // Only retained predecessor runs lack a captured policy. New starts bind it
   // before any native effect; failure to read fresh defaults cannot reach here.
   const runReportPolicy = run.runReportPolicy ?? { preset: 'important' as const };
   const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
   if (!delivery?.selected) return null;
-  return { sessionId: run.sessionId, localId, update, ...startedBy,
+  return { sessionId: run.sessionId, localId, update, ...returnAuthority,
     ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: delivery.session.wake };
 }
 
