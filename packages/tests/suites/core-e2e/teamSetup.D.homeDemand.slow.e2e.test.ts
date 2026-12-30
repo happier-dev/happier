@@ -17,6 +17,7 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -402,7 +403,9 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
     if (census.kind !== 'ready') throw new Error(`Team preset census refused (${census.code})`);
     return sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: { v: 1, name: 'Changed Machine setup',
       setup: { scripts: [{ body: `printf ${marker} >> '${presetMarker}'`, affects: 'none' }] } },
-    recipientCensus: census.recipients, randomBytes });
+    teamId: team.id, homeId, recipientCensus: census.recipients, randomBytes,
+    actor: { accountId: readAccountIdFromToken(author.credentials.token)!,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(author.credentials) } });
   };
   const readSavedPreset = (result: Awaited<ReturnType<typeof author.executeAsPerson>>) => {
     if (!result.ok) throw new Error(`Preset publication refused (${result.errorCode})`);

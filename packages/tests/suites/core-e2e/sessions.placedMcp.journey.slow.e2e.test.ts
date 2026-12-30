@@ -14,6 +14,7 @@ import { ManagedListOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
@@ -91,7 +92,8 @@ it('L12 placed Session and Run use their own MCP registrations, readable native 
     const contribution = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };
     const content = { v: 1 as const, name: 'MCP journey', launch: { provider: contribution, schemaVersion: 1, name: 'MCP journey',
       choices: { runtime: 'docker', configuration: { kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE ?? 'node:22-bookworm' } } } };
-    const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census.recipients,
+    const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census.recipients,
+      homeId: home.serverId, actor: { accountId: owner.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(account.credentials) },
       randomBytes: length => new Uint8Array(randomBytes(length)) });
     const saved = MachinePresetActionOutputSchemasV1['machines.presets.create'].parse(await action('machines.presets.create', {
       id, homeId: home.serverId, owner, controller, contentEncryptionMode: 'e2ee', ...sealed,
