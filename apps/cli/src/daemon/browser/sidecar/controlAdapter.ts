@@ -101,6 +101,7 @@ export type BrowserSidecarControlAdapterFactoryInput = Readonly<{
     machineId: string;
     resolveInputControl?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => SurfaceInputControl | undefined;
     readSessionIdle?: (browserSessionId: string) => Readonly<{ idle: boolean; settledAt?: number }>;
+    requestRules?: import('./requestRulesOwner').BrowserRequestRulesOwner;
 }>;
 
 export type BrowserSidecarResourceTarget = Readonly<{
@@ -157,6 +158,7 @@ export type BrowserSidecarControlAdapterFactoryResult =
         extensions?: BrowserSidecarExtensionSurface;
         localWindow?: LocalBrowserWindowSurface;
         requestRules?: import('./requestRulesOwner').BrowserRequestRulesOwner;
+        requestRulesLifecycle?: import('./requestRulesOwner').BrowserRequestRulesLifecycle;
         /** Session end retires its engine, retaining persistent profile storage. */
         stopSession?: (browserSessionId: string) => Promise<void>;
         dispose?: () => void | Promise<void>;

@@ -1,6 +1,6 @@
-import { createBrowserRequestRulesOwner } from './requestRulesOwner';
+import { createBrowserRequestRulesOwner, type BrowserRequestRulesLifecycle } from './requestRulesOwner';
+import { createBrowserSessionProfileAccess } from './sessionProfileAccess';
 import { randomUUID } from 'node:crypto';
-import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 
 import type {
@@ -16,8 +16,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts';
-import { browserCommandDispatchFailure, isBrowserDaemonControlAdapterKind, managesBrowserMachine } from '../control/types';
-import type { BrowserExistingProfile } from '../control/types';
+import { browserCommandDispatchFailure } from '../control/types';
 import { deriveSessionBrowserProfileId, type BrowserProfileStore } from '../profiles/store';
 import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
 import { resolveProductBrowserSidecarBinary } from './binary';
@@ -134,13 +133,14 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand; retainedPageWrite?: Promise<void>;
             profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
         const sessions = new Map<string, SessionLaunch>();
-        const requestRules = createBrowserRequestRulesOwner({
+        const requestRulesLifecycle: BrowserRequestRulesLifecycle = {
             isOpen: browserSessionId => Boolean(sessions.get(browserSessionId)?.promise),
             stop: async browserSessionId => {
                 try { await sessions.get(browserSessionId)?.stop(); }
                 catch { logger.warn('[browser] Prepared Browser cleanup failed after Run execution.'); }
             },
-        });
+        };
+        const requestRules = factoryInput.requestRules ?? createBrowserRequestRulesOwner(requestRulesLifecycle);
         const retainedPages = await profileStore.readRetainedSessionPages();
         const profileIds = [...new Set(retainedPages.flatMap(command => command.profileId ? [command.profileId] : []))];
         const loadedProfiles = await Promise.allSettled(profileIds.map(profileId => profileStore.loadPersistentProfile(profileId)));
@@ -239,33 +239,14 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 interactionListeners.clear();
             },
         };
-        function canAccessSessionProfile(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, existingProfile?: BrowserExistingProfile): boolean {
-            const requester = scope?.requester;
-            const shared = scope?.sessionBrowserAccess;
-            if (shared && (shared.sessionId !== sessionId || !shared.effectiveAccess.capabilities.readTranscript)) return false;
-            if (!requester || managesBrowserMachine(requester)) return true;
-            // Mounted UI records belong to their adapter, outside the native profile store.
-            if (existingProfile && !isBrowserDaemonControlAdapterKind(existingProfile.adapterKind)) return true;
-            const ownerAccountId = params.readSessionAccountId?.(sessionId) ?? readBrowserSurfaceSessionAccountIdV1(sessionId);
-            if (!shared && (!requester.actorAccountId || ownerAccountId !== requester.actorAccountId)) return false;
-            if (existingProfile && !existingProfile.profileId) return false;
-            const existing = sessions.get(sessionId);
-            // Admission reuses only a running/starting engine. Terminal discovery
-            // supplies its retained profile provenance through existingProfile instead.
-            const profileId = existingProfile?.profileId ?? (existing?.promise ? existing.profileId : undefined);
-            // Persistent profiles may contain owner logins. Commands and discovery
-            // share this decision, including reusing an already-running engine.
-            return !requestedProfileId && (!profileId || profileStore.getProfile(profileId)?.storageMode === 'ephemeral');
-        }
-        function getCommandAccessFailure(command: Readonly<{ commandId: string; browserSessionId: string; profileId?: string; existingProfile?: BrowserExistingProfile }>, scope?: BrowserSidecarCdpCommandScope) {
-            if (scope?.sessionBrowserAccess && !scope.sessionBrowserAccess.effectiveAccess.capabilities.submitAgentInput) {
-                return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
-                    code: 'permission_denied', message: 'This Session share permits viewing the Browser.', completion: 'known', retryable: false });
-            }
-            return canAccessSessionProfile(command.browserSessionId, scope, command.profileId, command.existingProfile) ? undefined
-                : browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar',
-                    code: 'profile_policy_denied', message: 'This Browser profile is unavailable to this Session.', completion: 'known', retryable: false });
-        }
+        const { canAccessSessionProfile, getCommandAccessFailure } = createBrowserSessionProfileAccess({
+            profileStore,
+            readSessionAccountId: params.readSessionAccountId,
+            readActiveProfileId: sessionId => {
+                const session = sessions.get(sessionId);
+                return session?.promise ? session.profileId : undefined;
+            },
+        });
         function terminalViewsForSession(sessionId: string): readonly BrowserDaemonViewV1[] {
             const session = sessions.get(sessionId);
             if (!session) return [];
@@ -685,6 +666,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             renderFiniteBatch,
             capturePagePicture,
             requestRules,
+            requestRulesLifecycle,
             har: {
                 async start(browserSessionId, origins, owner) {
                     const session = sessions.get(browserSessionId);

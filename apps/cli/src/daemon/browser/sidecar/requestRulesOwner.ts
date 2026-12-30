@@ -10,10 +10,12 @@ import { createPreparedBrowserRequests, materializeBrowserRequestRules, type Pre
 
 export type BrowserRequestRulesOwner = ReturnType<typeof createBrowserRequestRulesOwner>;
 
-export function createBrowserRequestRulesOwner(input: {
+export type BrowserRequestRulesLifecycle = Readonly<{
     isOpen: (browserSessionId: string) => boolean;
     stop: (browserSessionId: string) => Promise<void>;
-}) {
+}>;
+
+export function createBrowserRequestRulesOwner(input: BrowserRequestRulesLifecycle) {
     type Recording = {
         serviceId: string;
         har: ReturnType<typeof createWorkflowBrowserHarRecording>;

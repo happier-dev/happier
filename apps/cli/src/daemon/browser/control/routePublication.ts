@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecutorContext } from "@happier-dev/protocol";
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, BrowserCaptureTargetResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ApiMachineClient } from "@/api/apiMachine";
@@ -64,6 +65,8 @@ import { createBrowserProfileCookieImporter } from "@/daemon/browser/profiles/im
 import { createBrowserProfilePasskeyAuthenticator } from "@/daemon/browser/profiles/passkeys";
 import type { BrowserSidecarContextCaptureSurface, BrowserSidecarControlAdapterFactory, BrowserSidecarControlAdapterFactoryResult, BrowserSidecarResourceTarget } from "@/daemon/browser/sidecar/controlAdapter";
 import { createProductBrowserSidecarControlAdapterFactory } from "@/daemon/browser/sidecar/productSource";
+import { createBrowserRequestRulesOwner, type BrowserRequestRulesLifecycle } from "@/daemon/browser/sidecar/requestRulesOwner";
+import { createBrowserSessionProfileAccess } from "@/daemon/browser/sidecar/sessionProfileAccess";
 import { createBrowserDaemonViewDiscovery, type BrowserDaemonViewDiscovery } from './viewDiscovery';
 import { createBrowserDaemonFeatureGate, type BrowserDaemonFeatureGate } from "@/daemon/browser/featureGate";
 import type { MachineLiveStreamCaptureRegistry } from "@/daemon/peer/mediation/stream";
@@ -654,6 +657,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   let disposeBrowserSidecarControlAdapter: (() => void | Promise<void>) | null =
     null;
   let stopBrowserSidecarSession: ((browserSessionId: string) => Promise<void>) | undefined;
+  let browserSidecarRequestRulesLifecycle: BrowserRequestRulesLifecycle | undefined;
   let readBrowserResourceTargets: () => readonly BrowserSidecarResourceTarget[] = () => [];
   let renderFiniteBatch: Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>['renderFiniteBatch'];
   let browserProfilePasskeys: ReturnType<typeof createBrowserProfilePasskeyAuthenticator> | null = null;
@@ -813,6 +817,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
             machineId: params.machineId,
             resolveInputControl: resolveBrowserInputControl,
             readSessionIdle: browserAutomationOwners.readSessionIdle,
+            requestRules: browserRequestRules,
           });
         if (controlRuntimeResourcesDisposed || shutdownSignal.aborted) {
           if (browserSidecarControlAdapterResult?.ok) {
@@ -830,6 +835,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           disposeBrowserSidecarControlAdapter =
             browserSidecarControlAdapterResult.dispose ?? null;
           stopBrowserSidecarSession = browserSidecarControlAdapterResult.stopSession;
+          browserSidecarRequestRulesLifecycle = browserSidecarControlAdapterResult.requestRulesLifecycle;
           readBrowserResourceTargets = browserSidecarControlAdapterResult.readResourceTargets ?? readBrowserResourceTargets;
           renderFiniteBatch = browserSidecarControlAdapterResult.renderFiniteBatch;
           browserSidecarContextCapture =
@@ -843,17 +849,9 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
               });
             }
             browserControlRoutes = createBrowserDaemonControlRoutes({
-              requestRules: browserSidecarControlAdapterResult.requestRules,
+              ...browserRulesRouteInputs,
               har: browserSidecarControlAdapterResult.har,
               capturePagePicture: browserSidecarControlAdapterResult.capturePagePicture,
-              readRequestRulesRecording: async (path, context) => {
-                const machine = params.getApiMachineForSessions();
-                if (!machine) throw new Error('Workspace is unavailable');
-                return await machine.readBrowserRequestRulesRecording(path, context);
-              },
-              saveReviewedHar: (review, context) =>
-                params.getApiMachineForSessions()?.saveReviewedBrowserHar(review, context)
-                ?? Promise.resolve({ ok: false, errorCode: 'workspace_target_unavailable', error: 'Workspace is unavailable' }),
               profiles: browserProfileStore,
               extensions: createBrowserExtensionService({ profileStore: browserProfileStore,
                 runtime: browserSidecarControlAdapterResult.extensions }),
@@ -866,7 +864,6 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
                 getNativeClient: params.getApiMachineForSessions,
               })({ browserSessionId: request.browserSessionId, viewId: request.viewId, profileId: request.profileId,
                 credentials: request.credentials }, request.signal, request.principalAccountId),
-              broker: browserControlBroker,
               captureRegistry: params.liveStreamCaptureRegistry,
               automation: () => browserAutomationServiceForCapture,
             });
@@ -1174,13 +1171,41 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       logger.debug('[DAEMON RUN] Browser profile purge audit', record);
     },
   });
+  // Keep prepared rules across the route refresh that attaches the managed browser.
+  const browserRequestRules = createBrowserRequestRulesOwner({
+    isOpen: browserSessionId => browserSidecarRequestRulesLifecycle?.isOpen(browserSessionId) ?? false,
+    stop: async browserSessionId => { await browserSidecarRequestRulesLifecycle?.stop(browserSessionId); },
+  });
+  const sessionProfileAccess = createBrowserSessionProfileAccess({ profileStore: browserProfileStore, readSessionAccountId });
+  const browserRulesRouteInputs: Pick<Parameters<typeof createBrowserDaemonControlRoutes>[0],
+    'broker' | 'requestRules' | 'readRequestRulesRecording' | 'saveReviewedHar'> = {
+    broker: {
+      ...browserControlBroker,
+      getCommandAccessFailure(command, scope) {
+        const denied = browserControlBroker.getCommandAccessFailure(command, scope);
+        if (denied || unregisterBrowserSidecarControlAdapter || 'kind' in command) return denied;
+        if (command.commandId !== BROWSER_REQUEST_RULES_ACTION_IDS_V1.set
+          && command.commandId !== BROWSER_REQUEST_RULES_ACTION_IDS_V1.read) return undefined;
+        return sessionProfileAccess.getCommandAccessFailure(command, scope);
+      },
+    },
+    requestRules: browserRequestRules,
+    readRequestRulesRecording: async (path, context) => {
+      const machine = params.getApiMachineForSessions();
+      if (!machine) throw new Error('Workspace is unavailable');
+      return await machine.readBrowserRequestRulesRecording(path, context);
+    },
+    saveReviewedHar: (review, context) =>
+      params.getApiMachineForSessions()?.saveReviewedBrowserHar(review, context)
+      ?? Promise.resolve({ ok: false, errorCode: 'workspace_target_unavailable', error: 'Workspace is unavailable' }),
+  };
   // Saved profiles and extension records belong to the disk store, even before
   // managed Chromium is installed. The adapter success path upgrades these same routes.
   browserControlRoutes = createBrowserDaemonControlRoutes({
+    ...browserRulesRouteInputs,
     profiles: browserProfileStore,
     extensions: createBrowserExtensionService({ profileStore: browserProfileStore }),
     ...(extensionBridgeActionHandler ? { bridge: extensionBridgeActionHandler } : {}),
-    broker: browserControlBroker,
     captureRegistry: params.liveStreamCaptureRegistry,
     automation: () => browserAutomationServiceForCapture,
   });
@@ -1193,7 +1218,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     await browserRecordingRuntime?.service.endActiveRecordings(recording => recording.browserSessionId === trimmed, 'discard');
     // Engine custody is Session-scoped even when its profile storage is retained.
     // Retire through the launch owner without depending on a discoverable view.
-    await stopBrowserSidecarSession?.(trimmed);
+    if (stopBrowserSidecarSession) await stopBrowserSidecarSession(trimmed);
+    else browserRequestRules.remove(trimmed);
     const outcome = await browserProfileStore.purgeForSessionDeleted({
       sessionId: trimmed,
     });
