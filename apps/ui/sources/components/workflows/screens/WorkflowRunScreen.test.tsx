@@ -6486,6 +6486,88 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.listInvocations.mock.calls.filter(([request]) => !request.lifecycles)).toHaveLength(1);
     });
 
+    it('keeps step history current without replaying Attention for a materialized neutral tick', async () => {
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', revision: 1, origin: { kind: 'direct' } });
+        const steps = ['33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444',
+            '55555555-5555-4555-8555-555555555555'].map((id, index) => createWorkflowInvocationIndexFixture({
+            id, runId: run.id, lifecycle: 'running', sequence: String(index), memberOrdinal: String(index),
+        }));
+        await renderRunScreen({ run, invocations: steps, attentionInvocations: [], invocationPageParentRevision: 1 });
+        await vi.waitFor(() => expect(readContentProps()?.invocations).toHaveLength(steps.length));
+        const priorDetail = WorkflowRunGetResultV1Schema.parse(storedRunDetails.get(run.id));
+        const { refreshWorkflowRunsByIds } = await import('@/sync/engine/workflows/refreshWorkflowRun');
+        const { applyPlannedChangeActions } = await import('@/sync/runtime/orchestration/changesApplier');
+        const { planSyncActionsFromChanges } = await import('@/sync/runtime/orchestration/changesPlanner');
+        const entityId = `workflow-run:${run.id}`;
+        const counts = [];
+        for (const [index, kind] of ['progress', 'progress', 'attention', 'newer-row', 'missed', 'reconnect', 'finished'].entries()) {
+            const revision = index < 3 ? index + 2 : index + 3;
+            const summary = { ...run, revision, ...(kind === 'finished' ? { state: 'succeeded' as const, workflowCustodyState: 'settled' as const } : {}) };
+            const stepIndex = index % steps.length;
+            const step = steps[stepIndex]!;
+            const lifecycle = kind === 'attention' || kind === 'newer-row' ? 'waiting_for_approval' : 'completed';
+            steps[stepIndex] = { ...step, lifecycle, contentRevision: String(revision) };
+            detailActions.getRun.mockResolvedValue({ ...priorDetail, run: summary,
+                ...(kind === 'finished' ? { result: 'Run finished', finalOutputInvocationId: step.id } : {}) });
+            detailActions.listRuns.mockResolvedValue({ runs: [kind === 'newer-row' ? { ...summary, revision: revision - 1 } : summary] });
+            detailActions.listInvocations.mockImplementation(async (request: Readonly<{ lifecycles?: readonly string[] }>) => ({
+                invocations: request.lifecycles ? steps.filter(row => row.lifecycle === 'waiting_for_approval') : steps,
+                parentRevision: revision,
+                ...(kind === 'finished' && !request.lifecycles ? { invocationDetails: [{
+                    index: steps[stepIndex], parentRevision: revision, progress: {
+                        kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: step.attempt, logicalInvocationRecordId: step.id,
+                        invocationPath: { blockId: 'analyze', scope: [] }, usage: { inputTokens: 120, outputTokens: 30 },
+                        execution: { kind: 'detached_run', runId: 'usage-execution', localInputId: step.id, runtimeSelection: {} },
+                    },
+                }] } : {}),
+            }));
+            detailActions.getRun.mockClear();
+            detailActions.listRuns.mockClear();
+            detailActions.listInvocations.mockClear();
+            const cursor = 10 + index;
+            const changes = [{ cursor, changedAt: 1, kind: 'account' as const, entityId,
+                hint: kind === 'reconnect' ? null : { workflowRun: { summary: null,
+                    attentionChanged: kind === 'attention' || kind === 'finished', previousCursor: cursor - 1 } } }];
+            await act(async () => {
+                if (kind === 'reconnect') publishHomeAccountChange(servedHomeId, undefined, { source: 'connected', changesCatchUp: true });
+                await applyPlannedChangeActions({
+                    planned: planSyncActionsFromChanges(changes, { afterCursor: cursor - (kind === 'missed' ? 2 : 1) }),
+                    credentials: { token: 'fixture' },
+                    refreshWorkflowRuns: refreshWorkflowRunsByIds, isSessionMessagesLoaded: () => false, invalidate: {},
+                    publishAccountChanges: (page, options) => {
+                        publishHomeAccountChange(servedHomeId, page.map(change => change.entityId), options);
+                        if (kind === 'newer-row') {
+                            // A second reader publishes the next revision before the screen consumes the wake.
+                            getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary)]);
+                        }
+                    },
+                    invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
+                });
+            });
+            await vi.waitFor(() => expect(readContentProps()?.invocations.find(row => row.id === step.id))
+                .toMatchObject({ lifecycle, contentRevision: String(revision) }));
+            counts.push({
+                kind, cursor, revision, summaries: detailActions.listRuns.mock.calls.length, exact: detailActions.getRun.mock.calls.length,
+                history: detailActions.listInvocations.mock.calls.filter(([request]) => !request.lifecycles).length,
+                attention: detailActions.listInvocations.mock.calls.filter(([request]) => request.lifecycles).length,
+            });
+        }
+        await vi.waitFor(() => {
+            expect(readContentProps()?.resultLabel).toBe('Run finished');
+            expect(readContentProps()?.usageLabel).toContain('150');
+        });
+        expect(counts.slice(0, -1)).toEqual([
+            { kind: 'progress', cursor: 10, revision: 2, summaries: 1, exact: 0, history: 1, attention: 0 },
+            { kind: 'progress', cursor: 11, revision: 3, summaries: 1, exact: 0, history: 1, attention: 0 },
+            { kind: 'attention', cursor: 12, revision: 4, summaries: 1, exact: 0, history: 1, attention: 1 },
+            { kind: 'newer-row', cursor: 13, revision: 6, summaries: 1, exact: 0, history: 1, attention: 1 },
+            { kind: 'missed', cursor: 14, revision: 7, summaries: 1, exact: 0, history: 1, attention: 1 },
+            { kind: 'reconnect', cursor: 15, revision: 8, summaries: 1, exact: 0, history: 1, attention: 1 },
+        ]);
+        expect(counts.at(-1)).toMatchObject({ kind: 'finished', revision: 9, history: 1, attention: 1 });
+        expect(counts.at(-1)?.exact).toBeGreaterThan(0);
+    });
+
     it('retires a continuation failure and its late response when this mounted screen changes Runs', async () => {
         const first = createWorkflowInvocationIndexFixture({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', memberOrdinal: '0', sequence: '0' });
         const screen = await renderPagedRunScreen({ history: [first], historyNextCursor: 'history-2' });

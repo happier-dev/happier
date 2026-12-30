@@ -596,7 +596,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
      */
     const [loadAttempt, setLoadAttempt] = React.useState(0);
     const [invocationInvalidationToken, setInvocationInvalidationToken] = React.useState(0);
-    const summaryInvalidationRef = React.useRef<'materialized' | 'refresh' | null>(null);
+    const summaryInvalidationRef = React.useRef<number | null | 'refresh' | undefined>(undefined);
     const [view, setView] = React.useState<WorkflowRunDetailView>('flow');
     // Undefined has not chosen a step yet; null is the person's explicit close.
     const [invocationSelection, setSelectedInvocationId] = React.useState<string | null | undefined>(requestedInvocationId ?? undefined);
@@ -785,12 +785,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             isVisibleWindowLoaded: () => true,
             readNotCurrent: () => loadedDetailRef.current?.contentIdentity !== contentIdentity,
             invalidate: ({ summaryCurrent, attentionUnchanged }) => {
-                summaryInvalidationRef.current = summaryCurrent ? 'materialized' : 'refresh';
+                summaryInvalidationRef.current = summaryCurrent
+                    ? getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.summary?.revision ?? null
+                    : 'refresh';
                 if (!attentionUnchanged) attentionRefreshNeededRef.current = true;
                 setInvocationInvalidationToken((token) => token + 1);
             },
         });
-        return () => { summaryInvalidationRef.current = null; unsubscribe(); };
+        return () => { summaryInvalidationRef.current = undefined; unsubscribe(); };
     }, [accountLifetime, activeLifetime, accountScopeKey, activelyViewed, runId, demandedSourceArtifactId]);
 
     React.useEffect(() => () => {
@@ -801,16 +803,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         if (!activelyViewed || runId === null) return;
         const lifetime = accountLifetime;
         if (lifetime === null) return;
-        // This observation belongs to one invalidation, never a later focus or retry.
+        // Consume the wake once and apply its Attention hint only to the materialized revision.
         const summaryInvalidation = summaryInvalidationRef.current;
-        summaryInvalidationRef.current = null;
+        summaryInvalidationRef.current = undefined;
         const failureReadUnfinished = firstFailedReadRef.current?.signal.aborted === true;
-        const reopeningUnfinishedFailure = failureReadUnfinished && summaryInvalidation === null && pendingRefreshRevision === null;
+        const reopeningUnfinishedFailure = failureReadUnfinished && summaryInvalidation === undefined && pendingRefreshRevision === null;
         // Recording a completed revision clears pendingRefreshRevision. That
         // transition acknowledges the load; it is not another read request.
-        if (!failureReadUnfinished && summaryInvalidation === null && pendingRefreshRevision === null
+        if (!failureReadUnfinished && summaryInvalidation === undefined && pendingRefreshRevision === null
             && loadedDetail?.contentIdentity === contentIdentity) return;
-        if (!reopeningUnfinishedFailure && (summaryInvalidation !== 'materialized' || pendingRefreshRevision !== null)) attentionRefreshNeededRef.current = true;
+        if (!reopeningUnfinishedFailure && summaryInvalidation !== observedRevision) attentionRefreshNeededRef.current = true;
         const requestScopeKey = contentIdentity;
         /**
          * A background invalidation restates what changed; it does not reopen
@@ -867,8 +869,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 void backgroundHistory?.catch(() => undefined);
                 void backgroundAttention?.catch(() => undefined);
                 const knownTerminalTransition = isBackgroundRefresh && loadedDetail.terminal === false && observedTerminal;
-                if (isBackgroundRefresh && !reopeningUnfinishedFailure && !knownTerminalTransition && summaryInvalidation !== 'materialized'
-                    && (summaryInvalidation === 'refresh' || pendingRefreshRevision === null)) {
+                if (isBackgroundRefresh && !reopeningUnfinishedFailure && !knownTerminalTransition
+                    && (summaryInvalidation === 'refresh' || (summaryInvalidation === undefined && pendingRefreshRevision === null))) {
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 }
