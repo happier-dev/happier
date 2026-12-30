@@ -1670,6 +1670,7 @@ export const ca = {
     deployments_environments_maintenance_set: "Activa o desactiva la pàgina de manteniment",
     deployment_version_save: "Desa una versió del desplegament",
     deployment_version_start: "Inicia una prova amb visitants",
+    deployment_version_pause: "Posa en pausa una prova amb visitants",
     deployment_version_stop: "Atura una prova amb visitants",
     deployment_version_keep: "Conserva la versió provada",
     deployment_version_turnOff: "Desactiva una versió del desplegament",

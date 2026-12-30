@@ -1670,6 +1670,7 @@ export const de = {
     deployments_environments_maintenance_set: "Wartungsseite ein- oder ausschalten",
     deployment_version_save: "Deployment-Version speichern",
     deployment_version_start: "Test mit Besuchern starten",
+    deployment_version_pause: "Test mit Besuchern pausieren",
     deployment_version_stop: "Test mit Besuchern beenden",
     deployment_version_keep: "Getestete Version behalten",
     deployment_version_turnOff: "Deployment-Version ausschalten",

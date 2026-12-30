@@ -209,6 +209,15 @@ export type VisitorVersionsCopy = Readonly<{
     changeSharesHint: string;
     shareHint: string;
     stopHint: string;
+    pause: string;
+    pauseHint: string;
+    goOn: string;
+    goOnHint: string;
+    paused: string;
+    pausedLine: string;
+    stillEnds: string;
+    histPaused: string;
+    histResumed: string;
     overUntilYouChoose: string;
     moreAWeek: string;
     moreIfItStays: string;
@@ -433,6 +442,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),
             stoppedLine: fillTranslation<{ when: string }>(copy.stoppedLine),
             giveTo: fillTranslation<{ count: number }>(copy.giveTo),
+            stillEnds: fillTranslation<{ day: string }>(copy.stillEnds),
             giveUsAnd: fillTranslation<{ name: string }>(copy.giveUsAnd),
             pullShare: fillTranslation<{ count: number }>(copy.pullShare),
             testDecides: fillTranslation<{ environment: string }>(copy.testDecides),

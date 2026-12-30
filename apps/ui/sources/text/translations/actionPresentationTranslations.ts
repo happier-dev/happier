@@ -1686,6 +1686,7 @@ const en = {
         deployments_environments_maintenance_set: "Turn on or off the maintenance page",
         deployment_version_save: "Save deployment version",
         deployment_version_start: "Start test with visitors",
+        deployment_version_pause: "Pause a test with visitors",
         deployment_version_stop: "Stop test with visitors",
         deployment_version_keep: "Keep tested version",
         deployment_version_turnOff: "Turn off deployment version",

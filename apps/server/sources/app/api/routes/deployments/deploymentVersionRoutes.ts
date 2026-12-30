@@ -1,11 +1,11 @@
 import { z } from 'zod/mini';
 import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
-    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
     DeploymentActionFailureV1Schema,
     DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionSaveInputV1Schema,
-    DeploymentVersionStartInputV1Schema, DeploymentVersionStopInputV1Schema, DeploymentVersionKeepInputV1Schema,
+    DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema, DeploymentVersionKeepInputV1Schema,
     DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema, DeploymentVersionWriteResultV1Schema,
     deploymentVersionWriteHttpPathV1,
 } from '@happier-dev/protocol';
@@ -73,6 +73,7 @@ export function registerDeploymentVersionRoutes(app: Fastify, status: FailureSta
     }
     write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DeploymentVersionSaveInputV1Schema, input => ({ kind: 'save', input }));
     write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, DeploymentVersionStartInputV1Schema, input => ({ kind: 'start', input }));
+    write(DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DeploymentVersionPauseInputV1Schema, input => ({ kind: 'pause', input }));
     write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DeploymentVersionStopInputV1Schema, input => ({ kind: 'stop', input }));
     write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DeploymentVersionKeepInputV1Schema, input => ({ kind: 'keep', input }));
     write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DeploymentVersionTurnOffInputV1Schema, input => ({ kind: 'turnOff', input }));

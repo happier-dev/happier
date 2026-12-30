@@ -25,7 +25,7 @@ import { TestNumbers } from './TestNumbers';
 import { moreAWeek, measureOf, readingTrouble, testAnswer, visitorsPerWeek, type DeploymentTestReading } from './testReading';
 import { TestSteps, testSteps } from './TestSteps';
 import { KeptBand } from './KeptBand';
-import { choiceByResults, testDayWords, testDaysRun, testProgressWords } from './testNow';
+import { choiceByResults, testDayWords, testDaysRun, testPaused, testProgressWords } from './testNow';
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
 import { testVersionChoices } from './testVersionChoices';
 import { useVersionEffect } from './useVersionEffect';
@@ -54,7 +54,7 @@ const NO_LINKS: readonly never[] = [];
 export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, readOnly = false, nowMs, onBack, onStart, onAnotherRound, onChangeShares, onTellMe, onShare, onTakeOut, links = NO_LINKS, onTurnOnInsights, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     version: DeploymentVersionView;
-    actions: Pick<DeploymentVersionActions, 'stop' | 'keep' | 'turnOff'>;
+    actions: Pick<DeploymentVersionActions, 'pause' | 'stop' | 'keep' | 'turnOff'>;
     /** Insights counts in this Environment. */
     counted: boolean;
     /** The newest reading; null when nothing was counted yet. */
@@ -107,12 +107,15 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const answer = inTest || awaitingClose ? null : found;
     const over = answer !== null || kept !== null || stopped || choose;
     const running = inTest;
-    const takesNew = test?.state === 'running';
+    const paused = testPaused(test);
+    const beforeLastDay = test?.state === 'running';
+    const takesNew = beforeLastDay && !paused;
     const percents = React.useMemo(() => choices.map((choice) => running
         ? test?.shares.find((share) => share.versionId === choice.id)?.percent ?? 0
         : kept ? (choice.id === kept.id ? 100 : 0) : choice.original ? 100 : 0), [choices, kept, running, test]);
-    // After the last day for new visitors, new ones get today's version while the others keep theirs.
+    // Paused, and after the last day for new visitors, new ones get today's version while the others keep theirs.
     const arriving = React.useMemo(() => running && !takesNew ? choices.map((choice) => choice.original ? 100 : 0) : percents, [choices, percents, running, takesNew]);
+    const setPaused = (enrollmentPaused: boolean) => void run('pause', () => actions.pause({ environmentId, key, expectedRevision: revision, enrollmentPaused }));
     const endTest = React.useCallback(() => run('stop', () => actions.stop({ environmentId, key, expectedRevision: revision })), [actions, environmentId, key, revision, run]);
     const stop = React.useCallback(async () => {
         const confirmed = await Modal.confirm(t('visitorVersions.stopTitle'), t('visitorVersions.stopBody'), {
@@ -184,7 +187,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
             ...(reading ? [came < 100 ? t('visitorVersions.firstVisitors') : t('visitorVersions.peopleSoFar', { people: formatWithCachedNumberFormatter(Math.round(came / 100) * 100) }),
                 test?.resultOnMs ? t('visitorVersions.chanceUntil', { result: formatDay(test.resultOnMs) }) : t('visitorVersions.chance'),
                 ...(reading.comparison.cohorts.some((cohort) => cohort.versions.some((entry) => entry.waiting > 0)) ? [t('visitorVersions.stripedDays')] : [])] : []),
-            ...(!takesNew ? reading ? [] : [t('visitorVersions.newGetToday')] : [test?.newVisitorsUntilMs ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs) }) : t('visitorVersions.keepsTheirs')]),
+            ...(!beforeLastDay ? reading ? [] : [t('visitorVersions.newGetToday')] : [test?.newVisitorsUntilMs ? t(version.testReading?.decision === 'automatic' ? 'visitorVersions.afterLastDayResults' : 'visitorVersions.afterLastDay', { last: formatDay(test.newVisitorsUntilMs) }) : t('visitorVersions.keepsTheirs')]),
         ].join(' ') });
         const limits = reading?.comparison.limits ?? [];
         if (reading && limits.length > 0 && limits.every((limit) => limit.contrasts.length > 0 && limit.contrasts.every((contrast) => contrast.judgment === 'within'))) {
@@ -202,8 +205,10 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const shareRow: PageHeaderMenuAction = { id: 'share', category: 'test', icon: 'link', testID: 'visitor-test.share', title: t('visitorVersions.shareTest'), subtitle: t('visitorVersions.shareHint'), onSelect: () => onShare?.() };
     const stopRow: PageHeaderMenuAction = { id: 'stop', category: 'stop', icon: 'stop', testID: 'visitor-test.stop', title: t('visitorVersions.stop'), subtitle: t('visitorVersions.stopHint'), loading: busy === 'stop', onSelect: () => void stop() };
     if (readOnly) { if (onShare) menu.push(shareRow); } else if (running) {
-        if (onChangeShares && takesNew) menu.push({ id: 'shares', category: 'test', icon: 'sliders-horizontal', testID: 'visitor-test.shares', title: t('visitorVersions.changeShares'), subtitle: t('visitorVersions.changeSharesHint'), onSelect: onChangeShares });
-        if (onTellMe && counted && !test?.countedCloseUnavailable && phone) menu.push({ id: 'tell', category: 'test', icon: 'bell', testID: 'visitor-test.tell', title: t('visitorVersions.tellMe'), onSelect: onTellMe });
+        if (onChangeShares && beforeLastDay) menu.push({ id: 'shares', category: 'test', icon: 'sliders-horizontal', testID: 'visitor-test.shares', title: t('visitorVersions.changeShares'), subtitle: t('visitorVersions.changeSharesHint'), onSelect: onChangeShares });
+        if (beforeLastDay) menu.push(paused ? { id: 'pause', category: 'test', icon: 'play', testID: 'visitor-test.goOn', title: t('visitorVersions.goOn'), subtitle: t('visitorVersions.goOnHint'), loading: busy === 'pause', onSelect: () => setPaused(false) }
+            : { id: 'pause', category: 'test', icon: 'pause', testID: 'visitor-test.pause', title: t('visitorVersions.pause'), subtitle: t('visitorVersions.pauseHint'), loading: busy === 'pause', onSelect: () => setPaused(true) });
+        if (onTellMe && counted && !test?.countedCloseUnavailable && (phone || paused)) menu.push({ id: 'tell', category: 'test', icon: 'bell', testID: 'visitor-test.tell', title: t('visitorVersions.tellMe'), onSelect: onTellMe });
         if (onShare) menu.push(shareRow);
         // Nobody has to wait for numbers or a date to keep a version.
         for (const [index, choice] of choices.entries()) {
@@ -229,6 +234,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                     description={status} actionsPlacement="page"
                     {...(readOnly ? {} : running
                         ? phone ? { actions: <PageHeaderMenu testID="visitor-test.menu" actions={menu} triggerLabel={t('visitorVersions.changeIt')} /> }
+                            : paused ? { primaryAction: { title: t('visitorVersions.goOn'), testID: 'visitor-test.goOnNow', loading: busy === 'pause', onPress: () => setPaused(false) } }
                             : onTellMe && counted && !test?.countedCloseUnavailable ? { actions: <RoundButton testID="visitor-test.tell" display="secondary" leading={<Icon name="bell" size={14} />} title={t('visitorVersions.tellMe')} onPress={onTellMe} /> } : {}
                         : over ? {}
                         : { primaryAction: { title: t('visitorVersions.start'), testID: 'visitor-test.start', onPress: onStart } })}

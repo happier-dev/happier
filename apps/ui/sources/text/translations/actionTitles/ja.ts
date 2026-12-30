@@ -1670,6 +1670,7 @@ export const ja = {
     deployments_environments_maintenance_set: "メンテナンスページの表示を切り替える",
     deployment_version_save: "デプロイのバージョンを保存",
     deployment_version_start: "訪問者とのテストを開始",
+    deployment_version_pause: "訪問者とのテストを一時停止",
     deployment_version_stop: "訪問者とのテストを停止",
     deployment_version_keep: "テストしたバージョンを残す",
     deployment_version_turnOff: "デプロイのバージョンをオフにする",

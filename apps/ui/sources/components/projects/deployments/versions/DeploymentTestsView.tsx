@@ -17,7 +17,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { testAnswer, type DeploymentTestReading } from './testReading';
 import { DoneTestRow, ReadyTestCard, RunningTestCard, WaitingTestCard } from './TestListCards';
-import { testProgressWords, testWaits } from './testNow';
+import { testPaused, testProgressWords, testWaits } from './testNow';
 import { TestRow } from './TestRow';
 import { VersionsEmpty } from './VersionsEmpty';
 import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from './versionWords';
@@ -37,6 +37,7 @@ export function deploymentTestEntries(changes: readonly DeploymentChangeView[], 
 function useStateLine(nowMs: number, row: boolean) {
     return React.useCallback((version: DeploymentVersionView): string => {
         const { test, changedAtMs } = version;
+        if (testPaused(test)) return t('visitorVersions.paused');
         if (test && versionTestRuns(version)) return testProgressWords(test, nowMs, row) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? changedAtMs, nowMs) });
         if (test?.state === 'stopped') return t('visitorVersions.histStopped');
         if (test?.state === 'kept') {

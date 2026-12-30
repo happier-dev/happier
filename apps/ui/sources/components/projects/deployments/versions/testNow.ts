@@ -16,6 +16,11 @@ export function versionNow(version: DeploymentVersionView, nowMs: number): Deplo
     return test === version.test ? version : { ...version, test };
 }
 
+/** Nobody new comes in until somebody presses Go on; the test's dates stay. */
+export function testPaused(test: DeploymentVersionTestView | null): boolean {
+    return test?.state === 'running' && test.enrollmentPaused === true;
+}
+
 /** What the finished numbers did by themselves, for a test started with "By the results"; null when a person decides. */
 export function choiceByResults(test: DeploymentVersionTestView | null): 'kept' | 'nothingKept' | null {
     const choice = test?.reading?.state === 'settled' ? test.reading.choice : null;
@@ -29,11 +34,13 @@ export function testWaits(test: DeploymentVersionTestView | null): boolean {
 }
 
 const DAY_MS = 86_400_000;
+const weekdayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 export const testDayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
 
 /** How far a running test is and when it ends: "9 of 28 days. New visitors until 9 June, result on 16 June." A row says only how far. Null without dates. */
 export function testProgressWords(test: DeploymentVersionTestView, nowMs: number, row = false): string | null {
     const { startedAtMs, newVisitorsUntilMs: until, resultOnMs } = test;
+    if (testPaused(test)) return [t('visitorVersions.pausedLine'), ...(until === null ? [] : [t('visitorVersions.stillEnds', { day: weekdayWords(until) })])].join(' ');
     if (startedAtMs === null || until === null || resultOnMs === null) return null;
     const last = testDayWords(until), result = testDayWords(resultOnMs);
     if (nowMs >= until) return row ? t('visitorVersions.untilWithResult', { last: result }) : t('visitorVersions.lastVisitorsLine', { last, result });

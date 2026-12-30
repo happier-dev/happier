@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+import { testPaused } from './testNow';
 import type { DeploymentTestReading, TestAnswer } from './testReading';
 import { visitorsPerWeek } from './testReading';
 import { VersionFigure } from './VersionFigure';
@@ -27,9 +28,9 @@ const otherThan = (version: DeploymentVersionView, front: DeploymentVersionChoic
 /** A test that runs: the versions large, how many get each and what they brought so far. */
 export const RunningTestCard = React.memo(function RunningTestCard({ change, version, reading, words, onOpen }: Entry) {
     const { theme } = useUnistyles();
-    const running = version.test?.state === 'running';
+    const running = version.test?.state === 'running' && !testPaused(version.test);
     const shares = React.useMemo(() => version.choices.map((choice) => version.test?.shares.find((share) => share.versionId === choice.id)?.percent ?? 0), [version]);
-    // After the last day for new visitors everybody new gets the original.
+    // Paused, and after the last day for new visitors, everybody new gets the original.
     const arriving = React.useMemo(() => running ? shares : version.choices.map((choice) => choice.original ? 100 : 0), [running, shares, version]);
     const line = React.useCallback((_: unknown, index: number): VersionLaneLine | null => reading ? null : shareLine(shares[index]!, running), [reading, running, shares]);
     const below = React.useMemo(() => reading ? (choice: DeploymentVersionChoiceView, _: number, widthPx: number) => (

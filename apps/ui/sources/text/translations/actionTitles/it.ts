@@ -1670,6 +1670,7 @@ export const it = {
     deployments_environments_maintenance_set: "Attiva o disattiva la pagina di manutenzione",
     deployment_version_save: "Salva una versione della distribuzione",
     deployment_version_start: "Avvia un test con i visitatori",
+    deployment_version_pause: "Metti in pausa un test con i visitatori",
     deployment_version_stop: "Interrompi un test con i visitatori",
     deployment_version_keep: "Mantieni la versione testata",
     deployment_version_turnOff: "Disattiva una versione della distribuzione",

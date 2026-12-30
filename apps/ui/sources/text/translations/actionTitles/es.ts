@@ -1670,6 +1670,7 @@ export const es = {
     deployments_environments_maintenance_set: "Activar o desactivar la página de mantenimiento",
     deployment_version_save: "Guardar una versión del despliegue",
     deployment_version_start: "Iniciar una prueba con visitantes",
+    deployment_version_pause: "Pausar una prueba con visitantes",
     deployment_version_stop: "Detener una prueba con visitantes",
     deployment_version_keep: "Conservar la versión probada",
     deployment_version_turnOff: "Desactivar una versión del despliegue",

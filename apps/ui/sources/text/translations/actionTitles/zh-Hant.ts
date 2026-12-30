@@ -1670,6 +1670,7 @@ export const zhHant = {
     deployments_environments_maintenance_set: "開啟或關閉維護頁面",
     deployment_version_save: "儲存部署版本",
     deployment_version_start: "開始訪客測試",
+    deployment_version_pause: "暫停訪客測試",
     deployment_version_stop: "停止訪客測試",
     deployment_version_keep: "保留測試過的版本",
     deployment_version_turnOff: "關閉部署版本",

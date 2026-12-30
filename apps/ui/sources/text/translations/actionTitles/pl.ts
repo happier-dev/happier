@@ -1670,6 +1670,7 @@ export const pl = {
     deployments_environments_maintenance_set: "Włącz lub wyłącz stronę konserwacyjną",
     deployment_version_save: "Zapisz wersję wdrożenia",
     deployment_version_start: "Rozpocznij test z odwiedzającymi",
+    deployment_version_pause: "Wstrzymaj test z odwiedzającymi",
     deployment_version_stop: "Zatrzymaj test z odwiedzającymi",
     deployment_version_keep: "Zachowaj przetestowaną wersję",
     deployment_version_turnOff: "Wyłącz wersję wdrożenia",

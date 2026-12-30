@@ -8,7 +8,7 @@ import {
     type DeploymentVersionAudienceFactsV1, type DeploymentVersionExplanationInputV1Schema,
     type DeploymentVersionAnswerInputV1, type DeploymentVersionAnswerV1, type DeploymentVersionListResultV1Schema, type DeploymentVersionServingV1,
     type DeploymentVersionKeepInputV1Schema, type DeploymentVersionListInputV1Schema, type DeploymentVersionSaveInputV1Schema,
-    type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema,
+    type DeploymentVersionPauseInputV1Schema, type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema,
 } from '@happier-dev/protocol';
 import type { z } from 'zod';
 import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
@@ -50,6 +50,7 @@ import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentsInTx, re
 export type DeploymentVersionChange =
     | { kind: 'save'; input: z.infer<typeof DeploymentVersionSaveInputV1Schema> }
     | { kind: 'start'; input: z.infer<typeof DeploymentVersionStartInputV1Schema> }
+    | { kind: 'pause'; input: z.infer<typeof DeploymentVersionPauseInputV1Schema> }
     | { kind: 'stop' | 'turnOff'; input: z.infer<typeof DeploymentVersionStopInputV1Schema> }
     | { kind: 'keep'; input: z.infer<typeof DeploymentVersionKeepInputV1Schema> }
     | { kind: 'setAudience'; input: z.infer<typeof DeploymentVersionSetAudienceInputV1Schema> };
@@ -169,6 +170,11 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
                 newVisitorsUntilMs, resultOnMs, state: 'running', endedAtMs: null, keptVersionId: null,
             } };
         }
+        case 'pause': {
+            if (test?.state !== 'running') return null;
+            const { enrollmentPaused: _previousPause, ...running } = test;
+            return { ...serving, test: change.input.enrollmentPaused ? { ...running, enrollmentPaused: true } : running };
+        }
         case 'stop':
         case 'turnOff':
             if (change.kind === 'stop' && test?.state !== 'running' && test?.state !== 'finished') return null;
@@ -181,8 +187,9 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
 function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: string, nowMs: number): DeploymentVersionServingV1 | null {
     const test = serving.test;
     if ((test?.state !== 'running' && test?.state !== 'finished') || !test.shares.some(share => share.versionId === versionId)) return null;
+    const { enrollmentPaused: _previousPause, ...settled } = test;
     return { ...serving, rules: serving.rules.map(rule => rule.id === test.ruleId ? { ...rule, versionId, off: false } : rule),
-        test: { ...test, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
+        test: { ...settled, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
 }
 
 export async function changeDeploymentVersion(actor: string, authentication: DeploymentAuthentication, change: DeploymentVersionChange) {
@@ -365,6 +372,7 @@ function historyKind(kind: DeploymentVersionChange['kind'], current: DeploymentV
     serving: DeploymentVersionServingV1): DeploymentVersionHistoryKindV1 {
     if (!current) return 'created';
     if (kind === 'start') return 'started';
+    if (kind === 'pause') return serving.test?.enrollmentPaused ? 'paused' : 'resumed';
     if (kind === 'stop') return 'stopped';
     if (kind === 'keep') return 'kept';
     if (kind === 'turnOff' || (current.rules.some(rule => !rule.off) && serving.rules.every(rule => rule.off))) return 'turnedOff';
@@ -504,9 +512,10 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
     const { choice, result } = reading;
     if (test?.state !== 'running' || test.allocationRevision !== result.allocationRevision || test.round !== result.round
         || test.id !== result.testId) return null;
+    const { enrollmentPaused: _previousPause, ...settled } = test;
     const next = choice.kind === 'keep'
         ? keepDeploymentVersion(serving, choice.versionId, nowMs)
-        : { ...serving, test: { ...test, state: 'finished' as const, endedAtMs: nowMs } };
+        : { ...serving, test: { ...settled, state: 'finished' as const, endedAtMs: nowMs } };
     if (!next) return null;
     const revision = row.revision + 1;
     const history = row.countedResults === null ? [] : DeploymentVersionCountedResultsV1Schema.parse(row.countedResults);

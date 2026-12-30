@@ -1670,6 +1670,7 @@ export const ru = {
     deployments_environments_maintenance_set: "Включить или выключить страницу обслуживания",
     deployment_version_save: "Сохранить версию развёртывания",
     deployment_version_start: "Начать тест с посетителями",
+    deployment_version_pause: "Приостановить тест с посетителями",
     deployment_version_stop: "Остановить тест с посетителями",
     deployment_version_keep: "Оставить проверенную версию",
     deployment_version_turnOff: "Отключить версию развёртывания",

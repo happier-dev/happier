@@ -1,11 +1,11 @@
 import {
     DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
-    DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
     DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
 } from '../../deployments/deploymentActionIdsV1.js';
 import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema,
-    DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionStopInputV1Schema,
+    DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema,
     DeploymentVersionKeepInputV1Schema, DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema,
     DeploymentVersionWriteResultV1Schema,
 } from '../../deployments/deploymentVersionsV1.js';
@@ -14,6 +14,7 @@ import { homeDomainActionRow } from './homeDomainRow.js';
 const writePaths = {
     [DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1]: 'save',
     [DEPLOYMENT_VERSION_START_ACTION_ID_V1]: 'start',
+    [DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1]: 'pause',
     [DEPLOYMENT_VERSION_STOP_ACTION_ID_V1]: 'stop',
     [DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1]: 'keep',
     [DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1]: 'turn-off',
@@ -41,6 +42,12 @@ export function deploymentVersionActionSpecsV1() {
             ...versionWrite, id: DEPLOYMENT_VERSION_START_ACTION_ID_V1, title: 'Start test with visitors', description: 'Start test with visitors',
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'start'],
             inputSchema: DeploymentVersionStartInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+        }), approvalScope: 'environment' as const },
+        { ...homeDomainActionRow({
+            ...versionWrite, id: DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,
+            title: 'Pause a test with visitors', description: 'Stop letting new visitors into a running test, or let them in again',
+            path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'pause'],
+            inputSchema: DeploymentVersionPauseInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
         }), approvalScope: 'environment' as const },
         { ...homeDomainActionRow({
             ...versionWrite, id: DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, title: 'Stop test with visitors', description: 'Stop test with visitors',

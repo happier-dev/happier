@@ -18,6 +18,8 @@ function historyWords({ kind, audience }: DeploymentVersionHistoryView): string 
     switch (kind) {
         case 'created': return t('visitorVersions.histCreated');
         case 'started': return t('visitorVersions.histStarted');
+        case 'paused': return t('visitorVersions.histPaused');
+        case 'resumed': return t('visitorVersions.histResumed');
         case 'stopped': return t('visitorVersions.histStopped');
         case 'turnedOff': return t('visitorVersions.histOff');
         case 'kept': return t('visitorVersions.histKept');

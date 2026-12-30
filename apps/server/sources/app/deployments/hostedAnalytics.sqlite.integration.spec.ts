@@ -24,7 +24,10 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,
+    signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
@@ -510,7 +513,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim'] as const)('closes counted versions: %s', async mode => {
+    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'save a private draft after claim', 'finish while enrollment is paused'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const autoKeep = mode === 'keep the winner';
@@ -592,7 +595,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const moved = mode === 'finish after a worker restarts';
         const closeAt = evidenceEndsAt + (moved ? 30_000 : 0);
         const changesDraft = mode === 'save a private draft after claim';
-        const runningRevision = moved || changesDraft ? 3 : 2;
+        const pauses = mode === 'finish while enrollment is paused';
+        const runningRevision = pauses ? 7 : moved || changesDraft ? 3 : 2;
         if (moved) {
             const changeDates = await write('start', { ...startRequest, expectedRevision: 2, resultOnMs: closeAt });
             expect(changeDates.statusCode, changeDates.body).toBe(200);
@@ -651,12 +655,70 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const pass = () => runAutomationScheduleWorkerPass({ now: new Date() });
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
+            const earlierB = versions.get('b')![0]!;
+            if (pauses) {
+                vi.setSystemTime(enrollmentEndsAt - 1);
+                const setPause = (expectedRevision: number, enrollmentPaused: boolean) => {
+                    const bound = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,
+                        { serverId, environmentId: f.environmentId, key, expectedRevision, enrollmentPaused });
+                    return app.inject({ method: 'POST', url: bound.path, headers, payload: bound.body as object });
+                };
+                const firstPause = await setPause(2, true);
+                expect(firstPause.statusCode, firstPause.body).toBe(200);
+                expect(firstPause.json()).toMatchObject({ environmentId: f.environmentId, key, revision: 3 });
+
+                // The same old answer request and pin work across a publication revision change.
+                const fresh = async () => {
+                    const response = await answer('new-visitor');
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.headers['cache-control']).toBe('private, no-store');
+                    return response.json().versions[0];
+                };
+                const unassigned = await fresh();
+                expect(unassigned).toMatchObject({ versionId: 'a', revision: 3 });
+                expect(unassigned).not.toHaveProperty('assignment');
+                expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
+                    .toMatchObject({ versionId: 'b', revision: 3, assignment: earlierB });
+                const stale = await setPause(2, false);
+                expect(stale.statusCode, stale.body).toBe(409);
+
+                const resumed = await setPause(3, false);
+                expect(resumed.statusCode, resumed.body).toBe(200);
+                expect(await fresh()).toHaveProperty('assignment');
+                vi.setSystemTime(enrollmentEndsAt);
+                const late = await setPause(4, true);
+                expect(late.statusCode, late.body).toBe(200);
+                const resumedLate = await setPause(5, false);
+                expect(resumedLate.statusCode, resumedLate.body).toBe(200);
+                expect(await fresh()).not.toHaveProperty('assignment');
+                // Leave this test paused through the actual scheduled close.
+                const pausedForClose = await setPause(6, true);
+                expect(pausedForClose.statusCode, pausedForClose.body).toBe(200);
+                const history = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${f.environmentId}/versions/history`, headers, payload: { serverId, key } });
+                expect(history.statusCode, history.body).toBe(200);
+                expect(history.json().items.slice(0, 5).map((item: { kind: string }) => item.kind))
+                    .toEqual(['paused', 'resumed', 'paused', 'resumed', 'paused']);
+                const paused = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers, payload: { serverId, projectSourceId: f.sourceId } });
+                expect(paused.statusCode, paused.body).toBe(200);
+                const legacyServing = DeploymentVersionServingV1Schema.extend({
+                    test: DeploymentVersionTestV1Schema.omit({ enrollmentPaused: true }).nullable(),
+                });
+                expect(legacyServing.safeParse(internal.serving).success).toBe(true);
+                const pausedRow = paused.json().items.find((item: { key?: string }) => item.key === key);
+                expect(legacyServing.safeParse(pausedRow?.serving).success).toBe(false);
+                expect(pausedRow).toEqual(expect.objectContaining({ key, revision: 7,
+                    serving: expect.objectContaining({ test: expect.objectContaining({
+                        enrollmentPaused: true, newVisitorsUntilMs: enrollmentEndsAt, resultOnMs: evidenceEndsAt,
+                        allocationRevision: 2, shares: startRequest.shares,
+                    }) }) }));
+            }
             vi.setSystemTime(enrollmentEndsAt);
             expect(await pass()).toMatchObject({ failed: false, progressed: false });
             expect(await claim('enrollment')).toBeNull();
             expect((await answer('new-visitor')).json().versions[0]).toMatchObject({ versionId: 'a' });
             expect((await answer('new-visitor')).json().versions[0]).not.toHaveProperty('assignment');
-            const earlierB = versions.get('b')![0]!;
             expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0]).toMatchObject({ versionId: 'b' });
 
             if (moved) {

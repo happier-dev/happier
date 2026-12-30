@@ -1,4 +1,4 @@
-import type { DeploymentVersionDraftV1, DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { PreparedTestStart } from './testStartComparison';
 import type { DeploymentVersionAudienceView, DeploymentVersionDraftView, DeploymentVersionValueView } from '@happier-dev/deployments';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -18,7 +18,7 @@ export type DeploymentVersionHistoryView = Readonly<{
     id: string;
     atMs: number;
     byName: string | null;
-    kind: 'created' | 'started' | 'stopped' | 'audience' | 'turnedOff' | 'kept' | 'value' | 'other';
+    kind: DeploymentVersionHistoryKindV1;
     audience: DeploymentVersionAudienceView | null;
 }>;
 
@@ -54,6 +54,8 @@ export type DeploymentVersionActions = Readonly<{
     start(input: Readonly<{ environmentId: string; key: string; expectedRevision: number;
         shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; ruleId?: string;
         counted?: Readonly<{ kind: 'hosted'; plan: PreparedTestStart; privateDraft: DeploymentVersionDraftV1 }> }>): Promise<DeploymentVersionEffectResult>;
+    /** Lets nobody new into a running test, or lets them in again; its dates stay. */
+    pause(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; enrollmentPaused: boolean }>): Promise<DeploymentVersionEffectResult>;
     stop(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;
     keep(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; versionId: string }>): Promise<DeploymentVersionEffectResult>;
     turnOff(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }>): Promise<DeploymentVersionEffectResult>;

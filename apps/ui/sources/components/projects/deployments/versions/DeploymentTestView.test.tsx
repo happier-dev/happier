@@ -32,6 +32,7 @@ vi.mock('../useDeploymentProject', async (importOriginal) => ({
 
 const { t } = await import('@/text');
 const { DeploymentDraftView } = await import('./DeploymentDraftView');
+const { DeploymentTestsView } = await import('./DeploymentTestsView');
 const { DeploymentTestView } = await import('./DeploymentTestView');
 const { openTestStart } = await import('./openTestStart');
 const { TestStartPlan } = await import('./TestStartPlan');
@@ -199,6 +200,28 @@ describe('a test with visitors', () => {
         await offers(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
         expect(screen.findByTestId('visitor-test.stay')).toBeNull();
         expect(screen.findByTestId('visitor-versions.note.trouble')).not.toBeNull();
+    });
+
+    it('lets nobody new in while it is paused, says when it still ends, and goes on with one press until its last day', async () => {
+        const pause = vi.fn<DeploymentVersionActions['pause']>(async () => ({ status: 'done' }));
+        const press = { environmentId: 'env-production', key: 'signup-page', expectedRevision: 1 };
+        const screen = await show(running, 'collecting', { pause });
+        await choose(screen, 'visitor-test.menu.trigger', 'visitor-test.pause');
+        expect(pause).toHaveBeenLastCalledWith({ ...press, enrollmentPaused: true });
+        standardCleanup();
+        const paused: DeploymentVersionView = { ...running, test: { ...running.test!, enrollmentPaused: true } };
+        const waiting = await show(paused, 'collecting', { pause });
+        expect(waiting.getTextContent()).toContain(t('visitorVersions.pausedLine'));
+        await waiting.pressByTestIdAsync('visitor-test.goOnNow');
+        expect(pause).toHaveBeenLastCalledWith({ ...press, enrollmentPaused: false });
+        standardCleanup();
+        const list = await renderScreen(<DeploymentTestsView entries={[{ change, version: paused }]} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+        expect(list.getTextContent()).toContain(t('visitorVersions.paused'));
+        expect(list.getTextContent()).not.toContain(t('visitorVersions.pausedLine'));
+        standardCleanup();
+        const later = await show(versionNow(paused, paused.test!.newVisitorsUntilMs!), 'collecting', { pause });
+        expect(later.findByTestId('visitor-test.goOnNow')).toBeNull();
+        expect(later.getTextContent()).not.toContain(t('visitorVersions.pausedLine'));
     });
 
     it('compares against the version kept for the default rule', async () => {

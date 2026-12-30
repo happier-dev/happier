@@ -52,13 +52,12 @@ export function turnOffDeploymentVersionServing(
     serving: DeploymentVersionServingV1, nowMs: number, scope: 'tested' | 'all',
 ): DeploymentVersionServingV1 {
     const { test } = serving;
-    const running = test?.state === 'running' || test?.state === 'finished' ? test : null;
-    return {
-        ...serving,
-        rules: serving.rules.map(rule => scope === 'all' || !running || rule.id === running.ruleId
-            ? { ...rule, off: true } : rule),
-        test: running ? { ...running, state: 'stopped', endedAtMs: nowMs, keptVersionId: null } : test,
-    };
+    const active = test?.state === 'running' || test?.state === 'finished' ? test : null;
+    const rules = serving.rules.map(rule => scope === 'all' || !active || rule.id === active.ruleId
+        ? { ...rule, off: true } : rule);
+    if (!active) return { ...serving, rules };
+    const { enrollmentPaused: _previousPause, ...stopped } = active;
+    return { ...serving, rules, test: { ...stopped, state: 'stopped', endedAtMs: nowMs, keptVersionId: null } };
 }
 
 /** Removing the runtime turns off every audience and ends its running test. */

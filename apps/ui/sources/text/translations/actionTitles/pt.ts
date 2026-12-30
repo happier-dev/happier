@@ -1670,6 +1670,7 @@ export const pt = {
     deployments_environments_maintenance_set: "Ativar ou desativar página de manutenção",
     deployment_version_save: "Salvar versão da implantação",
     deployment_version_start: "Iniciar teste com visitantes",
+    deployment_version_pause: "Pausar um teste com visitantes",
     deployment_version_stop: "Parar teste com visitantes",
     deployment_version_keep: "Manter a versão testada",
     deployment_version_turnOff: "Desativar versão da implantação",

@@ -51,6 +51,7 @@ export type DeploymentVersionTestView = Readonly<{
     state: 'draft' | 'planned' | 'running' | 'lastVisitors' | 'decide' | 'stopped' | 'kept';
     startedAtMs: number | null;
     newVisitorsUntilMs: number | null;
+    enrollmentPaused?: true;
     resultOnMs: number | null;
     endedAtMs: number | null;
     keptVersionId: string | null;

@@ -1670,6 +1670,7 @@ export const zhHans = {
     deployments_environments_maintenance_set: "开启或关闭维护页面",
     deployment_version_save: "保存部署版本",
     deployment_version_start: "开始访客测试",
+    deployment_version_pause: "暂停访客测试",
     deployment_version_stop: "停止访客测试",
     deployment_version_keep: "保留测试过的版本",
     deployment_version_turnOff: "关闭部署版本",

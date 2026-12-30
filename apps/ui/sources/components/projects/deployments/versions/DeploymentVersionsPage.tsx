@@ -56,7 +56,7 @@ function useSettledActions(actions: DeploymentVersionActions, refresh: () => Pro
             else if (result.status !== 'changedMeanwhile') await refresh();
             return result;
         };
-        return { save: settled(actions.save), saveDraft: settled(actions.saveDraft), start: settled(actions.start), stop: settled(actions.stop), keep: settled(actions.keep),
+        return { save: settled(actions.save), saveDraft: settled(actions.saveDraft), start: settled(actions.start), pause: settled(actions.pause), stop: settled(actions.stop), keep: settled(actions.keep),
             turnOff: settled(actions.turnOff), setAudience: settled(actions.setAudience), keepOnPurpose: settled(actions.keepOnPurpose) };
     }, [actions, refresh, requestApproval]);
 }

@@ -38,6 +38,7 @@ const testTiming = { newVisitorsUntilMs: time.nullable(), resultOnMs: time.nulla
 export const DeploymentVersionTestV1Schema = z.object({
     id: identifier, ruleId: identifier, shares, allocationRevision: revision, round: revision,
     startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
+    enrollmentPaused: z.literal(true).optional(),
     endedAtMs: time.nullable(), keptVersionId: identifier.nullable(),
 }).strict();
 
@@ -180,6 +181,7 @@ export type DeploymentVersionCountedResultV1 = z.infer<typeof DeploymentVersionC
 export const DeploymentVersionStartInputV1Schema = z.object({
     ...writeFields, shares, ...testTiming, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
 }).strict();
+export const DeploymentVersionPauseInputV1Schema = z.object({ ...writeFields, enrollmentPaused: z.boolean() }).strict();
 export const DeploymentVersionStopInputV1Schema = z.object(writeFields).strict();
 export const DeploymentVersionKeepInputV1Schema = z.object({ ...writeFields, versionId: identifier }).strict();
 export const DeploymentVersionTurnOffInputV1Schema = DeploymentVersionStopInputV1Schema;
@@ -345,7 +347,9 @@ export function decideDeploymentVersionV1(
     if (!versionId) return selected(ordinary, reason, groupName);
     const previouslyAssigned = visitor.pins.some(pin => pin.testId === test.id && pin.visitorId === visitorId
         && pin.allocationRevision === test.allocationRevision && pin.versionId === versionId);
-    if (!previouslyAssigned && test.newVisitorsUntilMs !== null && nowMs >= test.newVisitorsUntilMs) {
+    const enrollmentClosed = test.enrollmentPaused === true
+        || (test.newVisitorsUntilMs !== null && nowMs >= test.newVisitorsUntilMs);
+    if (!previouslyAssigned && enrollmentClosed) {
         return selected(originalVersionId, 'test', groupName);
     }
     return selected(versionId, 'test', groupName, {
@@ -374,7 +378,7 @@ export const DEPLOYMENT_VERSION_EXPLANATION_HTTP_PATH_V1 = '/v1/deployments/envi
 
 export const DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/history';
 export const DeploymentVersionHistoryInputV1Schema = z.object({ serverId: identifier, key: storedText }).strict();
-export const DeploymentVersionHistoryKindV1Schema = z.enum(['created', 'started', 'stopped', 'audience', 'turnedOff', 'kept', 'value', 'other']);
+export const DeploymentVersionHistoryKindV1Schema = z.enum(['created', 'started', 'paused', 'resumed', 'stopped', 'audience', 'turnedOff', 'kept', 'value', 'other']);
 export type DeploymentVersionHistoryKindV1 = z.infer<typeof DeploymentVersionHistoryKindV1Schema>;
 export const DeploymentVersionHistoryResultV1Schema = z.object({
     items: z.array(z.object({ id: identifier, atMs: time, byName: z.string().nullable(),
