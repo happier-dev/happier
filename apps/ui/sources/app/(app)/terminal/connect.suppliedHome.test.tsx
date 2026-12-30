@@ -994,7 +994,7 @@ it.each([
         });
     } finally { vi.useRealTimers(); }
     expect(presented).toHaveBeenCalledOnce();
-    expect(readTerminalConnectQuestion(null)?.presentation).toMatchObject({ kind: asks ? 'declined' : 'ready' });
+    expect(readTerminalConnectQuestion(null)?.presentation).toMatchObject(asks ? { kind: 'declined', code: 'link_open' } : { kind: 'ready' });
     expect(confirmSpy).toHaveBeenCalledTimes(asks ? 1 : 0);
     expect([...new Set(asked)]).toEqual(asks ? [] : [address]);
     await hook.unmount();

@@ -153,7 +153,8 @@ export async function resolveTerminalConnectLinkState(
                 };
             } else if (savedProfile && candidateAddress
                 && await confirmLinkedHomeHttpAddress(savedProfile, candidateAddress, signal) === 'declined') {
-                return { kind: 'declined' };
+                // Nobody told the link's Home, so the link stays open.
+                return { kind: 'declined', code: 'link_open' };
             }
         }
         const target = await resolveTerminalConnectPreAuthTarget({
@@ -190,7 +191,7 @@ export async function resolveTerminalConnectLinkState(
                 };
                 // Somebody's link must not save a Home before the person goes there; a saved one only learns its identity.
                 const connected = profile ? await connectHomeAtAddress(home) : await prepareHomeAtAddress(home);
-                if (connected.kind === 'declined') return { kind: connected.kind };
+                if (connected.kind === 'declined') return { kind: connected.kind, code: 'link_open' };
                 if (connected.kind !== 'connected' && connected.kind !== 'prepared') return {
                     ...unavailable, homeFailure: connected,
                     ...(connected.kind === 'unreachable' && connected.certificateFailure && resolveHomeClientCertificateOrigin(serverUrl)

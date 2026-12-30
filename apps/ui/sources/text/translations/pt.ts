@@ -18512,7 +18512,7 @@ settingsSession: {
     linkGone: "Este link não funciona mais",
     connectDeclined: "Conexão recusada",
     connectDeclinedBody: "O computador não foi conectado e este link já não funciona. Para o conectar mesmo assim, execute o comando nele novamente.",
-    connectDeclinedLinkOpen: "O computador não foi conectado, mas não foi possível avisar a Home dele. Este link funciona até expirar; não o partilhe.",
+    connectDeclinedLinkOpen: "O computador não foi conectado. Este link funciona até expirar; não o partilhe.",
     scanCode: "Escanear o código",
     goToHome: "Ir para o início",
     howItWorks: "Como funciona",

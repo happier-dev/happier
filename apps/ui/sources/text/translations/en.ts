@@ -20610,7 +20610,7 @@ const enTerminal = {
   linkGone: 'This link no longer works',
   connectDeclined: 'Connection declined',
   connectDeclinedBody: "The computer wasn’t connected, and this link no longer works. To connect it after all, run the command there again.",
-  connectDeclinedLinkOpen: "The computer wasn’t connected, but its Home couldn’t be told. This link still works until it expires, so don’t pass it on.",
+  connectDeclinedLinkOpen: "The computer wasn’t connected. This link still works until it expires, so don’t pass it on.",
   scanCode: 'Scan the code',
   goToHome: 'Go to Home',
   howItWorks: 'How it works',

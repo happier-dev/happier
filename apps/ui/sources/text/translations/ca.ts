@@ -17506,7 +17506,7 @@ settingsSession: {
         linkGone: "Aquest enllaç ja no funciona",
         connectDeclined: "Connexió rebutjada",
         connectDeclinedBody: "L’ordinador no s’ha connectat i aquest enllaç ja no funciona. Per connectar-lo igualment, torna-hi a executar l’ordre.",
-        connectDeclinedLinkOpen: "L’ordinador no s’ha connectat, però no s’ha pogut avisar la seva Home. Aquest enllaç funciona fins que caduqui; no el comparteixis.",
+        connectDeclinedLinkOpen: "L’ordinador no s’ha connectat. Aquest enllaç funciona fins que caduqui; no el comparteixis.",
         scanCode: "Escaneja el codi",
         goToHome: "Ves a l’inici",
         howItWorks: "Com funciona",

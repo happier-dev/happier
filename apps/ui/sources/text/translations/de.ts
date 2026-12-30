@@ -18517,7 +18517,7 @@ settingsSession: {
         linkGone: "Dieser Link funktioniert nicht mehr",
         connectDeclined: "Verbindung abgelehnt",
         connectDeclinedBody: "Der Rechner wurde nicht verbunden, und dieser Link gilt nicht mehr. Willst du ihn doch verbinden, führe den Befehl dort noch einmal aus.",
-        connectDeclinedLinkOpen: "Der Rechner wurde nicht verbunden, aber sein Home war nicht zu erreichen. Der Link gilt, bis er abläuft. Gib ihn nicht weiter.",
+        connectDeclinedLinkOpen: "Der Rechner wurde nicht verbunden. Der Link gilt, bis er abläuft. Gib ihn nicht weiter.",
         scanCode: "Code scannen",
         goToHome: "Zur Startseite",
         howItWorks: "So funktioniert’s",

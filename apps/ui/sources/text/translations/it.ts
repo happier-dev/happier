@@ -18632,7 +18632,7 @@ settingsSession: {
     linkGone: "Questo link non funziona più",
     connectDeclined: "Connessione rifiutata",
     connectDeclinedBody: "Il computer non è stato connesso e questo link non funziona più. Per connetterlo comunque, esegui di nuovo il comando lì.",
-    connectDeclinedLinkOpen: "Il computer non è stato connesso, ma non è stato possibile avvisare la sua Home. Questo link funziona fino alla scadenza: non condividerlo.",
+    connectDeclinedLinkOpen: "Il computer non è stato connesso. Questo link funziona fino alla scadenza: non condividerlo.",
     scanCode: "Scansiona il codice",
     goToHome: "Vai alla home",
     howItWorks: "Come funziona",

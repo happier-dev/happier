@@ -18283,7 +18283,7 @@ settingsSession: {
     linkGone: "Ce lien ne fonctionne plus",
     connectDeclined: "Connexion refusée",
     connectDeclinedBody: "L’ordinateur n’a pas été connecté et ce lien ne fonctionne plus. Pour le connecter malgré tout, relance la commande dessus.",
-    connectDeclinedLinkOpen: "L’ordinateur n’a pas été connecté, mais son Home n’a pas pu être prévenu. Ce lien fonctionne jusqu’à son expiration ; ne le transmets pas.",
+    connectDeclinedLinkOpen: "L’ordinateur n’a pas été connecté. Ce lien fonctionne jusqu’à son expiration ; ne le transmets pas.",
     scanCode: "Scanner le code",
     goToHome: "Aller à l’accueil",
     howItWorks: "Comment ça marche",

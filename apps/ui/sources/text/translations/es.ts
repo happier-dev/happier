@@ -18408,7 +18408,7 @@ settingsSession: {
     linkGone: "Este enlace ya no funciona",
     connectDeclined: "Conexión rechazada",
     connectDeclinedBody: "El ordenador no se ha conectado y este enlace ya no funciona. Para conectarlo de todos modos, vuelve a ejecutar allí el comando.",
-    connectDeclinedLinkOpen: "El ordenador no se ha conectado, pero no se pudo avisar a su Home. Este enlace funciona hasta que caduque; no lo compartas.",
+    connectDeclinedLinkOpen: "El ordenador no se ha conectado. Este enlace funciona hasta que caduque; no lo compartas.",
     scanCode: "Escanear el código",
     goToHome: "Ir al inicio",
     howItWorks: "Cómo funciona",

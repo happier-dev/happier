@@ -18235,7 +18235,7 @@ settingsSession: {
     linkGone: "Ten link już nie działa",
     connectDeclined: "Połączenie odrzucone",
     connectDeclinedBody: "Komputer nie został połączony, a ten link już nie działa. Aby jednak go połączyć, uruchom tam polecenie ponownie.",
-    connectDeclinedLinkOpen: "Komputer nie został połączony, ale nie udało się powiadomić jego Home. Ten link działa, dopóki nie wygaśnie, więc nie przekazuj go dalej.",
+    connectDeclinedLinkOpen: "Komputer nie został połączony. Ten link działa, dopóki nie wygaśnie, więc nie przekazuj go dalej.",
     scanCode: "Zeskanuj kod",
     goToHome: "Przejdź do strony głównej",
     howItWorks: "Jak to działa",
