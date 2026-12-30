@@ -178,6 +178,7 @@ export function WorkflowHowAndWhereCard(
     values,
     engine: readWorkflowEngineChoiceV1(defaults),
     workflowRoles: roles,
+    workflowInputs: inputs,
     ...(props.authoringFacts === undefined
       ? {}
       : { facts: props.authoringFacts }),

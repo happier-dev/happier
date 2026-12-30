@@ -410,7 +410,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
-  const { defaults, roles } = props.definition;
+  const { defaults, roles, inputs } = props.definition;
   const agentMarkForNode = React.useCallback((node: WorkflowFlowNode, size: number, block?: WorkflowBlock) => {
     if (node.nodeId !== node.blockId || block?.kind !== 'step') return null;
     const agentId = resolveWorkflowStepAgentId(defaults, block, authoringFacts);
@@ -423,7 +423,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       if (block?.kind === 'step') {
         if (stepsMissingDefaultAgent?.[block.id] === true) return null;
         return (
-          <WorkflowCanvasStepEngine step={block} defaults={defaults} workflowRoles={roles} authoringFacts={authoringFacts}
+          <WorkflowCanvasStepEngine step={block} defaults={defaults} workflowRoles={roles} workflowInputs={inputs} authoringFacts={authoringFacts}
             testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
         );
       }
@@ -434,7 +434,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         <Text testID={`${testIDPrefix}-node-${node.nodeId}-kind`} numberOfLines={1} style={styles.stepEngine}>{line}</Text>
       );
     },
-    [authoringFacts, defaults, roles, stepsMissingDefaultAgent, testIDPrefix],
+    [authoringFacts, defaults, inputs, roles, stepsMissingDefaultAgent, testIDPrefix],
   );
   const issueTexts = props.issueTexts;
   const renderIssue = React.useCallback(
@@ -1156,6 +1156,7 @@ function WorkflowCanvasStepEngine(props: Readonly<{
   step: WorkflowStep;
   defaults: WorkflowDefinitionV1['defaults'];
   workflowRoles: WorkflowDefinitionV1['roles'];
+  workflowInputs: WorkflowDefinitionV1['inputs'];
   authoringFacts: SessionAuthoringControlFacts | undefined;
   testID: string;
 }>): React.ReactElement {
@@ -1163,6 +1164,7 @@ function WorkflowCanvasStepEngine(props: Readonly<{
     step: props.step,
     defaults: props.defaults,
     workflowRoles: props.workflowRoles,
+    workflowInputs: props.workflowInputs,
     ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
   });
   return <Text testID={props.testID} numberOfLines={1} style={styles.stepEngine}>{engine}</Text>;

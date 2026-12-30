@@ -39,6 +39,8 @@ export function formatWorkflowIssueText(
             return t('workflows.problem.preExecution.actionUnavailable');
         }
     }
+    // The whole list is refused only while it is empty: a workflow has at least one step.
+    if (issue.code === 'invalid_input' && segments.length === 1 && last === 'blocks') return t('workflows.editor.stepsRequired');
     if (issue.code === 'invalid_input' || issue.code === 'missing_required_input') {
         if (last === 'text' && segments.at(-2) === 'document') {
             const blockId = draft === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);

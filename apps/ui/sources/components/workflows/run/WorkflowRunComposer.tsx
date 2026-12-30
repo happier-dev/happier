@@ -118,7 +118,7 @@ import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOve
 import { useWorkflowTestStepResults } from '../editor/stepIo/useWorkflowTestStepResults';
 import { createWorkflowTestStepResultPlanner, filterWorkflowTestStepMockOutputs } from '../editor/stepIo/workflowStepOccurrence';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardName, workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
   countWorkflowStepsV1,
   walkWorkflowBlocks,
@@ -402,7 +402,7 @@ function WorkflowRunAgentSummary(props: Readonly<{
   const roleName = useRoleDisplayName(engineChoice && 'roleId' in engineChoice ? engineChoice.roleId : null,
     props.definition.roles, props.serverId ?? undefined);
   const summary = formatSessionAuthoringEngineLabel({ values,
-    engine: engineChoice, workflowRoles: props.definition.roles, roleName,
+    engine: engineChoice, workflowInputs: props.definition.inputs, workflowRoles: props.definition.roles, roleName,
     agentLabel: engine?.label ?? t('workflows.input.unavailable') });
   return <Item testID={props.testID} title={t('workflows.page.sections.agentTitle')}
     subtitle={summary} showChevron={false} subtitleLines={0} />;
@@ -728,7 +728,7 @@ export function WorkflowRunComposer(
         : selectedResults.missing.length > 0 && resultSelection !== undefined
           ? t('workflows.run.stepIo.testNeedsResult', { steps: joinList(selectedResults.missing.map(id => {
             const block = findWorkflowBlock(resultSelection.draft, id);
-            return block === null ? id : workflowBlockReferenceLabel(block);
+            return block === null ? id : workflowBlockCardName(block);
           })) }) : null;
   const disabled =
     props.pending === true || props.pendingStop?.requested === true ||
@@ -941,9 +941,9 @@ export function WorkflowRunComposer(
     const last = props.definition.blocks.at(-1);
     const route = first
       ? [
-          workflowBlockReferenceLabel(first),
+          workflowBlockCardName(first),
           ...(last && last !== first
-            ? [workflowBlockReferenceLabel(last)]
+            ? [workflowBlockCardName(last)]
             : []),
         ].join(' → ')
       : '';
@@ -961,7 +961,7 @@ export function WorkflowRunComposer(
   // A caller without a description passes the step names; the summary already says the route, so the lead
   // keeps only a real description.
   const stepNamesPreview = React.useMemo(
-    () => props.definition?.blocks.map((block) => workflowBlockReferenceLabel(block)).join('\n'),
+    () => props.definition && workflowStepNamesPreview(props.definition.blocks),
     [props.definition],
   );
   // The identity lead names the workflow; the fixed chip identifies its saved definition.
@@ -1226,7 +1226,7 @@ export function WorkflowRunComposer(
                         key={JSON.stringify([leaf.sourceKey, leaf.blockId])}
                         label={
                           block
-                            ? workflowBlockReferenceLabel(block)
+                            ? workflowBlockCardName(block)
                             : t('workflows.start.workflow')
                         }
                       >

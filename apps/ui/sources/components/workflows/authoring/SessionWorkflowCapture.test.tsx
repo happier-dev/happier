@@ -2,7 +2,10 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowSessionCaptureSourcesV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -29,7 +32,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { createSessionFixture, renderScreen, standardCleanup } = await import('@/dev/testkit');
+const { createSessionFixture, renderHook, renderScreen, standardCleanup } = await import('@/dev/testkit');
 const { createPlainSessionByIdResponseFixture, createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -133,6 +136,12 @@ it('makes a workflow of what a Session did: choose, settle what is open, open th
     expect(entry.params.id).toBe('new');
     const seed = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account-a' });
     expect(seed).toMatchObject({ name: 'Release again', sessionCaptureProvenance: { items: [{ id: 'plan:notes' }, { id: 'plan:publish' }, { id: 'run:review' }] } });
+    // The two pieces of the plan have no Agent yet: each Run asks for them by their step.
+    const numbers = listWorkflowBlockOrdinalsV1(seed!.definition!.blocks);
+    const asked = walkWorkflowBlocks(seed!.definition!.blocks).flatMap(block => block.kind === 'step' && block.execution?.participant?.kind === 'input'
+        ? [{ name: block.execution.participant.name, title: `workflows.start.capture.session.agentFor(number=${numbers.get(block.id)})` }] : []);
+    expect(asked).toHaveLength(2);
+    expect(seed?.definition?.inputs.map(input => ({ name: input.name, title: input.presentation?.title }))).toEqual(asked);
     const definition = JSON.stringify(seed?.definition);
     expect(definition).toContain('Read the notes as a new customer');
     expect(definition).not.toContain('Read the notes as a customer');
@@ -208,4 +217,25 @@ it('says when the work could not be read and reads it again, or that there is no
     // Somebody who can only read the Session did none of its work.
     await asViewer();
     expect(offered()).toBe(false);
+});
+
+it.each([
+    { status: 200, line: { text: 'workflows.start.capture.subtitle(title=Release 3.0)', link: true } },
+    { status: 403, line: { text: 'workflows.run.origin.fromSession', link: false } },
+    { status: 404, line: null },
+])('says where a workflow came from, and leads there only for a person who can open that Session ($status)', async ({ status, line }) => {
+    const { useWorkflowOriginFact } = await import('@/components/workflows/editor/useWorkflowOriginFact');
+    const session = createSessionFixture({ id: SESSION_ID, serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
+        metadata: { path: '/work/app', host: 'devbox', machineId: 'devbox', summary: { text: 'Release 3.0', updatedAt: 1 } } });
+    home.answer(serverId, `/v2/sessions/${SESSION_ID}`, status === 200 ? { body: createPlainSessionByIdResponseFixture(session) }
+        : { status, body: { error: status === 404 ? 'Session not found' : 'forbidden' } });
+    const draft = { blocks: [], sessionCaptureProvenance: { session: { serverId, sessionId: SESSION_ID }, items: [] } } as unknown as WorkflowEditorDraft;
+    const store = { get: () => draft, subscribe: () => () => {} };
+    const hook = await renderHook(() => useWorkflowOriginFact(store, serverId));
+    // Until the Session is read, a bar keeps the line's place.
+    await vi.waitFor(async () => {
+        await act(async () => {});
+        const fact = hook.getCurrent()?.[0];
+        expect(fact ? { text: fact.text, link: fact.onPress !== undefined, pending: fact.pending === true } : null).toEqual(line && { ...line, pending: false });
+    }, 10_000);
 });

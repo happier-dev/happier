@@ -9,7 +9,7 @@ import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachin
 import { useActiveMachineFacts, useActiveServerAccountScopeLifetime, useMachineListForServer } from '@/sync/domains/state/storage';
 import { projectWorkflowCaptureMetadata } from '@/sync/domains/workflows/workflowCaptureMetadata';
 import { buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { followWorkflowPlaceChoice, readWorkflowAuthoringTarget, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
@@ -229,7 +229,7 @@ function SavedStartReview(props: Readonly<{ saved: WorkflowDefinitionGetResultV1
             metadata: { title, ...(description?.trim() ? { description: description.trim() } : {}),
                 ...projectWorkflowCaptureMetadata(saved.metadata) },
             inputs: draft.inputs, definition, draftIssue: issue === null ? null : { issue, draft },
-            preview: description?.trim() || draft.blocks.map(block => workflowBlockReferenceLabel(block)).join('\n'),
+            preview: description?.trim() || workflowStepNamesPreview(draft.blocks),
             includesUnsavedEdits: draft !== savedDraft,
         };
     }, [definitionId, draft, saved.metadata, savedDraft]);

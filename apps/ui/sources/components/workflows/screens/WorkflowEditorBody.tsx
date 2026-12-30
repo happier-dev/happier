@@ -2109,8 +2109,12 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(place.code === null ? [] : [place.code.kind === 'directory' ? inferProjectTitleFromPath(place.code.value) : place.code.label]),
         ...(place.machineName === null ? [] : [{ text: place.machineName, shrink: true as const }]),
         // The band names the computer itself, so a host's own fact doesn't say it again.
-        ...(props.headerMeta ?? []).map((fact) => fact.text).filter((text) => text !== place.machineName),
+        ...(props.headerMeta ?? []).filter((fact) => fact.text !== place.machineName).map((fact): PaneHeaderLineSegment => fact.pending
+            ? { text: fact.text, pending: true } : fact.onPress === undefined || fact.icon === undefined ? fact.text
+                : { text: fact.text, icon: fact.icon, onPress: fact.onPress, accessibilityLabel: fact.accessibilityLabel, testID: fact.testID, shrink: true }),
     ];
+    // A read-only page tells its facts in its summary line; one that leads somewhere stays a link of its own.
+    const readOnlyLinks = props.headerMeta?.filter((fact) => fact.pending === true || fact.onPress !== undefined);
     const testRunButton = props.onTestRun === undefined ? null : (
         <View ref={props.testRunAnchorRef} collapsable={false}>
             <RoundButton testID={`${testIDPrefix}-test-run`} display="secondary" title={t('workflows.testRun.title')}
@@ -2188,7 +2192,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 // Beside a companion the header is measured against the main column it shares (F5):
                 // the name keeps one line, as the chips keep one row.
                 ...(headerCompact ? { titleLines: 1 as const } : {}),
-                meta: documentEditable ? props.headerMeta : undefined,
+                meta: documentEditable ? props.headerMeta : readOnlyLinks?.length ? readOnlyLinks : undefined,
                 // A phone's page gives its width to the editable name (lab `editor-P1`: no mark); wide
                 // pages lead with the workflow's mark, its steps' ordinals hanging under it.
                 ...(phoneNavigation ? {} : { leading: <PageHeaderMarkIcon name={suitePage ? 'stack' : 'tree-structure'} /> }),
@@ -2234,7 +2238,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             // The line under the title says what the workflow does, generated from it (owner 2026-11-15);
             // the description itself is edited in Workflow settings.
             summaryTrigger={props.triggersSection === undefined || props.triggersSummary === undefined ? null : props.triggersSummary}
-            readOnlyFacts={documentEditable ? null : props.headerMeta?.map((fact) => fact.text) ?? null}
+            readOnlyFacts={documentEditable ? null : props.headerMeta?.filter((fact) => !readOnlyLinks?.includes(fact)).map((fact) => fact.text) ?? null}
             band={band}
             chromeOnly={canvasAlone}
             suite={suitePage}

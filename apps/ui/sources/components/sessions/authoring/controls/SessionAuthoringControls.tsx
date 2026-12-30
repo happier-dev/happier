@@ -7,7 +7,7 @@ import { usePopoverBoundaryRef } from '@/components/ui/popover/PopoverBoundary';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowInputDefinition, WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import type { WorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
@@ -33,6 +33,7 @@ import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { Typography } from '@/constants/Typography';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
+import { resolveWorkflowInputTitle } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { t } from '@/text';
 
 import {
@@ -531,6 +532,8 @@ export type SessionAuthoringControlsProps = Readonly<{
     /** Atomic engine selection (Agent, model, mode and effort/config). */
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     engine?: SessionAuthoringEngine;
+    /** The workflow's inputs: an Agent a Run supplies is called what its input asks for. */
+    workflowInputs?: readonly WorkflowInputDefinition[];
     workflowRoles?: readonly WorkflowRoleV1[];
     onChangeEngine?: (engine: WorkflowEngineChoiceV1) => void;
     onChangeField: (
@@ -703,12 +706,20 @@ const EMPTY_FACTS: SessionAuthoringControlFacts = {};
 /** What a step's engine chip reads: its own engine, or the participant a Run supplies for it. */
 type SessionAuthoringEngine = WorkflowEngineChoiceV1 | NonNullable<WorkflowStepSelectionV1['participant']>;
 
+/** An Agent the Run supplies, under the name its input asks for it by ("From input · Agent for step 1"). */
+export function formatWorkflowInputEngineLabel(name: string, inputs: readonly WorkflowInputDefinition[] | undefined): string {
+    const input = inputs?.find(candidate => candidate.name === name);
+    return t('workflows.page.blocks.fromInput', { name: input ? resolveWorkflowInputTitle(input) : name });
+}
+
 /**
  * What the Agent & model control says: a role by its name, or the Agent and its model ("Claude ·
  * Opus 5.5"). The chip and a phone's value row read it here, so they never word it two ways.
  */
 export function formatSessionAuthoringEngineLabel(params: Readonly<{
     engine: SessionAuthoringEngine | undefined;
+    /** Declares the input a Run supplies the Agent from, so it is called what the person is asked for. */
+    workflowInputs?: readonly WorkflowInputDefinition[];
     workflowRoles: readonly WorkflowRoleV1[] | undefined;
     /** The engine's Role by name (`useRoleDisplayName`), never its id. */
     roleName: string | null;
@@ -721,7 +732,7 @@ export function formatSessionAuthoringEngineLabel(params: Readonly<{
     if (params.engine && 'roleId' in params.engine) return params.roleName ?? t('common.loading');
     // An identity the Run supplies from a named input is that input's, not an unchosen Agent.
     if (params.engine && 'kind' in params.engine && params.engine.kind === 'input') {
-        return t('workflows.page.blocks.fromInput', { name: params.engine.name });
+        return formatWorkflowInputEngineLabel(params.engine.name, params.workflowInputs);
     }
     if (!params.values.agentTarget) return t(params.defaultAgentPending ? 'machineAgents.checking' : 'agentInput.agent.unselected');
     return [params.agentLabel, params.modelLabel].filter(Boolean).join(' · ');
@@ -731,6 +742,7 @@ export function formatSessionAuthoringEngineLabel(params: Readonly<{
 export function useSessionAuthoringEngineSummary(params: Readonly<{
     values: WorkflowStepExecutionSelection;
     engine?: SessionAuthoringEngine;
+    workflowInputs?: readonly WorkflowInputDefinition[];
     workflowRoles?: readonly WorkflowRoleV1[];
     facts?: SessionAuthoringControlFacts;
     metadata?: Metadata | null;
@@ -759,7 +771,7 @@ export function useSessionAuthoringEngineSummary(params: Readonly<{
         ? findKnownModelName({ agentId, agentTargetKey: resolveBackendTargetKeyV2(params.values.agentTarget), modelId,
             serverId: facts.agentPickerContext?.serverId }) ?? listedLabel
         : listedLabel;
-    return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles, roleName,
+    return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowInputs: params.workflowInputs, workflowRoles: params.workflowRoles, roleName,
         agentLabel: enginePicker.label, values: params.values, modelLabel, defaultAgentPending: facts.defaultAgentPending });
 }
 

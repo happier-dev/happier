@@ -1,4 +1,5 @@
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { AutomationEventTestInputV1 } from '@happier-dev/protocol/automations/automationEventTestV1';
 import type { WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -17,6 +18,7 @@ import type { WorkflowTriggerIncomplete, WorkflowTriggerDraftSeedIntent, Workflo
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { t } from '@/text';
 import type { WorkflowCaptureMetadata } from './workflowCaptureMetadata';
 
 export type WorkflowRetainedEventDraftRef = Readonly<{
@@ -75,6 +77,20 @@ export type WorkflowDefinitionDraftSeed = Readonly<WorkflowCaptureMetadata & {
 type WorkflowCaptureEditorDraft = Pick<WorkflowDefinitionCaptureResultV1 | WorkflowSessionCaptureResultV1,
     'name' | 'definition' | 'provenance'>;
 
+/** An Agent that each Run still asks for is asked for by its step ("Agent for step 1"), in the editor and in every Run form. */
+export function nameCapturedAgentInputs(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+    const ordinals = listWorkflowBlockOrdinalsV1(definition.blocks);
+    const titles = new Map<string, string>();
+    for (const block of walkWorkflowBlocks(definition.blocks)) {
+        const participant = block.kind === 'step' ? block.execution?.participant : undefined;
+        if (participant?.kind === 'input') titles.set(participant.name, t('workflows.start.capture.session.agentFor', { number: Number(ordinals.get(block.id)) }));
+    }
+    return titles.size === 0 ? definition : { ...definition, inputs: definition.inputs.map(input => {
+        const title = titles.get(input.name);
+        return title === undefined || input.presentation?.title !== undefined ? input : { ...input, presentation: { ...input.presentation, title } };
+    }) };
+}
+
 /** Reuse the ordinary private editor intake for captures with a definition the person can edit. */
 export function prepareWorkflowCaptureEditorEntry(draft: WorkflowCaptureEditorDraft, accountLifetime: ServerAccountScopeLifetime) {
     if (!draft.definition || !accountLifetime.isCurrent()) return null;
@@ -84,7 +100,7 @@ export function prepareWorkflowCaptureEditorEntry(draft: WorkflowCaptureEditorDr
     if (!areServerProfileIdentifiersEquivalent(source.serverId, accountLifetime.scope.serverId)) return null;
     const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
         name: draft.name,
-        definition: draft.definition,
+        definition: nameCapturedAgentInputs(draft.definition),
         ...(fromSession ? { sessionCaptureProvenance: provenance } : { captureProvenance: provenance }),
     }, accountLifetime);
     return { pathname: '/workflows/[id]' as const, params: { id: 'new', definitionDraftSeedId, serverId: accountLifetime.scope.serverId } };

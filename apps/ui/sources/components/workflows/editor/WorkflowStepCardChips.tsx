@@ -7,7 +7,7 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 
-import { SessionAuthoringControls, type SessionAuthoringLeadingEngineOption } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import { formatWorkflowInputEngineLabel, SessionAuthoringControls, type SessionAuthoringLeadingEngineOption } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type {
   SessionAuthoringControlFacts,
   SessionAuthoringFieldId,
@@ -106,7 +106,7 @@ export function WorkflowStepEngineChip(
       if (!isParticipant && !isWorkflowAgentChoiceInput(input)) return [];
       const binding = { kind: 'input', name: input.name } as const;
       const active = isParticipant ? participant : participant === undefined ? props.engine : undefined;
-      const label = t('workflows.page.blocks.fromInput', { name: input.name });
+      const label = formatWorkflowInputEngineLabel(input.name, inputs);
       return [{
         option: {
           id: `workflow-${isParticipant ? 'participant' : 'engine'}-input:${input.name}`,
@@ -135,6 +135,7 @@ export function WorkflowStepEngineChip(
       {...(engine === undefined ? {} : { engine })}
       {...(leadingOptions === undefined ? {} : { engineLeadingOptions: leadingOptions })}
       workflowRoles={props.workflowRoles ?? props.draft?.roles}
+      workflowInputs={inputs}
       onChangeFields={onChangeFields}
       onChangeEngine={onChangeEngine}
       onChangeField={NO_FIELD_CHANGE}

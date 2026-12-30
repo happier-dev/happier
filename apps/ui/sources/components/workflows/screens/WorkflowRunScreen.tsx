@@ -62,7 +62,7 @@ import { createExecutionRunStartContentChip } from '@/components/sessions/runs/l
 import { t } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockReferenceLabel, workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
 import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useServerScopedMachineLabelState, useWorkflowRun } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -2782,7 +2782,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             notice: t('workflows.recovery.repeatedEffectWarning'),
             startDisabled: runAgainOverrideShown !== null && runAgainOverrideShown.engine === undefined,
             retainedRequest: runAgainRetained,
-            preview: visibleAcceptedContext?.metadata?.description || visibleDefinition.blocks.map((block) => workflowBlockReferenceLabel(block)).join('\n'),
+            preview: visibleAcceptedContext?.metadata?.description || workflowStepNamesPreview(visibleDefinition.blocks),
             machineId: visibleAcceptedContext?.machineId ?? null,
             directory: runAgainTarget?.directory ?? null,
             machineName: runMachineName,

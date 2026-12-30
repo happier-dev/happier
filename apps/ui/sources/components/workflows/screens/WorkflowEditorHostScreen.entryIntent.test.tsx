@@ -14,6 +14,7 @@ import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/m
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { type WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -772,6 +773,11 @@ async function answerCaptureDiscussion(runId?: string, extraAnswer = false, post
     return discussionId;
 }
 
+/** The line under the name that says where a workflow came from, while it leads there. */
+const originLink = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+    screen.findAll(node => node.props.accessibilityRole === 'link' && typeof node.props.onPress === 'function'
+        && String(node.props.accessibilityLabel).startsWith('workflows.start.capture.subtitle'))[0];
+
 describe('WorkflowEditorHostScreen saved-entry intents', () => {
     it('opens a Session capture for review, then saves and reopens it with source attribution', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -779,7 +785,14 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const { listWorkflowDefinitions, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('missing_account_scope');
-        const definition = savedDefinition().definition;
+        const step = savedDefinition().definition.blocks[0]!;
+        // Nobody is known for this step: each Run asks for its Agent.
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ ...step, execution: { participant: { kind: 'input', name: 'participant_1' } } } as typeof step],
+            inputs: [{ name: 'participant_1', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } }] });
+        const named = { ...definition, inputs: [{ ...definition.inputs[0]!, presentation: { title: 'workflows.start.capture.session.agentFor(number=1)' } }] };
+        const source = createSessionFixture({ id: 'original-session', serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
+            metadata: { path: '/work/app', host: 'devbox', summary: { text: 'Release 3.0', updatedAt: 1 } } });
+        storage.getState().applySessions([source]);
         const provenance = { session: { serverId, sessionId: 'original-session' },
             items: [{ id: 'item-1', kind: 'plan_item' as const }] };
         const { WorkflowSessionCaptureResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
@@ -794,20 +807,27 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const editor = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: entry.params.definitionDraftSeedId }} />,
             { wrapper: EditorPaneWrapper });
         expect(editor.findByTestId('workflow-editor-name')?.props.value).toBe('Captured Session');
+        // The step says who does it by the words the Run form asks for them with.
+        expect(editor.getTextContent()).toContain('workflows.page.blocks.fromInput(name=workflows.start.capture.session.agentFor(number=1))');
+        expect(editor.getTextContent()).not.toContain('participant_1');
+        await waitForHomeGovernance(() => expect(editor.getTextContent()).toContain('workflows.start.capture.subtitle(title=Release 3.0)'));
+        await act(async () => { originLink(editor)?.props.onPress(); });
+        expect(pushSpy()).toHaveBeenLastCalledWith(expect.stringMatching(/^\/session\/original-session\?serverId=/));
         expectNoWorkflowWrites();
         await editor.pressByTestIdAsync('workflow-editor-save');
         const saved = (await listWorkflowDefinitions()).definitions.find(row => row.metadata?.title === 'Captured Session');
         if (!saved) throw new Error('missing_saved_capture');
         expect(await getWorkflowDefinition({ definitionId: saved.definitionId })).toMatchObject({
-            definition, metadata: { title: 'Captured Session', sessionCaptureProvenance: provenance },
+            definition: named, metadata: { title: 'Captured Session', sessionCaptureProvenance: provenance },
         });
         await editor.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: saved.definitionId }} />);
         expect(editor.findByTestId('workflow-editor-name')?.props.value).toBe('Captured Session');
         await act(async () => { editor.changeTextByTestId('workflow-editor-name', 'Reused Session'); });
         await editor.pressByTestIdAsync('workflow-editor-save');
         expect(await getWorkflowDefinition({ definitionId: saved.definitionId })).toMatchObject({
-            definition, metadata: { title: 'Reused Session', sessionCaptureProvenance: provenance },
+            definition: named, metadata: { title: 'Reused Session', sessionCaptureProvenance: provenance },
         });
+        expect(originLink(editor)).toBeDefined();
     });
     it.each(['builtin', 'external-plugin'] as const)('reviews, seeds and saves the identical authored %s run definition', async sourceKind => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -912,6 +932,13 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
     it('reviews an authorized Discussion capture before editor handoff and retains source attribution on save', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { useDiscussionWorkflowCapture } = await import('@/components/discussions/useDiscussionWorkflowCapture');
+        const { getServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const support = await getServerFeaturesSnapshot({ serverId });
+        if (support.status !== 'ready') throw new Error('missing_home_features');
+        const features = structuredClone(support.features);
+        for (const bit of ['sharing.session', 'sessions.conversations'] as const) expect(tryWriteServerEnabledBitInPlace(features, bit, true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         const discussionId = await answerCaptureDiscussion();
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('missing_account_scope');
@@ -960,6 +987,9 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         ]) };
         expect((await getWorkflowDefinition({ definitionId: created.definitionId })).metadata).toMatchObject({ captureProvenance });
         await screen.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: created.definitionId }} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.start.capture.subtitle(title=Compare the proposals)'));
+        await act(async () => { originLink(screen)?.props.onPress(); });
+        expect(pushSpy()).toHaveBeenLastCalledWith(expect.stringContaining(`/discussions/${discussionId}`));
         await act(async () => { screen.changeTextByTestId('workflow-editor-name', 'Reused exchange'); });
         await screen.pressByTestIdAsync('workflow-editor-save');
         const reopened = await getWorkflowDefinition({ definitionId: created.definitionId });
@@ -1210,6 +1240,8 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const composers = screen.findAllByType(WorkflowRunComposer);
         expect(composers).toHaveLength(1);
         expect(composers[0]?.props.inputs).toMatchObject([{ name: 'topic', required: true }]);
+        // A step without a name goes by what it asks for, as on its card.
+        expect(composers[0]?.props.preview).toBe('Review the release');
         // A required declared input is blocking, so nothing is admitted yet and
         // no Automation is written.
         expectNoWorkflowWrites();

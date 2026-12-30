@@ -38,6 +38,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { nameCapturedAgentInputs } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
 import { listWorkflowPersonInputs, resolveWorkflowInputTitle } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -507,7 +508,7 @@ function Review(
   // A Session's workflow asks in the order it runs; the chips keep the order of the steps above them.
   const stepOf = (input: { name: string }) => draft?.steps.findIndex((step) => step.work
     && (step.inputName === input.name || step.participantInputName === input.name)) ?? -1;
-  const inputs = definition ? [...listWorkflowPersonInputs(definition.inputs)].sort((left, right) => stepOf(left) - stepOf(right)) : [];
+  const inputs = definition ? [...listWorkflowPersonInputs(nameCapturedAgentInputs(definition).inputs)].sort((left, right) => stepOf(left) - stepOf(right)) : [];
   const numbers = React.useMemo(() => {
     const map = new Map<string, number>();
     if (showsFlow) return map;

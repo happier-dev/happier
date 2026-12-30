@@ -25,7 +25,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
 import { Text } from '@/components/ui/text/Text';
 
 const appliedHome = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a.example' }));
@@ -244,7 +244,7 @@ describe('workflow composer admission', () => {
     });
     it('says the route once: a description that is only the step names stays out of the lead', async () => {
         const definition = createWorkflowDefinitionFixture({ defaults: STARTABLE_DEFAULTS });
-        const stepNames = definition.blocks.map((block) => workflowBlockReferenceLabel(block)).join('\n');
+        const stepNames = workflowStepNamesPreview(definition.blocks);
         const lead = async (preview: string) => {
             const screen = await renderScreen(<WorkflowRunComposer inputs={inputs} values={{}} definition={definition}
                 workflowName="Prepare the release" preview={preview} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);

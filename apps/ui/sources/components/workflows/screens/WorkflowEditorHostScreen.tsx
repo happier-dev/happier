@@ -107,7 +107,7 @@ import { EMPTY_WORKFLOW_ANNOUNCEMENT_STATE, selectWorkflowAnnouncement } from '.
 import { formatWorkflowAnnouncement } from '../accessibility/useWorkflowAnnouncements';
 import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockReferenceLabel, workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
 import { readPrivateWorkflowShareConnections } from '@/sync/domains/workflows/workflowShareConnections';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import {
@@ -138,6 +138,7 @@ import {
 import { useDeviceType } from '@/utils/platform/responsive';
 import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import { Text } from '@/components/ui/text/Text';
+import { useWorkflowOriginFact } from '../editor/useWorkflowOriginFact';
 import { projectWorkflowCaptureMetadata } from '@/sync/domains/workflows/workflowCaptureMetadata';
 import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
@@ -1648,6 +1649,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const reviewFolder = fixedReviewProject ? null : runFolderProject;
     const runReviewDraft = React.useMemo(() => reviewAuthoredDraft === null ? null : applyRunReview(reviewAuthoredDraft, reviewFolder),
         [applyRunReview, reviewAuthoredDraft, reviewFolder]);
+    const originFact = useWorkflowOriginFact(bodyDraftStore, activeAccountScope?.serverId ?? null);
     const readRunReviewDraft = useEventCallback(() => applyRunReview(bodyDraftStore.get(), reviewFolder));
     const changeReviewedEngine = React.useCallback((next: WorkflowEditorDraft) => {
         const { environmentVariables: _authoredEnvironment, ...defaults } = next.defaults;
@@ -1686,7 +1688,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         workflowName: runRetained?.input.metadata?.title ?? runReviewDraft.name,
         // Run now hangs under the editor's own header, which already names this workflow.
         identityOnPage: true,
-        preview: (runRetained !== null ? runRetained.input.metadata?.description ?? '' : description) || (retainedDefinition?.blocks ?? runReviewDraft.blocks).map((block) => workflowBlockReferenceLabel(block)).join('\n'),
+        preview: (runRetained !== null ? runRetained.input.metadata?.description ?? '' : description) || workflowStepNamesPreview(retainedDefinition?.blocks ?? runReviewDraft.blocks),
         ...(planReview && !reviewIsTestRun ? { preview: readWorkflowPlanResult(planReview.value)?.document, notice: t('workflows.review.planRunNotice') } : {}),
         testRun: reviewIsTestRun,
         // A retained request is described by what it sent, not by how the draft compares now.
@@ -3592,6 +3594,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 approvals={approvals}
                 accountLifetime={props.accountLifetime}
                 draftStore={bodyDraftStore}
+                headerMeta={originFact}
                 saveStepIssues={typeof activeSaveFailure === 'object' && activeSaveFailure?.kind === 'definition_refused'
                     ? activeSaveFailure.stepIssues : undefined}
                 onBack={draftNavigation.requestBack}

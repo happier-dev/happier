@@ -38,6 +38,11 @@ const tokenFor = (label: string, index: number) =>
   formatInlineReferenceTokenV1({ label, ref: `workflowInput:${index}` });
 const labelFor = () => 'Analysis result';
 
+it('asks for a step when the workflow has none yet', () => {
+  const draft = { ...createWorkflowEditorDraft({ draftId: 'no-step' }), blocks: [] };
+  expect(validateWorkflowEditorDraft(draft).issues.map((issue) => formatWorkflowIssueText(issue, draft))).toEqual([t('workflows.editor.stepsRequired')]);
+});
+
 describe('Action text field seam', () => {
   it('reads a field as editable text only when it holds text, and writes edits back as the narrowest binding', () => {
     expect(readWorkflowActionFieldText(undefined, labelFor)).toEqual({

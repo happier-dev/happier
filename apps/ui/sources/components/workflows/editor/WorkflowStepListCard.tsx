@@ -135,6 +135,7 @@ function WorkflowStepEngineLine(props: StepFacts & Readonly<{ testID: string }>)
     step: props.step,
     defaults: props.draft?.defaults ?? props.stepPresentation?.defaults ?? {},
     workflowRoles: props.draft?.roles ?? props.stepPresentation?.roles,
+    workflowInputs: props.draft?.inputs ?? props.stepPresentation?.inputs,
     ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
   });
   return <Text testID={props.testID} numberOfLines={1} style={workflowEditorStyles.metaText}>{engine}</Text>;

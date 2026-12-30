@@ -986,7 +986,8 @@ function StepIoEngineText(props: Readonly<{
 }>): React.ReactElement {
   const defaults = useWorkflowEditorSelector(props.draftStore, (draft) => draft.defaults);
   const workflowRoles = useWorkflowEditorSelector(props.draftStore, (draft) => draft.roles);
-  const engine = useWorkflowStepEngineSummary({ step: props.step, defaults, workflowRoles,
+  const workflowInputs = useWorkflowEditorSelector(props.draftStore, (draft) => draft.inputs);
+  const engine = useWorkflowStepEngineSummary({ step: props.step, defaults, workflowRoles, workflowInputs,
     ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }) });
   return <Text testID={props.testID} style={styles.kindLine} numberOfLines={1}>{`${props.kindLabel} \u00b7 ${engine}`}</Text>;
 }

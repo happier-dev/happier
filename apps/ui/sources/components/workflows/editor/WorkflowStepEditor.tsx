@@ -308,7 +308,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
     const engineChoice = React.useMemo(() => readWorkflowEngineChoiceV1(defaults, step.execution),
         [defaults, step.execution]);
     const engineSummary = useSessionAuthoringEngineSummary({ values: effective, engine: participant ?? engineChoice,
-        workflowRoles: roles, facts: props.authoringFacts });
+        workflowRoles: roles, workflowInputs: props.draft?.inputs, facts: props.authoringFacts });
     const permissionMode = isPermissionMode(effective.permissionMode) ? effective.permissionMode : undefined;
     const modelMode = readAuthoredSessionModelRef(effective)?.modelId;
     // The composer is the prompt alone: who runs the step is the card header's engine chip (round 1116b).

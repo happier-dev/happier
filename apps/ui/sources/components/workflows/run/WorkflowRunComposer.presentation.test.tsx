@@ -61,6 +61,16 @@ it.each([
     expect(screen.getTextContent()).toContain(t('workflows.page.sections.aSession'));
 });
 
+it('names its steps by what they ask for, as their cards do', async () => {
+    const step = createWorkflowDefinitionFixture().blocks[0]!;
+    if (step.kind !== 'step') throw new Error('invalid_step_fixture');
+    const say = (id: string, text: string) => ({ ...step, id, name: undefined, document: { ...step.document, text } });
+    const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} workflowName="Release again" onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}}
+        definition={createWorkflowDefinitionFixture({ blocks: [say('notes', 'Write the notes'), say('publish', 'Publish the release')] })} />);
+    expect(screen.getTextContent()).toContain('Write the notes → Publish the release');
+    expect(screen.getTextContent()).not.toContain(t('workflows.editor.addStep'));
+});
+
 it.each([false, true])('names the end Action in the Targets review (repeat=%s)', async (repeat) => {
     const definition = createWorkflowDefinitionFixture({
         defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },

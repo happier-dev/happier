@@ -203,6 +203,7 @@ export function useWorkflowStepEngineSummary(params: Readonly<{
   step: WorkflowStep;
   defaults: WorkflowEditorDraft['defaults'];
   workflowRoles: WorkflowEditorDraft['roles'] | undefined;
+  workflowInputs: WorkflowEditorDraft['inputs'] | undefined;
   authoringFacts?: SessionAuthoringControlFacts;
 }>): string {
   const { step, defaults } = params;
@@ -210,6 +211,7 @@ export function useWorkflowStepEngineSummary(params: Readonly<{
     values: resolveEffectiveWorkflowStepExecution({ defaults }, step),
     engine: step.execution?.participant ?? readWorkflowEngineChoiceV1(defaults, step.execution),
     workflowRoles: params.workflowRoles,
+    workflowInputs: params.workflowInputs,
     ...(params.authoringFacts === undefined ? {} : { facts: params.authoringFacts }),
   });
 }
@@ -246,7 +248,7 @@ function WorkflowStepSummaryCard(props: Readonly<{
   const defaults = draft?.defaults ?? stepPresentation?.defaults ?? {};
   const workflowRoles = draft?.roles ?? stepPresentation?.roles;
   const effective = resolveEffectiveWorkflowStepExecution({ defaults }, step);
-  const engine = useWorkflowStepEngineSummary({ step, defaults, workflowRoles,
+  const engine = useWorkflowStepEngineSummary({ step, defaults, workflowRoles, workflowInputs: draft?.inputs ?? stepPresentation?.inputs,
     ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }) });
   const options = useWorkflowStepOptionsSummary(draft, step, stepPresentation);
   const latestActivate = React.useRef(props.onActivate);

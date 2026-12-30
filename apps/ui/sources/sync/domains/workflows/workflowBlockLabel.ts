@@ -73,6 +73,11 @@ export function workflowBlockCardName(block: WorkflowBlock, fallbackLabel?: stri
     ?? workflowBlockReferenceLabel(block);
 }
 
+/** A workflow told by its steps, one name to a line: what a start shows for a workflow without a description. */
+export function workflowStepNamesPreview(blocks: readonly WorkflowBlock[]): string {
+  return blocks.map(block => workflowBlockCardName(block)).join('\n');
+}
+
 /** A step that a saved schedule names without its Workflow: under its own name, its Action's, or its kind's. */
 export function workflowFailingStepName({ name, actionId, kind }: ArmedWorkflowFailingStepV1): string {
   if (name) return name;
