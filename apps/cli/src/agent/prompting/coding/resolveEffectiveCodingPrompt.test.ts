@@ -90,6 +90,7 @@ function createCredentials(): DataKeyCredentials {
 describe('resolveEffectiveCodingPromptText', () => {
   it('uses the installed Claude question declaration while honoring the response options preference', async () => {
     const input = {
+      settings: {},
       toolDelivery: 'native_mcp' as const,
       profileId: null,
       memoryRecallGuidanceEnabled: false,
