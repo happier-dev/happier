@@ -71,6 +71,13 @@ describe('createTaskShareAdapter', () => {
     expect(adapter.notes).toEqual([t('shareSheet.tasks.notes.linkedAccess')]);
   });
 
+  it('previews the first meaningful line of Markdown notes as plain text', () => {
+    expect(readTaskShareDisclosure({
+      title: 'Plain task',
+      notes: '---\n> **Sarah**\nLater details.',
+    }).notes).toBe('Sarah');
+  });
+
   it('omits empty disclosure rows and offers only view and edit', () => {
     const adapter = createTaskShareAdapter({
       ...base,

@@ -5,6 +5,7 @@ import type { TaskRecipientReadinessV1 } from '@happier-dev/protocol/actions/int
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
+import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import type {
   ShareSheetAdapter,
@@ -49,7 +50,7 @@ export function readTaskShareDisclosure(
   const firstLine =
     task.notes
       ?.split('\n')
-      .map((line) => line.trim())
+      .map((line) => stripMarkdown(line.trim().replace(/^(?:>\s*)+/, '')))
       .find(Boolean) ?? null;
   return {
     notes: firstLine,
