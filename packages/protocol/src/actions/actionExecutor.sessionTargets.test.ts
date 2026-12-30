@@ -407,7 +407,8 @@ describe('SessionTarget at the Actions front door', () => {
   });
 
   it.each([
-    ['session.goal.set', { objective: 'Finish the task' }, false],
+    ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: true }, false],
+    ['session.goal.set', { objective: 'Finish the task' }, true],
     ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: false }, true],
     ['session.goal.set', { status: 'paused' }, true],
     ['session.goal.set', { status: 'active' }, true],
@@ -445,9 +446,10 @@ describe('SessionTarget at the Actions front door', () => {
   it.each([
     ['session.goal.set', { status: 'paused' }, true],
     ['session.goal.set', { tokenBudget: 100 }, true],
+    ['session.goal.set', { objective: 'Finish the task' }, true],
     ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: false }, true],
     ['session.goal.clear', {}, true],
-    ['session.goal.set', { objective: 'Finish the task' }, false],
+    ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: true }, false],
   ] as const)('asks for the applied model of an agent only when its goal change starts work: %s %j', async (actionId, mutation, admitted) => {
     const h = harness();
     h.setWorkers(['child']);
@@ -464,7 +466,8 @@ describe('SessionTarget at the Actions front door', () => {
     const result = await executor.execute(actionId, { sessionId: 'child', ...mutation }, { ...context, surface: 'agent',
       authority: 'account_automation', callerPermissionMode: 'default', actionCaller: caller, runtimeAccountId: 'goal-requester',
       bypassApprovals: true, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 });
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: admitted });
+    expect(result, JSON.stringify(result))
+      .toMatchObject(admitted ? { ok: true } : { ok: false, errorCode: 'team_credential_unavailable' });
     expect(changed).toBe(admitted ? 1 : 0);
   });
 
