@@ -207,6 +207,23 @@ describe('SurfaceFreshnessLine placement', () => {
 });
 
 
+describe('SurfaceFreshnessLine with its recovery after the sentence', () => {
+    it('keeps the whole sentence, wrapping instead of cutting it, and its recovery in one run with it', async () => {
+        const reason = 'Uses your choices from 12 December';
+        const onPress = vi.fn();
+        const screen = await renderScreen(<SurfaceFreshnessLine testID="line" actionPlacement="after" reason={reason}
+            action={{ label: 'Update', onPress, testID: 'line-update' }} />);
+        const text = screen.findByTestId('line-text')!;
+        expect(text.props.numberOfLines).toBeUndefined();
+        const run = screen.root.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).flexWrap === 'wrap'
+            && node.props.testID !== 'line' && node.findAll(child => child.props?.testID === 'line-text').length > 0
+            && node.findAll(child => child.props?.testID === 'line-update').length > 0);
+        expect(run.length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('line-update');
+        expect(onPress).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('SurfaceFreshnessLine inline', () => {
     it('reads as a header facts line: no strip, no block height, its Retry right after the words with reach in its hit area (R139)', async () => {
         const screen = await renderScreen(<SurfaceFreshnessLine testID="line" presentation="inline" asOf={Date.now()}

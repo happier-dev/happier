@@ -93,7 +93,72 @@ describe('trigger Runs on', () => {
             expect(screen.findHostByTestId(`${testID}-action`)).not.toBeNull();
         }
         await screen.update(render({ ...set, armedRolesOutdated: undefined, armedWorkflowOutdated: undefined }));
-        for (const testID of places) expect(screen.findHostByTestId(testID)).toBeNull();
+        // Up to date again, but saved before the start kept the person's choices, so only that is left to say.
+        for (const testID of places) {
+            const line = screen.findHostByTestId(testID);
+            expect(line?.findAll(node => node.children.includes(older)).length).toBe(0);
+            expect(line?.findAll(node => node.children.includes(t('workflows.triggers.custody.legacyTeamWorkSettings'))).length).toBeGreaterThan(0);
+        }
+    });
+    describe('the choices a schedule on a lent computer was saved with', () => {
+        const settingsLine = 'kept-trigger-saved-older';
+        async function renderKeptSchedule(options: Readonly<{ savedAt?: number; roleChanged?: boolean }>) {
+            if (!home) throw new Error('Expected a bound Home');
+            const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
+                custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready',
+            } });
+            storage.getState().applyMachines([shared], true, { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+            const project = { machineId: shared.id, directory: '/repo' };
+            const now = Date.now();
+            const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'harbor', revision: 6, enabled: true, health: 'available',
+                project, placements: [project], ...(options.roleChanged ? { armedRolesOutdated: true } : {}),
+                context: { executionTarget: { kind: 'session' }, armedWorkflow: { bodyVersions: {},
+                    holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' },
+                    ...(options.savedAt === undefined ? {} : { savedWorkSettings: { savedAt: options.savedAt, privateSettings: {} } }) } },
+                triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', createdAt: now, updatedAt: now,
+                    nextRunAt: now + 10_800_000, triggerDefinitionEnvelope: null,
+                    schedule: { kind: 'interval', everyMs: 10_800_000, scheduleExpr: null, timezone: null } }],
+            });
+            return renderScreen(<WorkflowTriggerSection testIDPrefix="kept" presentation="sentence"
+                set={set} draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready"
+                onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />);
+        }
+        const words = (screen: Awaited<ReturnType<typeof renderKeptSchedule>>, testID: string) =>
+            screen.findHostByTestId(testID)?.findAll(node => typeof node.type === 'string')
+                .flatMap(node => node.children.filter((child): child is string => typeof child === 'string')).join('');
+
+        it('names their day, with the year only when it is another one', async () => {
+            const year = new Date().getFullYear();
+            const thisYear = await renderKeptSchedule({ savedAt: new Date(year, 0, 2, 12).getTime() });
+            expect(words(thisYear, settingsLine)).toContain('January');
+            expect(words(thisYear, settingsLine)).not.toContain(String(year));
+            const earlier = await renderKeptSchedule({ savedAt: new Date(year - 1, 0, 2, 12).getTime() });
+            expect(words(earlier, settingsLine)).toContain(String(year - 1));
+        });
+        it('keeps the day and Update in place when updating fails, and says why beneath', async () => {
+            const screen = await renderKeptSchedule({ savedAt: new Date(new Date().getFullYear(), 0, 2, 12).getTime() });
+            const before = words(screen, settingsLine);
+            expect(before).toContain(t('workflows.triggers.custody.updateWorkSettings'));
+            expect(screen.findHostByTestId(`${settingsLine}-problem`)).toBeNull();
+            // This Home serves no Workflow, so the save is refused.
+            await screen.pressByTestIdAsync(`${settingsLine}-action`);
+            await vi.waitFor(() => expect(words(screen, `${settingsLine}-problem`)).toBeTruthy());
+            expect(words(screen, settingsLine)).toBe(before);
+        });
+        it('offers one Save, by that name, while a Role is older too', async () => {
+            const screen = await renderKeptSchedule({ savedAt: Date.now(), roleChanged: true });
+            const shown = words(screen, settingsLine);
+            expect(shown).toContain(t('workflows.triggers.custody.roleChanged'));
+            expect(shown).toContain(t('common.save'));
+            expect(shown).not.toContain(t('workflows.triggers.custody.updateWorkSettings'));
+        });
+        it('says for a schedule saved earlier that later Team choices need another save', async () => {
+            const screen = await renderKeptSchedule({});
+            expect(words(screen, settingsLine)).toContain(t('workflows.triggers.custody.legacyTeamWorkSettings'));
+            // The sentence asks to save again, so the button says Save.
+            expect(words(screen, settingsLine)).toContain(t('common.save'));
+        });
     });
     it('offers Happier Cloud beside Machine for a supported source schedule', async () => {
         const target = { machineId: 'studio', directory: '/repo' };

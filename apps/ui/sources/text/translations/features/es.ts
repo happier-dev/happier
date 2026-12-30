@@ -25953,7 +25953,7 @@ const es: WorkflowTriggersCopy = {
         teamComputer: "El ordenador de tu equipo",
         presetComputer: "El ordenador de este preajuste",
         presetComputerDescription: "El ordenador que usa este preajuste guarda lo que necesita este flujo de trabajo, para que pueda ejecutarse mientras estás desconectado. Happier no puede leerlo.",
-        savedWorkSettings: ({ date }: { date: string }) => `Usa tus preferencias del ${date}`,
+        savedWorkSettings: ({ date }: { date: string }) => `Usa tus elecciones del ${date}`,
         legacyTeamWorkSettings: "En un proyecto compartido, los cambios posteriores del equipo se aplican al volver a guardar.",
         updateWorkSettings: "Actualizar",
         keptStartContent: "Las ejecuciones programadas usan las Skills, las instrucciones y los servidores de herramientas que selecciona cada paso y que se cifran para este ordenador al guardar.",

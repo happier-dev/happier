@@ -26031,7 +26031,7 @@ const ca: WorkflowTriggersCopy = {
         teamComputer: "L’ordinador del teu equip",
         presetComputer: "L’ordinador d’aquest preajust",
         presetComputerDescription: "L’ordinador que fa servir aquest preajust guarda el que necessita aquest flux de treball, perquè es pugui executar mentre estàs desconnectat. Happier no ho pot llegir.",
-        savedWorkSettings: ({ date }: { date: string }) => `Fa servir les teves opcions del ${date}`,
+        savedWorkSettings: ({ date }: { date: string }) => `Fa servir les teves tries del ${date}`,
         legacyTeamWorkSettings: "En un projecte compartit, els canvis posteriors de l’equip s’apliquen quan tornes a desar.",
         updateWorkSettings: "Actualitza",
         keptStartContent: "Les execucions programades fan servir les habilitats, les instruccions i els servidors d’eines que selecciona cada pas i que es xifren per a aquest ordinador quan deses.",

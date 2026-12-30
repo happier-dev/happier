@@ -108,8 +108,11 @@ function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind {
 export type TriggerCustody = Readonly<{
   value: string;
   description: string;
-  /** The Workflow or a Role changed since the save, so runs use the old one; `action` saves it, while nothing else is being edited. */
-  savedOlder?: Readonly<{ notice: string; action?: SurfaceFreshnessAction; tone?: 'neutral' | 'warning' }>;
+  /**
+   * The Workflow or a Role changed since the save, so runs use the old one; `action` saves it, while nothing else is being edited.
+   * `neutral`: nothing is wrong, it only says which of the person's choices runs use. Why its save failed is a `problem` of its own.
+   */
+  savedOlder?: Readonly<{ notice: string; action?: SurfaceFreshnessAction; tone?: 'neutral' | 'warning'; actionPlacement?: 'after'; problem?: string }>;
   /** A step, its account or the preset's setup certainly can't be used there, so the trigger can't be turned on; the description says which. */
   cannotStart?: true;
   action: Readonly<{ id: 'allow' | 'retry' | 'save' | 'preset'; title: string; loading: boolean; onPress: () => void }> | null;
@@ -189,6 +192,12 @@ function useSaveUnheldTrigger(set: WorkflowTriggerSetV1 | undefined, accountLife
   return { ...state, save };
 }
 
+/** "12 December", or "12 December 2025" outside the current year, in the reader's language. */
+function formatSavedDay(at: number): string {
+  return formatWithCachedDateTimeFormatter(at, undefined, { day: 'numeric', month: 'long',
+    ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+}
+
 type TriggerStartDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'>;
 const STEP_REFUSAL_KEYS = {
   placement_requires_session_machine: 'workflows.problem.placementRequiresSessionMachine',
@@ -248,10 +257,12 @@ export function TriggerCustodyItem(props: Readonly<{ testID: string; custody: Tr
   );
 }
 
-/** The warning that runs use an older save, with the save that ends it: the same above the canvas's schedule and in its details. */
+/** What a saved schedule's runs use, with the save that renews it: the same above the canvas's schedule and in its details. */
 export function TriggerSavedOlderLine(props: Readonly<{ testID: string; change: NonNullable<TriggerCustody['savedOlder']> }>): React.ReactElement {
   return <SurfaceFreshnessOnSheetProvider>
-    <SurfaceFreshnessLine testID={props.testID} tone={props.change.tone ?? "warning"} reason={props.change.notice} action={props.change.action} />
+    <SurfaceFreshnessLine testID={props.testID} tone={props.change.tone ?? 'warning'} reason={props.change.notice} action={props.change.action}
+      actionPlacement={props.change.actionPlacement} busy={props.change.action?.busy} />
+    {props.change.problem ? <SurfaceFreshnessLine testID={`${props.testID}-problem`} tone="warning" reason={props.change.problem} /> : null}
   </SurfaceFreshnessOnSheetProvider>;
 }
 
@@ -362,26 +373,25 @@ function usePresetCustody(props: Readonly<{
     const otherSteps = names(failingSteps.filter(step => !step.roleUnavailable)).join(', ');
     const roleSteps = joinList(names(failingSteps.filter(step => step.roleUnavailable)));
     const captured = keptSchedule ? armed?.savedWorkSettings : undefined;
-    const settingsNotice = captured ? t('workflows.triggers.custody.savedWorkSettings', {
-      date: formatWithCachedDateTimeFormatter(captured.savedAt, undefined, { day: 'numeric', month: 'long' }),
-    }) : keptSchedule && requester ? t('workflows.triggers.custody.legacyTeamWorkSettings') : undefined;
-    const refreshNotice = [
-      ...(isOlder ? [t(`workflows.triggers.custody.${roleChanged ? 'roleChanged' : 'olderVersion'}`)] : []),
-      ...(isOlder && !roleChanged && appRequired ? [t('workflows.triggers.custody.refusals.installedAppRequired')] : []),
-      ...(settingsNotice ? [settingsNotice] : []),
-      ...(unheld.problem ? [unheld.problem] : []),
-    ];
-    const savedOlder: Pick<TriggerCustody, 'savedOlder'> = refreshNotice.length ? { savedOlder: {
-      notice: refreshNotice.join('\n'), tone: isOlder || unheld.problem ? 'warning' : 'neutral',
-      ...(olderSet || settingsSet ? { action: { label: t(settingsNotice ? 'workflows.triggers.custody.updateWorkSettings' : 'common.save'),
-        busy: unheld.saving, disabled: unheld.saving, onPress: () => { void unheld.save(); } } } : {}),
+    const workSettings = captured ? t('workflows.triggers.custody.savedWorkSettings', { date: formatSavedDay(captured.savedAt) }) : undefined;
+    const settingsNotice = workSettings ?? (keptSchedule && requester ? t('workflows.triggers.custody.legacyTeamWorkSettings') : undefined);
+    // An older Role or Workflow asks for a Save, and that Save renews the choices too, so it stays the one action.
+    const savedOlder: Pick<TriggerCustody, 'savedOlder'> = isOlder ? { savedOlder: {
+      notice: [t(`workflows.triggers.custody.${roleChanged ? 'roleChanged' : 'olderVersion'}`),
+        ...(!roleChanged && appRequired ? [t('workflows.triggers.custody.refusals.installedAppRequired')] : []),
+        ...(workSettings ? [workSettings] : []), ...(unheld.problem ? [unheld.problem] : [])].join('\n'),
+      ...(olderSet ? { action: { label: t('common.save'), busy: unheld.saving, disabled: unheld.saving, onPress: () => { void unheld.save(); } } } : {}),
+    } } : settingsNotice ? { savedOlder: {
+      notice: settingsNotice, tone: 'neutral', actionPlacement: captured ? 'after' : undefined, ...(unheld.problem ? { problem: unheld.problem } : {}),
+      ...(settingsSet ? { action: { label: t(captured ? 'workflows.triggers.custody.updateWorkSettings' : 'common.save'), busy: unheld.saving, disabled: unheld.saving,
+        onPress: () => { void unheld.save(); } } } : {}),
     } } : {};
     const notes = [...(encryptedElsewhere && !props.off && props.kept?.context?.armedWorkflow?.hasSelectedStartContent
       ? [t('workflows.triggers.custody.keptStartContent')] : []),
       ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
       ...(otherSteps ? [t('workflows.triggers.custody.failingSteps', { steps: otherSteps })] : []),
       ...(roleSteps ? [t('workflows.triggers.custody.roleUnavailable', { steps: roleSteps })] : [])];
-    if (!custody) return (requester && (isOlder || notes.length > 0 || settingsNotice))
+    if (!custody) return requester && (isOlder || notes.length > 0 || settingsNotice)
       ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), ...savedOlder, action: null } : null;
     const saved = { ...custody, ...savedOlder, description: [custody.description, ...notes].join('\n') };
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
