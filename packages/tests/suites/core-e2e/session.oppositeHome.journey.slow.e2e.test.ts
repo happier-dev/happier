@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema, PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -18,9 +18,21 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 
 // MATRIX-1110 rows 46/78: the qualified Session owns its instructions and
 // continuation even while a different, reachable Home and Account are focused.
+async function makeFixtureDirectoriesWritable(directory: string): Promise<void> {
+  await chmod(directory, 0o700);
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isDirectory()) await makeFixtureDirectoriesWritable(join(directory, entry.name));
+  }
+}
+
 // Native Search/Previous and phone geometry remain separate UI journeys.
 it('L12.oppositeHome keeps qualified instructions and resumed turns on their owning Home', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'l12-opposite-home-'));
+  onTestFinished(async () => {
+    // The stopped daemon leaves its content-addressed Skills directories read-only.
+    await makeFixtureDirectoriesWritable(testDir);
+    await rm(testDir, { recursive: true, force: true });
+  });
   const agent = await createIsolatedFakeClaudeControlShim({ testDir, invocationId: 'opposite-home',
     captureEnvironmentKeys: [], logFullStdin: true, captureStartupInstructions: true });
   const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
@@ -101,10 +113,11 @@ it('L12.oppositeHome keeps qualified instructions and resumed turns on their own
 
     const send = async (phase: string) => {
       const message = `${phase}_${randomUUID()}`;
-      const sent = await ui!.execute('session.message.send', { sessionId: session.sessionId, message, reply: 'wait' }, context);
+      const localId = randomUUID();
+      const sent = await ui!.execute('session.message.send', { sessionId: session.sessionId, localId, message, reply: 'wait' }, context);
       if (!sent.ok) throw new Error(`${phase} refused: ${sent.errorCode}`);
       const reply = SessionMessageSendResultV1Schema.parse(sent.result);
-      expect(reply).toMatchObject({ status: 'replied', sessionId: session.sessionId,
+      expect(reply).toMatchObject({ status: 'replied', localId,
         outcome: { kind: 'answer', text: expect.stringContaining('FAKE_CLAUDE_OK_') } });
       expect(await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message))).toContain(message);
       await assertFocusedPerson();
