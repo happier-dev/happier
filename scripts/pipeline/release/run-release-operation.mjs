@@ -711,11 +711,13 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     await appendFile(process.env.GITHUB_OUTPUT, `control_sha=${controlSha}\nauthorized_sha=${admitted.sourceSha}\n`);
     const has = (id) => selected.some((node) => node.id === id);
     const desktopDarwin = placement === 'darwin' && selected.some(({ id }) => id.startsWith('desktop:finalize-'));
+    const installsApp = desktopDarwin || selected.some(({ id }) => id.startsWith('mobile:') && placement !== 'dev-ios');
     const placementCredentials = {
       desktop_darwin: desktopDarwin,
       // The detached iOS coordinator dispatches hosted workers. Only those workers install dependencies.
-      needs_yarn: desktopDarwin || selected.some(({ id }) =>
-        (id.startsWith('mobile:') && placement !== 'dev-ios') || signingDependencyProfile(id)),
+      needs_yarn: installsApp || selected.some(({ id }) => signingDependencyProfile(id)),
+      // The signing tools install in seconds from the registry; unpacking every download takes over a minute.
+      restore_yarn: installsApp,
       docker_hub: Boolean(dockerNode) || has('docker:hosted-ui'),
       shared_signing_secrets_allowed: placement === 'linux-release-shared' && !selected.some((node) => node.withholdSharedSigningSecrets),
       sentry_source_maps: has('ui-web:publish') || has('mobile:publish-ota'),

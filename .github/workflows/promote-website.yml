@@ -182,6 +182,7 @@ jobs:
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
           path: candidate
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -259,6 +260,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.apply_bump.outputs.release_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

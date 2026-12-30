@@ -11,12 +11,14 @@ import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/mess
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { repoRootDir } from '../../src/testkit/paths';
+import { autoResolvePendingPermissionRequests } from '../../src/testkit/providers/harness';
 import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
 import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createSessionWithCiphertexts, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
+import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
@@ -363,6 +365,37 @@ await connection.closed;
         timeoutMs: 20_000,
       });
       expect(enqueuePermission.status).toBe(200);
+
+      // Only the exact command this CLI generates runs without asking; a hand-typed one asks,
+      // and the question shows the command that Gemini sent as the title.
+      let request: { arguments?: unknown } | undefined;
+      await waitFor(async () => {
+        const snap = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
+        const state = snap.agentState ? decryptLegacyBase64(snap.agentState, secret) as { requests?: Record<string, { arguments?: unknown }> } | null : null;
+        request = state?.requests?.['execute-title-command-1'];
+        return request !== undefined;
+      }, { timeoutMs: 60_000, intervalMs: 250, context: 'title-sourced execute permission request' });
+      expect(request?.arguments).toMatchObject({ command: titleCommand });
+      expect((await readFakeGeminiEvents(fakeGeminiLog)).some((event) => event.kind === 'permissionResult')).toBe(false);
+
+      const person = createUserScopedSocketCollector(server.baseUrl, auth.token);
+      person.connect();
+      try {
+        await waitFor(() => person.isConnected(), { timeoutMs: 20_000, context: 'app socket' });
+        const answer = await autoResolvePendingPermissionRequests({
+          pendingPermissionIds: [{ id: 'execute-title-command-1', toolName: 'execute' }],
+          approvedPermissionIds: new Set(),
+          yolo: false,
+          allowPermissionAutoApproveInYolo: false,
+          decision: 'approved',
+          sessionId,
+          secret,
+          uiSocket: person,
+        });
+        expect(answer.approvedIds).toEqual(['execute-title-command-1']);
+      } finally {
+        person.close();
+      }
 
       await waitFor(async () => {
         const events = await readFakeGeminiEvents(fakeGeminiLog);

@@ -1444,6 +1444,8 @@ if (isSdkStreamJson) {
     });
   };
 
+  // Ask the terminal to mark pastes, as Claude does; tmux sends them unmarked otherwise.
+  process.stdout.write('\x1b[?2004h');
   renderLocalIdleComposer();
 
   function submitLocalComposerBuffer() {
@@ -1487,8 +1489,37 @@ if (isSdkStreamJson) {
     });
   }
 
+  // Claude keeps a bracketed paste as one draft and shows a long one as a marker instead of its text.
+  const PASTE_START = '\x1b[200~';
+  const PASTE_END = '\x1b[201~';
+  let openPaste = null;
+  let pasteCount = 0;
+  function insertPaste(raw) {
+    const pasted = raw.replace(/\r\n?/g, '\n');
+    localComposerBuffer += pasted;
+    const newLines = pasted.split('\n').length - 1;
+    if (newLines <= 2 && pasted.length <= 800) {
+      process.stdout.write(pasted.replaceAll('\n', '\r\n'));
+      return;
+    }
+    pasteCount += 1;
+    process.stdout.write(`[Pasted text #${pasteCount} +${newLines} lines]`);
+  }
+
   process.stdin.on('data', (chunk) => {
-    const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
+    let text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
+    if (openPaste === null && text.startsWith(PASTE_START)) {
+      openPaste = '';
+      text = text.slice(PASTE_START.length);
+    }
+    if (openPaste !== null) {
+      openPaste += text;
+      const end = openPaste.indexOf(PASTE_END);
+      if (end < 0) return;
+      insertPaste(openPaste.slice(0, end));
+      text = openPaste.slice(end + PASTE_END.length);
+      openPaste = null;
+    }
     for (const char of text) {
       if (skipNextLfAfterCr && char === '\n') {
         skipNextLfAfterCr = false;

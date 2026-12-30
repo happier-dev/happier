@@ -14,7 +14,7 @@ import {
 import { assertReleaseSnapshotCurrent, parseRelease, readReleaseSnapshotById } from './lib/gh-release-commands.mjs';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
 import {
-  downloadReleaseAssetById, fileSha256, isTransientReleaseTransportError, runReleaseAssetUpload, uploadReleaseAssets,
+  downloadReleaseAssetById, fileSha256, isTransientReleaseTransportError, runReleaseAssetUpload, transferReleaseAssets,
 } from './lib/release-asset-transfer.mjs';
 
 const ghCommandTimeoutMs = 10 * 60_000;
@@ -349,9 +349,8 @@ function deleteReleaseIfPresent({ repo, releaseId, env, dryRun }) {
 
 /** @param {{ repo: string; assets: ReturnType<typeof readReleaseAssetRows>; destination: string; env: Record<string, string>; dryRun: boolean }} input */
 async function downloadReleaseAssetsById({ repo, assets, destination, env, dryRun }) {
-  for (const asset of assets) {
-    await downloadReleaseAssetById({ repo, asset, destination: join(destination, asset.name), env, dryRun });
-  }
+  await transferReleaseAssets(assets, (asset) =>
+    downloadReleaseAssetById({ repo, asset, destination: join(destination, asset.name), env, dryRun }));
 }
 
 async function inspectAndVerifyCandidate({ directory, sourceTag, expectedProduct, expectedVersion, publicKey }) {
@@ -636,7 +635,7 @@ async function main() {
     }
 
     if (!dryRun) {
-      await uploadReleaseAssets(assetPlan, ({ name, sourceName }) => uploadReleaseAssetWithRetry({
+      await transferReleaseAssets(assetPlan, ({ name, sourceName }) => uploadReleaseAssetWithRetry({
         repo,
         releaseId: draftReleaseId,
         name,

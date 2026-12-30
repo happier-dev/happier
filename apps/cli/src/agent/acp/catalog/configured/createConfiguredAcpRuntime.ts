@@ -75,6 +75,7 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
         happierSessionId: params.session.sessionId,
         mcpServers: params.mcpServers,
         permissionHandler: params.permissionHandler,
+        formElicitation: true,
         ...(permissionMode ? { permissionMode } : {}),
       });
       activeBackend = backend;

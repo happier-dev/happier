@@ -1212,6 +1212,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     await scheduler.beginClassifiedFailure({
       sessionId: 'session-auth-proof-scope',
       switchesThisTurn: 0,
+      resumePromptMode: 'off',
       classification: classificationFor({ kind: 'auth_expired' }),
     });
     const recoveryKey = buildRuntimeAuthRecoveryKey({
@@ -1226,12 +1227,13 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     expect(scheduler.readByKey(recoveryKey)).not.toMatchObject({ status: 'recovered' });
   });
 
-  it('does not let pre-boundary quota proof clear the current recovery attempt', async () => {
+  it('clears a quota-only wait with fresh proof when automatic continuation is off', async () => {
     const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 2_000, recover: vi.fn() });
     const begun = await scheduler.beginClassifiedFailure({
       reportId: 'runtime-auth-report:post-boundary',
       sessionId: 'session-post-boundary',
       switchesThisTurn: 0,
+      resumePromptMode: 'off',
       classification: classification(),
     });
     const recoveryKey = buildRuntimeAuthRecoveryKey({

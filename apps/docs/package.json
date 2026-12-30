@@ -5,7 +5,7 @@
   "scripts": {
     "tsc": "node ../../scripts/workspaces/runTypeScriptCli.mjs",
     "build": "node scripts/build.mjs",
-    "test": "node --test \"scripts/*.test.mjs\" \"src/**/*.test.mjs\"",
+    "test": "node --test \"scripts/*.test.mjs\" \"src/**/*.test.mjs\" \"worker/*.test.mjs\"",
     "check:content": "node scripts/checkContent.mjs",
     "generate:reference": "node scripts/generateReference.mjs",
     "dev": "next dev",
