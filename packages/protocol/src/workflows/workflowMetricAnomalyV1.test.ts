@@ -286,3 +286,20 @@ test('two completed crossings count in order when they arrive with a missing day
   const onTimeGood = { ...points[2]!, value: 95 };
   assert.equal(read([...points.slice(0, 2), onTimeGood], monday.state).at(-1)?.kind, 'recovery');
 });
+
+test('requires complete latest coverage for an ordered selected reading and still previews completed points', () => {
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
+    consecutiveReadings: 1, cooldownMs: day } as const;
+  const next = { from: day, to: 2 * day };
+  const series = { periods: [{ period: { from: 0, to: day }, value: 40 }],
+    provenance: { queryRef: {}, completeness: { complete: true } } };
+  const input = { condition, now: 2 * day, prior: null, requireCompleteLatest: true };
+  for (const gap of [{ missingPeriods: [next] }, { truncatedTail: next }]) {
+    const withGap = { ...series, ...gap };
+    assert.deepEqual(readWorkflowMetricAlertSeries({ ...input, series: withGap }), []);
+    const preview = readWorkflowMetricAlertSeries({ ...input, series: withGap, previewRange: { from: 0, to: 2 * day } });
+    assert.equal(preview.at(-1)?.decision.kind, 'deliver');
+  }
+  const open = readWorkflowMetricAlertSeries({ ...input, series: { ...series, incompleteCurrentPeriod: next } });
+  assert.equal(open.at(-1)?.decision.kind, 'deliver');
+});

@@ -906,6 +906,8 @@ export const ja = {
     action_spec_get: "アクション仕様を取得",
     action_options_resolve: "アクションの選択肢を解決",
     action_invoke: "プラグインのアクションを実行",
+    plugin_readSelectedAnalyticsSeries: "選択したアナリティクスの時系列を読み取る",
+    plugin_readCompletedSeoCrawlSeries: "完了した SEO クロールの時系列を読み取る",
     review_walkthrough: "レビューを順に確認",
     review_explain_findings: "レビューの指摘を説明",
     subagents_delegate_start: "タスクを任せる",

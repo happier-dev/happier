@@ -7,7 +7,7 @@ import type { ActionInvokeInput } from '../actions/actionInvokeInput.js';
 import { backtestMetricAnomaly, deriveMetricSeriesRange, WorkflowMetricEvaluationKindV1Schema, workflowMetricAnomalyPolicyShape,
   workflowPercentChangePolicyShape, workflowThresholdPolicyShape, isWorkflowMetricSevereThresholdStricter,
   readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from './workflowMetricAnomalyV1.js';
-import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from './workflowMetricSeriesV1.js';
+import { WorkflowMetricGranularityV1Schema, WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from './workflowMetricSeriesV1.js';
 import { prepareWorkflowReadingInvocationV1, resolveWorkflowReadingV1, WorkflowReadingBindingV1Schema,
   WorkflowReadingMetadataV1Schema, WorkflowReadingUnavailableReasonV1Schema, WorkflowReadingV1Schema } from './workflowReadingV1.js';
 import type { WorkflowSeriesCondition } from './workflowReferenceV1.js';
@@ -26,7 +26,7 @@ const common = {
 };
 const analytics = {
   ...common, viewRef: StrictJsonValueSchema,
-  granularity: z.union([z.enum(['hour', 'day', 'week']), z.number().check(z.int(), z.positive())]),
+  granularity: WorkflowMetricGranularityV1Schema,
 };
 const selected = { ...common, source: WorkflowReadingBindingV1Schema };
 

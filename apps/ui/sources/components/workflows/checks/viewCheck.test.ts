@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bindProductAnalyticsReadingV1 } from '@happier-dev/database-protocol/v1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
 import { WorkflowTriggerAddRequestV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -46,6 +47,43 @@ it('saves the chosen Discussion list, rule and delivery as an ordinary Workflow 
                 channels: { kind: 'literal', value: ['push'] } } },
         ] } },
     });
+});
+
+it('writes the selected chart and reopens its rule and delivery for the exact selection', () => {
+    const machineId = 'selected-collector';
+    const binding = bindProductAnalyticsReadingV1({
+        source: { kind: 'product-analytics', collectorMachineId: machineId, query: { operation: 'trend', input: {
+            serverId: 'home', environmentId: 'checkout-production', since: start, until: start + day,
+            bucketMs: 14_400_000, event: 'checkout_started',
+        } } },
+        presentation: { kind: 'chart', measure: 'uniqueActors' },
+    });
+    if (!binding) throw new Error('Expected the selected Analytics chart to offer a reading');
+    const source = { kind: 'qualified' as const, machineId, binding };
+    const check = { ...value, notifyOnMissingUpdates: true,
+        message: buildCheckMessage(number => `You asked for ${number}.`, 'Value', ['reading', 'value']),
+    };
+    const built = buildViewCheckWrite(source, check, source.machineId);
+    if (!built.ready) throw new Error(built.missing);
+    expect(built).toMatchObject({ ready: true, write: {
+        project: { machineId: source.machineId },
+        target: { definition: { blocks: [
+            { report: { kind: 'reading' }, input: {
+                action: { kind: 'literal', value: source.binding.action },
+                requiredReadOnly: { kind: 'literal', value: true },
+                input: { kind: 'object', fields: {
+                    selection: { kind: 'literal', value: source.binding.inputs.selection },
+                    range: { kind: 'metric_series_range', granularity: source.binding.granularity },
+                } },
+            } },
+            { onlyWhen: { notifyOnMissingUpdates: true, series: { path: ['reading'] } }, input: {
+                message: { input: [{ path: ['reading', 'value'] }] },
+            } },
+        ] } },
+    } });
+    const set = { ...saved(check), target: built.write.target, project: built.write.project };
+    expect(readViewChecks([set], source)).toMatchObject([{ kind: 'window', looker: 'computer', value: check }]);
+    expect(readViewChecks([set], { ...source, binding: { ...binding, granularity: 'day' } })).toEqual([]);
 });
 
 describe('a check of a saved Data View', () => {

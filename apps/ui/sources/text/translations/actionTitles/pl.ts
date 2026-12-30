@@ -906,6 +906,8 @@ export const pl = {
     action_spec_get: "Odczytaj specyfikację akcji",
     action_options_resolve: "Ustal opcje akcji",
     action_invoke: "Uruchom akcję wtyczki",
+    plugin_readSelectedAnalyticsSeries: "Odczytaj wybraną serię Analytics",
+    plugin_readCompletedSeoCrawlSeries: "Odczytaj serię ukończonych indeksowań SEO",
     review_walkthrough: "Przejdź przez przegląd",
     review_explain_findings: "Wyjaśnij ustalenia przeglądu",
     subagents_delegate_start: "Przekaż zadanie",

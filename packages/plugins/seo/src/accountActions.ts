@@ -2,11 +2,13 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import type { PluginAccountActionContext, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import { productAnalyticsCollectorActions, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, growthPlacementHasCloudHistory,
+    WorkflowReadingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
-import { redirectSuggestionResult, seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
+import { redirectSuggestionResult, seoChecksProtocol, seoCompletedCrawlReadingInput } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from './checks.js';
 import { listCloudCrawls, readCloudAuditSnapshot } from './crawlRepository.js';
+import { projectSeoCompletedCrawlReading } from './crawlReading.js';
 import { cwvInput, cwvTarget, labInput, readCloudLabSample, readPlacedCwv } from './cwvHistory.js';
 import { gscAuditInput, readCloudCannibalization, reportPlacedSearch, gscReportInput } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
@@ -152,6 +154,17 @@ const actions = {
                 signal: context.signal, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId,
             });
         } },
+    [ids.completedCrawlReading]: {
+        ...safe, execution,
+        title: { key: 'actionPresentation.titles.plugin_readCompletedSeoCrawlSeries', fallback: 'Read completed SEO crawl series' },
+        inputSchema: seoCompletedCrawlReadingInput,
+        resultSchema: WorkflowReadingV1ProtocolSchema,
+        async run({ siteId, range }: ReturnType<typeof seoCompletedCrawlReadingInput.parse>, context: PluginAccountActionContext) {
+            const crawls = await readPlacedCrawls({ siteId }, ids.crawlsListLocal, context,
+                service => listCloudCrawls(service, siteId, context.signal));
+            return projectSeoCompletedCrawlReading(siteId, range, crawls);
+        },
+    },
     [ids.crawlsList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listSeoCrawls', fallback: 'List SEO crawls' }, inputSchema: siteInput, execution,
         run: (input: ReturnType<typeof siteInput.parse>, context: PluginAccountActionContext) =>
             readPlacedCrawls(input, ids.crawlsListLocal, context, service => listCloudCrawls(service, input.siteId, context.signal)),

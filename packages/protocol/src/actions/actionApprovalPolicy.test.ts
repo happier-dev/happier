@@ -703,6 +703,20 @@ it('uses the selected contributed identity for Settings Ask, waiver and declarat
     settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
 });
 
+it.each([
+  'happier.analytics-views/actions/read-analytics-selection',
+  'happier.seo/actions/crawls/read-completed-series',
+])('lets a Workflow read %s and respects its own Ask setting', profileActionId => {
+  const actionId = 'action.invoke';
+  const args = { actionId, profileActionId, spec: getActionSpec(actionId),
+    context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } },
+    defaultSafety: 'safe', defaultConfirmation: false } as const;
+  expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(false);
+  expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({ v: 1,
+    actions: { [profileActionId]: { approvalRequiredSurfaces: ['agent'] } },
+  }) }).required).toBe(true);
+});
+
 it.each([false, true])('honors a contributed UI confirmation exemption with explicit Ask=%s', ask => {
   const actionId = 'action.invoke';
   const profileActionId = 'acme.notes/actions/save-note';

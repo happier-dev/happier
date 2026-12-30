@@ -1,4 +1,4 @@
-import { isAnalyticsViewVisitMeasureV1 } from '@happier-dev/database-protocol/v1';
+import { bindProductAnalyticsReadingV1, isAnalyticsViewVisitMeasureV1, type ProductAnalyticsReadingInputV1, type ProductAnalyticsSelectionV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
     isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type ActionsService,
@@ -9,7 +9,7 @@ import {
     resolveProductAnalyticsPlacement,
 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import type { ProtocolSchemaOutput, WorkflowReadingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import type { AnalyticsViewDefinitionV1, AnalyticsViewSeriesInputV1 } from './viewContract.js';
 
@@ -28,7 +28,7 @@ type TrendResult = ProtocolSchemaOutput<typeof schemas.trend.result>;
 type BreakdownResult = ProtocolSchemaOutput<typeof schemas.breakdown.result>;
 type OverviewResult = ProtocolSchemaOutput<typeof schemas.overview.result>;
 type FunnelResult = ProtocolSchemaOutput<typeof schemas.funnelRead.result>;
-export function productAnalyticsSource(view: ProductView, query = view.source.query) {
+export function productAnalyticsSource(view: Pick<ProductView, 'source'>, query = view.source.query) {
     const placement = resolveProductAnalyticsPlacement({ telemetryMachineId: view.source.collectorMachineId, telemetryPlacement: 'hosted' });
     if (placement.kind === 'collector') {
         return { ...placement, action: productAnalyticsCollectorActions[query.operation], input: query.input } as const;
@@ -100,7 +100,10 @@ function withPeriod(query: ProductView['source']['query'], range: AnalyticsViewS
 }
 
 export async function readProductAnalyticsSeries(
-    view: ProductView, { viewRef, range }: AnalyticsViewSeriesInputV1, context: ProductReadContext,
+    view: ProductAnalyticsSelectionV1, { viewRef, range }: {
+        viewRef: AnalyticsViewSeriesInputV1['viewRef'] | ProductAnalyticsSelectionV1;
+        range: AnalyticsViewSeriesInputV1['range'];
+    }, context: ProductReadContext,
 ): Promise<AnalyticsViewSeriesResult> {
     const provenance = { queryRef: viewRef };
     if (range.from >= range.to) return { unavailable: 'range_out_of_bounds', provenance };
@@ -131,6 +134,18 @@ export async function readProductAnalyticsSeries(
             result: placement.kind === 'collector' ? output as TrendResult : schemas.trend.result.parse(hostedResult) });
     }
     throw new PluginError({ code: 'analytics_view_invalid' });
+}
+
+/** Resolve the selected series through the same telemetry read as a Data View. */
+export async function readProductAnalyticsSelection(
+    { selection, range }: ProductAnalyticsReadingInputV1, context: ProductReadContext,
+): Promise<ProtocolSchemaOutput<typeof WorkflowReadingV1ProtocolSchema>> {
+    const binding = bindProductAnalyticsReadingV1(selection);
+    if (!binding) return { kind: 'unavailable', reason: 'period_measure_mapping_required' };
+    const series = await readProductAnalyticsSeries(selection, { viewRef: selection, range }, context);
+    if (series.unavailable !== undefined) return { kind: 'unavailable', reason: series.unavailable };
+    const { measure, unit, subject } = binding;
+    return { kind: 'series', measure, unit, subject, period: range, series };
 }
 
 function executeHostedAnalytics(query: ProductView['source']['query'], { services, signal }: ProductReadContext): Promise<unknown> {

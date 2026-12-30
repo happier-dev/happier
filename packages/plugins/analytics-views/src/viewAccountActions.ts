@@ -1,3 +1,4 @@
+import { ProductAnalyticsReadingInputV1Schema, type ProductAnalyticsReadingInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, type PluginAccountActionContext, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
@@ -6,7 +7,7 @@ import {
     projectNativeJsonValueForTransport,
     ProtocolActionApprovalRequestCreatedResultSchema,
     ProtocolArtifactCreateOutputV1Schema,
-    WorkflowMetricSeriesResultV1ProtocolSchema,
+    WorkflowMetricSeriesResultV1ProtocolSchema, WorkflowReadingV1ProtocolSchema,
     type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
@@ -15,6 +16,7 @@ import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { observePinnedAnalyticsViewSource } from './viewObservation.js';
 import { readAnalyticsViewSeries } from './viewSeriesAction.js';
+import { readProductAnalyticsSelection } from './viewProductAnalytics.js';
 import { readPinnedAnalyticsView } from './viewStorage.js';
 
 const accountAction = {
@@ -45,6 +47,16 @@ const createViewAction = {
 export function createAnalyticsViewAccountActions(queryReadAction: PluginContributionRef) {
     return {
         [ANALYTICS_VIEW_ACTION_IDS.create]: createViewAction,
+        [ANALYTICS_VIEW_ACTION_IDS.readAnalyticsSelection]: {
+            ...accountAction,
+            title: { key: 'actionPresentation.titles.plugin_readSelectedAnalyticsSeries', fallback: 'Read selected Analytics series' },
+            dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
+            inputSchema: ProductAnalyticsReadingInputV1Schema,
+            resultSchema: WorkflowReadingV1ProtocolSchema,
+            run(input: ProductAnalyticsReadingInputV1, context: PluginAccountActionContext) {
+                return readProductAnalyticsSelection(input, context);
+            },
+        },
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: {
             ...accountAction, title: { key: 'plugins.analytics-views.actions.read-series', fallback: 'Read Data View series' }, dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
             inputSchema: AnalyticsViewSeriesInputV1Schema,

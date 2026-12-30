@@ -51,7 +51,7 @@ import type { MetricCheckIdentity } from './monitoringMetricChecks';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
 import { checkMessageWith, defaultCheckTexts, useCheckEdit, type WindowCheckRecord } from './useCheckEdit';
 import { useOpenedHomeCheck } from './useHomeCheck';
-import { buildHomeCheckWrite, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckUnit, readViewChecks, renderCheckMessage,
+import { buildHomeCheckWrite, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
     suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type ViewCheckRecord } from './viewCheck';
 
 type ViewCheckSelection = Readonly<MetricCheckIdentity & { accountLifetime: ServerAccountScopeLifetime }>;
@@ -227,10 +227,11 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
 
     const days = React.useMemo(() => read.kind === 'ready' && limit !== null ? readCheckDays(read.preview, side, limit, care) : NO_CHECK_DAYS, [read, side, limit, care]);
     const { told } = days;
-    const unit = readCheckUnit(source?.granularity ?? 'day');
+    const granularity = source ? readCheckGranularity(source) : 'day';
+    const unit = readCheckUnit(granularity);
     const row = care.readings > 1 ? t('viewChecks.rowWords', { count: care.readings, unit }) : null;
-    const daily = source === null || source.granularity === 'day' || source.granularity === 'week'
-        || (typeof source.granularity === 'number' && source.granularity >= 86_400_000);
+    const daily = granularity === 'day' || granularity === 'week'
+        || (typeof granularity === 'number' && granularity >= 86_400_000);
     const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : edit.missing;
     const submit = React.useCallback(async () => { if (await save()) onClose(); }, [save, onClose]);
     const stop = React.useCallback(async () => {

@@ -1,3 +1,5 @@
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
@@ -734,21 +736,40 @@ describe('workflow coordinator', () => {
     expect(sourceRequests[0]).toMatchObject({ input: { viewRef, range: { from: 8 * day, to: 80 * day } },
       requester: 'requester-account' });
   });
-  it('runs only the selected metric source for Check now and persists its reading', async () => {
-    const sourceActionId = 'happier.analytics-views/actions/read-series';
-    const source = { kind: 'action' as const, id: 'series', actionId: sourceActionId, input: {
+  it.each([{ addressed: false }, { addressed: true }])('runs only the selected metric source for Check now and persists its reading ($addressed)', async ({ addressed }) => {
+    const chartAction = { pluginId: 'happier.test-chart', localId: 'read-series' };
+    const sourceActionId = addressed ? `${chartAction.pluginId}/actions/${chartAction.localId}` : 'happier.analytics-views/actions/read-series';
+    const directInput = {
       viewRef: { kind: 'literal' as const, value: { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 1 } } },
       range: { kind: 'metric_series_range' as const, granularity: 'day' as const, seasonality: 'none' as const, previewDays: 30 as const },
       filters: { kind: 'object' as const, fields: { country: { kind: 'literal' as const, value: 'NL' } } },
-    } };
+    };
+    const source = { kind: 'action' as const, id: 'series',
+      ...(addressed ? { actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' as const }, input: {
+        action: { kind: 'literal' as const, value: chartAction },
+        requiredReadOnly: { kind: 'literal' as const, value: true },
+        input: { kind: 'object' as const, fields: { ...directInput,
+          filters: { kind: 'literal' as const, value: { country: 'NL' } },
+        } },
+      } } : { actionId: sourceActionId, input: directInput }),
+    };
     const condition = { kind: 'threshold' as const, series: { kind: 'result' as const,
-      producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: [] },
+      producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: addressed ? [WORKFLOW_READING_RESULT_FIELD_V1] : [] },
     cooldownMs: 0, direction: 'above' as const, threshold: 20, seasonality: 'none' as const };
     const authored = definition([source,
       { kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: condition },
       step('never-run'),
     ]);
     expect(selectWorkflowMetricCheckNow(authored)).toEqual({ source, condition });
+    if (addressed) {
+      const { input } = source;
+      const notice = authored.blocks[1]!;
+      const { requiredReadOnly: _, ...withoutReadOnly } = input;
+      expect(selectWorkflowMetricCheckNow(definition([{ ...source, input: withoutReadOnly }, notice]))).toBeUndefined();
+      expect(selectWorkflowMetricCheckNow(definition([{ ...source, input: { ...input,
+        input: { kind: 'object', fields: { viewRef: directInput.viewRef } },
+      } }, notice]))).toBeUndefined();
+    }
 
     const store = createInMemoryWorkflowCoordinatorStore();
     const runId = 'metric-check-now';
@@ -762,11 +783,12 @@ describe('workflow coordinator', () => {
       inputSchema: { type: 'object' }, outputSchema: { type: 'object' } });
     const notify = vi.fn();
     let sourceFailure = false;
+    const series = { periods: [{ period: { from: 0, to: 1 }, value: 10 }],
+      provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } };
     const runSource = vi.fn(async () => sourceFailure
       ? { ok: false as const, errorCode: 'source_unavailable', error: 'Source unavailable' }
-      : { ok: true as const, result: { periods: [
-        { period: { from: 0, to: 1 }, value: 10 },
-      ], provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } } });
+      : { ok: true as const, result: addressed ? { kind: 'series', measure: 'visits', unit: 'count',
+        subject: 'selected-chart', period: { from: 0, to: 1 }, series } : series });
     const runStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'unexpected' }));
     const createCoordinator = (coordinatorStore: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>,
       rootInvocationRecordId: string, actionRunId: string) => createWorkflowCoordinator({
@@ -783,7 +805,7 @@ describe('workflow coordinator', () => {
     const coordinator = createCoordinator(store, rootRecordId, runId);
     const materializedLeaves: WorkflowMaterializedLeafV1[] = [{ sourceKey: '$root', blockId: source.id,
       kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' }, executionTarget,
-      actionId: sourceActionId, actionContract: { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } } }];
+      actionId: source.actionId, actionContract: { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } } }];
 
     await expect(coordinator.run({ runId, definition: definition([source]), inputs: {}, executionTarget,
       authorization, checkNow: condition, materializedLeaves })).resolves.toMatchObject({ state: 'succeeded' });

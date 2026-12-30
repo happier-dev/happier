@@ -12,7 +12,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatCheckNumber } from './checkFormat';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
-import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, renderCheckMessage, suggestCheckLimit,
+import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, renderCheckMessage, suggestCheckLimit,
     type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 export type WindowCheckRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
@@ -72,7 +72,8 @@ export function useCheckEdit(props: Readonly<{
     const [care, setCare] = React.useState(stored?.care ?? AT_ONCE);
     const [chosenWhen, setWhen] = React.useState(stored?.when ?? null);
     const { source } = read;
-    const defaultWhen = React.useMemo(() => defaultCheckSchedule(source?.granularity ?? 'day'), [source?.granularity]);
+    const granularity = source ? readCheckGranularity(source) : 'day';
+    const defaultWhen = React.useMemo(() => defaultCheckSchedule(granularity), [granularity]);
     const machineId = read.machineId ?? (record?.looker === 'computer' ? record.machineId : null);
     // The Home tells the phone and the Inbox itself; another place to send to is only reached from a computer.
     const homeCanLook = read.homeCanLook && sendTo.length === 0;

@@ -4,7 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
     HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema,
-    type ProtocolComposableSchema, type ProtocolSchemaOutput,
+    WorkflowMetricPeriodV1ProtocolSchema, type WorkflowReadingBindingV1, type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -98,6 +98,21 @@ const ProductAnalyticsPresentationV1Schema = defineProtocolObject({
     ]),
 }, closed);
 
+export const ANALYTICS_SELECTION_READING_ACTION_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'read-analytics-selection' } as const;
+
+const ProductAnalyticsSelectionV1Schema = defineProtocolObject({
+    source: ProductAnalyticsViewRefV1Schema,
+    presentation: ProductAnalyticsPresentationV1Schema,
+}, closed);
+export type ProductAnalyticsSelectionV1 = ProtocolSchemaOutput<typeof ProductAnalyticsSelectionV1Schema>;
+
+const productAnalyticsRangeInput = 'range';
+export const ProductAnalyticsReadingInputV1Schema = defineProtocolObject({
+    selection: ProductAnalyticsSelectionV1Schema,
+    [productAnalyticsRangeInput]: WorkflowMetricPeriodV1ProtocolSchema,
+}, closed);
+export type ProductAnalyticsReadingInputV1 = ProtocolSchemaOutput<typeof ProductAnalyticsReadingInputV1Schema>;
+
 function analyticsViewSchema<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
     return defineProtocolObject({
         ...fields,
@@ -173,10 +188,35 @@ export function resolveAnalyticsViewAlertSeriesV1(view: AnalyticsViewDefinitionV
             : { ok: true, granularity: series.granularity } as const;
     }
     const { query } = view.source;
-    const bucketMs = query.operation === 'breakdown' ? undefined : query.input.bucketMs;
+    const bucketMs = productAnalyticsReadingBucketMs(query);
     return bucketMs === undefined
         ? { ok: false, code: 'series_unavailable' } as const
         : { ok: true, granularity: bucketMs } as const;
+}
+
+function productAnalyticsReadingBucketMs(query: ProductAnalyticsSelectionV1['source']['query']) {
+    switch (query.operation) {
+        case 'breakdown': return undefined;
+        case 'funnel': return query.input.bucketMs ?? query.input.comparisonBucketMs;
+        default: return query.input.bucketMs;
+    }
+}
+
+/** Pin the selected numeric chart while letting each look supply its period. */
+export function bindProductAnalyticsReadingV1(selection: ProductAnalyticsSelectionV1): WorkflowReadingBindingV1 | null {
+    const { source: { query }, presentation: { measure } } = selection;
+    const granularity = productAnalyticsReadingBucketMs(query);
+    if (granularity === undefined) return null;
+    resolveViewDefinition(selection);
+    return {
+        action: ANALYTICS_SELECTION_READING_ACTION_V1,
+        inputs: { selection },
+        measure,
+        unit: measure === 'bounceRate' || measure === 'conversionFromStart' ? 'ratio' : 'count',
+        subject: query.input.environmentId,
+        granularity,
+        rangeInput: productAnalyticsRangeInput,
+    };
 }
 
 /** Pin the exact displayed data at SQL publication and when signing or renewing delivery. */

@@ -39,7 +39,7 @@ import {
   deleteProductFunnel,
   exportProductEvents,
   projectProductLive,
-  productViewQuery,
+  productViewSelection,
   type ProductViewChoice,
   readProductAnalytics,
   readProductBreakdown,
@@ -385,18 +385,13 @@ export function ProductAnalyticsTab(
     if (!currentSelection || !authoringSource || lifetime?.isCurrent() === false) return;
     const { scope, address } = authoringSource;
     const collectorMachineId = reads.targetMachineId;
-    const view = productViewQuery({ selection: currentSelection, choice, address, collectorMachineId, funnel: selectedFunnelDefinition });
+    const view = productViewSelection({ selection: currentSelection, choice, address, collectorMachineId, funnel: selectedFunnelDefinition });
     if (!view) return;
     const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
     const definition = {
       title: choice.kind === 'metric' ? t(`deploymentTelemetry.product.metrics.${choice.metric}`)
         : t(`deploymentTelemetry.product.cards.segments.${choice.segment}`),
-      source: {
-        kind: 'product-analytics',
-        ...(collectorMachineId ? { collectorMachineId } : {}),
-        query: view.query,
-      },
-      presentation: { kind: 'chart', measure: view.measure },
+      ...view,
     } satisfies AnalyticsViewDefinitionInputV1;
     try {
       ArtifactActionOutputSchemasV1['artifact.create'].parse(await execute(ACTION_INVOKE_ACTION_ID_V1, {

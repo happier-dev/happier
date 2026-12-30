@@ -919,6 +919,8 @@ const en = {
         action_spec_get: "Get action spec",
         action_options_resolve: "Resolve action options",
         action_invoke: "Run a plugin action",
+        plugin_readSelectedAnalyticsSeries: "Read selected Analytics series",
+        plugin_readCompletedSeoCrawlSeries: "Read completed SEO crawl series",
         review_walkthrough: "Walk through review",
         review_explain_findings: "Explain review findings",
         subagents_delegate_start: "Hand off a task",

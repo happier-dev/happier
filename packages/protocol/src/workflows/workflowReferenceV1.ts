@@ -11,6 +11,7 @@ import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.j
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape, isWorkflowMetricSevereThresholdStricter } from './workflowMetricAnomalyV1.js';
 import type { WorkflowBlock } from './workflowV1.js';
+import { WorkflowMetricGranularityV1Schema, type WorkflowMetricGranularityV1 } from './workflowMetricSeriesV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { CanvasArtifactRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
@@ -233,7 +234,7 @@ export type WorkflowValueReference =
   | Readonly<{ kind: 'session_context_field'; field: 'goal.revision'; producer: WorkflowAuthoredProducerRef }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
   | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
-  | Readonly<{ kind: 'metric_series_range'; granularity: 'hour' | 'day' | 'week';
+  | Readonly<{ kind: 'metric_series_range'; granularity: WorkflowMetricGranularityV1;
     seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; previewDays: 30 }>;
 
 /** Shared path selection for frozen admission facts and invocation-time inputs. */
@@ -283,7 +284,7 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
       }
     })),
   z.strictObject({ kind: z.literal('iteration'), field: z.enum(['index', 'position', 'count', 'stopReason']) }),
-  z.strictObject({ kind: z.literal('metric_series_range'), granularity: z.enum(['hour', 'day', 'week']),
+  z.strictObject({ kind: z.literal('metric_series_range'), granularity: WorkflowMetricGranularityV1Schema,
     seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']), previewDays: z.literal(30) }),
 ]) as unknown as z.ZodMiniType<WorkflowValueReference>));
 

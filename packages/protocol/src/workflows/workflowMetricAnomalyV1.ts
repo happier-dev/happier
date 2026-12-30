@@ -3,7 +3,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { advanceConsecutiveFailures } from '../observations/advanceConsecutiveFailures.js';
 import type { WorkflowAlertConditionStateV1 } from './workflowProgressV1.js';
-import type { WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
+import type { WorkflowMetricGranularityV1, WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 /** Complete, ordered UTC periods supplied by the Data View series Action. */
@@ -99,9 +99,7 @@ const PREVIEW_DAYS = 30;
 const COMPARISON_SLOTS = 6;
 const MAX_ANOMALY_SAMPLES = PREVIEW_DAYS + COMPARISON_SLOTS - 1;
 
-type MetricGranularity = 'hour' | 'day' | 'week' | number;
-
-export function metricPeriodAlignment(granularity: MetricGranularity) {
+export function metricPeriodAlignment(granularity: WorkflowMetricGranularityV1) {
   const duration = typeof granularity === 'number' ? granularity
     : granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : WEEK_MS;
   // The UTC Monday at or before the Unix epoch also keeps SQL divisions nonnegative.
@@ -143,7 +141,7 @@ function anomalyHistoryFrom(
 /** Read through the observation time so visits can continue beyond the last complete period. */
 export function deriveMetricSeriesRange(
   anchorMs: number,
-  granularity: MetricGranularity,
+  granularity: WorkflowMetricGranularityV1,
   ...seasonalities: readonly [MetricAnomalyPolicy['seasonality'], ...MetricAnomalyPolicy['seasonality'][]]
 ): Readonly<{ from: number; to: number }> {
   const { duration, floor } = metricPeriodAlignment(granularity);
@@ -155,7 +153,7 @@ export function deriveMetricSeriesRange(
 /** A sparse read ranks available comparable values. A count read can choose its periods before querying. */
 export function planMetricAlertSeries(
   anchorMs: number,
-  granularity: MetricGranularity,
+  granularity: WorkflowMetricGranularityV1,
   seasonality: MetricAnomalyPolicy['seasonality'],
   fillsEmptyPeriods = false,
 ) {
@@ -383,6 +381,11 @@ export function evaluateMetricAnomaly(
   return evaluateFromSorted(samples, current.value, policy, includeLimit);
 }
 
+function hasCompleteLatestMetricPeriod(series: WorkflowMetricSeriesV1, periodTo?: number): boolean {
+  return series.provenance.completeness.complete && !series.truncatedTail && !series.missingPeriods?.some(period =>
+    periodTo === undefined || period.to > periodTo);
+}
+
 /** Evaluate the latest complete period, retaining the source's completeness and tail semantics. */
 export function evaluateWorkflowMetricSeries(
   series: WorkflowMetricSeriesV1,
@@ -391,8 +394,7 @@ export function evaluateWorkflowMetricSeries(
 ): Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }> {
   const latest = series.periods.at(-1)?.period;
   const periodTo = latest?.to;
-  if (!series.provenance.completeness.complete || series.truncatedTail || series.missingPeriods?.some(period =>
-    periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
+  if (!hasCompleteLatestMetricPeriod(series, periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
   return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod, includeLimit), periodTo };
 }
 
@@ -583,6 +585,8 @@ export function readWorkflowMetricAlertSeries(input: Readonly<{
   now: number;
   viewId?: string;
   previewRange?: Readonly<{ from: number; to: number }>;
+  /** A selected live reading must cover its latest known period. */
+  requireCompleteLatest?: boolean;
   /** An opaque approval identity when the condition itself is private to the executor. */
   approvedConditionIdentity?: string;
   includeLimit?: boolean;
@@ -591,7 +595,12 @@ export function readWorkflowMetricAlertSeries(input: Readonly<{
   const conditionFingerprint = approvedConditionIdentity ?? fingerprintAlertCondition(condition, viewId);
   let prior = input.prior?.conditionFingerprint === conditionFingerprint ? input.prior : null;
   const latest = series.periods.at(-1)?.period;
-  if (!latest || (!previewRange && !series.provenance.completeness.complete)) return [];
+  if (!latest) return [];
+  if (!previewRange) {
+    const complete = input.requireCompleteLatest
+      ? hasCompleteLatestMetricPeriod(series, latest.to) : series.provenance.completeness.complete;
+    if (!complete) return [];
+  }
 
   // A fresh live rule starts at its first look. Earlier supplied periods are comparison history.
   const range = previewRange ?? { from: prior?.lastObservedPeriodTo ? 0 : latest.from, to: latest.to };

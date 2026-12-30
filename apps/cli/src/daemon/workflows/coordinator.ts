@@ -88,7 +88,7 @@ import { SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1 } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
-import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -3262,18 +3262,31 @@ export type WorkflowMetricCheckNowSelection = Readonly<{
 
 const workflowMetricSeriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
 
-function isWorkflowMetricCheckNowSource(source: WorkflowActionLeafV1): boolean {
-  return source.actionId === workflowMetricSeriesActionId
-    && source.onlyWhen === undefined
+function isWorkflowMetricCheckNowSource(source: WorkflowActionLeafV1, condition: WorkflowSeriesCondition): boolean {
+  const runsOnlySource = source.onlyWhen === undefined
     && source.runWhen === undefined
     && source.reviewVerification === undefined
     && source.onFailure === undefined
     && source.retry === undefined
     && source.pauseForReview === undefined
-    && source.canvasDiscussionPublication === undefined
-    && source.report === undefined
-    && Object.values(source.input).every(binding => listWorkflowActionFieldReferencesV1(binding)
-      .every(reference => reference.kind === 'literal' || reference.kind === 'metric_series_range'));
+    && source.canvasDiscussionPublication === undefined;
+  if (!runsOnlySource) return false;
+  if (source.actionId === workflowMetricSeriesActionId) {
+    return condition.series.path.length === 0 && source.report === undefined
+      && Object.values(source.input).every(binding => listWorkflowActionFieldReferencesV1(binding)
+        .every(reference => reference.kind === 'literal' || reference.kind === 'metric_series_range'));
+  }
+  if (source.actionId !== ACTION_INVOKE_ACTION_ID_V1 || !declaresWorkflowReadingReportV1(source)
+    || !usesAddressedMetricReading(condition)) return false;
+
+  // Check now can run one read that takes a selected range without a previous Run or any other step.
+  const { action, requiredReadOnly, input, ...other } = source.input;
+  if (Object.keys(other).length !== 0 || action?.kind !== 'literal'
+    || !PluginContributionIdentityV1Schema.safeParse(action.value).success
+    || requiredReadOnly?.kind !== 'literal' || requiredReadOnly.value !== true || input?.kind !== 'object') return false;
+  const fields = Object.values(input.fields);
+  return fields.filter(field => field.kind === 'metric_series_range').length === 1
+    && fields.every(field => field.kind === 'literal' || field.kind === 'metric_series_range');
 }
 
 /** Selects the one source a metric Check now may execute before the accepted definition is narrowed to it. */
@@ -3288,8 +3301,8 @@ export function selectWorkflowMetricCheckNow(
     const producer = condition.series.producer;
     const source = definition.blocks.find((candidate): candidate is WorkflowActionLeafV1 => candidate.kind === 'action'
       && candidate.id === producer.blockId);
-    if (producer.scope.kind !== 'current' || condition.series.path.length !== 0
-      || !source || !isWorkflowMetricCheckNowSource(source) || selected !== undefined) return undefined;
+    if (producer.scope.kind !== 'current' || !source
+      || !isWorkflowMetricCheckNowSource(source, condition) || selected !== undefined) return undefined;
     selected = { source, condition };
   }
   return selected;
@@ -3302,8 +3315,8 @@ function selectWorkflowMetricCheckNowSource(
   const [source] = definition.blocks;
   if (definition.blocks.length !== 1 || source?.kind !== 'action'
     || condition.series.producer.scope.kind !== 'current'
-    || condition.series.producer.blockId !== source.id || condition.series.path.length !== 0
-    || !isWorkflowMetricCheckNowSource(source)) return undefined;
+    || condition.series.producer.blockId !== source.id
+    || !isWorkflowMetricCheckNowSource(source, condition)) return undefined;
   return source;
 }
 
@@ -3412,7 +3425,7 @@ async function executeBlockBody(
         if (usesOrderedWorkflowMetricAlert(condition)) {
           const now = cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : root.acceptedAtMs;
           const observations = readWorkflowMetricAlertSeries({ series, condition, prior, now, ...view,
-            includeLimit: !!recordingRoot });
+            requireCompleteLatest: usesAddressedMetricReading(condition), includeLimit: !!recordingRoot });
           const lastObservation = observations.at(-1);
           measured = lastObservation;
           evaluation = lastObservation?.evaluation;

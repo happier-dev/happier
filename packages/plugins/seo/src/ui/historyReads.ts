@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { bindSeoCompletedCrawlReadingV1, readSeoCompletedCrawlSample } from '@happier-dev/seo-protocol/v1';
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { SEO_ACTION_IDS, SEO_PLACED_HISTORY_RESOURCE_ID, SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -23,6 +24,10 @@ export function parseSeoHistory(content: Readonly<{ bytes: Uint8Array }> | undef
 
 export function latestSuccessfulSeoCrawl(crawls: SeoCrawlList | null | undefined) {
   return crawls?.items.find(crawl => crawl.state === 'succeeded') ?? null;
+}
+
+export function completedSeoCrawlCheckSource(crawl: SeoCrawl) {
+  return readSeoCompletedCrawlSample(crawl) ? { kind: 'qualified', binding: bindSeoCompletedCrawlReadingV1(crawl.siteId) } as const : null;
 }
 
 export function useSeoHomeCrawls(siteId: string | undefined, revision: number) {

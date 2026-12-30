@@ -906,6 +906,8 @@ export const it = {
     action_spec_get: "Leggi la specifica di un'azione",
     action_options_resolve: "Determina le opzioni dell'azione",
     action_invoke: "Esegui un'azione di un plugin",
+    plugin_readSelectedAnalyticsSeries: "Leggi la serie Analytics selezionata",
+    plugin_readCompletedSeoCrawlSeries: "Leggi la serie delle scansioni SEO completate",
     review_walkthrough: "Segui la revisione guidata",
     review_explain_findings: "Spiega i risultati della revisione",
     subagents_delegate_start: "Affida un’attività",

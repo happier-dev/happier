@@ -906,6 +906,8 @@ export const fr = {
     action_spec_get: "Consulter une définition d’action",
     action_options_resolve: "Résoudre les options de l’action",
     action_invoke: "Exécuter une action de plugin",
+    plugin_readSelectedAnalyticsSeries: "Lire la série Analytics sélectionnée",
+    plugin_readCompletedSeoCrawlSeries: "Lire la série des explorations SEO terminées",
     review_walkthrough: "Parcourir la revue",
     review_explain_findings: "Expliquer les constats de revue",
     subagents_delegate_start: "Confier une tâche",

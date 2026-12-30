@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
-import { WorkflowMetricPeriodV1Schema, WorkflowMetricSeriesV1Schema,
+import { WorkflowMetricGranularityV1Schema, WorkflowMetricPeriodV1Schema, WorkflowMetricSeriesV1Schema,
   WorkflowMetricSeriesUnavailableReasonV1Schema } from './workflowMetricSeriesV1.js';
 import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
 
@@ -18,7 +18,7 @@ export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.strictObject
   action: asProtocolZod(PluginContributionIdentityV1Schema),
   inputs: z.record(z.string(), StrictJsonValueSchema),
   ...measurement,
-  granularity: z.union([z.enum(['hour', 'day', 'week']), z.number().check(z.int(), z.positive())]),
+  granularity: WorkflowMetricGranularityV1Schema,
   rangeInput: name,
 }).check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.rangeInput),
   { path: ['rangeInput'], message: 'A requested range must have its own Action input' })));

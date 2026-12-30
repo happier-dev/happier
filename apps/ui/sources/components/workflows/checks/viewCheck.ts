@@ -1,5 +1,5 @@
 import { AnalyticsViewRevisionV1Schema, type AnalyticsViewSeriesInputV1 } from '@happier-dev/database-protocol/v1';
-import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
 import { DiscussionReadInputV1Schema, type DiscussionAskedRequestFieldV1 } from '@happier-dev/protocol/discussions/actions';
@@ -12,7 +12,9 @@ import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@h
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowActionFieldBindingV1, WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -47,7 +49,18 @@ export type WrittenCheckSource = Readonly<{
     granularity: CheckGranularity;
     write: (value: ViewCheckValue, machineId: string | null, cooldownMs?: number) => ViewCheckWrite;
 }>;
-export type CheckSource = ViewCheckSource | WrittenCheckSource;
+/** An unsaved selection carries its Action and operands, even if its producer is currently unavailable. */
+export type QualifiedCheckSource = Readonly<{
+    kind: 'qualified';
+    binding: WorkflowReadingBindingV1;
+    machineId?: string;
+}>;
+export type NumericCheckSource = ViewCheckSource | QualifiedCheckSource;
+export type CheckSource = NumericCheckSource | WrittenCheckSource;
+
+export function readCheckGranularity(source: CheckSource): CheckGranularity {
+    return 'kind' in source ? source.binding.granularity : source.granularity;
+}
 
 export type DiscussionListCheckSource = Readonly<{
     kind: 'discussion_list';
@@ -207,14 +220,27 @@ function buildMachineCheckWrite(when: CheckSchedule, machineId: string | null, b
     } } as const;
 }
 
-function buildSeriesCheckWrite(source: ViewCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
+function buildSeriesCheckWrite(source: NumericCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
     const missing = missingLimit(value);
     if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
     const condition = buildViewCheckCondition(value.side, value.limit, value.care, cooldownMs, value.notifyOnMissingUpdates);
+    const range = { kind: 'metric_series_range', granularity: 'kind' in source ? source.binding.granularity : source.granularity,
+        seasonality: 'none', previewDays: PREVIEW_DAYS } as const;
+    if ('kind' in source) return buildMachineCheckWrite(value.when, machineId, [
+        { kind: 'action', id: SERIES_STEP_ID, actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' }, input: {
+            action: { kind: 'literal', value: source.binding.action },
+            requiredReadOnly: { kind: 'literal', value: true },
+            input: { kind: 'object', fields: {
+                ...Object.fromEntries(Object.entries(source.binding.inputs).map(([field, operand]) =>
+                    [field, { kind: 'literal', value: operand } satisfies WorkflowActionFieldBindingV1])),
+                [source.binding.rangeInput]: range,
+            } },
+        } },
+        buildNoticeStep(value, { ...condition, series: seriesResult([WORKFLOW_READING_RESULT_FIELD_V1]) }),
+    ]);
     return buildMachineCheckWrite(value.when, machineId, [
         { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
-            viewRef: { kind: 'literal', value: source.viewRef },
-            range: { kind: 'metric_series_range', granularity: source.granularity, seasonality: 'none', previewDays: PREVIEW_DAYS },
+            viewRef: { kind: 'literal', value: source.viewRef }, range,
         } },
         buildNoticeStep(value, condition, buildCheckOpenBinding(source)),
     ]);
@@ -278,7 +304,7 @@ export function readCheckedViewId(set: WorkflowTriggerSetV1): string | null {
     return null;
 }
 
-function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
+function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
     const notice = set.target?.kind === 'inline' ? set.target.definition.blocks[1] : undefined;
     const machineId = set.project?.machineId;
@@ -303,12 +329,16 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): E
 }
 
 /**
- * Every check of this Data View among the Account's trigger sets. `readDelivery` says what one of the Home's sends; it comes
- * with the Home's own code, which a bell on a Board card doesn't load only to know that there is one.
+ * Checks of the saved Data View or of the exact selected chart. `readDelivery` opens Home checks of the Data View.
  */
-export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId: string,
+export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], selection: string | QualifiedCheckSource,
     readDelivery?: (review: string | undefined) => HostedDataViewAutomationDelivery | null): readonly ViewCheckRecord[] {
     return sets.flatMap((set): ViewCheckRecord[] => {
+        if (typeof selection !== 'string') {
+            const record = readWindowRecord(set, selection);
+            return record ? [record] : [];
+        }
+        const artifactId = selection;
         const other = { kind: 'other' as const, set, triggerId: set.triggers[0]?.id ?? null };
         if (set.hostedDataViewArtifactId === artifactId && set.observationOnly) {
             const { hostedDataViewAlert, brokerDelivery, brokerDeliveryReview } = set.observationOnly;

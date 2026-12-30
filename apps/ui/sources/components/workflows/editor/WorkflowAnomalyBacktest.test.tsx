@@ -12,11 +12,13 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act } from '@/dev/testkit/hooks/renderHook';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -25,8 +27,9 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
-const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { WorkflowAccountLifetimeProvider } = await import('../workflowAccountScope');
+const { useCheckPreview } = await import('../checks/useCheckPreview');
 const { WorkflowInspector } = await import('./WorkflowInspector');
 const { WorkflowBacktestPreview } = await import('./WorkflowAnomalyBacktest');
 const { t } = await import('@/text');
@@ -141,7 +144,19 @@ it.each([
         input: { ...(selected ? inputs : { viewRef }), range: { from: expect.any(Number), to: expect.any(Number) } },
     }), expect.objectContaining({ target: { kind: 'machine', machineId } }));
 
-    if (selected) return;
+    if (selected) {
+        const source = { kind: 'qualified', binding: { ...binding, granularity: 'day' }, machineId } as const;
+        const preview = await renderHook((scope: ServerAccountScopeLifetime | null) => useCheckPreview(source, scope),
+            { initialProps: lifetime });
+        await vi.waitFor(() => expect(preview.getCurrent().read.kind).toBe('ready'));
+        const cleared = { kind: 'loading', source: null, machineId: null };
+        expect((await preview.rerender(null)).read).toMatchObject(cleared);
+        await preview.rerender(lifetime);
+        await vi.waitFor(() => expect(preview.getCurrent().read.kind).toBe('ready'));
+        await act(async () => { retireActiveServerAccountScopeLifetime(); });
+        expect(preview.getCurrent().read).toMatchObject(cleared);
+        return;
+    }
 
     const checkScreen = await renderScreen(<WorkflowBacktestPreview testID="hosted-alert" conditionKind={policy.kind} accountLifetime={lifetime}
         resolveInput={async () => {

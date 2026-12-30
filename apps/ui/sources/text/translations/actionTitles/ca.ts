@@ -906,6 +906,8 @@ export const ca = {
     action_spec_get: "Consulta una especificació d'acció",
     action_options_resolve: "Resol les opcions de l'acció",
     action_invoke: "Executa una acció d’un connector",
+    plugin_readSelectedAnalyticsSeries: "Llegeix la sèrie d’Analytics seleccionada",
+    plugin_readCompletedSeoCrawlSeries: "Llegeix la sèrie de rastrejos de SEO completats",
     review_walkthrough: "Recorre la revisió",
     review_explain_findings: "Explica les observacions de la revisió",
     subagents_delegate_start: "Encarrega una tasca",

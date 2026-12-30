@@ -906,6 +906,8 @@ export const ru = {
     action_spec_get: "Получить спецификацию действия",
     action_options_resolve: "Определить варианты действия",
     action_invoke: "Выполнить действие плагина",
+    plugin_readSelectedAnalyticsSeries: "Прочитать выбранный ряд Analytics",
+    plugin_readCompletedSeoCrawlSeries: "Прочитать ряд завершённых обходов SEO",
     review_walkthrough: "Пройти проверку пошагово",
     review_explain_findings: "Объяснить замечания проверки",
     subagents_delegate_start: "Передать задачу",

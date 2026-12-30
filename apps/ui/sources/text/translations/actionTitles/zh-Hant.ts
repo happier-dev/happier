@@ -906,6 +906,8 @@ export const zhHant = {
     action_spec_get: "取得動作規格",
     action_options_resolve: "解析動作選項",
     action_invoke: "執行擴充功能動作",
+    plugin_readSelectedAnalyticsSeries: "讀取選定的分析序列",
+    plugin_readCompletedSeoCrawlSeries: "讀取已完成的 SEO 爬取序列",
     review_walkthrough: "逐步檢視審查",
     review_explain_findings: "說明審查發現",
     subagents_delegate_start: "交辦任務",

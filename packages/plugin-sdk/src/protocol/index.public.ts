@@ -358,6 +358,8 @@ export { DiscussionAddressV1ProtocolSchema, stripMarkdown } from './taskClaims.j
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
 
 export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
+export { WorkflowMetricPeriodV1ProtocolSchema, WorkflowReadingV1ProtocolSchema,
+  type WorkflowReadingV1, type WorkflowReadingBindingV1 } from './workflowReading.js';
 export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
 export {
     GROWTH_INDEXNOW_KEY_PATTERN, growthGscDayRowPrefix, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,

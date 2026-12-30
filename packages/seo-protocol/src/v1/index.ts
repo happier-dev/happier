@@ -1,9 +1,38 @@
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
+    WorkflowMetricPeriodV1ProtocolSchema, type WorkflowReadingBindingV1 } from '@happier-dev/plugin-sdk/protocol';
 
 const text = defineProtocolString({ minLength: 1 });
 export const SEO_PLUGIN_ID = 'happier.seo';
 export const seoSitesListRef = { pluginId: SEO_PLUGIN_ID, localId: 'sites/list' } as const;
+export const seoCompletedCrawlReadingRef = { pluginId: SEO_PLUGIN_ID, localId: 'crawls/read-completed-series' } as const;
+const crawlReadingRangeInput = 'range';
+export const seoCompletedCrawlReadingInput = defineProtocolObject({
+    siteId: text, [crawlReadingRangeInput]: WorkflowMetricPeriodV1ProtocolSchema,
+}, { policy: 'closed' });
+
+export function readSeoCrawlPeriod(crawl: Readonly<{ startedAt: number; finishedAt: number | null }>) {
+    if (crawl.finishedAt === null || crawl.finishedAt <= crawl.startedAt) return null;
+    return { from: crawl.startedAt, to: crawl.finishedAt };
+}
+
+/** A crawl, once complete, measures pages for its actual start and finish. */
+export function readSeoCompletedCrawlSample(crawl: Readonly<{
+    state: string; truncated: boolean; startedAt: number; finishedAt: number | null; pagesTotal: number;
+}>) {
+    if (crawl.state !== 'succeeded' || crawl.truncated) return null;
+    const period = readSeoCrawlPeriod(crawl);
+    return period ? { period, value: crawl.pagesTotal } : null;
+}
+
+export function bindSeoCompletedCrawlReadingV1(siteId: string): WorkflowReadingBindingV1 {
+    return {
+        action: seoCompletedCrawlReadingRef, inputs: { siteId },
+        measure: 'pagesTotal', unit: 'count', subject: siteId,
+        granularity: 'day', rangeInput: crawlReadingRangeInput,
+    };
+}
+
 export const seoCollectorAnalyticsReadRef = { pluginId: SEO_PLUGIN_ID, localId: 'analytics/read-collector' } as const;
 export const seoRedirectSuggestionsRef = { pluginId: SEO_PLUGIN_ID, localId: 'redirects/suggest' } as const;
 export const dataForSeoAccountRef = { pluginId: 'happier.seo.dataforseo', localId: 'dataforseo' } as const;

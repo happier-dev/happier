@@ -1,11 +1,15 @@
-import type { AnalyticsViewVisitMeasureV1, SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import type { AnalyticsViewVisitMeasureV1, ProductAnalyticsSelectionV1, SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { metricPeriodAlignment, readTelemetryVisitBounceRateV1, type DatabaseCellV1, type DatabaseStatementResultV1, type TELEMETRY_ANALYTICS_SCHEMAS_V1, type TelemetryAnalyticsVisitMetricsV1Schema } from '@happier-dev/plugin-sdk/database';
 
 import type { ProtocolSchemaOutput, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import type { AnalyticsViewSeriesInputV1, AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 
-export type AnalyticsViewSeriesResult = ProtocolSchemaOutput<typeof WorkflowMetricSeriesResultV1ProtocolSchema>;
+type MetricSeriesResult = ProtocolSchemaOutput<typeof WorkflowMetricSeriesResultV1ProtocolSchema>;
+
+// The projection only writes `unavailable` on the unavailable arm. The schema also admits open JSON fields.
+export type AnalyticsViewSeriesResult = Extract<MetricSeriesResult, { unavailable: unknown }>
+    | (Extract<MetricSeriesResult, { periods: unknown }> & { unavailable?: never });
 
 type Period = Readonly<{ from: number; to: number }>;
 type ProjectSeriesInput = Readonly<{
@@ -229,7 +233,7 @@ export function projectNativeAnalyticsBreakdownChart(result: NativeBreakdownResu
 
 type MetricPoint = Readonly<{ period: Period; value: number; sampleCount?: number }>;
 type MetricProvenance = Readonly<{
-    queryRef: SavedDatabaseQueryRefV1 | AnalyticsViewSeriesInputV1['viewRef'] | Readonly<{ dataViewId: string; revision: number }>;
+    queryRef: SavedDatabaseQueryRefV1 | AnalyticsViewSeriesInputV1['viewRef'] | ProductAnalyticsSelectionV1 | Readonly<{ dataViewId: string; revision: number }>;
     completeness: DatabaseStatementResultV1['completeness'];
 }>;
 

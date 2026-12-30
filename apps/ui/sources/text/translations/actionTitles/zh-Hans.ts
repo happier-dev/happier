@@ -906,6 +906,8 @@ export const zhHans = {
     action_spec_get: "获取操作规范",
     action_options_resolve: "解析操作选项",
     action_invoke: "运行插件操作",
+    plugin_readSelectedAnalyticsSeries: "读取选定的分析序列",
+    plugin_readCompletedSeoCrawlSeries: "读取已完成的 SEO 抓取序列",
     review_walkthrough: "逐项查看审查",
     review_explain_findings: "解释审查发现",
     subagents_delegate_start: "交办任务",
