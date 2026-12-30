@@ -3,7 +3,7 @@ import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import type { BuiltinWorkflowIconV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import type { WorkflowDefinitionPurposeV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -36,7 +36,7 @@ export type WorkflowReferenceOption = Readonly<{
     icon?: BuiltinWorkflowIconV1;
     unavailableReason?: string;
     /** What a saved workflow says it is for (`test`, `suite`). */
-    purpose?: WorkflowDefinitionPurposeV1;
+    purpose?: WorkflowDefinitionV1['purpose'];
 }>;
 
 /** The built-in workflows, named by their catalog titles. */

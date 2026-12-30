@@ -205,7 +205,7 @@ export function WorkflowSuiteTests(props: Readonly<{
                         }}
                         renderTrigger={({ open, toggle, anchorRef }) => (
                             <View ref={anchorRef} collapsable={false}>
-                                <ItemAddRow testID={`${props.testIDPrefix}-add`} title={t('workflowSuites.page.addTests')} accessibilityExpanded={open} onPress={toggle} />
+                                <ItemAddRow testID={`${props.testIDPrefix}-add`} title={t('workflowSuites.page.addTests')} expanded={open} onPress={toggle} />
                             </View>
                         )}
                     />
