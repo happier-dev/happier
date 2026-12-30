@@ -92,6 +92,10 @@ const { SessionCockpitChromeRegistryProvider } =
 const { KeyboardShortcutProvider } =
   await import('@/keyboard/KeyboardShortcutProvider');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { MultiPaneHost } = await import('@/components/ui/panels/MultiPaneHost');
+const { FloatingChromeClearedFrame } = await import('@/components/ui/layout/FloatingChromeClearedFrame');
+const { RetainedPresentationSlotBinder, RetainedPresentationSlotsProvider } =
+  await import('@/components/ui/presentation/retainedPresentationSlots');
 const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
 await import('../NewSessionScreen');
 
@@ -272,6 +276,69 @@ it('lets the last row scroll clear of the dock and its frost, and holds that roo
     expect(bottomPadding(page.host)).toBe(closed);
   } finally {
     await page.close();
+    offsetHeight.mockRestore();
+  }
+});
+
+it('keeps the dock clearance and scroll room in the column that opened it', async () => {
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.testid === 'new-session-docked-host' ? DOCK_HEIGHT : 0;
+  });
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.testid === 'multi-pane-main-column') return new DOMRect(0, 0, 800, WINDOW_HEIGHT);
+    if (this.dataset.testid === 'multi-pane-details-docked') return new DOMRect(800, 0, 640, WINDOW_HEIGHT);
+    return originalRect.call(this);
+  });
+  function Column({ name }: Readonly<{ name: string }>) {
+    const open = useOpenNewSession();
+    const pageBody = <>
+      <FloatingChromeClearedFrame testID={`${name}-frame`}><Text>Page footer</Text></FloatingChromeClearedFrame>
+      <ItemList testID={`${name}-rows`}><Text>Last row</Text></ItemList>
+    </>;
+    return <>
+      <button type="button" data-testid={`${name}-start`} onClick={event => open({ opener: event.currentTarget })}>
+        Start
+      </button>
+      {name === 'discussion' ? <RetainedPresentationSlotBinder
+        slotId="discussion"
+        enabled
+        windowGeometry={{ x: 0, y: 0, width: 800, height: WINDOW_HEIGHT }}
+      >{pageBody}</RetainedPresentationSlotBinder> : pageBody}
+    </>;
+  }
+  const noop = () => {};
+  const page = await renderDockedPage(<RetainedPresentationSlotsProvider><MultiPaneHost
+    layout={{ kind: 'twoPane', main: 'docked', details: 'docked', right: 'hidden' }}
+    main={<Column name="discussion" />} detailsPane={<Column name="task" />} rightPane={null}
+    detailsDockWidthPx={640} rightDockWidthPx={0} onCloseDetails={noop} onCloseRight={noop}
+    onCommitDetailsDockWidthPx={noop} onCommitRightDockWidthPx={noop}
+  /></RetainedPresentationSlotsProvider>);
+  const find = (id: string) => page.host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+  const room = (name: string) => [
+    Number.parseFloat(find(`${name}-frame`).style.paddingBottom || '0'),
+    Number.parseFloat((find(`${name}-rows`).firstElementChild as HTMLElement).style.paddingBottom || '0'),
+  ];
+  try {
+    expect(find('browser-presentation-portal-slot-discussion').contains(find('discussion-frame'))).toBe(true);
+    const discussionBefore = room('discussion');
+    const taskBefore = room('task');
+    await React.act(async () => find('task-start').click());
+    await vi.waitFor(() => {
+      const [frame, list] = room('task');
+      expect(frame - taskBefore[0]).toBeGreaterThanOrEqual(DOCK_HEIGHT);
+      expect(list - taskBefore[1]).toBeGreaterThan(frame - taskBefore[0]);
+    });
+    expect(room('discussion')).toEqual(discussionBefore);
+
+    await React.act(async () => shell!.close());
+    expect(room('task')).toEqual(taskBefore);
+    await React.act(async () => find('discussion-start').click());
+    await vi.waitFor(() => expect(room('discussion')[0] - discussionBefore[0]).toBeGreaterThanOrEqual(DOCK_HEIGHT));
+    expect(room('task')).toEqual(taskBefore);
+  } finally {
+    await page.close();
+    rect.mockRestore();
     offsetHeight.mockRestore();
   }
 });

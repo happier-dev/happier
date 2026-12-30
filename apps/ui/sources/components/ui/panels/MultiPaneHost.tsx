@@ -13,6 +13,7 @@ import {
     useModalPanePresentation,
 } from './ModalPaneBoundary';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { SessionCockpitPageFloatingCoverColumn } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useOptionalRetainedPresentationSlotsStore } from '@/components/ui/presentation/retainedPresentationSlots';
 import type { FocusReturnMutableRef } from '@/keyboard/focusReturn';
 import { ESCAPE_LAYER_PRIORITIES } from '@/keyboard/escape';
@@ -463,7 +464,9 @@ export const MultiPaneHost = React.memo((props: MultiPaneHostProps) => {
                             <PaneMainComposerReporterContext.Provider value={reportMainComposer}>
                             <PaneMainTopReporterContext.Provider value={reportMainTop}>
                                 <PaneMainBodyPresentationContext.Provider value={mainPresented && !(rightInMain && rightPresence.present) && !hasMainSurface}>
-                                <PopoverPaneProvider paneRef={mainColumnNodeRef}>{main}</PopoverPaneProvider>
+                                <SessionCockpitPageFloatingCoverColumn paneRef={mainColumnNodeRef}>
+                                    <PopoverPaneProvider paneRef={mainColumnNodeRef}>{main}</PopoverPaneProvider>
+                                </SessionCockpitPageFloatingCoverColumn>
                                 </PaneMainBodyPresentationContext.Provider>
                             </PaneMainTopReporterContext.Provider>
                             </PaneMainComposerReporterContext.Provider>
@@ -736,6 +739,7 @@ function PaneColumn(props: Readonly<{
     const webDocked = Platform.OS === 'web' && docked;
     const onCanvas = props.onCanvas === true;
     const columnNodeRef = React.useRef<View | null>(null);
+    const contentColumnRef = React.useRef<View | null>(null);
     const movedOpenRef = React.useRef<boolean | null>(null);
     React.useLayoutEffect(() => {
         const element = columnNodeRef.current as unknown as HTMLElement | null;
@@ -844,6 +848,7 @@ function PaneColumn(props: Readonly<{
                     ...(props.onCanvas ? { marginLeft: APP_SHELL_SHEET_INSET_PX } : null) }}
             >
                 <ResizableDockedPane
+                    viewRef={contentColumnRef}
                     testID={`multi-pane-${props.name}-${inMain ? 'main' : docked ? 'docked' : 'overlay'}`}
                     widthPx={props.widthPx}
                     minWidthPx={props.minWidthPx}
@@ -880,7 +885,11 @@ function PaneColumn(props: Readonly<{
                         }}>
                             <PluginSurfaceFocusEligibilityProvider active={props.focusEligible} presentationActive={!hidden}>
                                 {/* A side pane's scrollers never drive the main column's header shade. */}
-                                <PaneHeaderScrollIsolation><PopoverPaneProvider paneRef={columnNodeRef}>{props.children}</PopoverPaneProvider></PaneHeaderScrollIsolation>
+                                <PaneHeaderScrollIsolation>
+                                    <SessionCockpitPageFloatingCoverColumn paneRef={contentColumnRef}>
+                                        <PopoverPaneProvider paneRef={columnNodeRef}>{props.children}</PopoverPaneProvider>
+                                    </SessionCockpitPageFloatingCoverColumn>
+                                </PaneHeaderScrollIsolation>
                             </PluginSurfaceFocusEligibilityProvider>
                             {floating ? (
                                 // The rim runs past the anchored edge, so only the edge that shows (and its corners) is drawn.

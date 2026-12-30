@@ -142,9 +142,13 @@ const SessionCockpitTranscriptBottomClearanceReporterContext = React.createConte
  * the floating band above the bar.
  */
 type PageFloatingCover = Readonly<{ cover: number; reach: number }>;
-type PageFloatingCoverReporter = (producer: string, value: PageFloatingCover) => void;
+/** The existing measured desktop seat, in window coordinates. An unseated report applies window-wide. */
+type PageFloatingCoverSeat = Readonly<{ left: number; width: number; bottom: number }>;
+type PageFloatingCoverReport = PageFloatingCover & Readonly<{ seat?: PageFloatingCoverSeat }>;
+type PageFloatingCoverReporter = (producer: string, value: PageFloatingCoverReport) => void;
 const NO_PAGE_COVER: PageFloatingCover = Object.freeze({ cover: 0, reach: 0 });
 const SessionCockpitPageFloatingCoverContext = React.createContext<PageFloatingCover>(NO_PAGE_COVER);
+const SessionCockpitPageFloatingCoverReportsContext = React.createContext<readonly PageFloatingCoverReport[]>([]);
 const SessionCockpitPageFloatingCoverReporterContext = React.createContext<PageFloatingCoverReporter>(() => {});
 /**
  * The composer band that floats **above** the bottom chrome, published separately from it.
@@ -233,23 +237,78 @@ function useProducerBand(): Readonly<{ height: number; report: SessionCockpitFlo
     return { height, report };
 }
 
-/** The page's cover: what floating cards hide of its bottom, and how far up the frost over them reaches. */
-function usePageFloatingCoverBand(): Readonly<{ value: PageFloatingCover; report: PageFloatingCoverReporter }> {
-    const [byProducer, setByProducer] = React.useState<Readonly<Record<string, PageFloatingCover>>>({});
+/** Project the shared floating band onto one page column. undefined denotes the single, unsplit page. */
+function resolvePageFloatingCover(reports: readonly PageFloatingCoverReport[], column?: FrameRect | null): PageFloatingCover {
+    let cover = 0;
+    let reach = 0;
+    for (const entry of reports) {
+        let offset = 0;
+        if (entry.seat && column !== undefined) {
+            const { left, width, bottom } = entry.seat;
+            if (!column || column.width <= 0 || column.height <= 0 ||
+                Math.round(column.x + column.width) <= left || Math.round(column.x) >= left + width ||
+                column.y >= bottom) continue;
+            offset = column.y + column.height - bottom;
+        }
+        cover = Math.max(cover, Math.round(entry.cover + offset));
+        reach = Math.max(reach, Math.round(entry.reach + offset));
+    }
+    return cover || reach ? { cover, reach } : NO_PAGE_COVER;
+}
+
+/** The page's cover and frost share the same producer and lifetime. */
+function usePageFloatingCoverBand() {
+    const [byProducer, setByProducer] = React.useState<Readonly<Record<string, PageFloatingCoverReport>>>({});
     const report = React.useCallback<PageFloatingCoverReporter>((producer, value) => {
         setByProducer((current) => {
-            const held = current[producer] ?? NO_PAGE_COVER;
-            if (held.cover === value.cover && held.reach === value.reach) return current;
+            const held: PageFloatingCoverReport = current[producer] ?? NO_PAGE_COVER;
+            if (held.cover === value.cover && held.reach === value.reach &&
+                held.seat?.left === value.seat?.left && held.seat?.width === value.seat?.width &&
+                held.seat?.bottom === value.seat?.bottom) return current;
             const next = { ...current };
             if (value.reach > 0) next[producer] = value;
             else delete next[producer];
             return next;
         });
     }, []);
-    const value = React.useMemo(() => Object.values(byProducer).reduce<PageFloatingCover>((tallest, entry) => ({
-        cover: Math.max(tallest.cover, entry.cover), reach: Math.max(tallest.reach, entry.reach),
-    }), NO_PAGE_COVER), [byProducer]);
-    return { value, report };
+    const reports = React.useMemo(() => Object.values(byProducer), [byProducer]);
+    const { cover, reach } = resolvePageFloatingCover(reports);
+    const value = React.useMemo(() => ({ cover, reach }), [cover, reach]);
+    return { reports, value, report };
+}
+
+/** A physical pane projects the band once for all its bars and scrolling views. */
+export function SessionCockpitPageFloatingCoverColumn({ paneRef, children }: React.PropsWithChildren<{
+    paneRef: React.RefObject<unknown>;
+}>) {
+    const reports = React.useContext(SessionCockpitPageFloatingCoverReportsContext);
+    const hasSeatedCover = reports.some(entry => entry.seat !== undefined);
+    const [column, setColumn] = React.useState<FrameRect | null>(null);
+    React.useLayoutEffect(() => {
+        const node = paneRef.current;
+        if (!hasSeatedCover || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) return;
+        const measure = () => {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            setColumn(previous => previous?.x === x && previous.y === y &&
+                previous.width === width && previous.height === height ? previous : { x, y, width, height });
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [hasSeatedCover, paneRef]);
+    const { cover, reach } = resolvePageFloatingCover(reports, column);
+    const value = React.useMemo(() => ({ cover, reach }), [cover, reach]);
+    return <SessionCockpitPageFloatingCoverContext.Provider value={value}>{children}</SessionCockpitPageFloatingCoverContext.Provider>;
+}
+
+/** A retained body keeps the clearance of the physical column that presents it. */
+export function useRetainedPageFloatingCoverNode(children: React.ReactNode): React.ReactElement {
+    const value = React.useContext(SessionCockpitPageFloatingCoverContext);
+    return React.useMemo(() => <SessionCockpitPageFloatingCoverContext.Provider value={value}>
+        {children}
+    </SessionCockpitPageFloatingCoverContext.Provider>, [children, value]);
 }
 
 /** One producer's report into a band, withdrawn on suppression or unmount. */
@@ -431,6 +490,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                         <SessionCockpitTranscriptBottomClearanceReporterContext.Provider value={transcriptBottomClearance.report}>
                         <SessionCockpitTranscriptBottomClearanceContext.Provider value={transcriptBottomClearance.height}>
                         <SessionCockpitPageFloatingCoverReporterContext.Provider value={pageFloatingCover.report}>
+                        <SessionCockpitPageFloatingCoverReportsContext.Provider value={pageFloatingCover.reports}>
                         <SessionCockpitPageFloatingCoverContext.Provider value={pageFloatingCover.value}>
                         <SessionCockpitShellBarHeightContext.Provider value={bottomChromeHeight}>
                             <SessionCockpitComposerChromeReporterContext.Provider value={reportComposerChromeHeight}>
@@ -460,6 +520,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                             </SessionCockpitComposerChromeReporterContext.Provider>
                         </SessionCockpitShellBarHeightContext.Provider>
                         </SessionCockpitPageFloatingCoverContext.Provider>
+                        </SessionCockpitPageFloatingCoverReportsContext.Provider>
                         </SessionCockpitPageFloatingCoverReporterContext.Provider>
                         </SessionCockpitTranscriptBottomClearanceContext.Provider>
                         </SessionCockpitTranscriptBottomClearanceReporterContext.Provider>
@@ -601,17 +662,17 @@ export function useSessionCockpitPageFloatingReach(): number {
  * A card floating over pages reports what it covers from the page's bottom edge, and how far its frost rises above
  * that; withdrawn on suppression or unmount.
  */
-export function useReportSessionCockpitPageFloatingCover(enabled: boolean): (height: number, frost?: number) => void {
+export function useReportSessionCockpitPageFloatingCover(enabled: boolean): (height: number, frost?: number, seat?: PageFloatingCoverSeat) => void {
     const report = React.useContext(SessionCockpitPageFloatingCoverReporterContext);
     const producer = React.useId();
     React.useEffect(() => {
         if (!enabled) report(producer, NO_PAGE_COVER);
         return () => report(producer, NO_PAGE_COVER);
     }, [enabled, producer, report]);
-    return React.useCallback((height: number, frost = 0) => {
+    return React.useCallback((height: number, frost = 0, seat?: PageFloatingCoverSeat) => {
         if (!enabled) return;
         const cover = roundedNonNegative(height);
-        report(producer, { cover, reach: cover === 0 ? 0 : cover + roundedNonNegative(frost) });
+        report(producer, cover === 0 ? NO_PAGE_COVER : { cover, reach: cover + roundedNonNegative(frost), seat });
     }, [enabled, producer, report]);
 }
 

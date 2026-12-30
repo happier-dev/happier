@@ -9,7 +9,7 @@ import { useRetainedCurrentUiContextNode } from '@/components/appShell/currentUi
 import { useRetainedDestinationNode } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useRetainedDetailsTabNode } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { RightSidebarActionsContext } from '@/components/appShell/rightSidebar/rightSidebarActions';
-import { SessionCockpitBottomChromeProvider, useSessionCockpitBottomChrome } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { SessionCockpitBottomChromeProvider, useRetainedPageFloatingCoverNode, useSessionCockpitBottomChrome } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { RetainedPresentationEntryLifetime, RetainedPresentationInlineLifetime } from './retainedPresentationEntryLifetime';
 import { intersectRetainedPresentationRects, observeWebRetainedPresentationLayout, readWebRetainedPresentationGeometry, scrollTargetCanMoveNode } from './retainedPresentationGeometry';
 import { requireReactDOM } from '@/utils/web/reactDomCjs';
@@ -758,6 +758,7 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
     const retainedCurrentUiContext = useRetainedCurrentUiContextNode(props.children);
     const retainedTab = useRetainedDetailsTabNode(retainedCurrentUiContext);
     const retainedDestination = useRetainedDestinationNode(retainedTab);
+    const retainedPageCover = useRetainedPageFloatingCoverNode(retainedDestination);
     // The body's pane scope keeps its right-sidebar chooser above the router (an ended preview's
     // Go to Services opens that scope's own Services tab). The owner is a stable ref per scope.
     const sideActions = React.useContext(RightSidebarActionsContext);
@@ -766,9 +767,9 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
     const bottomChrome = useSessionCockpitBottomChrome();
     const retainedScope = React.useMemo(() => (
         <RightSidebarActionsContext.Provider value={sideActions}>
-            <SessionCockpitBottomChromeProvider value={bottomChrome}>{retainedDestination}</SessionCockpitBottomChromeProvider>
+            <SessionCockpitBottomChromeProvider value={bottomChrome}>{retainedPageCover}</SessionCockpitBottomChromeProvider>
         </RightSidebarActionsContext.Provider>
-    ), [bottomChrome, retainedDestination, sideActions]);
+    ), [bottomChrome, retainedPageCover, sideActions]);
     const retainedFocus = useRetainedPluginSurfaceFocusNode(retainedScope);
     // Placement echoes must not mint a new content tree and notify the portal's subscribers.
     // Captured scope and actual child changes still replace their respective wrappers.

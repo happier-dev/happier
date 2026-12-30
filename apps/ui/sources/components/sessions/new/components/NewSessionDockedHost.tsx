@@ -92,7 +92,8 @@ const DockPaneObserver = React.memo(function DockPaneObserver(props: Readonly<{
         const area = readNewSessionDockContentArea();
         const measure = (element: Element) => {
             const rect = element.getBoundingClientRect();
-            const next = { left: Math.round(rect.left), width: Math.round(rect.width), bottom: Math.round(rect.bottom) };
+            const left = Math.round(rect.left);
+            const next = { left, width: Math.round(rect.right) - left, bottom: Math.round(rect.bottom) };
             onMeasure((previous) => previous && previous.left === next.left && previous.width === next.width
                 && previous.bottom === next.bottom ? previous : next);
         };
@@ -133,7 +134,7 @@ function useDockPane(enabled: boolean, followsPage: boolean, windowWidth: number
     const pane: DockPane = enabled && measured ? measured : { left: 0, width: windowWidth, bottom: windowHeight };
     const observer = enabled ? <DockPaneObserver origin={shell?.origin ?? null} followsPage={followsPage}
         openRequest={shell?.focusRequest ?? 0} onMeasure={setMeasured} /> : null;
-    return { pane, observer };
+    return { pane, observer, coverSeat: enabled ? measured ?? undefined : undefined };
 }
 
 /**
@@ -145,7 +146,7 @@ function useDockSeat(presented: boolean, followsPage: boolean) {
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
     const phone = isMobileLayoutWidth(width);
-    const { pane, observer } = useDockPane(presented && Platform.OS === 'web' && !phone, followsPage, width, height);
+    const { pane, observer, coverSeat } = useDockPane(presented && Platform.OS === 'web' && !phone, followsPage, width, height);
     const sessionComposerGap = useSessionViewContentBottomSpacing(pane.width);
     // The card keeps half the margin a Session composer keeps under it (its gap and its own bottom padding): a
     // floating card reads as hovering too high at the full margin (owner 11-08). The pill keeps the Session's band.
@@ -165,7 +166,7 @@ function useDockSeat(presented: boolean, followsPage: boolean) {
     const pillBottom = height - pane.bottom + Math.max(0, (bandBelowComposer - OVERLAY_CAPSULE_BUTTON_SIZE) / 2);
     // Where the resting dock's bottom edge stands above its pane's bottom (the bar under a phone dock included).
     const seatAbovePane = Math.max(0, reach.bottom - (height - pane.bottom));
-    return { phone, pane, observer, reach, pillBottom, clearedChrome, composerWidth, columnWidth, seatAbovePane };
+    return { phone, pane, observer, reach, pillBottom, clearedChrome, composerWidth, columnWidth, seatAbovePane, coverSeat };
 }
 
 /** The folded dock: a capsule in the card's seat that names it and marks a draft with text. Pressing it is New again. */
@@ -336,7 +337,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
 }>) {
     const shell = useNewSessionShellHost()!;
     const router = useRouter();
-    const { phone, pane, observer, reach, clearedChrome, composerWidth, columnWidth, seatAbovePane } = useDockSeat(shown, false);
+    const { phone, pane, observer, reach, clearedChrome, composerWidth, columnWidth, seatAbovePane, coverSeat } = useDockSeat(shown, false);
     const { width: windowWidth, height: windowHeight } = useWindowDimensions();
     const { claimScreen } = shell;
     // Native Back belongs to the expanded card while its input has focus.
@@ -360,8 +361,8 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
     const [dockHeight, setDockHeight] = React.useState(0);
     const frostRise = dockedBandRise(cardTop, usePageBarShown());
     React.useEffect(() => {
-        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight, frostRise);
-    }, [dockHeight, frostRise, moved, reportPageCover, seatAbovePane]);
+        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight, frostRise, coverSeat);
+    }, [coverSeat, dockHeight, frostRise, moved, reportPageCover, seatAbovePane]);
     const onDockLayout = React.useCallback((event: LayoutChangeEvent) => {
         const measured = event.nativeEvent.layout.height;
         setDockHeight((previous) => Math.abs(previous - measured) < 0.5 ? previous : measured);
