@@ -495,9 +495,13 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         }
       } else {
         expect(spawn).not.toHaveBeenCalled();
-        expect(outcomes).toEqual([expect.objectContaining({ status: 'rejected', failureDetails: expect.objectContaining({
-          runtimeReason: 'encryption_material_unavailable',
-        }) })]);
+        if (source === 'plain-text' || source === 'plain-folder' || source === 'plain-mode' || source === 'plain-unproved') {
+          expect(outcomes).toEqual([{ status: 'not-needed', reason: 'held' }]);
+        } else {
+          expect(outcomes).toEqual([expect.objectContaining({ status: 'rejected', failureDetails: expect.objectContaining({
+            runtimeReason: 'encryption_material_unavailable',
+          }) })]);
+        }
         const held = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
         expect(held).toMatchObject({ status: 'queued', content: pending.content });
         if (pressed) {
