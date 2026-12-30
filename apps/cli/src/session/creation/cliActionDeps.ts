@@ -572,7 +572,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       terminal,
       checkoutCreationDraft,
       title,
-      identity,
+      identity: authoredIdentity,
       attestedContext,
       memoryEnabled,
       approvalProfileId,
@@ -597,6 +597,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       originRunId,
       signal,
       } = input;
+      const { skipMemoryUpkeep, ...birthIdentity } = authoredIdentity ?? {};
+      const identity = authoredIdentity && birthIdentity;
       let managedTargetPlacement = authoredManagedTargetPlacement;
       const managedCreation = authoredManagedCreation;
       const onboardingInput = continuation?.hostOnboarding
@@ -1447,7 +1449,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const initialTriggerPreparationState: { failure?: unknown } = {};
       let cleanupInitialTriggerCustody: (() => Promise<void>) | undefined;
       // No automation starts from here for a Restricted start, and the setting read here is this computer's Account's.
-      const addsBotUpkeep = identity?.bot?.kind === 'bot' && !restrictedSpawnAuthorization;
+      const addsBotUpkeep = identity?.bot?.kind === 'bot' && !skipMemoryUpkeep && !restrictedSpawnAuthorization;
       const prepareInitialTriggers: Parameters<typeof createSpawnedSession>[0]['prepareInitialTriggers'] =
         !discussionParticipant && (addsBotUpkeep || (initialTriggers && initialTriggers.length > 0)) ? async (preparedFinalSessionId) => {
           try {

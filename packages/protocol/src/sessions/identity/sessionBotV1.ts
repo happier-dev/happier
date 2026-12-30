@@ -25,6 +25,8 @@ export const SessionIdentityAdditionsV1Schema = lazyZodSchema(() => z.strictObje
   bot: z.optional(SessionBotV1Schema),
   botFace: z.optional(SessionBotFaceV1AuthoringSchema),
   createdAsBot: z.optional(z.literal(true)),
+  /** The person left out the weekly memory upkeep this Bot would get. Creation reads it once; no Session keeps it. */
+  skipMemoryUpkeep: z.optional(z.literal(true)),
 }));
 export type SessionIdentityAdditions = z.infer<typeof SessionIdentityAdditionsV1Schema>;
 export const SessionIdentityAdditionsV1StoredSchema = createStoredReadSchema(SessionIdentityAdditionsV1Schema);

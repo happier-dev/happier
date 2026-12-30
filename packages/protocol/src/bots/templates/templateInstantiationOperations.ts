@@ -146,7 +146,8 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
         ...creationSelection.connectedServices?.bindingsByServiceId, ...setup.connectedServices.bindingsByServiceId,
       } } } : {}),
       title: input.name ?? content.identity.name,
-      identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}) } });
+      identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}),
+        ...(creation.identity?.skipMemoryUpkeep ? { skipMemoryUpkeep: true } : {}) } });
     // The start names the pet, memory and Skills this Copy makes first; everything else of it is known now.
     const { identity: _identity, promptStack: _promptStack, capabilitySelection: _capabilitySelection, ...knownSpawnInput } = spawnInput;
     const children: HostReviewedChildrenPreparationV1['children'] = [

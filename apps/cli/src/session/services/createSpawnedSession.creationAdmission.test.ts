@@ -1153,11 +1153,12 @@ describe('canonical Session creation admission', () => {
 
   it.each([
     { bot: true, upkeep: undefined, installed: true, refused: false },
+    { bot: true, upkeep: undefined, skip: true, installed: false, refused: false },
     { bot: true, upkeep: true, installed: true, refused: false },
     { bot: true, upkeep: false, installed: false, refused: false },
     { bot: false, upkeep: true, installed: false, refused: false },
     { bot: true, upkeep: true, installed: true, refused: true },
-  ])('installs canonical weekly upkeep only at ordinary Bot birth ($bot/$upkeep/$refused)', async ({ bot, upkeep, installed, refused }) => {
+  ])('installs canonical weekly upkeep only at ordinary Bot birth ($bot/$upkeep/$skip/$refused)', async ({ bot, upkeep, skip, installed, refused }: { bot: boolean; upkeep: boolean | undefined; skip?: true; installed: boolean; refused: boolean }) => {
     const custodyHome = await mkdtemp(join(tmpdir(), 'initial-trigger-custody-'));
     onTestFinished(() => rm(custodyHome, { recursive: true, force: true }));
     const attribution = { serverId: 'home-a', accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
@@ -1210,7 +1211,7 @@ describe('canonical Session creation admission', () => {
       directory: { kind: 'path', path: '/repo' }, agentTarget: sessionCreationCorrespondence.recipe.agentTarget,
       connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false,
       approvalProfileId: bot ? 'builtin:read-propose' : null,
-      ...(bot ? { identity: { bot: { kind: 'bot' }, createdAsBot: true } } : {}),
+      ...(bot ? { identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(skip ? { skipMemoryUpkeep: skip } : {}) } } : {}),
       ...(bot && upkeep === true ? { initialTriggers: [{
         target: { kind: 'inline', definition: getWorkflowStarterExamplesV1().find(item => item.key === 'daily-summary-in-session')!.definition },
         executionTarget: { kind: 'session' },
@@ -1235,6 +1236,7 @@ describe('canonical Session creation admission', () => {
     expect(request.memoryEnabled).toBe(false);
     expect(request.approvalProfileId).toBe(input.approvalProfileId);
     expect(request.sessionCreationCorrespondence.recipe.approvalProfileId).toBe(input.approvalProfileId);
+    if (skip) expect(request.identity).toEqual({ bot: { kind: 'bot' }, createdAsBot: true });
     if (!installed) {
       expect(request.initialTriggers ?? []).toEqual([]);
       return;

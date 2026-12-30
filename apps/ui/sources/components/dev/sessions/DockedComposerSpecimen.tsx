@@ -98,6 +98,7 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
   const template = props.kind === 'bot' && state ? BOT_DRAFT_STATES[state] ?? (BOT_DRAFT_STARTS[state] ? BOT_DRAFT_STATES.needs : undefined) : undefined;
   const [prompt, setPrompt] = React.useState(template ? 'Read the last failed checks on my branches and tell me why they failed.' : '');
   const [instructions, setInstructions] = React.useState('Find why a check failed before changing anything. Say it in one sentence, then propose the smallest fix.');
+  const [upkeepSkipped, setUpkeepSkipped] = React.useState(false);
   const nameStore = React.useMemo(
     () => createComposerTextStore(template?.name ?? 'Release captain'),
     [template?.name],
@@ -179,7 +180,8 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
                   messageHistory="none"
                   contentPaddingHorizontal={0}
                 />
-                {template ? <BotDraftFootLine template={template} instructions={{ value: instructions, onChange: setInstructions }} /> : null}
+                {bot ? <BotDraftFootLine template={template} instructions={{ value: template ? instructions : '', onChange: setInstructions }}
+                  upkeep={template?.upkeep === 'startsOff' ? undefined : { skipped: upkeepSkipped, onChange: setUpkeepSkipped }} /> : null}
               </View>
             </NewSessionDockMoveFrame>
           </View>

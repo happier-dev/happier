@@ -487,6 +487,19 @@ export function writeNewSessionBotFaceToRepository(input: Readonly<{
         initialSessionFacts: input.botFace ? { ...facts, botFace: input.botFace } : facts } });
 }
 
+/** The person's choice to leave the weekly memory upkeep out of this Bot, kept with the draft until it is made. */
+export function writeNewSessionBotUpkeepSkipToRepository(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    skipped: boolean;
+}>): void {
+    const draft = readNewSessionDraftFromRepository(input);
+    if (!draft?.initialSessionFacts) return;
+    const { skipMemoryUpkeep: _previous, ...facts } = draft.initialSessionFacts;
+    writeNewSessionAuthoringDraftToRepository({ ...input, draft: { ...draft,
+        initialSessionFacts: input.skipped ? { ...facts, skipMemoryUpkeep: true } : facts } });
+}
+
 export function writeNewSessionBotTemplateToRepository(input: Readonly<{
     scope: ServerAccountScope;
     draftId: string;

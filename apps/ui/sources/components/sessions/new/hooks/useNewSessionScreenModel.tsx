@@ -354,6 +354,7 @@ import {
     writeNewSessionNameToRepository,
     writeNewSessionInstructionsToRepository,
     writeNewSessionBotFaceToRepository,
+    writeNewSessionBotUpkeepSkipToRepository,
 } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { withNewBotDraftFaceSeed } from '@/components/sessions/bots/newBotDraftFace';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -5963,6 +5964,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const onBotFaceChange = React.useMemo(() => draftScope
         ? (botFace: SessionBotFaceV1 | null) => writeNewSessionBotFaceToRepository({ scope: draftScope, draftId, botFace })
         : undefined, [draftScope, draftId]);
+    // A computer that keeps its own sign-in never starts an automation here, so there is nothing to leave out.
+    const upkeepInNewBots = useSetting('memoryUpkeepInNewBots');
+    const botGetsUpkeep = isBotDraft && upkeepInNewBots && selectedMachine?.access?.sessionStart !== 'scoped';
+    const botUpkeepSkipped = effectiveCurrentAuthoringDraft.initialSessionFacts?.skipMemoryUpkeep === true;
+    const botUpkeep = React.useMemo(() => draftScope && botGetsUpkeep ? {
+        skipped: botUpkeepSkipped,
+        onChange: (skipped: boolean) => writeNewSessionBotUpkeepSkipToRepository({ scope: draftScope, draftId, skipped }),
+    } : undefined, [draftScope, draftId, botGetsUpkeep, botUpkeepSkipped]);
     const instructionsChipBridge = React.useMemo<NewSessionInstructionsChipBridge>(() => ({}), []);
     const draftServerId = draftScope?.serverId ?? null;
     const instructionsChip = React.useMemo(() => draftServerId ? createNewSessionInstructionsChip({
@@ -6557,6 +6566,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         botCreation: isBotDraft
             ? { nameStore: sessionNameStore, onSessionNameChange, face: botDraftFace, onFaceChange: onBotFaceChange,
                 template: templateDraft.model,
+                upkeep: botUpkeep,
                 ...(botDraftStartNotice ? { start: {
                     computerName: composerMachineName,
                     ...(botDraftOffline ? { offline: true as const } : {}),

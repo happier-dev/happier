@@ -384,6 +384,13 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.counts()).toEqual({ births: 1, launches: 1 });
   });
 
+  it('aaw-ao- passes on that this Bot skips the weekly memory upkeep', async () => {
+    const f = fixture();
+    const identity = { bot: { kind: 'bot' as const }, createdAsBot: true as const, skipMemoryUpkeep: true as const };
+    expect(await f.run(true, false, { ...f.input, creation: { ...f.input.creation, identity } })).toMatchObject({ ok: true });
+    expect(f.birthInput()).toMatchObject({ identity: { skipMemoryUpkeep: true } });
+  });
+
   it('aaw-ao-replaces only the copied Role’s inline instructions', async () => {
     const f = fixture();
     expect(await f.run(true, false, { ...f.input, instructions: 'Only handle tagged issues.' })).toMatchObject({ ok: true });

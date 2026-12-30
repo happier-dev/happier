@@ -198,7 +198,7 @@ function withBotDraftPresentation(
         ...(cardNotice ? { composerCardNotice: cardNotice } : {}),
         ...(botCreation.template || botCreation.instructions ? {
             composerBottomContent: <>
-                <BotDraftFootLine instructions={botCreation.instructions} template={botCreation.template} />
+                <BotDraftFootLine instructions={botCreation.instructions} template={botCreation.template} upkeep={botCreation.upkeep} />
                 {panelProps.composerBottomContent}
             </>,
         } : {}),

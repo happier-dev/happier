@@ -82,6 +82,9 @@ export type BotDraftStartModel = Readonly<{
   computers: readonly Readonly<{ key: string; name: string; use: () => void }>[];
 }>;
 
+/** The weekly memory upkeep the Account gives every new Bot, as a choice for this one. Absent when it wouldn't get it. */
+export type BotDraftUpkeepModel = Readonly<{ skipped: boolean; onChange: (skipped: boolean) => void }>;
+
 /** One question to a template before it is the person's: one question, one answer. */
 export type BotTemplateTryModel = Readonly<{
   agentName: string;

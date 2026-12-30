@@ -1,4 +1,4 @@
-import type { BotDraftInstructions, BotDraftStartModel, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
+import type { BotDraftInstructions, BotDraftStartModel, BotDraftUpkeepModel, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -52,6 +52,7 @@ export type NewSessionBotCreationModel = Readonly<{
     template?: BotTemplateDraftModel;
     /** The template's instructions for this one Bot; a Bot of the person's own keeps the Instructions chip. */
     instructions?: BotDraftInstructions;
+    upkeep?: BotDraftUpkeepModel;
     /** Where it starts, when its computer is off or refused; the draft offers the ones that can do it. */
     start?: BotDraftStartModel;
 }>;
