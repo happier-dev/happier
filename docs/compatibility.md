@@ -21739,7 +21739,12 @@ described below.
 
 Home operators grant or revoke listing verification through
 `operator.community_index.listing.verification.grant` and
-`operator.community_index.listing.verification.revoke`, each taking `{slug, reason}`.
+`operator.community_index.listing.verification.revoke`. Grant requires
+`{slug, reason, reviewedPublication: {version, publisherByline}}`; revoke takes
+`{slug, reason}`. The operator reports Action accepts `{slug}` to return
+`reviewedPublication` for a listing independently of its reports. Use matching
+0.3 development clients and Home. An older pending grant lacks the reviewed
+facts and requires a fresh review and request.
 The existing moderation owner authorizes `manage_community_index`, audits the
 change, and publishes the existing Community Index governance change. UI, CLI,
 Session agents and MCP consume the same Action rows and approval policy;

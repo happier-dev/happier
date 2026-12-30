@@ -21,6 +21,7 @@ import {
     CommunityIndexMineQueryV1Schema,
     CommunityIndexMineV1Schema,
     CommunityIndexModerateInputV1Schema,
+    CommunityIndexVerificationGrantInputV1Schema,
     CommunityIndexModerationReceiptV1Schema,
     CommunityIndexPurgeInputV1Schema,
     CommunityIndexNotFoundV1Schema,
@@ -272,7 +273,14 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     }, async (request, reply) => {
         return sendResult(reply, await readCommunityIndexOperatorReports(request.userId, request.query));
     });
-    for (const operation of ['restrict', 'restore', 'verificationGrant', 'verificationRevoke'] as const) {
+    app.post(homeDomainActionPathForMethod(action.verificationGrant, 'POST'), {
+        ...admittedAction(action.verificationGrant),
+        schema: { params, body: CommunityIndexVerificationGrantInputV1Schema,
+            response: { 200: CommunityIndexModerationReceiptV1Schema, 409: CommunityIndexActionErrorV1Schema } },
+    }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
+        operation: 'verificationGrant', slug: request.params.slug, ...request.body,
+    })));
+    for (const operation of ['restrict', 'restore', 'verificationRevoke'] as const) {
         app.post(homeDomainActionPathForMethod(action[operation], 'POST'), {
             ...admittedAction(action[operation]), schema: { params, body: CommunityIndexModerateInputV1Schema, response: { 200: CommunityIndexModerationReceiptV1Schema } },
         }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {

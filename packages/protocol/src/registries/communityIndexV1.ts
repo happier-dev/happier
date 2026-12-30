@@ -171,10 +171,18 @@ export const CommunityIndexReportV1Schema = z.strictObject({
   status: z.enum(['open', 'triaged', 'resolved', 'dismissed']), createdAt: count,
   listingOperation: z.optional(z.nullable(z.enum(['restrict', 'restore']))),
 });
+export const CommunityIndexReviewedPublicationV1Schema = z.strictObject({
+  version: CommunityIndexVersionV1Schema,
+  publisherByline: listingMetadata.publisherByline,
+});
+export type CommunityIndexReviewedPublicationV1 = z.infer<typeof CommunityIndexReviewedPublicationV1Schema>;
 export const CommunityIndexReportsQueryV1Schema = z.strictObject({
   reportId: z.optional(indexedText),
+  slug: z.optional(CommunityIndexSlugV1Schema),
   compareVersion: z.optional(CommunityIndexVersionV1Schema),
-}).check(z.refine(query => query.compareVersion === undefined || query.reportId !== undefined));
+}).check(z.refine(query => query.slug === undefined
+  ? query.compareVersion === undefined || query.reportId !== undefined
+  : query.reportId === undefined && query.compareVersion === undefined));
 
 export const CommunityIndexReportedListingV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string(),
@@ -189,8 +197,13 @@ export const CommunityIndexReportedListingV1Schema = lazyZodSchema(() => z.stric
 export const CommunityIndexReportsV1Schema = lazyZodSchema(() => z.strictObject({
   reports: z.array(CommunityIndexReportV1Schema),
   listing: z.optional(CommunityIndexReportedListingV1Schema),
+  reviewedPublication: z.optional(CommunityIndexReviewedPublicationV1Schema),
 }));
 export const CommunityIndexModerateInputV1Schema = z.strictObject({ reason: nonemptyText });
+export const CommunityIndexVerificationGrantInputV1Schema = z.strictObject({
+  ...CommunityIndexModerateInputV1Schema.shape,
+  reviewedPublication: CommunityIndexReviewedPublicationV1Schema,
+});
 export const CommunityIndexPurgeInputV1Schema = z.strictObject({
   ...CommunityIndexModerateInputV1Schema.shape,
   version: z.optional(CommunityIndexVersionV1Schema),
@@ -211,7 +224,7 @@ export const CommunityIndexFollowInputV1Schema = z.strictObject({ following: z.b
 export const CommunityIndexModerationReceiptV1Schema = z.strictObject({ ok: z.literal(true) });
 export const CommunityIndexActionErrorV1Schema = z.strictObject({ error: z.enum([
   'community_index_not_found', 'not_found', 'invalid_payload', 'slug_taken',
-  'version_exists', 'byline_changed', 'listing_unavailable', 'unknown_gallery_key', 'gallery_changed',
+  'version_exists', 'byline_changed', 'listing_unavailable', 'unknown_gallery_key', 'gallery_changed', 'community_index_publication_changed',
 ]) });
 export const CommunityIndexFollowingV1Schema = lazyZodSchema(() => z.strictObject({ listings: z.array(RegistryItemSummaryV1Schema) }));
 export const CommunityIndexPublisherCredentialV1Schema = z.strictObject({ token: z.string() });

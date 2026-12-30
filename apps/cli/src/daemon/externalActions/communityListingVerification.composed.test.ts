@@ -9,7 +9,7 @@ import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMMUNITY_INDEX_ACTION_IDS_V1 as 
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { CommunityIndexPublishInputV1Schema, RegistryAssetPackPayloadV1Schema } from '@happier-dev/protocol/registries';
+import { CommunityIndexPublishInputV1Schema, CommunityIndexReviewedPublicationV1Schema, RegistryAssetPackPayloadV1Schema } from '@happier-dev/protocol/registries';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerCommunityIndexRoutes } from '../../../../server/sources/app/api/routes/communityIndex/registerCommunityIndexRoutes';
 import { registerRemoteMcpRoutes } from '../../../../server/sources/app/api/routes/mcp/registerRemoteMcpRoutes';
@@ -87,18 +87,19 @@ it('projects only operator-granted verification through fresh public reads and r
             }));
             const initial = await read();
             for (const row of initial) expect(row.publisher).toEqual({ name: 'Release author', accountId: publisher.id });
+            const reviewedVersionOne = { version: '1', publisherByline: 'Release author' };
             const grantPath = `/v1/community-index/operator/listings/${slug}/verification/grant`;
             const revokePath = `/v1/community-index/operator/listings/${slug}/verification/revoke`;
-            const publisherRefusal = await app.inject({ method: 'POST', url: grantPath, headers: bearer(native), payload: { reason: 'Self verification' } });
+            const publisherRefusal = await app.inject({ method: 'POST', url: grantPath, headers: bearer(native), payload: { reason: 'Self verification', reviewedPublication: reviewedVersionOne } });
             expect(publisherRefusal.statusCode, publisherRefusal.body).toBe(403);
             expect(publisherRefusal.json()).toEqual({ error: 'home_governance_forbidden' });
             const apiToken = (await auth.createApiToken({ accountId: operator.id, tokenId: randomUUID(), label: plainPrivateLabel('Verification'),
                 // A full token follows the approval settings, which this journey changes.
                 grant: API_TOKEN_FULL_GRANT_V1 })).token;
-            const grantInput = { slug, reason: 'Reviewed source' };
-            const invokeGrant = async () => {
+            const grantInput = { slug, reason: 'Reviewed source', reviewedPublication: reviewedVersionOne };
+            const invokeGrant = async (input = grantInput) => {
                 const response = await app.inject({ method: 'POST', url: `/v1/actions/${action.verificationGrant}`, headers: bearer(apiToken),
-                    payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: home.machineId }, input: grantInput } });
+                    payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: home.machineId }, input } });
                 expect(response.statusCode, response.body).toBe(200);
                 const envelope = parseExternalActionResponseEnvelopeV1(response.json());
                 expect(envelope, response.body).not.toBeNull();
@@ -150,40 +151,44 @@ it('projects only operator-granted verification through fresh public reads and r
             expect(await approve(approval.artifactId)).toMatchObject({
                 status: 'failed', execution: { ok: false, errorCode: 'home_governance_forbidden' },
             });
-            const settings = setActionApprovalOverride({
-                settings: normalizeActionsSettingsV1({ v: 1 }),
-                actionId: action.verificationGrant, surface: 'api', approvalRequired: false,
-            });
-            const preference = await app.inject({ method: 'POST', url: '/v2/account/settings', headers: {
-                ...bearer(operatorToken),
-                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-            }, payload: { expectedVersion: operator.settingsVersion, content: { t: 'plain', v: { actionsSettingsV1: settings } } } });
-            expect(preference.statusCode, preference.body).toBe(200);
-            const saved = AccountSettingsV2UpdateResponseSchema.parse(preference.json());
-            if (!saved.success) throw new Error('Verification Settings write did not settle');
-            // This socket fixture starts the Action receiver without the daemon's
-            // version-hint listener. Use the same refresh owner with Home's version.
-            const observed = await runWithServerHttpBaseUrl(home.baseUrl, () => refreshAccountSettingsForMinimumVersion({
-                credentials: readS0ControllerCredentials({ ...home, token: home.daemonToken ?? home.token }),
-                minSettingsVersion: saved.version, mode: 'blocking',
-            }));
-            expect(observed).toMatchObject({
-                source: 'network', settingsVersion: saved.version, settings: { actionsSettingsV1: settings },
-            });
+            const setGrantApproval = async (approvalRequired: boolean, expectedVersion: number) => {
+                const settings = setActionApprovalOverride({
+                    settings: normalizeActionsSettingsV1({ v: 1 }),
+                    actionId: action.verificationGrant, surface: 'api', approvalRequired,
+                });
+                const preference = await app.inject({ method: 'POST', url: '/v2/account/settings', headers: {
+                    ...bearer(operatorToken),
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                }, payload: { expectedVersion, content: { t: 'plain', v: { actionsSettingsV1: settings } } } });
+                expect(preference.statusCode, preference.body).toBe(200);
+                const saved = AccountSettingsV2UpdateResponseSchema.parse(preference.json());
+                if (!saved.success) throw new Error('Verification Settings write did not settle');
+                // This socket fixture starts the Action receiver without the daemon's
+                // version-hint listener. Use the same refresh owner with Home's version.
+                const observed = await runWithServerHttpBaseUrl(home.baseUrl, () => refreshAccountSettingsForMinimumVersion({
+                    credentials: readS0ControllerCredentials({ ...home, token: home.daemonToken ?? home.token }),
+                    minSettingsVersion: saved.version, mode: 'blocking',
+                }));
+                expect(observed).toMatchObject({
+                    source: 'network', settingsVersion: saved.version, settings: { actionsSettingsV1: settings },
+                });
+                return saved.version;
+            };
+            const settingsVersion = await setGrantApproval(false, operator.settingsVersion);
             expect(await invokeGrant()).toMatchObject({ ok: false, errorCode: 'home_governance_forbidden' });
             expect(await db.communityIndexListing.findUniqueOrThrow({ where: { slug }, select: { verified: true } })).toEqual({ verified: false });
             await db.account.update({ where: { id: operator.id }, data: { homeRole: 'owner' } });
             // Directory and publisher credentials stay refused even when their
             // Account is now an operator; these are not native operator sign-ins.
             for (const token of [directory, mint.json().token]) {
-                const refused = await app.inject({ method: 'POST', url: grantPath, headers: bearer(token), payload: { reason: 'Wrong credential purpose' } });
+                const refused = await app.inject({ method: 'POST', url: grantPath, headers: bearer(token), payload: { reason: 'Wrong credential purpose', reviewedPublication: reviewedVersionOne } });
                 expect(refused.statusCode, refused.body).toBe(403);
             }
-            const raw = await app.inject({ method: 'POST', url: grantPath, headers: bearer(apiToken), payload: { reason: 'Not admitted' } });
+            const raw = await app.inject({ method: 'POST', url: grantPath, headers: bearer(apiToken), payload: { reason: 'Not admitted', reviewedPublication: reviewedVersionOne } });
             expect(raw.statusCode).toBe(403);
             expect(raw.json()).toEqual({ error: 'present_user_required' });
             expect(await invokeGrant()).toMatchObject({ ok: true, result: { ok: true } });
-            const repeated = await app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: { reason: grantInput.reason } });
+            const repeated = await app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: { reason: grantInput.reason, reviewedPublication: grantInput.reviewedPublication } });
             expect(repeated.statusCode, repeated.body).toBe(200);
             const verified = await read(initial.map(row => row.etag));
             for (const row of verified) expect(row.publisher).toEqual({ name: 'Release author', accountId: publisher.id, verification: 'happier-reviewed' });
@@ -231,7 +236,7 @@ it('projects only operator-granted verification through fresh public reads and r
                 { action: 'community_index.listing.verification.revoked', targetId: listing.id, summary: { slug, reason: 'Review withdrawn' } },
             ]);
             // A native operator route remains the same authority as the admitted surfaces.
-            expect((await app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: { reason: 'Re-reviewed' } })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: { reason: 'Re-reviewed', reviewedPublication: reviewedVersionOne } })).statusCode).toBe(200);
             // The mark covers the content and publisher name the operator reviewed, and nothing the publisher changes afterwards.
             const isVerified = async () => (await db.communityIndexListing.findUniqueOrThrow({ where: { slug }, select: { verified: true } })).verified;
             const publishVersion = async (version: string) => {
@@ -248,9 +253,69 @@ it('projects only operator-granted verification through fresh public reads and r
             expect(await isVerified()).toBe(true);
             await publishVersion('2');
             expect(await isVerified()).toBe(false);
-            expect((await app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: { reason: 'Reviewed version 2' } })).statusCode).toBe(200);
+            expect((await app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: { reason: 'Reviewed version 2', reviewedPublication: { ...reviewedVersionOne, version: '2' } } })).statusCode).toBe(200);
             await updateListing({ publisherByline: 'Another name', expectedGalleryKeys: [], galleryKeys: [] });
             expect(await isVerified()).toBe(false);
+            const review = async () => {
+                const response = await app.inject({ url: `/v1/community-index/operator/reports?slug=${slug}`,
+                    headers: bearer(operatorToken) });
+                expect(response.statusCode, response.body).toBe(200);
+                return CommunityIndexReviewedPublicationV1Schema.parse(response.json().reviewedPublication);
+            };
+            const requestGrant = (reason: string, reviewedPublication: Awaited<ReturnType<typeof review>>) => ({ slug, reason, reviewedPublication });
+            const grantFromReview = ({ slug: _slug, ...body }: typeof grantInput) =>
+                app.inject({ method: 'POST', url: grantPath, headers: bearer(operatorToken), payload: body });
+            const expectUngrant = async (reason: string, publisherByline: string) => {
+                expect.soft(await isVerified(), reason).toBe(false);
+                const grants = await db.homeAdministrationEvent.findMany({
+                    where: { actorAccountId: operator.id, action: 'community_index.listing.verification.granted' },
+                    select: { summary: true },
+                });
+                expect.soft(grants, reason).not.toContainEqual({ summary: { slug, reason } });
+                for (const row of await read()) {
+                    expect.soft(row.publisher, reason).toEqual({ name: publisherByline, accountId: publisher.id });
+                }
+            };
+            const cases = [
+                { reason: 'Version review', before: { version: '2', publisherByline: 'Another name' },
+                    edit: () => publishVersion('3'), after: { version: '3', publisherByline: 'Another name' } },
+                { reason: 'Byline review', before: { version: '3', publisherByline: 'Another name' },
+                    edit: () => updateListing({ publisherByline: 'Release author' }), after: { version: '3', publisherByline: 'Release author' } },
+                { reason: 'Version approval', before: { version: '3', publisherByline: 'Release author' },
+                    edit: () => publishVersion('4'), after: { version: '4', publisherByline: 'Release author' }, pending: true },
+                { reason: 'Byline approval', before: { version: '4', publisherByline: 'Release author' },
+                    edit: () => updateListing({ publisherByline: 'Another name' }), after: { version: '4', publisherByline: 'Another name' }, pending: true },
+            ];
+            await setGrantApproval(true, settingsVersion);
+            for (const scenario of cases) {
+                const reviewed = await review();
+                expect(reviewed).toEqual(scenario.before);
+                const input = requestGrant(scenario.reason, reviewed);
+                let approvalId: string | undefined;
+                if (scenario.pending) {
+                    const execution = await invokeGrant(input);
+                    if (!execution.ok) throw new Error(`Approval admission failed: ${execution.errorCode}`);
+                    approvalId = ActionApprovalRequestCreatedResultSchema.parse(execution.result).artifactId;
+                    expect(ApprovalRequestV2Schema.parse(await readApproval(approvalId))).toMatchObject({ status: 'open', actionArgs: input });
+                }
+                await scenario.edit();
+                if (approvalId) {
+                    expect.soft(await approve(approvalId), scenario.reason).toMatchObject({
+                        status: 'failed', execution: { ok: false, errorCode: 'community_index_publication_changed' },
+                    });
+                } else {
+                    const refused = await grantFromReview(input);
+                    expect.soft({ status: refused.statusCode, body: refused.json() }, scenario.reason)
+                        .toEqual({ status: 409, body: { error: 'community_index_publication_changed' } });
+                }
+                await expectUngrant(scenario.reason, scenario.after.publisherByline);
+                const fresh = await review();
+                expect(fresh).toEqual(scenario.after);
+                await updateListing({ markdownDescription: 'Updated notes' });
+                const accepted = await grantFromReview(requestGrant('Fresh review', fresh));
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                expect(await isVerified()).toBe(true);
+            }
         } finally { await ingress?.close(); await home.close(); }
     });
 }, 180_000);

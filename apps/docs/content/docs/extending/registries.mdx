@@ -182,7 +182,9 @@ An operator with **Manage Community Index** permission can grant or revoke the
 badge using the Home moderation controls. The corresponding Actions are
 `operator.community_index.listing.verification.grant` and
 `operator.community_index.listing.verification.revoke`; each takes the listing's
-`slug` and a `reason`. The development CLI exposes these as
+`slug` and a `reason`. Grant also takes the version and publisher byline in
+`reviewedPublication`. If either changed before the grant takes effect, review
+the current publication and make a new request. The development CLI exposes these as
 `happier operator community-index listing verification grant` and `revoke`.
 Consult the [host Action catalog](/plugins/api/host-actions) for current argument
 schemas and approval requirements. The reason is recorded in Home Activity.

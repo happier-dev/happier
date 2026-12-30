@@ -18,7 +18,8 @@ afterEach(() => { standardCleanup(); });
 
 const slug = 'weekly-review';
 const live = { body: CommunityIndexListingV1Schema.parse({ status: 'live',
-    summary: { sourceId: 'community', kind: 'workflow', itemId: slug, title: 'Weekly review' },
+    summary: { sourceId: 'community', kind: 'workflow', itemId: slug, title: 'Weekly review',
+        version: '3.0.0', publisher: { name: 'Current Publisher' } },
     markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] }) };
 
 async function review(actionId: ActionId, extra: Record<string, unknown>, answer: Parameters<typeof harness.answer>[2]) {
@@ -31,9 +32,16 @@ async function review(actionId: ActionId, extra: Record<string, unknown>, answer
     return { screen, title: () => title.getCurrent().title };
 }
 
-it('asks about a listing by its name', async () => {
-    const { screen } = await review(COMMUNITY_INDEX_ACTION_IDS_V1.verificationGrant, { reason: 'Reviewed' }, live);
+it('names the listing and shows the publication submitted for approval', async () => {
+    const { screen } = await review(COMMUNITY_INDEX_ACTION_IDS_V1.verificationGrant, {
+        reason: 'Reviewed',
+        reviewedPublication: { version: '2.0.0', publisherByline: 'Original Publisher' },
+    }, live);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Weekly review'));
+    expect(screen.getTextContent()).toContain('2.0.0');
+    expect(screen.getTextContent()).toContain('Original Publisher');
+    expect(screen.getTextContent()).not.toContain('3.0.0');
+    expect(screen.getTextContent()).not.toContain('Current Publisher');
     expect(screen.getTextContent()).toContain('Listing');
     expect(screen.getTextContent()).not.toContain('Slug');
 });

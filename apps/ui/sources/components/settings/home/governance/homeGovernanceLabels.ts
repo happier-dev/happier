@@ -351,6 +351,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
         case 'home_claim_refused':
             return t('homeGovernance.claim.refused');
+        case 'community_index_publication_changed':
+            return resolveActionExecutionErrorMessage(failure, t('homeGovernance.changeFailedTitle'), { closedCodesOnly: true });
         case 'community_index_not_found':
             return t('homeGovernance.communityReports.changedElsewhere');
         case 'home_plans_unavailable':

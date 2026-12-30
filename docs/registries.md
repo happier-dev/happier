@@ -38,7 +38,12 @@ listing-scoped operator grant. `moderateCommunityIndex` authorizes
 records the reason in Home audit, and publishes the existing Community Index
 event. The Actions are
 `operator.community_index.listing.verification.grant` and
-`operator.community_index.listing.verification.revoke`, both with `{ slug, reason }`.
+`operator.community_index.listing.verification.revoke`. Both take `slug` and
+`reason`. Grant also takes `reviewedPublication: { version, publisherByline }`,
+which an operator can read through the existing reports Action with `{ slug }`.
+Grant compares those facts in the moderation transaction, including approval
+replay. A mismatch returns `community_index_publication_changed` without
+recording a grant. Review the current publication before granting again.
 The CLI path is `happier operator community-index listing verification grant|revoke`.
 These are Account-automation Actions, including admitted agent callers; they do
 not borrow the installed Account's operator authority. Native operator routes
