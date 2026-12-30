@@ -148,8 +148,9 @@ async function generated({ entry, sha, tell }) {
   if (safe.length) git('reset', '--quiet');
   const failures = new Map(failed.map(({ name, reason, file }) => [`${name}: ${reason}`, { file: file ?? /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
   const events = compare(entry, { failures }, sha, 'generated');
-  // The website and the docs are built from these files alone. No package or app needs them.
-  const ofSite = ({ writes }) => writes.every(start => /^apps\/(?:website|docs)\//u.test(start));
+  // The website and the docs are built from these files alone. No package or app needs them. A script without a listed file
+  // writes what Git ignores and the packages read.
+  const ofSite = ({ writes }) => writes.length > 0 && writes.every(start => /^apps\/(?:website|docs)\//u.test(start));
   const missing = { needed: failed.filter(one => !ofSite(one)).map(({ name }) => name), site: [...new Set(failed.filter(ofSite).map(({ name }) => name))] };
   Object.assign(entry, { sha, missing, notes: [`${safe.length} generated files were out of date`, `${Math.round((Date.now() - started) / 1000)} s${longest ? `, longest ${longest[2]} ${longest[1]} s` : ''}`] });
   tell({ events, patches });

@@ -631,6 +631,15 @@ test('keeps the failed generated landing visible at the same revision', async t 
   const words = readFileSync(told, 'utf8').trim().split('\n');
   assert.equal(words.length, 2, 'one word, once');
   assert.match(words[1], /add a role: generator plugins\.ts: notes: a role is missing/u);
+
+  // What the feature policies' script writes is ignored by Git, but the packages read it.
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    export const writeGenerated = () => ({ changed: [], failed: [{ name: 'policies.mjs', writes: [], reason: 'Error: no policy' }, { name: 'route-meta.mjs', writes: ['apps/website/src/a.json'], reason: 'Error: no route' }] });`);
+  write('source.txt', 'source without a policy\n');
+  push('fix: change the source once more', 'OTHER');
+  git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  await round();
+  assert.deepEqual(JSON.parse(readFileSync(workerState, 'utf8')).generated.missing, { needed: ['policies.mjs'], site: ['route-meta.mjs'] });
 });
 
 test('names each plugin that a generator refused', () => {
