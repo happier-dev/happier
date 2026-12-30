@@ -49,6 +49,7 @@ import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
 import { createTriageEntrySessionStartController, type TriageEntrySessionStartRequestV1, type TriageStartHostV1 } from '../sessions/entrySessionStartController.js';
 import { createTriageBulkEntrySessionsController } from '../sessions/bulkEntrySessionsController.js';
 import { TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 } from './actionsCatalogProtocol.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from './resolveResourceProtocol.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
 import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
@@ -1999,10 +2000,14 @@ describe('the registered formal Review transition', () => {
         expect(h.prepareInputs).toEqual([]);
     });
 
-    it('keeps the existing refusals for a directory with no repository', async () => {
-        const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: { isRepo: false } });
-        await expect(h.resolveManualInput(17)).rejects.toMatchObject({ code: 'invalid_input' });
-        const input = await h.resolveManualInput('https://github.com/example/repository/pull/17');
+    it.each([
+        ['outside a Git repository', { isRepo: false }],
+        ['in a Git repository with no recognized forge', { remotes: [{ name: 'origin', fetchUrl: 'git@forge.example:team/repo.git' }] }],
+    ] as const)('uses the explicit GitHub fallback and refuses a bare number %s', async (_label, manualCheckout) => {
+        const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout });
+        await expect(h.resolveManualInput(17)).rejects.toMatchObject({ code: 'invalid_input',
+            details: { field: 'repository', reason: 'repository_needed' } });
+        const input = await h.resolveManualInput('example/repository#17');
         await expect(h.invoke('entries/prepare-pull-request-review-v1', input)).rejects.toMatchObject({ code: 'repositoryMismatch' });
         expect(h.prepareInputs).toEqual([]);
     });
@@ -2020,6 +2025,7 @@ describe('the registered formal Review transition', () => {
     });
 
     it.each([
+        ['by number on a server below a path', 'https://code.example.test:9531/gitlab', 'https://code.example.test:9531/gitlab/example/repository', undefined],
         ['on gitlab.com', 'https://gitlab.com', 'https://gitlab.com/example/repository', undefined],
         ['on a server below a path', 'https://code.example.test/gitlab', 'https://code.example.test/gitlab/example/repository', undefined],
         ['compared on another server', 'https://gitlab.com', 'https://other.example.test/example/repository', 'invalid_input'],
@@ -2029,13 +2035,28 @@ describe('the registered formal Review transition', () => {
     ] as const)('prepares a manual GitLab merge request %s', async (label, deployment, comparisonRepository, refusal) => {
         const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: {
             repository: 'example/repository', gitlab: { deployment, comparisonRepository } } });
-        const input = await h.resolveManualInput(`${deployment}/example/repository/-/merge_requests/17`);
+        const reference = label === 'by number on a server below a path' ? '17' : `${deployment}/example/repository/-/merge_requests/17`;
+        const input = await h.resolveManualInput(reference);
         if (input.comparisonSource.kind !== 'pullRequest') throw new Error('Expected a merge request comparison');
         const result = h.invoke('entries/prepare-pull-request-review-v1', label !== 'with a changed head' ? input : { ...input,
             comparisonSource: { ...input.comparisonSource, locator: { ...input.comparisonSource.locator, headOid: '3'.repeat(40) } } });
         if (refusal === undefined) await expect(result).resolves.toMatchObject({ status: 'prepared' });
         else await expect(result).rejects.toMatchObject({ code: refusal });
         expect(h.prepareInputs).toHaveLength(refusal === undefined ? 1 : 0);
+    });
+
+    it.each([
+        ['2', 'qd-lab/checkout'],
+        ['qd-lab/pantry#2', 'qd-lab/pantry'],
+    ])('resolves manual GitLab merge request shorthand %s on the checkout deployment', async (reference, repository) => {
+        const deployment = 'https://code.example.test:9531/gitlab';
+        const url = `${deployment}/${repository}/-/merge_requests/2`;
+        const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: {
+            repository: 'qd-lab/checkout', gitlab: { deployment, comparisonRepository: `${deployment}/qd-lab/checkout` },
+        }, resolveManualResourceNumber: resource => resource.kind === 'pullRequest' && resource.url === url ? '2' : undefined });
+        await expect(h.invoke(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, {
+            v: 1, kind: 'pullRequestForSession', reference, sessionId: 'session-a',
+        })).resolves.toMatchObject({ kind: 'resolved', entryRef: { entryId: '2' }, locator: { webUrl: url } });
     });
 
     it('prepares an upstream PR from a fork checkout with the upstream remote configured', async () => {

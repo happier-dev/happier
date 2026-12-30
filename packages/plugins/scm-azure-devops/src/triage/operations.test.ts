@@ -1,6 +1,7 @@
 import { createPluginTestkit, createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID } from '../detection/adapter.js';
 import { AZURE_DEVOPS_PLUGIN } from '../manifest.js';
 import { activate as activateAccount } from '../accountRuntime.js';
 import { AZURE_DEVOPS_TRIAGE_ACTION_IDS } from './actions.js';
@@ -1912,6 +1913,7 @@ describe('Azure DevOps review-workspace preparation', () => {
       {
         cwd: '/selected/workspace',
         displayName: 'feature/fork',
+        connectedAccount: { providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID, account: accountRef('account-1') },
         sourceTip: {
           repository: {
             kind: 'azure-devops',

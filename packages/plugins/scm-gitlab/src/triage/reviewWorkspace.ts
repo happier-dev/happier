@@ -20,6 +20,7 @@ import type {
 } from '@happier-dev/triage-protocol/v1';
 import { admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1, projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 
+import { GITLAB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
 import { admitGitlabItemInvocation } from './admission.js';
 import { buildGitlabComparisonSource } from './detail/comparison.js';
 import { findPinnedGitlabDiffVersion } from './detail/diffVersions.js';
@@ -307,6 +308,10 @@ export async function prepareGitlabReviewWorkspace(
       cwd: input.workspace.rootPath,
       displayName: sourceTip.branch,
       sourceTip,
+      ...('account' in input.instance.binding ? { connectedAccount: {
+        providerId: GITLAB_SCM_HOSTING_PROVIDER_ID,
+        account: input.instance.binding.account,
+      } } : {}),
     },
     signal: context.signal,
   });

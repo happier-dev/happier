@@ -2,6 +2,7 @@ import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '..
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { buildScmHostingPullRequestWebUrl } from '@happier-dev/plugin-sdk/scm';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
 import { TriageConfiguredSourceConnectedAccountInstanceV1Schema, type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
@@ -81,25 +82,31 @@ async function resourceForSession(
   context: TriageDataActionContext,
 ) {
   const reference = typeof input.reference === 'string' ? input.reference.trim() : input.reference;
-  if (typeof reference === 'string' && !/^#?\d+$/u.test(reference)) {
-    const qualified = /^((?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}#)[\w.-]+)#([1-9]\d*)$/u.exec(reference);
-    return { kind: 'pullRequest' as const,
-      url: qualified ? `https://github.com/${qualified[1]}/pull/${qualified[2]}` : reference };
+  const qualified = typeof reference === 'string'
+    ? /^((?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}#)[\w.-]+)#([1-9]\d*)$/u.exec(reference)
+    : null;
+  if (typeof reference === 'string' && !qualified && !/^#?\d+$/u.test(reference)) {
+    return { kind: 'pullRequest' as const, url: reference };
   }
-  const number = typeof reference === 'string' ? Number(reference.replace(/^#/u, '')) : reference;
+  const number = typeof reference === 'string' ? Number(qualified?.[2] ?? reference.replace(/^#/u, '')) : reference;
   if (!Number.isSafeInteger(number) || number < 1) throw new PluginError({
     code: 'invalid_input', effectAttempted: false, message: 'Enter a positive pull request number.',
   });
+
   const checkout = await readReviewSessionRepository(input.sessionId, context);
-  if (checkout?.repository?.kind !== 'github') throw new PluginError({
+  const repository = checkout?.repository;
+  const explicitPath = qualified?.[1];
+  const url = repository
+    ? buildScmHostingPullRequestWebUrl(repository, number, explicitPath)
+    : explicitPath
+      ? buildScmHostingPullRequestWebUrl({ kind: 'github', deployment: 'https://github.com', repository: explicitPath }, number)
+      : null;
+  if (!url) throw new PluginError({
     code: 'invalid_input', effectAttempted: false,
     message: 'A pull request number needs a repository. Select a Session with the repository checkout or paste the pull request URL.',
     details: { field: 'repository', reason: 'repository_needed' },
   });
-  return {
-    kind: 'pullRequest' as const,
-    url: `${checkout.repository.deployment}/${checkout.repository.repository}/pull/${number}`,
-  };
+  return { kind: 'pullRequest' as const, url };
 }
 
 /** A connection that knows the pull request but may not read it says why. Not found and foreign URLs say nothing. */

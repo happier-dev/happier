@@ -290,7 +290,7 @@ export async function readBitbucketDiff(
   try {
   if (request.comparison !== undefined) {
     if (request.continuation !== undefined) return unavailable(toTriageSourceFailure(CONTINUATION_UNREADABLE));
-    return await readBitbucketComparison({ ok: true, route: admitted.route, client: admitted.dependencies.client },
+    return await readBitbucketComparison({ route: admitted.route, client: admitted.dependencies.client },
       request.comparison, admitted.dependencies.signal);
   }
   const continuationContext = Object.freeze({

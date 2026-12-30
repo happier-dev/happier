@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
+  buildScmHostingPullRequestWebUrl,
   normalizeScmHostingRepositoryIdentity,
   readScmHostingRepositoryIdentity,
   sameScmHostingRepositoryIdentity,
@@ -113,6 +114,44 @@ describe('readScmHostingRepositoryIdentity', () => {
         : `https://${kind}.example.com`,
       nameWithOwner: repository,
     })?.repository).toBe(expectedRepository);
+  });
+});
+
+describe('buildScmHostingPullRequestWebUrl', () => {
+  it.each([
+    [{ kind: 'github', deployment: 'https://github.example', repository: 'acme/app' },
+      'https://github.example/acme/app/pull/42'],
+    [{ kind: 'gitlab', deployment: 'https://gitlab.example:9531/Group', repository: 'acme/team/app' },
+      'https://gitlab.example:9531/Group/acme/team/app/-/merge_requests/42'],
+    [{ kind: 'bitbucket', deployment: 'https://bitbucket.org', repository: 'acme/app' },
+      'https://bitbucket.org/acme/app/pull-requests/42'],
+    [{ kind: 'azure-devops', deployment: 'https://server.example:8443/tfs/Collection', repository: 'Collection/Team Space/Api%20' },
+      'https://server.example:8443/tfs/Collection/Team%20Space/_git/Api%2520/pullrequest/42'],
+  ] as const)('builds a browser route for $kind', (repository, url) => {
+    expect(buildScmHostingPullRequestWebUrl(repository, 42)).toBe(url);
+  });
+
+  it('uses the explicit project within the same Azure deployment', () => {
+    expect(buildScmHostingPullRequestWebUrl({
+      kind: 'azure-devops',
+      deployment: 'https://server.example/tfs/Collection',
+      repository: 'Collection/Checkout/Repository',
+    }, 7, 'Other/Target')).toBe('https://server.example/tfs/Collection/Other/_git/Target/pullrequest/7');
+  });
+
+  it.each(['../app', 'acme/..', 'acme//app', 'acme/app?query', 'acme/app#fragment', 'acme/a\\b'])(
+    'rejects repository paths that would alter route structure: %s',
+    (repository) => {
+      expect(buildScmHostingPullRequestWebUrl({
+        kind: 'gitlab', deployment: 'https://gitlab.example/base', repository,
+      }, 42)).toBeNull();
+    },
+  );
+
+  it('has no browser projection for unknown forges', () => {
+    expect(buildScmHostingPullRequestWebUrl({
+      kind: 'unknown', deployment: 'https://forge.example', repository: 'acme/app',
+    }, 42)).toBeNull();
   });
 });
 

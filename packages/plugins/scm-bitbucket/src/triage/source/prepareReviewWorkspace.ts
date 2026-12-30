@@ -17,7 +17,7 @@ import type {
   TriageVerifyReviewWorkspaceResultV1,
 } from '@happier-dev/triage-protocol/v1';
 
-import { BITBUCKET_PLUGIN_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../bitbucketContracts.js';
+import { BITBUCKET_PLUGIN_ID, BITBUCKET_SCM_HOSTING_PROVIDER_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../bitbucketContracts.js';
 import type { BitbucketTriageApiClient } from '../apiClient.js';
 import { readExactBitbucketCommit } from '../commitRevision.js';
 import type { BitbucketPullRequestEntry } from '../entries.js';
@@ -29,7 +29,7 @@ import { BITBUCKET_TRIAGE_DETAIL_ACTION_IDS } from './detailContracts.js';
 import { getBitbucketPullRequest } from '../pullRequests.js';
 import type { BitbucketSourceRuntime } from './authorization.js';
 import { toTriageSourceFailure } from './failures.js';
-import { admitBitbucketEntryInvocation, type BitbucketAdmittedInvocation } from './invocationAdmission.js';
+import { admitBitbucketEntryInvocation, type BitbucketAuthorizedEntry } from './invocationAdmission.js';
 
 export type BitbucketReviewWorkspaceRuntime = BitbucketSourceRuntime & Readonly<{
   actions: ActionsService;
@@ -170,7 +170,7 @@ type BitbucketAuthorizedReview = (
 );
 
 export async function readAuthorizedBitbucketReview(
-  admitted: Extract<BitbucketAdmittedInvocation, { ok: true }>,
+  admitted: BitbucketAuthorizedEntry,
   observed: Pick<TriagePrepareReviewWorkspaceInputV1['observed'], 'baseSha' | 'headSha' | 'nativeRevision' | 'pinnedOccurrence'>,
   signal: AbortSignal | undefined,
 ): Promise<BitbucketAuthorizedReview> {
@@ -266,7 +266,12 @@ export async function prepareBitbucketReviewWorkspace(
   const materialized = await executeTriageReviewWorkspaceActionV1({
     actions: runtime.actions,
     signal: runtime.signal,
-    request: { cwd: input.workspace.rootPath, displayName: prepared.sourceTip.branch, sourceTip: prepared.sourceTip },
+    request: {
+      cwd: input.workspace.rootPath,
+      displayName: prepared.sourceTip.branch,
+      sourceTip: prepared.sourceTip,
+      connectedAccount: { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_ID, account: admitted.account },
+    },
   });
   if (materialized === null || !('success' in materialized)) return { kind: 'unavailable', reason: 'scmResolver' };
   if (!materialized.success) {

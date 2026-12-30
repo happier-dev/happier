@@ -4,7 +4,7 @@ import { evaluateScmRemoteMutationPolicy as canonicalEvaluateScmRemoteMutationPo
 import { normalizeScmBranchSourceRef as canonicalNormalizeScmBranchSourceRef, normalizeScmRemoteName as canonicalNormalizeScmRemoteName, normalizeScmRemoteRequest as canonicalNormalizeScmRemoteRequest, normalizeScmRemoteUrl as canonicalNormalizeScmRemoteUrl } from '@happier-dev/protocol/scm/remoteNormalization';
 import { ScmCommitOidSchema as canonicalScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
 import { ScmComparisonCaptureOutputSchema as canonicalScmComparisonCaptureOutputSchema, type ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
-import { readScmHostingRepositoryIdentityFromWebUrl as canonicalReadScmHostingRepositoryIdentityFromWebUrl, normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { buildScmHostingPullRequestWebUrl as canonicalBuildScmHostingPullRequestWebUrl, readScmHostingRepositoryIdentityFromWebUrl as canonicalReadScmHostingRepositoryIdentityFromWebUrl, normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { resolveScmScopedChangedPaths as canonicalResolveScmScopedChangedPaths } from '@happier-dev/protocol/scm/pathScope';
 import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './operationError.js';
 import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
@@ -1440,6 +1440,12 @@ export const ScmComparisonCaptureOutputSchema: {
         | Readonly<{ success: true; data: ScmComparisonCaptureOutput }>
         | Readonly<{ success: false; error: unknown }>;
 } = canonicalScmComparisonCaptureOutputSchema;
+
+export const buildScmHostingPullRequestWebUrl: (
+    identity: ScmHostingRepositoryIdentityV1,
+    number: number,
+    repositoryPath?: string,
+) => string | null = canonicalBuildScmHostingPullRequestWebUrl;
 
 export const readScmHostingRepositoryIdentityFromWebUrl: (
     identity: ScmHostingRepositoryIdentityV1,

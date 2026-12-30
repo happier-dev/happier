@@ -40,7 +40,7 @@ import {
   type TriageSourceAccountListingOutcomeV1,
 } from '@happier-dev/triage-sources/runtime';
 
-import { azureDevopsHostingProviderAdapter } from '../detection/adapter.js';
+import { AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID, azureDevopsHostingProviderAdapter } from '../detection/adapter.js';
 import { stripAzureBranchRef } from '../parsing/azureDevopsCoordinates.js';
 import { materializeAzureDevOpsListedAuthorization } from './auth.js';
 import { createAzureDevOpsApiClient } from './client.js';
@@ -962,6 +962,10 @@ export async function runAzureTriagePrepareReviewWorkspace(input: Readonly<{
       cwd: request.workspace.rootPath,
       displayName: proof.sourceTip.branch,
       sourceTip: proof.sourceTip,
+      ...('account' in request.instance.binding ? { connectedAccount: {
+        providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID,
+        account: request.instance.binding.account,
+      } } : {}),
     },
     signal: input.signal,
   });

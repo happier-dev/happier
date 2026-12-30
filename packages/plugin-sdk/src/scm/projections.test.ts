@@ -132,6 +132,7 @@ const ROOT_RUNTIME_EXPORTS = [
     'ScmSuggestionV1ProtocolSchema',
     'ScmSuggestionV1Schema',
     'ScmWorkingSnapshotSchema',
+    'buildScmHostingPullRequestWebUrl',
     'buildWorktreeRelativePath',
     'createScmCapabilities',
     'encodeCompareRef',
