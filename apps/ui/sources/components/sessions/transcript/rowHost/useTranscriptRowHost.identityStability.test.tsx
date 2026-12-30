@@ -1112,6 +1112,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
         const card = row.props.children.props.children;
 
         await act(async () => {
+            (card.props.onTranscriptOperationActionTransition as (kind: 'check_again') => void)('check_again');
             await (card.props.onCheckAgain as () => Promise<boolean>)();
         });
         await hook.rerender({ listData: [hydratedItem] });
