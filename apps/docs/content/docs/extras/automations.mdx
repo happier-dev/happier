@@ -2357,12 +2357,15 @@ To compare work you already have, choose **Compare some versions** and pick at
 least two. Happier compares them with the starting version using the same
 measurement. This option builds no new changes.
 
-To ask after a round, set the `afterRound` input to `ask_me` on a copy of the
-**Improve through Experiments** Workflow. When another round can follow, the
-Run pauses at **Ask me**. In **Steps**, choose **Continue** or **Finish with the
-best so far**. After a Run ends, **Another round**, when offered, starts a new
-Run with the accepted inputs. To run on a [schedule](#schedule), save the copied
-Workflow, set its inputs and Project, and turn on its schedule.
+To be asked after each try, open **Options** in the start window and set
+**After each try** to **Ask me first**. When another try can follow, the
+experiment then waits for you: choose **Go on**, or **Finish** to stop with the
+best so far. When it ended because of a limit, **Go on with 5 more** (or as many
+as it offers) starts a new Run with the same settings.
+
+To run it on a [schedule](#schedule), set **When** to **On a schedule** under
+**Options** and press **Choose the days**; the Workflow opens with its schedule
+switched off until you turn it on.
 
 Open **List** to see a version's readings and what it broke or could not prove.
 **Keep it** or **Keep this one**, when offered, starts a separate Run to measure
