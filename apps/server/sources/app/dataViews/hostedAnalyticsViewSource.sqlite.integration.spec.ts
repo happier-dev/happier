@@ -790,10 +790,11 @@ describe('hosted analytics Data View source', () => {
             await store.ingest(partition, pages.filter(page => page.at >= scheduledFor));
             const replay = await readSeries();
             const evaluation = { kind: bounceRate > policy.threshold ? 'anomaly' : 'normal' };
-            expect(machine.periods.at(-1)).toEqual({ period, value: bounceRate });
+            const closedPoint = { period, value: bounceRate, sampleCount: 1 };
+            expect(machine.periods.at(-1)).toEqual(closedPoint);
             expect(evaluateWorkflowMetricSeries(machine, policy)).toEqual({ evaluation, periodTo: closedAt });
             expect(backtestMetricAnomaly(replay.periods, policy, { from: period.from, to: scheduledFor })).toEqual([{ period, evaluation }]);
-            expect(homeSeries.periods.at(-1)).toEqual({ period, value: bounceRate });
+            expect(homeSeries.periods.at(-1)).toEqual(closedPoint);
             expect(evaluateWorkflowMetricSeries(homeSeries, policy)).toEqual({ evaluation, periodTo: closedAt });
         } finally {
             vi.unstubAllGlobals();

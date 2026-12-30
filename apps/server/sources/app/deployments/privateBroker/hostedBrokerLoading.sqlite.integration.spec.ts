@@ -241,7 +241,9 @@ it('checks every bundled Action and OAuth mode against its hosted implementation
         const module = await declaration.load();
         const hostedBrokerContribution: HostedBrokerContribution = 'hostedBrokerContribution' in module
             ? module.hostedBrokerContribution
-            : module.createHostedBrokerContribution({}, {
+            : module.createHostedBrokerContribution('operatorApp' in declaration
+                ? { clientId: 'fixture-client', clientSecret: 'fixture-secret' }
+                : {}, {
                 oauthRequest: () => { throw new Error('Unexpected OAuth request'); },
                 openWebSocket: async () => { throw new Error('Unexpected WebSocket'); },
                 reportUnavailable() {},
