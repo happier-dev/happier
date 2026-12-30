@@ -10,6 +10,7 @@ import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { plugin } from './manifest.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
 import { projectAnalyticsViewSeries } from './viewSeries.js';
+import { localizeAnalyticsViewData } from './viewPage.js';
 import { readAnalyticsView } from './viewStorage.js';
 import { analyticsViewDocumentResource } from './viewWidget.js';
 
@@ -321,5 +322,89 @@ describe('analytics-views performance cost contracts', () => {
         expect((await reads).map(read => read.status)).toEqual(['rejected', 'fulfilled', 'fulfilled']);
         // The two that stay share one new read.
         expect(artifactGetCalls).toBe(2);
+    });
+
+    it('localizeAnalyticsViewData short-circuits non-day columns while preserving nulls, locales, and cross-page years', () => {
+        const makeTable = (rowCount: number, withNext = false) => {
+            let nonDayReads = 0;
+            const rows = Array.from({ length: rowCount }, (_, i) => {
+                const raw = {
+                    day: i === 0 || i === 2 ? 'NULL' : i % 2 === 1 ? '2026-02-10T00:00:00Z' : '2026-01-05',
+                    crossYearDay: i === 0 ? '2025-12-31' : '2026-01-02',
+                    lateNonDay: i === 0 ? '2026-01-01' : 'not-a-day',
+                    allNull: 'NULL',
+                    metric: 100 + i,
+                    label: `row-${i}`,
+                };
+                return new Proxy(raw, {
+                    get(target, prop, receiver) {
+                        if (prop === 'metric' || prop === 'label') nonDayReads += 1;
+                        return Reflect.get(target, prop, receiver);
+                    },
+                });
+            });
+            const node = {
+                kind: 'table',
+                ...(withNext ? { next: 'cursor-2' } : {}),
+                data: { value: { rows } },
+            };
+            return { node, getNonDayReads: () => nonDayReads };
+        };
+
+        const t = ((_key: string, fallback: string) => fallback) as Parameters<typeof localizeAnalyticsViewData>[2];
+
+        // Non-day table (no day columns): exactly 1 probe per non-day column, O(1) independent of row count.
+        const makeNonDayOnlyTable = (rowCount: number) => {
+            let reads = 0;
+            const rows = Array.from({ length: rowCount }, (_, i) => new Proxy(
+                { metric: 100 + i, label: `row-${i}` },
+                {
+                    get(target, prop, receiver) {
+                        if (prop === 'metric' || prop === 'label') reads += 1;
+                        return Reflect.get(target, prop, receiver);
+                    },
+                },
+            ));
+            const node = { kind: 'table', data: { value: { rows } } };
+            localizeAnalyticsViewData([node], 'en-US', t, false);
+            return reads;
+        };
+        const smallReads = makeNonDayOnlyTable(5);
+        const largeReads = makeNonDayOnlyTable(100);
+        expect(smallReads).toBe(2);
+        expect(largeReads).toBe(2);
+        expect(largeReads - smallReads).toBe(0);
+
+        // Behavioral parity: leading & interspersed NULL preserved, late-failing non-day stays raw,
+        // single-year omits year unless continues/next, multi-year includes year.
+        const singlePage = makeTable(4, false);
+        const [formattedSingle] = localizeAnalyticsViewData([singlePage.node], 'en-US', t, false) as Array<{
+            data: { value: { rows: Array<Record<string, unknown>> } };
+        }>;
+        // Mixed table: Pass 1 reads 1 cell per non-day col (2) + Pass 2 reads each row once (2 * 4 = 8) = 10.
+        expect(singlePage.getNonDayReads()).toBe(10);
+        expect(formattedSingle!.data.value.rows[0]!.day).toBe('NULL');
+        expect(formattedSingle!.data.value.rows[1]!.day).toBe('Feb 10');
+        expect(formattedSingle!.data.value.rows[2]!.day).toBe('NULL');
+        expect(formattedSingle!.data.value.rows[3]!.day).toBe('Feb 10');
+        expect(formattedSingle!.data.value.rows[0]!.allNull).toBe('NULL');
+        expect(formattedSingle!.data.value.rows[0]!.lateNonDay).toBe('2026-01-01');
+        expect(formattedSingle!.data.value.rows[1]!.lateNonDay).toBe('not-a-day');
+        expect(formattedSingle!.data.value.rows[0]!.crossYearDay).toBe('Dec 31, 2025');
+        expect(formattedSingle!.data.value.rows[1]!.crossYearDay).toBe('Jan 2, 2026');
+        expect(formattedSingle!.data.value.rows[1]!.label).toBe('row-1');
+
+        // Across pages (`continues: true` or `table.next !== undefined`), single-year day columns still include the year.
+        const paged = makeTable(4, true);
+        const [formattedPaged] = localizeAnalyticsViewData([paged.node], 'en-US', t, false) as Array<{
+            data: { value: { rows: Array<Record<string, unknown>> } };
+        }>;
+        expect(formattedPaged!.data.value.rows[1]!.day).toBe('Feb 10, 2026');
+
+        const continued = makeTable(4, false);
+        const [formattedContinued] = localizeAnalyticsViewData([continued.node], 'fr-FR', t, true) as Array<{
+            data: { value: { rows: Array<Record<string, unknown>> } };
+        }>;
+        expect(String(formattedContinued!.data.value.rows[1]!.day)).toContain('2026');
     });
 });

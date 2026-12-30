@@ -59,11 +59,29 @@ function readDayColumns(node: unknown, locale: string, continues: boolean): unkn
     if (table?.kind !== 'table' || !value || !Array.isArray(value.rows)) return node;
     const rows = value.rows.map(record);
     const years = new Map<string, Set<number>>();
+    const parsedByColumn = new Map<string, readonly number[]>();
     for (const key of Object.keys(rows[0] ?? {})) {
-        const cells = rows.map(row => row?.[key]).filter(cell => cell !== noValue);
-        const dates = cells.map(readTableDay);
-        if (dates.length > 0 && dates.every(Number.isFinite)) {
-            years.set(key, new Set(dates.map(date => new Date(date).getUTCFullYear())));
+        let seenYears: Set<number> | null = null;
+        let parsed: number[] | null = null;
+        let isDayColumn = true;
+        for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+            const cell = rows[rowIndex]?.[key];
+            if (cell === noValue) continue;
+            const date = readTableDay(cell);
+            if (!Number.isFinite(date)) {
+                isDayColumn = false;
+                break;
+            }
+            if (seenYears === null) {
+                seenYears = new Set<number>();
+                parsed = new Array<number>(rows.length);
+            }
+            parsed![rowIndex] = date;
+            seenYears.add(new Date(date).getUTCFullYear());
+        }
+        if (isDayColumn && seenYears !== null) {
+            years.set(key, seenYears);
+            parsedByColumn.set(key, parsed!);
         }
     }
     if (years.size === 0) return node;
@@ -72,9 +90,9 @@ function readDayColumns(node: unknown, locale: string, continues: boolean): unkn
         // page can cross one on a later page, so it says the year from the start.
         day: 'numeric', month: 'short', timeZone: 'UTC', ...(continues || table.next !== undefined || seen.size > 1 ? { year: 'numeric' as const } : {}),
     })]));
-    return { ...table, data: { ...data, value: { ...value, rows: rows.map(row => row && Object.fromEntries(Object.entries(row).map(([key, cell]) => {
+    return { ...table, data: { ...data, value: { ...value, rows: rows.map((row, rowIndex) => row && Object.fromEntries(Object.entries(row).map(([key, cell]) => {
         const format = formats.get(key);
-        return [key, format && cell !== noValue ? format.format(readTableDay(cell)) : cell];
+        return [key, format && cell !== noValue ? format.format(parsedByColumn.get(key)![rowIndex]!) : cell];
     }))) } } };
 }
 
