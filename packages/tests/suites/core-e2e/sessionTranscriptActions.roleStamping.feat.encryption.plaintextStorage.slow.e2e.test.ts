@@ -206,7 +206,7 @@ describe('core e2e: session transcript/events action role stamping', () => {
       const tools = await client.listTools();
       expect(tools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
         'session_transcript_get',
-        'session_events_get',
+        'action_execute',
       ]));
 
       const transcript = parseToolJson<SessionTranscriptGetResponse>(await client.callTool({
@@ -236,8 +236,8 @@ describe('core e2e: session transcript/events action role stamping', () => {
       expect(assistantOnly.items?.map((item) => item.role)).toEqual(['assistant']);
 
       const events = parseToolJson<SessionEventsGetResponse>(await client.callTool({
-        name: 'session_events_get',
-        arguments: { sessionId, limit: 10, includeMeta: true },
+        name: 'action_execute',
+        arguments: { actionId: 'session.events.get', input: { sessionId, limit: 10, includeMeta: true } },
       }));
       expect(events.ok).toBe(true);
       expect(events.items?.map((item) => item.kind)).toEqual(expect.arrayContaining([
@@ -249,8 +249,8 @@ describe('core e2e: session transcript/events action role stamping', () => {
       expect(events.items?.every((item) => item.storedMessageRole === 'event')).toBe(true);
 
       const rawEvents = parseToolJson<SessionEventsGetResponse>(await client.callTool({
-        name: 'session_events_get',
-        arguments: { sessionId, limit: 10, includeRaw: true, maxPayloadChars: 256 },
+        name: 'action_execute',
+        arguments: { actionId: 'session.events.get', input: { sessionId, limit: 10, includeRaw: true, maxPayloadChars: 256 } },
       }));
       expect(rawEvents.ok).toBe(true);
       expect(rawEvents.items?.some((item) => item.raw !== undefined)).toBe(true);
