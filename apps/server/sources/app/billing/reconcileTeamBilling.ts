@@ -128,13 +128,6 @@ export function readNextTeamSeatQuote(
     };
 }
 
-function coversTeamSeatPurchase(shownReference: string | null | undefined, currentReference: string | undefined): boolean {
-    const shown = readTeamSeatPurchaseTermsV1(shownReference);
-    const current = readTeamSeatPurchaseTermsV1(currentReference);
-    return !!shown && !!current && shown.subscriptionId === current.subscriptionId && shown.currency === current.currency
-        && current.monthlyMinor <= shown.monthlyMinor && current.dueNowMinor <= shown.dueNowMinor;
-}
-
 const readAdmissionRefusalReason = (error: Error) =>
     error instanceof TeamSeatAdmissionRefusedError && error.refusal === "team_member_limit_reached" ? "member_limit_reached" as const : "admission_unavailable" as const;
 
@@ -216,6 +209,25 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     if (request.status === "confirmed") return { ok: true, outcome: "already_confirmed" };
     if (input.approval && request.status === "pending_approval") return { ok: false, reason: "purchase_not_agreed" };
     if (request.status !== "pending_confirmation") return { ok: false, reason: "request_not_ready" };
+
+    const recordPurchase = async (purchaseShown: string | null) => {
+        const purchaseAgreed = purchaseShown !== null;
+        const recorded = await db.teamSeatRequest.updateMany({
+            where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt,
+                purchaseAgreed: request.purchaseAgreed, purchaseShown: request.purchaseShown },
+            // Keep the approval time, even if a replacement subscription started during the lookup.
+            data: { purchaseAgreed, purchaseShown, updatedAt: request.updatedAt },
+        });
+        if (recorded.count === 0) return false;
+        request.purchaseAgreed = purchaseAgreed;
+        request.purchaseShown = purchaseShown;
+        return true;
+    };
+    // An explicit yes to using a paid place withdraws any earlier consent to buy, even when lookup fails.
+    if (input.approval && !input.approval.purchaseShown && request.purchaseAgreed && !await recordPurchase(null)) {
+        return await readChangedTeamSeatConfirmation(request.id);
+    }
+
     const oldest = await db.teamSeatRequest.findFirst({
         where: { teamId: input.teamId, status: "pending_confirmation" },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -265,15 +277,22 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const desired = resolveTeamSubscriptionUnits(seated + 1);
     const current = { ...subscription, units: subscription.units };
     const buysSeat = current.units < desired;
-    const purchaseShown = input.approval ? input.approval.purchaseShown ?? null : request.purchaseShown;
-    const automaticSubscriptionId = readAutomaticTeamSeatPurchaseSubscriptionId(purchaseShown);
-    const automatic = !input.approval && request.purchaseAgreed && automaticSubscriptionId !== null;
-    const price = (buysSeat || waitsForPrior) && !automatic ? selectTeamSeatPrice(offer) : null;
-    const currentPurchase = price ? readNextTeamSeatQuote(current, { seated, price, now: new Date() })?.nextSeatPurchase : undefined;
-    const shownPurchase = coversTeamSeatPurchase(purchaseShown, currentPurchase);
-    if (automatic && automaticSubscriptionId !== subscription.id) {
+    const purchaseShown = input.approval
+        ? input.approval.purchaseShown ?? null
+        : request.purchaseAgreed ? request.purchaseShown : null;
+    const automaticSubscriptionId = input.approval ? null : readAutomaticTeamSeatPurchaseSubscriptionId(purchaseShown);
+    const automatic = automaticSubscriptionId !== null;
+    const shownTerms = readTeamSeatPurchaseTermsV1(purchaseShown);
+    const approvedSubscriptionId = automaticSubscriptionId ?? shownTerms?.subscriptionId;
+    if (approvedSubscriptionId && approvedSubscriptionId !== subscription.id) {
         return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
     }
+    const price = shownTerms && (buysSeat || waitsForPrior) ? selectTeamSeatPrice(offer) : null;
+    const currentTerms = price
+        ? readTeamSeatPurchaseTermsV1(readNextTeamSeatQuote(current, { seated, price, now: new Date() })?.nextSeatPurchase)
+        : undefined;
+    const shownPurchase = shownTerms && currentTerms && shownTerms.currency === currentTerms.currency
+        && currentTerms.monthlyMinor <= shownTerms.monthlyMinor && currentTerms.dueNowMinor <= shownTerms.dueNowMinor;
     if (buysSeat && !automatic && !shownPurchase) {
         return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
     }
@@ -281,15 +300,8 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const keepsPlan = subscription.cancel_at_period_end === true && buysSeat;
     if (keepsPlan && !input.mayRenew) return await returnTeamSeatRequestToApproval(request, "renewal_not_agreed");
     // A prior request can still take a paid place. Verify the queued owner's price while the live answer is here.
-    if (input.approval && purchaseShown && shownPurchase) {
-        const agreed = await db.teamSeatRequest.updateMany({
-            where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt },
-            // Keep the approval time, even if a replacement subscription started during the lookup.
-            data: { purchaseAgreed: true, purchaseShown, updatedAt: request.updatedAt },
-        });
-        if (agreed.count === 0) return await readChangedTeamSeatConfirmation(request.id);
-        request.purchaseAgreed = true;
-        request.purchaseShown = purchaseShown;
+    if (input.approval && purchaseShown && shownPurchase && !await recordPurchase(purchaseShown)) {
+        return await readChangedTeamSeatConfirmation(request.id);
     }
     if (waitsForPrior) return await waitForPrior();
     let confirmedUnits = current.units;

@@ -2841,7 +2841,14 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             await expect(db.teamMembership.findUnique({ where: { teamId_accountId: { teamId, accountId: joining } } })).resolves.toBeNull();
         });
 
-        it.each([false, true])("fills an already-paid place only on the approved plan (replacement: %s)", async replacesPlan => {
+        it.each([
+            { approval: "automatic", replacesPlan: false },
+            { approval: "automatic", replacesPlan: true },
+            { approval: "manual", replacesPlan: false },
+            { approval: "manual", replacesPlan: true },
+            { approval: "manual", replacesPlan: true, replay: "lookup outage" },
+            { approval: "manual", replacesPlan: true, replay: "stale quote" },
+        ])("fills an already-paid place only on the approved plan ($approval, replacement: $replacesPlan, replay: $replay)", async ({ approval, replacesPlan, replay }) => {
             const [owner, leaving, joining] = await Promise.all([createAccount(), createAccount(), createAccount()]);
             const teamId = await createTeam("Replacement with a spare seat", owner, [leaving]);
             const originalCheckout = await open(teamId, owner);
@@ -2852,16 +2859,32 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
                 const response = await post("/v1/teams/policy/set", owner, { v: 1, teamId, autoApproveSeats });
                 expect(response.statusCode, response.body).toBe(200);
             };
-            await policy(true);
+            if (approval === "automatic") await policy(true);
             const attempts = polar.unitChangeAttempts();
             polar.state.unitChangesDown = true;
             let request: string;
+            let quote: Awaited<ReturnType<typeof quoteApproval>> | undefined;
             try {
                 request = await requestSeat(teamId, owner, joining);
+                if (approval === "manual") {
+                    quote = await quoteApproval(teamId, owner);
+                    expect(readTeamSeatPurchaseTermsV1(quote.purchaseShown)?.subscriptionId).toBe(original.id);
+                    const waiting = await approve(teamId, owner, request, quote);
+                    expect(waiting.statusCode, waiting.body).toBe(502);
+                    if (replay === "lookup outage") {
+                        polar.state.teamListDown = true;
+                        try {
+                            const retried = await approve(teamId, owner, request, quote);
+                            expect(retried.statusCode, retried.body).toBe(502);
+                        } finally {
+                            polar.state.teamListDown = false;
+                        }
+                    }
+                }
                 await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts), { timeout: 10_000 });
                 await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
                     .toMatchObject([{ id: request, status: "pending_confirmation" }]));
-                await policy(false);
+                if (approval === "automatic") await policy(false);
                 const membership = await db.teamMembership.findUniqueOrThrow({
                     where: { teamId_accountId: { teamId, accountId: leaving } }, select: { id: true },
                 });
@@ -2880,15 +2903,30 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
             await settle(teamId, owner, checkoutId);
             await deliver(teamId, replacesPlan ? "subscription.created" : "subscription.updated");
             if (replacesPlan) {
-                await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
-                    .toMatchObject([{ id: request, accountId: joining, status: "pending_approval" }]));
+                await vi.waitFor(async () => {
+                    expect((await readSeats(teamId, owner)).pendingRequests).not.toContainEqual(
+                        expect.objectContaining({ id: request, status: "pending_confirmation" }),
+                    );
+                });
+                const readWaitingApproval = async () => {
+                    expect(await readSeats(teamId, owner)).toMatchObject({
+                        autoApproveSeats: false, paidSeats: 2, nextSeatBuysSeat: false, nextSeatDueNowMinor: 0,
+                        pendingRequests: [{ id: request, accountId: joining, status: "pending_approval" }],
+                    });
+                    expect(await readPlan(joining)).toBeNull();
+                };
+                await readWaitingApproval();
+                if (replay === "stale quote") {
+                    if (!quote) throw new Error("Missing the approved purchase from the original Team plan");
+                    const retried = await approve(teamId, owner, request, quote);
+                    expect(retried.statusCode, retried.body).toBe(409);
+                    expect(retried.json()).toMatchObject({ details: { reason: "seat_price_confirmation_required" } });
+                }
                 await deliver(teamId);
                 await settle(teamId, owner, checkoutId);
-                expect(await readSeats(teamId, owner)).toMatchObject({ autoApproveSeats: false, paidSeats: 2,
-                    pendingRequests: [{ id: request, status: "pending_approval" }] });
-                expect(await db.teamMembership.findUnique({ where: { teamId_accountId: { teamId, accountId: joining } } })).toBeNull();
-                expect([original.units, subscription.units]).toEqual([2, 2]);
-                expect(polar.charges(teamId)).toHaveLength(2);
+                await readWaitingApproval();
+                expect([original.units, subscription.units, subscription.pendingUnits]).toEqual([2, 2, 1]);
+                expect(polar.charges(teamId).map(charge => charge.reason)).toEqual(["subscription_create", "subscription_create"]);
                 expect((await approve(teamId, owner, request)).json()).toMatchObject({ status: "confirmed" });
             }
             await vi.waitFor(async () => expect(await readPlan(joining)).toMatchObject({ via: "team" }));
