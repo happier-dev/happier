@@ -2693,6 +2693,7 @@ jobs:
           node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
       - name: Build the packages and plugin pages a few tests load
+        if: ${{ steps.shared-build.outcome != 'success' }}
         # HAPPIER_WORKSPACE_BUILD_MODE: source-dev writes the JavaScript without checking types, here and in the other
         # test jobs. A landed type error once made 50 unrelated files red; types are read elsewhere.
         # If this fails, only the tests that load built files turn red; all others run from source.
@@ -2701,7 +2702,7 @@ jobs:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         run: |
           failed=0
-          echo "Shared build of the core preparation: ${{ steps.shared-build.outcome }}. What it did not bring is built here."
+          echo "Shared build of the core preparation: ${{ steps.shared-build.outcome }}. This part builds everything itself."
           pnpm run build:packages --for-component=apps/cli || failed=1
           node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module -e "const { prepareSourceCliPluginUiArtifacts } = await import(process.cwd() + '/apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs'); await prepareSourceCliPluginUiArtifacts({ repoRoot: process.cwd(), workspaceNames: ['plugins-inspector'] }); process.exit(0)" || failed=1
           exit $failed
@@ -3978,7 +3979,8 @@ jobs:
           HAPPIER_WORKSPACE_BUILD_MODE: source-dev
         run: |
           # The CLI dependency graph includes the server and journey workspace dependencies.
-          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/cli
+          # The CLI parts load the support package's built files too.
+          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/support --for-component=apps/cli
           pnpm --filter @happier-dev/cli run build:shared --source-dev
           node apps/server/scripts/preparePublicRendererAssets.mjs
           HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers

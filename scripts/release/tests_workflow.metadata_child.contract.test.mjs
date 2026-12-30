@@ -73,7 +73,10 @@ test('a CLI part takes the core preparation\'s packages, and installs and builds
   assert.equal(restore['continue-on-error'], true);
   assert.equal(cli.steps[at('Install dependencies')].if, `\${{ steps.${restore.id}.outcome != 'success' }}`);
   assert.ok(at('Install dependencies') < at('Build the packages and plugin pages a few tests load'));
-  assert.equal(cli.steps[at('Build the packages and plugin pages a few tests load')].if, undefined, 'every part builds what is missing');
+  assert.equal(cli.steps[at('Build the packages and plugin pages a few tests load')].if, `\${{ steps.${restore.id}.outcome != 'success' }}`);
+  // The CLI's own dependency closure leaves out this one, and its tests load the built files.
+  const build = workflow.jobs['e2e-core-prepare'].steps.find(step => step.id === 'workspace-build');
+  assert.match(build.run, /ensureWorkspacePackagesBuiltCli\.mjs @happier-dev\/support --for-component=apps\/cli/);
 });
 
 test('Core E2E provisions Chromium before starting the fast browser journeys', () => {
