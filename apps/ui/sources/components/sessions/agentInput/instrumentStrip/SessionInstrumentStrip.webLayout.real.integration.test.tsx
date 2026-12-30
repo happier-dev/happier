@@ -826,6 +826,52 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
     expect(chip.left).toBeGreaterThanOrEqual(sentence.right - 0.5);
   });
 
+  it('keeps the words of a goal beside the status when a plugin that failed needs the rest of the line', async () => {
+    const GOAL = 'Goal complete';
+    const FAILURE = 'PRs & Issues can’t open';
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const measure = async (label: string) => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip
+              connectionStatus={{ text: 'Unread', color: '#888', dotColor: '#888' }}
+              statusBadges={[
+                { key: 'work', placement: 'withStatus', label, testID: 'goal', tone: 'success', emphasis: 'prominent',
+                  icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null },
+                { key: 'note', label: 'Note', testID: 'note', emphasis: 'prominent' },
+              ]}
+              statusRegions={[{
+                emphasis: 'prominent',
+                node: <SurfaceStateCard key="failed" testID="failed" kind="error" title={FAILURE} summaryTitle={FAILURE} />,
+              }]}
+            />
+          </View>,
+        );
+      });
+      const layout = await measureWebLayout(host, {
+        viewport: { width: 400, height: 300 },
+        texts: ['Unread', label, FAILURE, 'Note'],
+        settle: (replay) => act(replay),
+      });
+      const rects = { frame: layout.rect('frame'), goal: layout.rect('goal'), failure: layout.rect('failed-summary') };
+      await act(async () => root?.unmount());
+      host.remove();
+      return rects;
+    };
+    const long = await measure(GOAL);
+    expect(long.goal.width).toBeGreaterThanOrEqual(104);
+    expect(long.goal.right).toBeLessThanOrEqual(long.frame.right + 0.5);
+    expect(long.failure.top).toBeGreaterThanOrEqual(long.goal.bottom - 4);
+    expect(long.failure.right).toBeLessThanOrEqual(long.frame.right + 0.5);
+    // A short word is whole on the one line.
+    const short = await measure('Goal');
+    expect(short.failure.top).toBeLessThan(short.goal.bottom);
+  });
+
   it('keeps the Session status readable beside the sentence of a plugin that failed', async () => {
     const STATUS = 'Beendet, um Speicher freizugeben';
     const FAILURE = 'PRs & Issues kann nicht geöffnet werden';

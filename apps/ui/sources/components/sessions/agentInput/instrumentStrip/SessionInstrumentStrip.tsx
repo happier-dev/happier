@@ -40,7 +40,7 @@ import { instrumentStripStyles } from './instrumentStripStyles';
 import { useInstrumentStripModel } from './useInstrumentStripModel';
 import { InstrumentFrame } from './InstrumentFrame';
 import { shouldCompactStatusRowActions, StatusRowCompactActionsContext } from './statusRowTrailingActions';
-import { HappierPressable, resolveHappierRowTextGrowth, useHappierHostFontScale } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COMPOSER_STATUS_BADGE_METRICS, HappierPressable, resolveHappierRowTextGrowth, useHappierHostFontScale } from '@happier-dev/plugin-ui/presentation';
 
 /** Below this available width, instruments drop their labels/icons to icon-only. */
 const COMPACT_WIDTH = 360;
@@ -48,6 +48,19 @@ const COMPACT_WIDTH = 360;
 const COLLAPSE_WIDTH = 300;
 /** About four letters and an ellipsis: with less, the status says nothing and takes the strip's first row instead. */
 const READABLE_STATUS_WIDTH = 48;
+/** About a dozen letters: a goal or workflow beside the status that has less room for its words loses its meaning. */
+const READABLE_BADGE_WORDS_WIDTH = 72;
+/** Less than any label's letters take on average, so a badge that shows its whole label never counts as cut. Its caret is slack too. */
+const NARROWEST_LETTER_WIDTH = 5;
+
+/** The width under which a badge beside the status no longer says its words; a quiet note or a question may shorten. */
+function readableBadgeWidth(badge: AgentInputStatusBadgeDescriptor): number {
+    if (badge.emphasis === 'quiet' || badge.dismiss) return 0;
+    const { paddingLeft, paddingRight, gap, iconSize } = HAPPIER_COMPOSER_STATUS_BADGE_METRICS;
+    return paddingLeft + paddingRight + (badge.icon ? iconSize + gap : 0)
+        + Math.min(READABLE_BADGE_WORDS_WIDTH, badge.label.length * NARROWEST_LETTER_WIDTH);
+}
+
 /** Two lines of the status text. A sentence that wraps further beside others takes the strip's first row. */
 const STATUS_BESIDE_OTHERS_MAX_HEIGHT = 40;
 
@@ -279,8 +292,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const badges = allBadges.filter((badge) => !standsWithStatus(badge));
     const workBadges = allBadges.filter(standsWithStatus);
 
-    // Badges that stay whole can leave the sentence no room at all. Measured once per content and width, so the row
-    // the sentence then gets for itself does not send it back.
+    // Badges that stay whole can leave the sentence, or the goal beside it, no room at all. Measured once per content
+    // and width, so the row the sentence then gets for itself does not send it back.
     const rowContent = JSON.stringify([availableWidth, props.connectionStatus?.text, props.connectionStatus?.action?.label,
         allBadges.map((badge) => badge.label)]);
     const [crowdedRowContent, setCrowdedRowContent] = React.useState<string | null>(null);
@@ -524,7 +537,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. They give way
                         before the sentence, so a long side question never squeezes the Session's own status. */}
                     {workBadges.map((badge) => (
-                        <View key={`work-${badge.key}`}
+                        // A layout is reported once per size: mounted anew when the strip learns its width, so it is judged with it.
+                        <View key={`work-${badge.key}-${availableWidth === null ? 'first' : 'sized'}`}
+                            onLayout={(event) => { if (event.nativeEvent.layout.width < readableBadgeWidth(badge)) setCrowdedRowContent(rowContent); }}
                             style={[instrumentStripStyles.connectionWorkItem, badge.dismiss ? instrumentStripStyles.connectionWorkItemDismissible : null]}>
                             {renderBadge(badge)}
                         </View>
