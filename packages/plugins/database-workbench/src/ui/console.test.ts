@@ -484,6 +484,13 @@ it.each([
     expect(text.get().history).toEqual('history' in scenario
         ? [{ sql: write, finishedAt: expect.any(Number), ...scenario.history }]
         : []);
+
+    await console.openSaved({ ...connectionRef, queryId: 'newer', rowId: 'newer:1', revision: 1, label: 'Newer',
+        connectionRef, sql: 'select 3', parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64),
+        status: 'verified', access: 'owner' });
+    await console.newQuery();
+    expect(text.get().sql).toBe('');
+    expect(console.execution.get('run')).toEqual(state);
 });
 
 it.each(['opened', 'saved'] as const)('keeps a failed Console write out of a query that is then %s', async how => {

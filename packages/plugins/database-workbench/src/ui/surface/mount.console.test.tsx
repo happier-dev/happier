@@ -66,7 +66,10 @@ it.each(engines.flatMap(engine => [
     } finally { await fixture.dispose(); }
 });
 
-it.each(['write selection', 'read caret', 'explain in Write', 'partial selection'] as const)(
+it.each([
+    'write selection', 'read caret', 'explain in Write', 'partial selection',
+    'swap statements', 'insert a statement', 'edit in place', 'finish an open quote',
+] as const)(
     'keeps values attached to draft statements for %s', async journey => {
     const descriptor = { ...createDatabaseDescriptorV1Fixture(), engine: 'postgresql', access: { canRead: true, canWrite: true } };
     const snapshot = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
@@ -99,7 +102,7 @@ it.each(['write selection', 'read caret', 'explain in Write', 'partial selection
     try {
         if (!mounted.instance) throw new Error('Expected the mounted Console');
         const console = mounted.instance.console(targetKey);
-        const writes = journey === 'write selection';
+        const writes = journey !== 'read caret' && journey !== 'explain in Write' && journey !== 'partial selection';
         const first = writes ? 'update items set note = $1 where id = 1' : 'select $1 as first';
         const second = writes ? 'update items set note = $1 where id = 2' : 'select $1 as second';
         const sql = `${first};
@@ -141,6 +144,29 @@ ${second};`;
             await select(secondStart, secondStart + second.length);
             await act(async () => control.press('Explain'));
             expect(action.mock.lastCall?.[0].input).toMatchObject({ statement: operand(second, 'beta') });
+            return;
+        }
+        if (journey === 'swap statements' || journey === 'insert a statement'
+            || journey === 'edit in place' || journey === 'finish an open quote') {
+            const edit = (value: string) => act(async () => console.setEditorText(value));
+            const changed = first.replace('id = 1', 'id = 3');
+            const inserted = first.replace('id = 1', 'id = 4');
+            const ordered = journey === 'swap statements' ? [second, first]
+                : journey === 'edit in place' ? [changed, second]
+                    : journey === 'insert a statement' ? [inserted, first, second] : [first, second];
+            const next = ordered.join(';\n') + ';';
+            if (journey === 'finish an open quote') {
+                await edit(`${first};\n${second} and note <> '`);
+            }
+            await edit(next);
+            if (journey === 'insert a statement') {
+                expect.soft(shown()).toEqual(['', 'alpha', 'beta']);
+                await select(inserted.length + 2, next.length);
+            }
+            await act(async () => control.press('Run'));
+            const expected = journey === 'swap statements' ? [operand(second, 'beta'), operand(first, 'alpha')]
+                : [operand(ordered.at(-2)!, 'alpha'), operand(second, 'beta')];
+            expect(action.mock.lastCall?.[0].input).toMatchObject({ statements: expected });
             return;
         }
         const selected = journey === 'partial selection' ? 'select $1' : second;

@@ -560,7 +560,7 @@ export type SavedQueryMenu = Readonly<{
 const NO_SAVED_QUERY_MENU: SavedQueryMenu = { header: null, body: null };
 
 export function useSavedQueryMenu(
-  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(query: SavedQuery): void; onNew(): void;
+  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(query: SavedQuery): void;
     /** A phone header folds its actions into "…": the actions are its rows, never a second menu inside it. */
     folded?: boolean }>,
 ): SavedQueryMenu {
@@ -718,8 +718,7 @@ export function useSavedQueryMenu(
         title={t('plugins.database.savedQuery.new', 'New query')}
         onPress={() => {
           setOpen(false);
-          instance.console(props.targetKey).closeSaved();
-          props.onNew();
+          void instance.console(props.targetKey).newQuery();
         }}
       />
     </>

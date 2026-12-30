@@ -278,14 +278,23 @@ async function projectChartRevision(
     const result = projectSavedDatabaseQuery(revision);
     const current = revision.value;
     if (previous.parameters.length === 0 || current.parameters.length === 0) return result;
-    // A chart still opens when its connection can't be read; its fields then start from the query's defaults.
-    const engine = await admitConnection({ kind: 'connection', ...current.connectionRef }, 'read', connectionActionContext(context))
-        .then(({ value }) => value?.engine, () => undefined);
+    const connectionContext = connectionActionContext(context);
+    const readEngine = (connectionRef: SavedDatabaseQueryV1['connectionRef']) =>
+        admitConnection({ kind: 'connection', ...connectionRef }, 'read', connectionContext)
+            .then(({ value }) => value?.engine, () => undefined);
+    const sameConnection = previous.connectionRef.ownerAccountId === current.connectionRef.ownerAccountId
+        && previous.connectionRef.connectionId === current.connectionRef.connectionId;
+    const currentEngine = readEngine(current.connectionRef);
+    const [fromEngine, toEngine] = await Promise.all([
+        sameConnection ? currentEngine : readEngine(previous.connectionRef),
+        currentEngine,
+    ]);
     context.signal.throwIfAborted();
-    if (!engine) return result;
-    const previousKeys = savedQueryParameterKeys(previous.sql, engine, previous.parameters.length);
+    // Missing connection metadata leaves the new query's defaults in place.
+    if (!toEngine) return result;
+    const previousKeys = fromEngine ? savedQueryParameterKeys(previous.sql, fromEngine, previous.parameters.length) : [];
     const previousPositions = new Map(previousKeys.flatMap((key, index) => key === undefined ? [] : [[key, index] as const]));
-    const chartParameterSources = savedQueryParameterKeys(current.sql, engine, current.parameters.length)
+    const chartParameterSources = savedQueryParameterKeys(current.sql, toEngine, current.parameters.length)
         .map(key => key === undefined ? null : previousPositions.get(key) ?? null);
     return { ...result, chartParameterSources };
 }

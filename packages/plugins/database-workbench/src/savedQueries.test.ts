@@ -21,6 +21,7 @@ import {
     SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import { plugin as workbenchPlugin } from './manifest.js';
+import { databaseConnections } from './connectionRecords.js';
 import { databaseAccountStorageAccess } from './storageAccess.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import {
@@ -302,6 +303,61 @@ describe('saved database query read Action', () => {
                 await expect(rereads[0]).resolves.toMatchObject({ status: 'deprecated' });
             } finally { await subscription.dispose(); }
         } finally { await kit.dispose(); }
+    });
+
+    it('matches defaults to their bind slots after moving a saved query to another engine', async () => {
+        const pluginId = plugin.manifest.id;
+        const { collection: queries } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId });
+        const { collection: connections } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId });
+        const ownerAccountId = 'owner';
+        const sqlite = { ownerAccountId, connectionId: 'local-sales' };
+        const postgres = { ownerAccountId, connectionId: 'warehouse-sales' };
+        const connectionFields = { label: 'Sales', placement: 'machine', agentAccess: 'none', savedSecretRef: 'opaque-ref' } as const;
+        const sqliteRow = await connections.put({ ...connectionFields, ...sqlite, engine: 'sqlite' }, { expectedRevision: 'absent' });
+        await connections.put({ ...connectionFields, ...postgres, engine: 'postgresql' }, { expectedRevision: 'absent' });
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Expected requester-bound Collections'); },
+            collection(declared) {
+                if (Object.is(declared, databaseConnections)) return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, connections);
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, queries);
+            },
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        try {
+            const requester = { requesterAccount: { accountId: ownerAccountId }, authority: 'present_user', agentCaller: false } as const;
+            const fromDefaults = [
+                { name: 'region', defaultValue: { type: 'text', value: 'east' } },
+                { name: 'period', defaultValue: { type: 'text', value: 'summer' } },
+            ];
+            const toDefaults = [
+                { name: 'team', defaultValue: { type: 'text', value: 'retail' } },
+                { name: 'region', defaultValue: { type: 'text', value: 'west' } },
+            ];
+            const fromSql = 'select ?2 as region, ?3 as period';
+            const toSql = 'select $1 as team, $2 as region';
+            const save = async (input: Parameters<typeof kit.invokeAction>[1]) => {
+                const { ownerAccountId, rowId, revision } = await kit.invokeAction(
+                    SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, input, requester,
+                ) as SaveSavedDatabaseQueryResult;
+                return { ownerAccountId, rowId, revision };
+            };
+            const from = await save({ label: 'Sales', connectionRef: sqlite, sql: fromSql, parameters: fromDefaults });
+            const to = await save({ previous: from, label: 'Sales', connectionRef: postgres, sql: toSql, parameters: toDefaults });
+            const reopen = async (input: Parameters<typeof kit.invokeAction>[1]) => SavedDatabaseQueryReadResultV1Schema.parse(
+                await kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, input, requester),
+            );
+            const previous = await reopen(from);
+            expect(previous).toMatchObject({ connectionRef: sqlite, sql: fromSql, parameters: fromDefaults });
+            expect(await reopen(to)).toMatchObject({ connectionRef: postgres, sql: toSql, parameters: toDefaults, queryId: previous.queryId, revision: 2 });
+            const comparison = { chartParametersFrom: from, chartParametersTo: to };
+            expect(await reopen(comparison)).toMatchObject({ parameters: toDefaults, chartParameterSources: [null, 0] });
+
+            await connections.delete(sqlite.connectionId, { expectedRevision: sqliteRow.revision });
+            expect(await reopen(comparison)).toMatchObject({ parameters: toDefaults, chartParameterSources: [null, null] });
+        } finally {
+            await kit.dispose();
+        }
     });
 
     it('saves an executable edit as a Draft without modifying the Verified revision', async () => {

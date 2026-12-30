@@ -75,6 +75,7 @@ import { DatabaseConsole } from './DatabaseConsole.js';
 import * as savedQueryProjection from '../savedQueries.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
 import { SavedQueriesRailGroup, useSavedQueryList, useSavedQueryMenu } from './SavedQueries.js';
+import { CONSOLE_RESULT_PAGE_ROWS } from './pageSize.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
@@ -393,7 +394,7 @@ const headerBarMenu: { current: ReactNode } = { current: null };
 function HeaderBarProbe(props: Readonly<{ targetKey: string }>) {
   const bridge = usePluginUiSurfaceBridge();
   const savedQuery = useDatabaseSavedQuery(props.targetKey);
-  const menu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare() {}, onEditDefaults() {}, onNew() {} });
+  const menu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare() {}, onEditDefaults() {} });
   // The origin hook returns its header element directly; the candidate publishes it in the menu result.
   headerBarMenu.current = bridge(isValidElement(menu) ? menu : menu?.header ?? null);
   return null;
@@ -1495,6 +1496,108 @@ describe('saved queries in the Console', () => {
     expect(remote.invoked.filter(call => call.action === 'queries/read')).toHaveLength(2);
     expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId });
     expect(console.text.get().sql).toBe('SELECT 2 + 40');
+  });
+
+  it.each(['settled', 'pending'] as const)('starts a new query without the %s read, its next page or its parameter values', async state => {
+    const sql = 'SELECT ?1 AS bound, i FROM items ORDER BY i';
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true,
+      setupDatabase(database) {
+        database.exec(`CREATE TABLE items (i INTEGER);
+          WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i < ${CONSOLE_RESULT_PAGE_ROWS + 1})
+          INSERT INTO items SELECT i FROM numbers;`);
+      },
+      async seedSavedQueries(remote) {
+        await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+          label: 'Report', connectionRef, sql, parameters: [{ name: 'bound' }],
+        });
+      },
+    });
+    const runAction = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const answered = createDeferred<void>();
+    const deliver = createDeferred<void>();
+    const { invoke } = remote;
+    vi.spyOn(remote, 'invoke').mockImplementation(async (action, input, shared) => {
+      const result = await invoke(action, input, shared);
+      if (state === 'pending' && action === runAction) {
+        answered.resolve();
+        await deliver.promise;
+      }
+      return result;
+    });
+
+    await page.press(await page.getByRole('button', { name: 'ReportDraft · revision 1' }));
+    await settle();
+    await act(async () => typeInto('Value of ?1', 'typed value'));
+    let run: Promise<void> | undefined;
+    try {
+      await act(async () => {
+        run = control.press('Run');
+        await (state === 'pending' ? answered.promise : run);
+      });
+      await settle();
+      if (state === 'settled') expect(control.presentation('Next page')).toBeDefined();
+
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await page.press(await page.getByRole('button', { name: 'New query' }));
+    } finally {
+      await act(async () => { deliver.resolve(); await run; });
+    }
+    await settle();
+
+    const console = instance.console(targetKey);
+    expect(console.text.get().sql).toBe('');
+    expect.soft(console.execution.get('run').result).toBeUndefined();
+    expect.soft(control.presentation('Next page')).toBeUndefined();
+    await act(async () => { await console.setText('SELECT ?1'); });
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="Value of ?1"]');
+    expect(field?.value).toBe('');
+  });
+
+  it('does not send the first saved query when its connection opens after selecting another query', async () => {
+    const remote = await daemon(database => database.exec('CREATE TABLE items (i INTEGER)'), true);
+    const requested = createDeferred<void>();
+    const connected = createDeferred<void>();
+    const { watchConnection } = remote;
+    vi.spyOn(remote, 'watchConnection').mockImplementation(async (...args) => {
+      requested.resolve();
+      await connected.promise;
+      return watchConnection(...args);
+    });
+    const { page, control, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true, remote,
+      async seedSavedQueries(remote) {
+        for (const [label, sql] of [['First report', 'SELECT 1'], ['Second report', 'SELECT 2']]) {
+          const { ownerAccountId, rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(
+            await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label, connectionRef, sql, parameters: [] }));
+          await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision });
+        }
+      },
+    });
+    const runAction = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    await page.press(await page.getByRole('button', { name: 'First reportVerified · revision 1' }));
+    await settle();
+    let run: Promise<void> | undefined;
+    try {
+      await act(async () => { run = control.press('Run'); await requested.promise; });
+      expect(remote.invoked.filter(call => call.action === runAction)).toEqual([]);
+      await page.press(await page.getByRole('button', { name: 'Second reportVerified · revision 1' }));
+      await settle();
+      expect(instance.console(targetKey).saved.get('saved')).toMatchObject({ label: 'Second report' });
+    } finally {
+      await act(async () => { connected.resolve(); await run; });
+    }
+    await settle();
+
+    expect(instance.console(targetKey).execution.get('run').result).toBeUndefined();
+    expect(control.presentation('Next page')).toBeUndefined();
+    expect(remote.invoked.filter(call => call.action === runAction)).toEqual([]);
+
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(instance.console(targetKey).execution.get('run').result).toMatchObject({
+      ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '2' }] }] }],
+    });
   });
 
   it.each([

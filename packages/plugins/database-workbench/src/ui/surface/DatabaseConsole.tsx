@@ -516,7 +516,7 @@ function DatabaseConsoleBody(props: Readonly<{
   // name, never a second menu inside the first (as Browse's New row and Export…).
   const folded = useHappierPageChrome()?.showsTitle === true;
   const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare: () => props.onFlow('share'),
-    onEditDefaults: (query) => props.onFlow('save', query), onNew: () => sql.setText(''), folded });
+    onEditDefaults: (query) => props.onFlow('save', query), folded });
   const dismissReadRefusal = () => {
     if (error) sql.dismissError(error);
   };
