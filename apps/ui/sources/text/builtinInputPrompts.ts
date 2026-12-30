@@ -88,6 +88,7 @@ const BUILTIN_LABEL_KEYS = {
   Automatic: 'usage.board.page.costBasisAuto',
   Default: 'common.default',
   Reported: 'usage.board.page.costBasisReported',
+  Report: 'workflows.run.report.title',
   Estimated: 'usage.board.page.costBasisEstimated',
   Session: 'widgetAdd.inputLabels.session',
   'Start with the microphone off': 'widgetAdd.inputLabels.startMicrophoneOff',
