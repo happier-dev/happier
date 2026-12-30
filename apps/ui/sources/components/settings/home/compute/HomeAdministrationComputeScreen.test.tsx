@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import type { HomeComputeConnectionInventoryV1, HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import { HomeAccountListInputV1Schema, type HomeComputeConnectionInventoryV1, type HomeComputeMachineV1, type HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -16,6 +16,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken'
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createCapturingLegendListMock } from '@/dev/testkit/mocks/legendList';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -37,10 +38,17 @@ const device = vi.hoisted(() => ({ type: 'desktop' as 'desktop' | 'phone' }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/responsive')>(), useDeviceType: () => device.type }));
 
+const { module: capturedLegendList, state: legendListState } = createCapturingLegendListMock({ renderItems: true });
+vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@legendapp/list/react-native')>(),
+    LegendList: capturedLegendList.LegendList,
+}));
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { HomeAdministrationComputeScreen } = await import('./HomeAdministrationComputeScreen');
+const { HomeComputePlanHourRows } = await import('./HomeComputePlanHours');
 const { HomeAdministrationComputeProviderScreen } = await import('./HomeAdministrationComputeProviderScreen');
 const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
 
@@ -959,6 +967,37 @@ describe('Cloud computers', () => {
         expect(page.getTextContent()).toContain('homeGovernance.compute.chosenRemoved');
     });
 
+    it('loads the next roster page each time the audience picker reaches the end', async () => {
+        const home = await openHome({ read: { providers: twoProviders(), access: { who: 'selected' } } });
+        await harness.selectHomes([home.serverId]);
+        harness.answer(home.serverId, '/v1/home/accounts/list', { select: input => {
+            const { cursor } = HomeAccountListInputV1Schema.parse(input);
+            if (cursor === undefined) return { body: { items: [homeAccountRowFixture('mia')], nextCursor: 'page-2' } };
+            if (cursor === 'page-2') return { body: { items: [homeAccountRowFixture('ada')], nextCursor: 'page-3' } };
+            if (cursor === 'page-3') return { body: { items: [homeAccountRowFixture('kai')], nextCursor: null } };
+            throw new Error(`Unexpected roster cursor ${cursor}`);
+        } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-chosen-add');
+        const modalContent = modal.spies.show.mock.calls.at(-1)?.[0];
+        if (!modalContent) throw new Error('The audience picker did not open');
+        const { component: Picker, props } = modalContent;
+        const picker = await renderScreen(<Picker {...props} onClose={vi.fn()} setChrome={vi.fn()} />);
+        const reachEnd = () => act(async () => {
+            const onEndReached = legendListState.props?.onEndReached;
+            if (!onEndReached) throw new Error('The picker has no end-of-list handler');
+            onEndReached();
+        });
+        await appears(picker, 'home-compute-pick:mia');
+        await reachEnd();
+        await appears(picker, 'home-compute-pick:ada');
+        await reachEnd();
+        await appears(picker, 'home-compute-pick:kai');
+        expect(ids(picker)).toContain('home-compute-pick:mia');
+    });
+
     it('keeps the choice as it was when the Home refuses it', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
@@ -985,6 +1024,20 @@ describe('Cloud computers', () => {
         expect(hours('pro')).toContain('cloudComputers.planHours(hours=40)');
         expect(hours('free')).toContain('cloudComputers.planHours(hours=0)');
         expect(ids(page)).toContain('home-compute-open-plans');
+    });
+
+    it('shows zero hours for a null plan allowance without Intl.NumberFormat', async () => {
+        const plans = homePlansFixture({ planIds: ['pro'], limits: { pro: { cloudComputerHoursPerMonth: null } } });
+        const intl = Intl;
+        vi.stubGlobal('Intl', Object.create(intl, { NumberFormat: { value: undefined } }));
+        try {
+            const page = await renderScreen(<HomeComputePlanHourRows plans={plans} />);
+            const planHours = page.findByTestId('home-compute-plan-hours:pro');
+            expect(planHours).not.toBeNull();
+            expect(page.getTextContent(planHours!)).toContain('cloudComputers.planHours(hours=0)');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it.each([false, true])('links to Plans when the catalogue controls access (paid=%s)', async (paid) => {

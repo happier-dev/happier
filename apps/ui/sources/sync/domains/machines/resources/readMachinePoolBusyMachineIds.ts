@@ -41,7 +41,8 @@ export function readMachinePoolBusyMachineIds(serverId: string, accountId: strin
             || readMachineResourceObservation({ ...report, stale: isMachineResourceStateStale(report, now) }, resources?.vitals).freshness !== 'live') return [];
 
         const { cpu, memory } = sample;
-        const cpuBusy = maximumCpuBusyPercent != null && cpu.reported && cpu.busyPct > maximumCpuBusyPercent;
+        const cpuBusy = maximumCpuBusyPercent != null && cpu.reported && cpu.busyPct !== null
+            && cpu.busyPct > maximumCpuBusyPercent;
         const lowMemory = minimumFreeMemoryPercent != null && memory.reported && memory.totalBytes > 0
             && memory.availableBytes * 100 < minimumFreeMemoryPercent * memory.totalBytes;
         return cpuBusy || lowMemory ? [machineId] : [];

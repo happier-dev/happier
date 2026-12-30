@@ -210,6 +210,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     automation_broker_changed: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_broker_unavailable: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_broker_not_set_up: { repair: 'none', accessibilitySemantics: 'alert' },
+    broker_operation_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_preset_managed_by_other_member: { repair: 'none', accessibilitySemantics: 'alert' },
     home_not_guest_reachable: { repair: 'none', accessibilitySemantics: 'alert' },
     home_sign_in_address_missing: { repair: 'none', accessibilitySemantics: 'alert' },

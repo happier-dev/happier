@@ -410,8 +410,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
 
                 // Reuse the migration's existing catalog read before asking for confirmation.
                 const resources = await (savedSecretResourcesRead = readSavedSecretResources());
-                const owned = resources?.filter(row => isOwnedSavedSecretInSourceMode(row, 'e2ee')
-                    && row.storedContent && row.recipientEnvelope && row.entry.revision !== null) ?? [];
+                const owned = resources
+                    ?.filter(row => isOwnedSavedSecretInSourceMode(row, 'e2ee'))
+                    .filter(row => row.storedContent && row.recipientEnvelope && row.entry.revision !== null) ?? [];
                 if (owned.some(({ entry }) => entry.storage?.kind === 'value')) refuseReadableCredentials();
 
                 // Older rows omit the descriptor. A Connected Account reference can also carry a copied credential.

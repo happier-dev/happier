@@ -172,6 +172,7 @@ describe('workflowProblemPresentation', () => {
         ['automation_hosted_escrow_unavailable', 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', 'retry'],
         ['automation_hosted_escrow_not_supported', 'workflows.triggers.custody.refusals.hostedEscrowNotSupported', 'none'],
         ['hosted_sql_concurrency_unavailable', 'workflows.bi.hostedSqlUnavailable', 'none'],
+        ['broker_operation_unavailable', 'workflows.problem.generic', 'none'],
     ] as const)('presents the %s arm save refusal with its own next step', (errorCode, messageKey, repair) => {
         const error = new WorkflowActionError({ message: errorCode, rawCode: errorCode });
         const presentation = resolveWorkflowProblemPresentation(error);

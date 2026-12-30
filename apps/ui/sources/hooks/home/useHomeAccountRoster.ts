@@ -15,6 +15,7 @@ export type HomeAccountRoster = Readonly<{
     status: HomeAccountRosterStatus;
     /** Retained across a failed page load so the list never blanks. */
     error: HomeDomainFailure | null;
+    cursor: string | null;
     hasMore: boolean;
     loadMore: () => void;
     retry: () => void;
@@ -54,6 +55,7 @@ export function useHomeAccountRoster(scope: ServerAccountScope | null, enabled: 
         total: snapshot?.total ?? null,
         status: snapshot?.status ?? 'loading',
         error: snapshot?.error ?? null,
+        cursor: snapshot?.cursor ?? null,
         hasMore: snapshot?.hasMore ?? true,
         loadMore,
         reload,

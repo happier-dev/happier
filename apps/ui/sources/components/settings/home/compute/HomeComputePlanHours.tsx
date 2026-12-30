@@ -32,6 +32,6 @@ export function HomeComputePlanHourRows({ plans }: Readonly<{ plans: HomePlans }
     const limits = planId === null ? plans.baseLimits : plans.plans.find((plan) => plan.id === planId)?.limits;
     const hours = limits?.cloudComputerHoursPerMonth;
     return <Item key={id} testID={`home-compute-plan-hours:${id}`} mode="info" title={homeBillingPlanName(planId, plans)} showChevron={false}
-      detail={hours === undefined ? '–' : t('cloudComputers.planHours', { hours: formatWithCachedNumberFormatter(hours) })} />;
+      detail={hours === undefined ? '–' : t('cloudComputers.planHours', { hours: formatWithCachedNumberFormatter(hours ?? 0) })} />;
   }));
 }

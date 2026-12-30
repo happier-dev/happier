@@ -1955,36 +1955,49 @@ function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: strin
     });
 }
 
+type HostedDeploymentBrokerOwnerRefusal = Readonly<{ ok: false; error: 'broker_credential_owner_required' }>;
+
+type PinnedHostedDeploymentBrokerEntryDigestResult =
+    | Readonly<{ ok: true; entryDigest: string | undefined }>
+    | HostedDeploymentBrokerOwnerRefusal;
+
+type HostedDeploymentCredentialPinAdmission =
+    | Readonly<{ custody: 'broker'; entryDigest: string }>
+    | Readonly<{ custody: 'home' }>
+    | HostedDeploymentBrokerOwnerRefusal
+    | Readonly<{ ok: false; error: 'broker_operation_unavailable' }>
+    | null;
+
 export async function readPinnedHostedDeploymentBrokerEntryDigestInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
     authentication?: Partial<TeamOperationAuthenticationContext>,
-) {
+): Promise<PinnedHostedDeploymentBrokerEntryDigestResult> {
     const row = await tx.savedSecretResource.findUnique({
         where: { id: pin.resourceId, revision: pin.resourceRevision },
         select: { id: true, ownerAccountId: true, encryptionMode: true, storedContent: true },
     });
-    if (!row) return { ok: true as const, entryDigest: undefined };
+    if (!row) return { ok: true, entryDigest: undefined };
     const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
-    if (!entryDigest || row.ownerAccountId === requesterAccountId) return { ok: true as const, entryDigest };
+    if (!entryDigest || row.ownerAccountId === requesterAccountId) return { ok: true, entryDigest };
     const refusal = await refuseSavedSecretNonOwnerInTx(tx, { accountId: requesterAccountId, resourceId: pin.resourceId, authentication });
-    return refusal === 'forbidden' ? { ok: false as const, error: 'broker_credential_owner_required' as const }
-        : { ok: true as const, entryDigest: undefined };
+    return refusal === 'forbidden' ? { ok: false, error: 'broker_credential_owner_required' }
+        : { ok: true, entryDigest: undefined };
 }
 
 export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
     authentication: Partial<TeamOperationAuthenticationContext>,
-) {
+): Promise<HostedDeploymentCredentialPinAdmission> {
     const row = await readHostedDeploymentCredentialPinInTx(tx, requesterAccountId, pin);
     if (!row) {
         const refusal = await readPinnedHostedDeploymentBrokerEntryDigestInTx(tx, requesterAccountId, pin, authentication.authenticationAuthority ? { ...authentication, authenticationAuthority: authentication.authenticationAuthority } : undefined);
         return refusal.ok ? null : refusal;
     }
     const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
-    if (entryDigest) return { custody: 'broker' as const, entryDigest };
+    if (entryDigest) return { custody: 'broker', entryDigest };
     const admitted = readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: 'api_deploy' });
-    if (admitted.ok) return { custody: 'home' as const };
-    return admitted.error === 'broker_operation_unavailable' ? { ok: false as const, error: admitted.error } : null;
+    if (admitted.ok) return { custody: 'home' };
+    return admitted.error === 'broker_operation_unavailable' ? { ok: false, error: admitted.error } : null;
 }
 
 type DeploymentTargetCheckSavedSecret =

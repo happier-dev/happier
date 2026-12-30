@@ -22,7 +22,7 @@ import {
   SelectionList,
   resolveSelectionListModalHeightBehavior,
   type SelectionListOption,
-  type SelectionListSection,
+  type SelectionListSectionDescriptor,
 } from '@/components/ui/selectionList';
 import { useHomeAccountDetail } from '@/hooks/home/useHomeAccountDetail';
 import { useHomeAccountRoster, type HomeAccountRoster } from '@/hooks/home/useHomeAccountRoster';
@@ -40,7 +40,7 @@ type HomeTeam = Readonly<{ id: string; name: string; logoUrl: string | null }>;
 
 /** The Home's own people and Teams, to name the chosen ones and to choose more. `teams` null: this Home has none. */
 export type HomeComputePrincipals = Readonly<{
-  people: Pick<HomeAccountRoster, 'rows' | 'status' | 'error' | 'hasMore' | 'loadMore' | 'retry'>;
+  people: Pick<HomeAccountRoster, 'rows' | 'status' | 'error' | 'cursor' | 'hasMore' | 'loadMore' | 'retry'>;
   teams: Readonly<{ rows: readonly HomeTeam[]; isLoading: boolean; hasFailed: boolean; retry: () => void }> | null;
 }>;
 
@@ -201,7 +201,7 @@ export function HomeComputeAudiencePicker(props: Readonly<{
   const isSearching = query.trim() !== '';
   const failure = isSearching ? search.failure : people.error;
   const isLoading = isSearching ? search.searching && search.rows.length === 0 : people.status === 'loading';
-  const sections: SelectionListSection[] = [
+  const sections: SelectionListSectionDescriptor[] = [
     ...(teams && (teams.rows.length > 0 || teams.isLoading || teams.hasFailed) ? [{
       kind: 'static' as const,
       id: 'teams',
@@ -238,6 +238,7 @@ export function HomeComputeAudiencePicker(props: Readonly<{
       pagination={!isSearching && people.hasMore && !people.error ? {
         hasMore: true,
         loadingMore: people.status === 'loading_more',
+        requestKey: people.cursor,
         onEndReached: people.loadMore,
         loadingLabel: t('common.loading'),
         moreLabel: t('homeGovernance.loadMore'),

@@ -16,7 +16,7 @@ vi.mock('expo-modules-core', () => ({
 }));
 vi.mock('expo-constants', () => ({ default: { get expoConfig() { return platform.updateConfig; } } }));
 
-import { loadAppConfig } from './appConfig';
+import { isInstalledBrokerOAuthPin, loadAppConfig } from './appConfig';
 
 async function publicKeyFromFixtureSeed(byte: number): Promise<string> {
     const { publicKey, secretKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(byte));
@@ -75,7 +75,9 @@ describe('Cloud Broker pin from the installed app', () => {
     it('preserves a wrapping-only installed pin when an update adds a rental receipt key', () => {
         platform.embeddedManifest = appConfigWithPin(installedPin);
 
-        expect(loadAppConfig()).toHaveProperty('happierCloudBrokerPin', installedPin);
+        const { happierCloudBrokerPin } = loadAppConfig();
+        expect(happierCloudBrokerPin).toEqual(installedPin);
+        expect(isInstalledBrokerOAuthPin(happierCloudBrokerPin)).toBe(false);
     });
 
     it('accepts all installed OAuth facts as one pin and refuses a partial pin', () => {
@@ -83,7 +85,9 @@ describe('Cloud Broker pin from the installed app', () => {
         const appCallbackUrl = 'https://app.example.test/oauth/connected-account/callback';
         const full = { ...installedPin, callbackUrl, appCallbackUrl, proofLifetimeMs: 10000 };
         platform.embeddedManifest = appConfigWithPin(full);
-        expect(loadAppConfig()).toHaveProperty('happierCloudBrokerPin', full);
+        const { happierCloudBrokerPin } = loadAppConfig();
+        expect(happierCloudBrokerPin).toEqual(full);
+        expect(isInstalledBrokerOAuthPin(happierCloudBrokerPin)).toBe(true);
 
         platform.embeddedManifest = appConfigWithPin({ ...installedPin, callbackUrl });
         expect(loadAppConfig()).not.toHaveProperty('happierCloudBrokerPin');

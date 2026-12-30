@@ -75,7 +75,7 @@ const UNLIMITED_TEAM: TeamComputeReadV1 = { ...common, providers: unlimitedProvi
 const PEOPLE = [['maya', 'Maya Park'], ['alex', 'Alex Rivera'], ['jules', 'Jules Chen'], ['noor', 'Noor Haddad'], ['tomas', 'Tomas Lind']] as const;
 const profile = (name: string) => accountDisplayProfileFixture(name.split(' ')[0]!, { name, lastName: name.split(' ')[1]! });
 const PRINCIPALS: HomeComputePrincipals = {
-  people: { rows: PEOPLE.map(([id, name]) => homeAccountRowFixture(id, { profile: profile(name) })), status: 'ready', error: null, hasMore: false,
+  people: { rows: PEOPLE.map(([id, name]) => homeAccountRowFixture(id, { profile: profile(name) })), status: 'ready', error: null, cursor: null, hasMore: false,
     loadMore: async () => {}, retry: noop },
   teams: { rows: [{ id: 'research', name: 'Research', logoUrl: null }, { id: 'platform', name: 'Platform', logoUrl: null }], isLoading: false, hasFailed: false, retry: noop },
 };
