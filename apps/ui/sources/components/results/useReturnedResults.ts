@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ARTIFACT_RETURNED_BODY_VERSION_V1, readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -91,7 +91,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
                 if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
             }
             matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned,
-                returnedVersion: ARTIFACT_RETURNED_BODY_VERSION_V1, latestVersion: artifact.bodyVersion });
+                returnedVersion: readReturnedBodyVersionV1(returned), latestVersion: artifact.bodyVersion });
         }
         matching.sort((left, right) => right.returned.at - left.returned.at);
         previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);

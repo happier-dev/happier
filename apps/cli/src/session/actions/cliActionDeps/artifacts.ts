@@ -8,7 +8,7 @@ import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
 import { createWidgetSurfaceArtifactPortV1, readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1, WidgetAreaMutationErrorV1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
 import type { CliWidgetActionDeps } from './widgets';
-import type { ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import type { AccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
@@ -58,7 +58,9 @@ export function createCliArtifactsActionDeps(
     isWidgetScopeCurrent: CliWidgetActionDeps['isWidgetScopeCurrent'];
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
-): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> {
+): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> & {
+  recordArtifactReturn: (input: Parameters<AccountArtifactStore['recordReturn']>[0], context: ActionExecutorContext) => Promise<unknown>;
+} {
   const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId'], isReturnedFile = false) => {
     const callerContext = artifactCallerContext(caller);
     if (isReturnedFile && isUnapprovedWorkForAnotherPersonV1(callerContext)) {
@@ -107,6 +109,12 @@ export function createCliArtifactsActionDeps(
     return { ok: true as const, store, requesterStore, context, signedPluginArtifact, authorization, foreignRequester };
   };
   return {
+    recordArtifactReturn: async (input, context) => {
+      const admitted = await resolveArtifactCaller(context, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, true);
+      if (!admitted.ok) return admitted;
+      const record = () => admitted.store.recordReturn(input);
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, record) : record();
+    },
     allocateLibraryArtifactId: async (context, source) => {
       const admitted = await resolveArtifactCaller(context, ARTIFACT_CREATE_ACTION_ID_V1);
       if (!admitted.ok) throw createActionExecuteFailureError(admitted);

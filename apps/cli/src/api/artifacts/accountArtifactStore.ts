@@ -77,7 +77,10 @@ import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, typ
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
-import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { artifactKindRequiresSharedAudienceV1, artifactKindRequiresTextBodyV1, getArtifactKindPolicyV1, isAddressedArtifactReadAllowedV1, readArtifactSharedAudienceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { refuseGenericTypedArtifactWriteV1 } from '@happier-dev/protocol/actions/executor/typedArtifactWrite';
+import { ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { createArtifactPublicLinkActionsV1, readArtifactPublicLinkHttpFailureV1, readArtifactPublicLinksV1, type ArtifactPublicLinkRequestV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -1341,10 +1344,10 @@ export function createAccountArtifactStore(params: Readonly<{
    */
   const openStoredForWrite = async <T extends StoredArtifact>(stored: T, options?: Readonly<{ signal?: AbortSignal;
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders; allowHostedDeploymentRead?: boolean }>,
-    predecessorHistory?: ResourceDataKeyHistory): Promise<Readonly<{ stored: T; codec: Codec }>> => {
+    predecessorHistory?: ResourceDataKeyHistory, openedCodec?: Codec): Promise<Readonly<{ stored: T; codec: Codec }>> => {
     const openWithHistory = async (history: ResourceDataKeyHistory) => {
       // A history that can't be read leaves the key unopened, so the write or share keeps that refusal.
-      const opened = await openStored(stored, undefined, options, undefined, history);
+      const opened = openedCodec ?? await openStored(stored, undefined, options, undefined, history);
       const dataKey = opened.dataKey;
       if (!opened.historical || !dataKey) return { stored, codec: opened };
       if (stored.access !== 'owner') throw new ArtifactEncryptionMaterialUnavailableError();
@@ -2089,6 +2092,44 @@ export function createAccountArtifactStore(params: Readonly<{
     const res = await executeUpdate(input, storedBasis, openedCodec, reuseAdmission);
     return res.ok ? { ok: true, revision: res.revision } as const : res;
   };
+  const recordReturn = async (input: Readonly<{
+    artifactId: string;
+    bodyVersion: number;
+    returned: ArtifactReturnedV1;
+    projectKey?: string;
+    signal?: AbortSignal;
+  }>) => {
+    const { artifactId, bodyVersion, returned, projectKey, signal } = input;
+    if (!contentAccountId || !Number.isSafeInteger(bodyVersion) || bodyVersion < 1) return;
+    const owner = { kind: 'account' as const, accountId: contentAccountId };
+    const options = { signal, allowHostedDeploymentRead: false };
+    const write = async () => {
+      const basis = await fetchStored(artifactId, signal);
+      if (!basis || bodyVersion > basis.bodyVersion || !canReadStoredArtifact(basis, { ownerOnly: true, expectedOwner: owner })) return;
+      return withPredecessorHistory(options, async history => {
+        const opened = await openStored(basis, undefined, options, undefined, history);
+        const { header } = openHeader(opened, basis.header, basis.id);
+        if (!getArtifactKindPolicyV1(header.kind).browserListed
+          || refuseGenericTypedArtifactWriteV1(ARTIFACT_UPDATE_ACTION_ID_V1, header.kind, { surface: 'agent' })) return;
+        const previous = readArtifactReturnedV1(header);
+        if (previous && bodyVersion <= readReturnedBodyVersionV1(previous)) return;
+
+        const { stored, codec } = await openStoredForWrite(basis, options, history, opened);
+        const result = await update({
+          artifactId, signal,
+          expectedRevision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
+          header: {
+            ...header,
+            returned: { ...returned, bodyVersion },
+            ...(header.projectKey === undefined && projectKey ? { projectKey } : {}),
+          },
+        }, stored, codec, true);
+        return result.ok ? undefined : result;
+      });
+    };
+    const first = await write();
+    return first?.errorCode === 'version_mismatch' ? await write() : first;
+  };
   const prepareJsonUpdate = async (input: UpdateInput, storedBasis?: StoredArtifact,
     openedCodec?: Codec): Promise<AccountArtifactPreparedJsonUpdate> => {
     const prepared = await prepareUpdateContent(input, storedBasis, openedCodec);
@@ -2412,6 +2453,7 @@ export function createAccountArtifactStore(params: Readonly<{
 
   const store = {
     read,
+    recordReturn,
     executeSharedFolderAction: async (
       actionId: SharedArtifactFolderActionIdV1,
       input: unknown,

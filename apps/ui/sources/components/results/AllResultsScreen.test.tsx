@@ -356,7 +356,7 @@ describe('/projects/results', () => {
         fixture.inventory = await Promise.all(['Readable encrypted return', 'Locked encrypted return'].map(async (title, index) => {
             const artifact = document(index + 1, title);
             return { ...artifact, ownerAccountId: accountId, encryptionMode: 'e2ee' as const,
-                header: await sealArtifactHeader(codec, artifact.id, { kind: 'markdown', title, returned }, { ownerAccountId: accountId }),
+                header: await sealArtifactHeader(codec, artifact.id, { kind: 'markdown', title, returned: { ...returned, bodyVersion: 2 } }, { ownerAccountId: accountId }),
                 dataEncryptionKey: await wrap(index === 0 ? secret : new Uint8Array(32).fill(31)), body: undefined };
         }));
         await syncSwitchServer(null);
@@ -369,6 +369,9 @@ describe('/projects/results', () => {
         expect(fixture.pages.map(page => page.headers)).toEqual([2]);
         expect(page.findHostByTestId(row(2))).toBeNull();
         expect(page.getTextContent()).not.toContain('Locked encrypted return');
+        // It came back again in version 2, and somebody has edited it since.
+        expect(textOf(page.findHostByTestId(row(1))!)).toContain(t('artifacts.browser.history.version', { n: 2 }));
+        expect(textOf(page.findHostByTestId(row(1))!)).toContain(t('sessionWork.allResults.latest', { n: 3 }));
     });
 
     it('opens a 200-return inventory in one list request with no per-result reads', async () => {

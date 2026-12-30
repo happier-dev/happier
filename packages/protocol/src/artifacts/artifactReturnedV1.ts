@@ -17,12 +17,19 @@ export const ArtifactReturnedV1Schema = lazyZodSchema(() => z.object({
   ]),
   /** The lead's Session, when there was one at the return. */
   forSessionId: z.optional(id),
+  /** The version that came back, when a report named an entry that already existed. Read it with `readReturnedBodyVersionV1`. */
+  bodyVersion: z.optional(z.int().check(z.positive())),
   source: z.optional(z.object({ itemId: id, revision: id })),
 }));
 export type ArtifactReturnedV1 = z.infer<typeof ArtifactReturnedV1Schema>;
 
-/** The version that was returned: every return creates its own entry, so it is always that entry's first one. */
+/** A returned file creates its own entry, so what came back is that entry's first version. */
 export const ARTIFACT_RETURNED_BODY_VERSION_V1 = 1;
+
+/** The version that came back. Lists open it, whatever was saved since. */
+export function readReturnedBodyVersionV1(returned: Pick<ArtifactReturnedV1, 'bodyVersion'>): number {
+  return returned.bodyVersion ?? ARTIFACT_RETURNED_BODY_VERSION_V1;
+}
 
 /** What the host that commits a report hands the publisher beside the file. Never part of an Action's input. */
 export type ArtifactReturnPublicationV1 = Readonly<{

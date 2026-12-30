@@ -70,6 +70,22 @@ describe('Returned results from the Artifact browser inventory', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('opens the version a later report named, and the first one while no report named any', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        fixture.inventory = [
+            document(10, { returned: returnedToSession }, 3),
+            document(11, { returned: { ...returnedBySession, bodyVersion: 2 } }, 3),
+        ];
+        const hook = await renderHook(() => useReturnedResults({ kind: 'session', sessionId, serverId }, { enabled: true }));
+        try {
+            await fixture.settleInventory();
+            expect(hook.getCurrent().rows).toMatchObject([
+                { key: artifactId(10), returnedVersion: 1, latestVersion: 3 },
+                { key: artifactId(11), returnedVersion: 2, latestVersion: 3 },
+            ]);
+        } finally { await hook.unmount(); }
+    });
+
     it('shows a project the results its checkout got back before joining it, and nothing of another checkout', async () => {
         const serverId = storage.getState().settingsScope!.serverId;
         const checkout = { serverId, machineId: 'machine', createdAtMs: 1 };

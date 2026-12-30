@@ -15,6 +15,7 @@ import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/c
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { keepReportFiles } from '@/session/services/keepReportFiles';
+import type { createCliArtifactsActionDeps } from '../actions/cliActionDeps/artifacts';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -61,8 +62,9 @@ type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionM
 
 export function createCliMetadataActionDeps(
   params: CliActionDepsParams,
-  { artifactAction, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
+  { artifactAction, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, recordArtifactReturn, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
     artifactAction: NonNullable<ActionExecutorDeps['artifactAction']>;
+    recordArtifactReturn: ReturnType<typeof createCliArtifactsActionDeps>['recordArtifactReturn'];
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
     isSameActionHomeId: (serverId: string) => boolean;
@@ -133,7 +135,8 @@ export function createCliMetadataActionDeps(
         forSessionId: readSessionManagerSessionIdV1(current),
         projectKey: normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? current.projectKey),
         publish: (file, returnPublication) => artifactAction({ actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input: file,
-          returnPublication, context, ...(context.signal ? { signal: context.signal } : {}) }) });
+          returnPublication, context, ...(context.signal ? { signal: context.signal } : {}) }),
+        recordReturn: input => recordArtifactReturn(input, context) });
       const committed = await params.postSessionUpdate(report, eventId);
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true };

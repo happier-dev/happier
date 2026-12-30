@@ -3,6 +3,7 @@ import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/session
 import type { ArtifactReturnedV1, ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 
 const readErrorCode = (error: unknown): string | undefined => {
@@ -10,12 +11,18 @@ const readErrorCode = (error: unknown): string | undefined => {
   return typeof code === 'string' && code ? code : undefined;
 };
 
+type ListedArtifact = Extract<WorkerDeliverableReferenceV1, { kind: 'artifact' }> & Readonly<{ bodyVersion: number }>;
+
+function isVersionedArtifact(item: WorkerDeliverableReferenceV1): item is ListedArtifact {
+  return item.kind === 'artifact' && item.bodyVersion !== undefined;
+}
+
 type WorkspaceFile = Extract<WorkerDeliverableReferenceV1, { kind: 'workspace_file' }>;
 
 /**
  * Keeps the files a report lists, before the host commits that report, so they open after the worker,
  * its folder and its computer are gone. A file that can't be kept stays in the report with the owner's code.
- * A report without files costs nothing here.
+ * It also records the edition named by an existing Artifact reference.
  */
 export async function keepReportFiles<Report extends Readonly<{ deliverables?: readonly WorkerDeliverableReferenceV1[] }>>(params: Readonly<{
   report: Report;
@@ -27,15 +34,16 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   signal?: AbortSignal;
   /** `artifact.publish_from_file` of the host that commits the report, in the requester's own context. */
   publish: (file: Readonly<{ path: string; title?: string }>, returnPublication: ArtifactReturnPublicationV1) => Promise<unknown>;
+  recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
 }>): Promise<Readonly<{ report: Report; eventId?: string }>> {
   const { report } = params;
-  if (!report.deliverables?.some(item => item.kind === 'workspace_file')) return { report, eventId: params.eventId };
-  const eventId = params.eventId ?? randomUUID();
-  const returnPublication: ArtifactReturnPublicationV1 = {
-    returned: { v: 1, at: Date.now(), by: params.by, ...(params.forSessionId ? { forSessionId: params.forSessionId } : {}) },
-    eventId, ...(params.projectKey ? { projectKey: params.projectKey } : {}),
-  };
-  const keep = async (item: WorkspaceFile): Promise<WorkerDeliverableReferenceV1> => {
+  const { deliverables } = report;
+  if (!deliverables?.some(item => item.kind === 'workspace_file' || isVersionedArtifact(item))) return { report, eventId: params.eventId };
+  const returned: ArtifactReturnedV1 = { v: 1, at: Date.now(), by: params.by,
+    ...(params.forSessionId ? { forSessionId: params.forSessionId } : {}) };
+  const hasFiles = deliverables.some(item => item.kind === 'workspace_file');
+  const eventId = hasFiles ? params.eventId ?? randomUUID() : params.eventId;
+  const keep = async (item: WorkspaceFile, returnPublication: ArtifactReturnPublicationV1): Promise<WorkerDeliverableReferenceV1> => {
     const { notKept: _earlier, ...file } = item;
     let kept: unknown;
     try {
@@ -54,6 +62,26 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     return { kind: 'artifact', artifactId, bodyVersion: revision.bodyVersion, ...(file.title ? { title: file.title } : {}),
       ...(mime ? { mime } : {}), sourcePath: file.path };
   };
-  const deliverables = await Promise.all(report.deliverables.map(item => item.kind === 'workspace_file' ? keep(item) : item));
-  return { report: { ...report, deliverables }, eventId };
+  const project = params.projectKey ? { projectKey: params.projectKey } : {};
+  const record = async ({ artifactId, bodyVersion }: ListedArtifact) => {
+    let code: string | undefined;
+    try {
+      // The report's ordinary Home budget also bounds its best-effort marker.
+      const timeout = AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs);
+      const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
+      const result = await params.recordReturn({ artifactId, bodyVersion, returned, ...project, signal });
+      params.signal?.throwIfAborted();
+      code = readActionFailureEnvelope(result)?.errorCode;
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      code = readActionFailureEnvelope(error)?.errorCode ?? readErrorCode(error) ?? 'artifact_action_failed';
+    }
+    if (code) logger.infoFile('[Artifacts] Could not record return', { code });
+  };
+  const kept = await Promise.all(deliverables.map(async item => {
+    if (item.kind === 'workspace_file' && eventId !== undefined) return keep(item, { returned, eventId, ...project });
+    if (isVersionedArtifact(item)) await record(item);
+    return item;
+  }));
+  return { report: hasFiles ? { ...report, deliverables: kept } : report, eventId };
 }
