@@ -106,9 +106,10 @@ function DraftResult({ draft, review, testID }: ReviewProps) {
             const editionId = `${testID}-edition-${edition.copyId}`;
             return <ResultRow key={edition.copyId} testID={editionId} icon="file-text"
                 title={edition.title || t('artifacts.untitled')} divided={index > 0}
-                trailing={<TextLinkButton testID={`${editionId}-omit`} size="meta"
+                // A link stands at the top of its box; the box stands in the middle of the row.
+                trailing={<View><TextLinkButton testID={`${editionId}-omit`} size="meta"
                     label={t(review.omitted.has(edition.copyId) ? 'common.undo' : 'common.remove')}
-                    onPress={() => review.toggleEdition(edition.copyId)} />} />;
+                    onPress={() => review.toggleEdition(edition.copyId)} /></View>} />;
         })}</ResultSheet> : null}
     </>;
 }

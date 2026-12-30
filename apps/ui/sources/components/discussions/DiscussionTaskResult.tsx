@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -63,14 +63,17 @@ export function DiscussionTaskResult(props: Readonly<{
     onReply?: () => void;
 }>) {
     const testID = `session-discussion-task-result-${props.messageId}`;
+    const actions = <>
+        {props.onReply ? <RoundButton testID={`${testID}-reply`} size="small" display="ghost"
+            title={t('session.collaboration.discussion.replyDraft.action')} onPress={props.onReply} /> : null}
+        {props.onOpen ? <RoundButton testID={`${testID}-open`} size="small" display="secondary"
+            title={t('common.open')} onPress={props.onOpen} /> : null}
+    </>;
     return <SurfaceCard testID={testID} style={props.outdent ? [styles.card, { marginLeft: -props.outdent, width: 'auto' as const }] : styles.card}>
         <DiscussionTaskEyebrow testID={`${testID}-task`} title={props.title} />
         <DiscussionTaskResultWords testID={`${testID}-result`} words={props.words} lines={RESULT_LINES} />
         {props.onOpen || props.onReply ? <View style={styles.actions}>
-            {props.onReply ? <RoundButton testID={`${testID}-reply`} size="small" display="inverted"
-                title={t('session.collaboration.discussion.replyDraft.action')} onPress={props.onReply} /> : null}
-            {props.onOpen ? <RoundButton testID={`${testID}-open`} size="small" display="secondary"
-                title={t('common.open')} onPress={props.onOpen} /> : null}
+            {props.outdent ? <RoundButtonSizeScope size="sheet">{actions}</RoundButtonSizeScope> : actions}
         </View> : null}
     </SurfaceCard>;
 }
@@ -88,7 +91,7 @@ export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title:
             <TextLinkButton testID={`${testID}-open`} size="meta" presentation="inline" emphasis="semiBold" label={props.title} onPress={props.onOpen} />
         </View>
     </View>
-    {kept ? <View testID={`${testID}-result-kept`} style={styles.made}>
+    {kept ? <View testID={`${testID}-result-kept`} style={[styles.made, styles.kept]}>
         <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
         <Text variant="meta" style={styles.eyebrowText}>
             {kept[0]}<Text variant="meta" emphasis="semiBold" accessibilityRole="link" onPress={props.onOpen} style={styles.keptLink}>{kept[1]}</Text>{kept[2]}
@@ -102,8 +105,10 @@ const styles = StyleSheet.create((theme) => ({
     eyebrow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     eyebrowText: { flexShrink: 1, color: theme.colors.text.secondary },
     actions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: theme.space.s8 },
-    made: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, marginTop: theme.space.s8 },
+    made: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, marginTop: theme.space.s16 },
+    // The same distance as between two lines of the thread, whose rows add their own top.
+    kept: { marginTop: theme.space.s16 + theme.space.s6 },
     keptLink: { color: theme.colors.text.secondary, textDecorationLine: 'underline', textDecorationColor: theme.colors.border.strong },
     // A title that needs its own line starts under the words, not under the glyph.
-    madeWords: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },
+    madeWords: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4 },
 }));

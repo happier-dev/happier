@@ -16,6 +16,7 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifact, useOpenApprovalArtifactBodyDemand, useSessionDisplayNameProjections } from '@/sync/store/hooks';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useDiscussionSessionAgentIdProjection, useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import { DiscussionTaskReturnDraft, useDiscussionTaskReturnReview } from './DiscussionTaskReturnReview';
 import { readApprovalDecisionFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
@@ -124,6 +125,8 @@ function Card(props: Readonly<{
     () => (sessionId ? [{ serverId: props.serverId, sessionId }] : EMPTY_WAITING_SESSION_ADDRESSES),
     [props.serverId, sessionId],
   );
+  // A Session nobody has listed or opened on this device has no name or Agent yet, so the card asks for the one it shows.
+  useSessionContentDemand(waitingSessionAddresses, { tag: 'discussion.waitingSession', hydrate: 'unsettled', contentDemand: 'list-display' });
   const waitingName = useSessionDisplayNameProjections(
     waitingSessionAddresses, useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
   const agentId = useSessionDisplayNameProjections(waitingSessionAddresses, useDiscussionSessionAgentIdProjection())[0] ?? null;

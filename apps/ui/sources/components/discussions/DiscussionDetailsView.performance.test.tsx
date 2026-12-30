@@ -4067,6 +4067,10 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
     });
     const card = surface === 'waiting card';
     const inSession = surface === 'Session card';
+    // Nothing on this device has listed or opened the Session whose draft waits.
+    const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({
+        id: sessionId, active: false, metadata: { path: '/repo', host: 'host', homeDir: '/home/alice', flavor: 'claude' } }) } });
     const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
     const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
     const { createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
@@ -4099,6 +4103,7 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
             expect(screen.getTextContent()).toContain(taskResultWords);
             expect(audienceReads).toBe(1);
         });
+        if (card) await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude'));
         expect(decisions).toEqual([]);
         // Every result is read before it is posted, so no surface offers to post the next one unread.
         expect(screen.findByTestId('approvals.session-consent')).toBeNull();

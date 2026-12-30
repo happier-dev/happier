@@ -264,6 +264,8 @@ const styles = StyleSheet.create((theme) => ({
     stateLine: { width: '100%', alignSelf: 'center', paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
     // A line about the conversation (needs your approval, a participant's request, who left) starts at the
     // messages' text, past the face column and the row's selection edge, as the lab's request card does (T2-A).
+    // A phone gives a line about the thread its whole width, from the faces on.
+    threadFaceLine: { paddingLeft: theme.space.s16 + THREAD_ROW_SELECTION_EDGE_PX },
     threadTextLine: { paddingLeft: theme.space.s16 + THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 },
     deliveryStatus: { color: theme.colors.text.secondary, fontSize: 12 },
     error: { color: theme.colors.text.destructive },
@@ -844,6 +846,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     );
     const presenceFact = presenceLabel ? [{ key: 'presence', text: presenceLabel }] : [];
     const threadColumn = useLayoutMaxWidthStyle();
+    const phoneThread = useDeviceType() === 'phone';
     const transcriptBulkCopyFormat = useSetting('transcriptBulkCopyFormat');
     const sendTemplate = useSetting('transcriptMessageSendToSessionTemplate');
     const draftId = props.target.kind === 'new' ? props.target.draftId : undefined;
@@ -2159,7 +2162,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     action={{ label: t('common.retry'), onPress: () => workflowInvocations.retry(item.run.id) }} /> : null}</>;
         }
         if (item.kind === 'participant_reply') return null;
-        if (item.kind === 'made_task') return <View style={[styles.reference, threadColumn, styles.threadTextLine]}><DiscussionMadeTaskLine
+        if (item.kind === 'made_task') return <View style={[styles.reference, threadColumn, phoneThread ? styles.threadFaceLine : styles.threadTextLine]}><DiscussionMadeTaskLine
             taskKey={item.task.entry.entryId} title={item.task.title} fromMessages={item.task.fromMessages} resultKept={item.task.resultKept} onOpen={() => openTaskSource(item.task.entry)} /></View>;
         if (item.kind === 'crew_invitation') return <View style={[styles.reference, threadColumn, styles.threadTextLine]}><DiscussionCrewInvitationLine
             invitation={item.invitation} crew={item.invitation.crewId === null ? undefined : crewGroups.get(item.invitation.crewId)}
