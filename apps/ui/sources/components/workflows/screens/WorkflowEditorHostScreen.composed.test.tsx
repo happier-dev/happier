@@ -6403,6 +6403,64 @@ describe('WorkflowEditorHostScreen composition', () => {
         await reopened.unmount();
     });
 
+    const recoveredBranchStep = {
+        kind: 'action', id: 'create-database-1', actionId: 'happier.deploy.neon/actions/branches-create',
+        input: {
+            environmentId: { kind: 'literal', value: '89650027-bec0-8ce0-b575-06d98a0a4b3a' },
+            initialization: { kind: 'literal', value: 'parent-schema' },
+            targetLinkId: { kind: 'literal', value: 'cmy94hlla00q2dfmbrtffpu8s' },
+            v: { kind: 'literal', value: 1 },
+        },
+    } as const;
+
+    it.each(['saved branch step', 'legacy saved branch step', 'new branch step'] as const)('protects omitted inputs from a %s across edit, reopen and Save', async mode => {
+        const existsOnHome = mode !== 'new branch step';
+        const base = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } });
+        const definition = createWorkflowDefinitionFixture({
+            ...base, blocks: existsOnHome ? [recoveredBranchStep, ...base.blocks] : base.blocks,
+        });
+        const boundary = await serveMountedDraftActionHome(definition);
+        setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const first = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        const draft = readBodyProps()!.draftStore.get();
+        await act(async () => readBodyProps()!.onChange({
+            ...draft, name: 'Recovered branch suite',
+            blocks: existsOnHome ? draft.blocks : [recoveredBranchStep, ...draft.blocks],
+        }));
+        const storage = getPersistenceStorage();
+        const key = storage.getAllKeys().find(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX));
+        const device = JSON.parse(storage.getString(key!)!);
+        expect(device.omittedPrivateValues).toBe(true);
+        expect(device.snapshot.draft.blocks[0]).toMatchObject({ id: recoveredBranchStep.id });
+        expect(device.snapshot.draft.blocks[0].input).toEqual({});
+        if (mode === 'legacy saved branch step') {
+            delete device.omittedActionInputs;
+            storage.set(key!, JSON.stringify(device));
+        }
+        await first.unmount();
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().name).toBe('Recovered branch suite'));
+        await reopened.pressByTestIdAsync('workflow-editor-save');
+        if (existsOnHome) {
+            await waitForHomeGovernance(() => expect(boundary.updates).toHaveLength(1));
+            const storedBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
+            expect(JSON.parse(storedBody.body).definition.blocks[0]).toMatchObject(recoveredBranchStep);
+        } else {
+            expect(boundary.updates).toHaveLength(0);
+            expect(reopened.findByTestId('workflow-editor-device-draft-warning')).not.toBeNull();
+            const draft = readBodyProps()!.draftStore.get();
+            await act(async () => readBodyProps()!.onChange({ ...draft, blocks: [recoveredBranchStep, ...draft.blocks.slice(1)] }));
+            await reopened.pressByTestIdAsync('workflow-editor-save-retry');
+            await waitForHomeGovernance(() => expect(boundary.updates).toHaveLength(1));
+        }
+        await reopened.unmount();
+    });
+
     it('recovers an unfinished new Workflow without saving its credential input', async () => {
         const source = { kind: 'new' } as const;
         const first = await renderScreen(<WorkflowEditorHostScreen source={source} />);

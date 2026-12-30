@@ -195,7 +195,7 @@ import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfaceP
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useWorkflowEditorAccountMemory } from './useWorkflowEditorAccountMemory';
-import { useWorkflowDeviceDraft, type WorkflowDeviceDraft, type WorkflowEditorSnapshot } from './useWorkflowDeviceDraft';
+import { hasMissingRecoveredActionInputs, restoreDeviceDraftActionInputs, useWorkflowDeviceDraft, type WorkflowDeviceDraft, type WorkflowEditorSnapshot } from './useWorkflowDeviceDraft';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, updateStoreCopyStatusForSavedWorkflow, type StoreCopyUpdateCheckResult } from '@/components/store/community/storeCopyUpdate';
@@ -1085,16 +1085,18 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }
     const recoveryPending = hasRecoveredDraft && handledRecoveryKey !== deviceDraft.key;
     const applyDeviceRecovery = useEventCallback(() => {
-        const recovered = deviceDraft.recovered;
-        if (!recoveryPending || recovered === null || initializedKey !== initializationKey
+        const stored = deviceDraft.recovered;
+        if (!recoveryPending || stored === null || initializedKey !== initializationKey
             || contentScopeKey !== accountScopeKey || !accessResolved) return;
         if (sourceKind === 'saved' && saved === null) return;
-        if (recovered.triggerBaseRevision !== undefined && triggers.status === 'loading') return;
+        if (stored.triggerBaseRevision !== undefined && triggers.status === 'loading') return;
 
         setHandledRecoveryKey(deviceDraft.key);
-        const snapshot = recovered.snapshot;
         const baseline = savedDraftRef.current;
         const revision = saved?.revision ?? null;
+        const sameRevision = pluginJsonValuesEqual(stored.baseRevision, revision);
+        const recovered = restoreDeviceDraftActionInputs(stored, baseline, sameRevision);
+        const snapshot = recovered.snapshot;
         let triggerIssue: typeof triggerRecoveryIssue = null;
         if (recovered.triggerBaseRevision !== undefined) {
             if (triggers.status !== 'ready') triggerIssue = 'restore_failed';
@@ -1108,7 +1110,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             }
         }
         setTriggerRecoveryIssue(triggerIssue);
-        if (canEditDefinition && !pluginJsonValuesEqual(recovered.baseRevision, revision)) {
+        if (canEditDefinition && !sameRevision) {
             setSaveConflict({ currentDraft: baseline, currentDescription: savedDescriptionRef.current, currentRevision: revision,
                 savedBy: saved?.savedBy, savedAt: saved?.savedAt });
         }
@@ -1158,6 +1160,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 ? triggers.set?.revision ?? null : basis?.triggerBaseRevision;
         const next = {
             baseRevision: acceptedRevision ?? (basis === undefined ? saved?.revision ?? null : basis.baseRevision),
+            ...(basis?.omittedActionInputs === undefined ? {} : { omittedActionInputs: basis.omittedActionInputs }),
             ...(createOwnerOverride === undefined ? {} : { createOwnerTeamId: createOwnerOverride }),
             ...(triggerBaseRevision === undefined ? {} : { triggerBaseRevision }),
             ...(computerRun?.pendingComputerRunId === undefined ? {} : {
@@ -1771,6 +1774,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (!copying && (triggerRecoveryIssue !== null || saveConflict !== null)) return { status: 'refused', reason: 'save_conflict' };
         if (snapshot === null) return { status: 'unavailable' };
         if (savePending) return { status: 'refused', reason: 'save_pending' };
+        const basis = deviceDraftBasisRef.current;
+        if (canEditDefinition && basis?.key === deviceDraftKey && hasMissingRecoveredActionInputs(snapshot.draft, basis.draft)) {
+            setSaveFailure(t('workflows.save.deviceDraftPrivateValues'));
+            return { status: 'refused', reason: 'workflow_draft_private_values_required' };
+        }
         history.commit();
         const { description, projectTarget: project } = snapshot;
         let { draft } = snapshot;
