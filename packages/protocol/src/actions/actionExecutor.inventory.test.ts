@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readCompleteActionSpecV1 } from './actionSpecSections.js';
 import { z } from 'zod/mini';
 import { actionInputFieldAcceptsNull, unwrapActionInputSchema } from './actionInputSchemaPath.js';
 import { updatePersonalProjectContextV1 } from '../projects/projectContextV1.js';
@@ -3615,39 +3616,22 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
   it('returns canonical input schemas when agents discover Action specs', async () => {
     const executor = createActionExecutor(createDeps());
-    const hydrateInput = async (id: string, result: unknown) => {
-      const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result);
-      const definition = ActionDiscoveryDefinitionV1Schema.parse(parsed.actionSpec);
-      const definitions: Record<string, unknown> = {};
-      for (const section of parsed.schemaSections ?? []) {
-        if (!section.path.startsWith('/inputSchema/definitions/')) continue;
-        const read = await executor.execute('action.spec.get', { id, schemaPath: section.path }, { surface: 'agent' });
-        if (!read.ok) throw new Error('Schema section discovery failed');
-        const body = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(read.result).schemaSection;
-        if (!body) throw new Error('Missing schema section');
-        const name = section.path.slice('/inputSchema/definitions/'.length).replace(/~1/g, '/').replace(/~0/g, '~');
-        definitions[name] = body.schema;
-      }
-      return { ...definition.inputSchema, ...(Object.keys(definitions).length ? { definitions } : {}) };
-    };
+    const discoverInput = async (actionId: string) => (await readCompleteActionSpecV1({
+      actionId, includeOutputSchema: false,
+      read: async input => {
+        const response = await executor.execute('action.spec.get', input, { surface: 'agent' });
+        if (!response.ok) throw new Error(response.errorCode);
+        return response.result;
+      },
+    })).inputSchema;
 
-    const planResult = await executor.execute('action.spec.get', {
-      id: 'subagents.plan.start',
-    }, { surface: 'agent' });
-
-    if (!planResult.ok) throw new Error('Plan schema discovery failed');
-    const validatePlan = compileProtocolJsonSchema(await hydrateInput('subagents.plan.start', planResult.result), 'draft-07');
+    const validatePlan = compileProtocolJsonSchema(await discoverInput('subagents.plan.start'), 'draft-07');
     const validPlan = { sessionId: 'session-1', instructions: 'Plan the work', backendTargetKeys: ['agent:claude'] };
     expect(validatePlan(validPlan)).toBe(true);
     expect(validatePlan({ ...validPlan, backendTargetKeys: [] })).toBe(false);
     expect(validatePlan({ ...validPlan, backendTargetKeys: [42] })).toBe(false);
 
-    const spawnResult = await executor.execute('action.spec.get', {
-      id: 'session.spawn_new',
-    }, { surface: 'agent' });
-
-    if (!spawnResult.ok) throw new Error('Session creation schema discovery failed');
-    const validate = compileProtocolJsonSchema(await hydrateInput('session.spawn_new', spawnResult.result), 'draft-07');
+    const validate = compileProtocolJsonSchema(await discoverInput('session.spawn_new'), 'draft-07');
     // Validate the published contract, including local references, without
     // requiring the producer to inline shared schema definitions.
     expect(validate(canonicalSessionSpawnInput)).toBe(true);

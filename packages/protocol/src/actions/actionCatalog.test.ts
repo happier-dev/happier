@@ -1,4 +1,5 @@
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { readCompleteActionSpecV1 } from './actionSpecSections.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -143,16 +144,22 @@ describe('actionCatalog action-definition adapter', () => {
   });
 
   it('publishes the implicit Notify destination and explains it to Workflow authors', async () => {
-    const id = NOTIFICATION_NOTIFY_ME_ACTION_ID;
-    const result = await createActionExecutor({}).execute('action.spec.get', { id, includeOutputSchema: false },
-      { surface: 'agent', authority: 'present_user' });
-    expect(result).toMatchObject({ ok: true, result: { actionSpec: {
-      id,
+    const executor = createActionExecutor({});
+    const actionSpec = await readCompleteActionSpecV1({
+      actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, includeOutputSchema: false,
+      read: async input => {
+        const response = await executor.execute('action.spec.get', input, { surface: 'agent', authority: 'present_user' });
+        if (!response.ok) throw new Error(response.errorCode);
+        return response.result;
+      },
+    });
+    expect(actionSpec).toMatchObject({
+      id: NOTIFICATION_NOTIFY_ME_ACTION_ID,
       description: expect.stringMatching(/omit.*channels.*Account.*delivery default/i),
       inputHints: { fields: expect.arrayContaining([
         expect.objectContaining({ path: 'channels', unsetLabel: 'Your delivery default' }),
       ]) },
-    } } });
+    });
   });
 
   it.each([
