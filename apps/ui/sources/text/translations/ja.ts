@@ -18934,7 +18934,6 @@ settingsSession: {
     newHereHomeSubtitle: ({ home }: { home: string }) => `${home} にプライベートアカウントを作成します。`,
     newHereServiceSubtitle: ({ service }: { service: string }) => `${service} でアカウントを作成し、Home を検索または追加します。`,
 
-    continueWithKey: "復旧キーを使う",
     chooseSignInService: "サインインサービスを選択",
     accountKeyDescription: ({ service }: { service: string }) => `${service} のセキュアキーを入力してください。`,
     accountKeySubmit: "安全に続行",

@@ -51,11 +51,11 @@ method you want beneath that Home's name:
 | **New here?** | Creates a new Account on the Home in focus. Its subtitle names that Home: *Create a private account on …* |
 | **Continue with …** | Signs in through an identity provider this Home enables. |
 | **Email and password** | Signs in with the one email and password held by that Home. See [Account security](/accounts/account-security). |
-| **Use a key** | Enters an existing recovery key instead of authenticating interactively. |
+| **Recovery key** | Enters the key you saved instead of authenticating interactively. |
 | **Sign in with certificate** | Client-certificate (mTLS) sign-in, on Homes that require it. |
 
 In 0.3 Developer Preview, an encrypted Account can sign in with **Email and
-password** on a Home that offers it, even when **Use a key** is disabled.
+password** on a Home that offers it, even when **Recovery key** is disabled.
 The app also renews that password sign-in on that Home.
 
 Underneath those come the sign-in service's own methods, when a service is
@@ -105,7 +105,7 @@ You never have to go through a service. Three direct routes reach a named Home:
 
 To sign in on a phone, open **Add your phone** on a computer already signed in to that Home. If Happier isn't on the phone yet, install it from the App Store or Google Play codes on that screen. Then open Happier on the phone and scan the pairing QR, or paste its pairing link. See [Add a phone from a signed-in computer](/accounts/device-linking-and-restore#add-a-phone-from-a-signed-in-computer).
 
-To restore a new browser or computer, open the QR code or pairing link it shows on a device already signed in to the same Home. Check the device and Home it names, then add it or choose **Don’t add**. If you have only your recovery key, choose **Recovery key** in the existing-Account flow or **Use a key** in the selected Home's sign-in methods. See [Restore a new browser or desktop](/accounts/device-linking-and-restore#restore-a-new-browser-or-desktop).
+To restore a new browser or computer, open the QR code or pairing link it shows on a device already signed in to the same Home. Check the device and Home it names, then add it or choose **Don’t add**. If you have only your recovery key, choose **Recovery key** in the existing-Account flow or among the selected Home's sign-in methods. See [Restore a new browser or desktop](/accounts/device-linking-and-restore#restore-a-new-browser-or-desktop).
 
 In the unreleased 0.3 desktop app, successful pairing also continues through
 local machine setup for that Home. Browsers and phones remain client-only.

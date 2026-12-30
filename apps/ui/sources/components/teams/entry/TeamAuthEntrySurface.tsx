@@ -1014,7 +1014,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                         /*
                          * A Home publishes sign-in and sign-up as separate actions of
                          * one native method. The shared presentation owner names each
-                         * journey ("New here?", "Use a key", "Create account"), so the
+                         * journey ("New here?", "Recovery key", "Create account"), so the
                          * page never shows one method twice under one label. External
                          * providers keep the Team wording: the same provider card
                          * both signs in and creates the Account.

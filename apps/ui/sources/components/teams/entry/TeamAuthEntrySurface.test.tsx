@@ -402,7 +402,7 @@ describe('TeamAuthEntrySurface', () => {
         const unique = cards.filter((card, index) => cards.findIndex((other) => other.testID === card.testID && other.title === card.title) === index);
         expect(unique.map((card) => card.title)).toEqual([
             t('welcome.welcomePrimaryButton'),
-            t('welcome.continueWithKey'),
+            t('addFlows.signInKeyTitle'),
             t('settingsAccount.nativePassword.title'),
             t('settingsAccount.nativePassword.signUpWithEmail'),
             t('welcome.signInWithCertificate'),

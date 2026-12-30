@@ -17733,7 +17733,6 @@ settingsSession: {
         newHereHomeSubtitle: ({ home }: { home: string }) => `Crea un compte privat a ${home}.`,
         newHereServiceSubtitle: ({ service }: { service: string }) => `Crea un compte amb ${service} i després troba o afegeix el teu Home.`,
 
-        continueWithKey: 'Fes servir una clau',
         chooseSignInService: 'Tria el servei d’inici de sessió',
         accountKeyDescription: ({ service }: { service: string }) => `Introdueix la clau segura de ${service}.`,
         accountKeySubmit: 'Continua de manera segura',

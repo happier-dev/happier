@@ -18473,7 +18473,6 @@ settingsSession: {
     newHereHomeSubtitle: ({ home }: { home: string }) => `Создайте приватную учётную запись на ${home}.`,
     newHereServiceSubtitle: ({ service }: { service: string }) => `Создайте учётную запись через ${service}, затем найдите или добавьте свой Home.`,
 
-    continueWithKey: "Войти с ключом",
     chooseSignInService: "Выбрать службу входа",
     accountKeyDescription: ({ service }: { service: string }) => `Введите защищённый ключ для ${service}.`,
     accountKeySubmit: "Продолжить безопасно",

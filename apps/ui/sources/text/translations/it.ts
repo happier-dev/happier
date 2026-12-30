@@ -18871,7 +18871,6 @@ settingsSession: {
     newHereHomeSubtitle: ({ home }: { home: string }) => `Crea un account privato su ${home}.`,
     newHereServiceSubtitle: ({ service }: { service: string }) => `Crea un account con ${service}, poi trova o aggiungi il tuo Home.`,
 
-    continueWithKey: "Usa una chiave",
     chooseSignInService: "Scegli il servizio di accesso",
     accountKeyDescription: ({ service }: { service: string }) => `Inserisci la chiave sicura per ${service}.`,
     accountKeySubmit: "Continua in sicurezza",

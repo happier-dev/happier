@@ -15695,7 +15695,6 @@ settingsSession: {
         newHereHomeSubtitle: ({ home }: { home: string }) => `在 ${home} 上建立私人帳戶。`,
         newHereServiceSubtitle: ({ service }: { service: string }) => `透過 ${service} 建立帳戶，然後尋找或加入你的 Home。`,
 
-        continueWithKey: '使用復原金鑰',
         chooseSignInService: '選擇登入服務',
         accountKeyDescription: ({ service }: { service: string }) => `輸入 ${service} 的安全金鑰。`,
         accountKeySubmit: '安全地繼續',

@@ -18744,7 +18744,6 @@ settingsSession: {
         newHereHomeSubtitle: ({ home }: { home: string }) => `Erstelle ein privates Konto auf ${home}.`,
         newHereServiceSubtitle: ({ service }: { service: string }) => `Erstelle ein Konto bei ${service} und finde oder füge dann dein Home hinzu.`,
 
-        continueWithKey: 'Mit Schlüssel fortfahren',
         chooseSignInService: 'Anmeldedienst auswählen',
         accountKeyDescription: ({ service }: { service: string }) => `Gib den Sicherheitsschlüssel für ${service} ein.`,
         accountKeySubmit: 'Sicher fortfahren',

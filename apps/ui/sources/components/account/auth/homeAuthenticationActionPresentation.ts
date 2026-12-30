@@ -87,7 +87,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
         return { slug: 'generated-key', title: t('welcome.welcomePrimaryButton'), description: t('welcome.welcomePrimarySubtitle'), iconName: 'arrow-right' };
     }
     if (execution.kind === 'key_entry') {
-        return { slug: 'key-entry', title: t('welcome.continueWithKey'), description: t('welcome.keyEntryDescription'), iconName: 'key' };
+        return { slug: 'key-entry', title: homeSignInMethodTitle('key_challenge'), description: t('welcome.keyEntryDescription'), iconName: 'key' };
     }
     if (execution.kind === 'mtls') {
         const enrollment = execution.action === 'provision' && execution.mode === 'keyed';

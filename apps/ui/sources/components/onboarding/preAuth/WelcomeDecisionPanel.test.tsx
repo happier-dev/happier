@@ -1286,7 +1286,7 @@ describe('WelcomeDecisionPanel', () => {
         const screen = await screenPromise;
 
         expect(screen.findByTestId('welcome-account-service-key')?.props.accessibilityLabel)
-            .toBe('Use a key');
+            .toBe('Recovery key');
 
         await screen.pressByTestIdAsync('welcome-account-service-key');
 
@@ -1500,7 +1500,7 @@ describe('WelcomeDecisionPanel', () => {
                 // A computer's Login leads with the recovery key, so its door promises that first.
                 expect(promiseOf(screen, 'welcome-scan-existing-home')).toBe(t('welcome.loginSubtitleKeyFirst'));
                 // Login is the door for the key; "Already use Happier?" is its title now, not a label over rows.
-                expect(titles(screen)).not.toContain(t('welcome.continueWithKey'));
+                expect(titles(screen)).not.toContain(t('addFlows.signInKeyTitle'));
                 expect(text).not.toContain(t('homesJourneys.alreadyUseTitle'));
                 await screen.pressByTestIdAsync('welcome-scan-existing-home');
                 expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
@@ -1567,7 +1567,7 @@ describe('WelcomeDecisionPanel', () => {
                 expect(titles(screen).slice(0, 2)).toEqual([t('welcome.welcomeReturningLoginButton'), t('welcome.welcomeReturningStartFreshButton')]);
                 expect(text).toContain(t('welcome.lastTimeEmail'));
                 expect(promiseOf(screen, 'welcome-primary-start')).toBe(t('welcome.welcomeReturningStartFreshSubtitle'));
-                expect(titles(screen)).toContain(t('welcome.continueWithKey'));
+                expect(titles(screen)).toContain(t('addFlows.signInKeyTitle'));
                 await screen.pressByTestIdAsync('welcome-email-password-login');
                 expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
                     execution: expect.objectContaining({ kind: 'email_password', action: 'login' }),

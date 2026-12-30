@@ -18161,7 +18161,6 @@ settingsSession: {
     newHereHomeSubtitle: ({ home }: { home: string }) => `在 ${home} 上创建私人账户。`,
     newHereServiceSubtitle: ({ service }: { service: string }) => `通过 ${service} 创建账户，然后查找或添加你的 Home。`,
 
-    continueWithKey: "使用密钥",
     chooseSignInService: "选择登录服务",
     accountKeyDescription: ({ service }: { service: string }) => `输入 ${service} 的安全密钥。`,
     accountKeySubmit: "安全继续",

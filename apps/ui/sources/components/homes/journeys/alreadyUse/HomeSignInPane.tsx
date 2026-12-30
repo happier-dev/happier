@@ -9,6 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
+import { homeSignInMethodTitle } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { useHomeEntryCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
@@ -263,7 +264,7 @@ export function HomeSignInPane(props: Readonly<{
                 />
             ) : (
                 <WelcomeEntryView model={viewModel} compact={compact} waysLeading={showWays && keyAction ? [{
-                    testID: 'welcome-home-key', iconName: 'key', title: t('welcome.continueWithKey'),
+                    testID: 'welcome-home-key', iconName: 'key', title: homeSignInMethodTitle('key_challenge'),
                     disabled: pendingActionId !== null, onPress: () => setChosen(keyAction),
                 }] : undefined} interaction={{
                     admission,

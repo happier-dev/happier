@@ -20889,7 +20889,6 @@ const enWelcome = {
   newHereServiceSubtitle: ({ service }: { service: string }) =>
     `Create an account with ${service}, then find or add your Home.`,
 
-  continueWithKey: 'Use a key',
   chooseSignInService: 'Choose sign-in service',
   accountKeyDescription: ({ service }: { service: string }) =>
     `Enter the secure key for ${service}.`,
