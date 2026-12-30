@@ -106,4 +106,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: 'Enviar também para, se quiser',
     inbox: 'Caixa de entrada',
     phone: 'Celular',
+    noneYet: 'Ainda sem verificações',
+    checksAgo: ({ count }) => `há ${count} verificações`,
+    pausedLine: 'Até lá não verifica. Depois continua sozinha.',
+    goOnNow: 'Continuar agora',
+    stoppedForGood: 'Não verifica mais. O que viu fica aqui.',
+    sealedNumbers: 'Sua conta é criptografada. Seu Home guarda se o número passou do limite, mas não o número.',
+    firstLookAt: ({ day, time }) => day === null ? `Verifica pela primeira vez às ${time}.` : `Verifica pela primeira vez ${day} às ${time}.`,
+    lastLookAt: ({ time }) => `Última verificação: ${time}.`,
 });

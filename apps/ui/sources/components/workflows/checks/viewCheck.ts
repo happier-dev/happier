@@ -201,6 +201,19 @@ function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSou
     return null;
 }
 
+/** The saved View a check reads, whoever looks; null for one that reads something else. */
+export function readCheckedViewId(set: WorkflowTriggerSetV1): string | null {
+    if (set.hostedDataViewArtifactId) return set.hostedDataViewArtifactId;
+    if (set.target?.kind !== 'inline') return null;
+    for (const block of set.target.definition.blocks) {
+        if (block.kind !== 'action' || block.actionId !== SERIES_ACTION_ID) continue;
+        const { viewRef } = block.input;
+        const view = viewRef?.kind === 'literal' ? viewRef.value : null;
+        if (view !== null && typeof view === 'object' && 'artifactId' in view && typeof view.artifactId === 'string') return view.artifactId;
+    }
+    return null;
+}
+
 function readWindowRecord(set: WorkflowTriggerSetV1, source: ViewCheckSource): Extract<ViewCheckRecord, { looker: 'computer' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
     const notice = set.target?.kind === 'inline' ? set.target.definition.blocks[1] : undefined;

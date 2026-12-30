@@ -14,6 +14,7 @@ import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointe
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CheckToldChart, isToldPastLimit } from '@/components/workflows/checks/CheckToldChart';
 import { monitoringMetricCheckActions, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
+import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 import { readViewChecks } from '@/components/workflows/checks/viewCheck';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
@@ -52,7 +53,7 @@ function useNoticeCheck(artifactId: string, title: string, serverId: string) {
 }
 
 /** A number's notice is a card of its own among the rows: its row, then the picture and what can be done. */
-export function InboxNumberCard(props: Readonly<{ children: React.ReactNode }>) {
+function InboxNumberCard(props: Readonly<{ children: React.ReactNode }>) {
   return <View style={styles.between}><SurfaceCard padding="none" style={styles.card}>{props.children}</SurfaceCard></View>;
 }
 
@@ -90,12 +91,15 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   route: string;
   /** An Agent already looks into it, or has: its head stands above the row, so nothing is left to ask here. */
   asked: boolean;
+  /** The notice's row. Its title leads to the check; without one to show here it opens the View. */
+  row: (onPress: () => void) => React.ReactNode;
+  onOpenCheck: (route: string) => void;
   /** The notice's own menu, at the start of the card's last line. */
   menu?: React.ReactNode;
-  /** The row's own press: both open the View. */
+  /** Opens the View. */
   onOpen: () => void;
 }>) {
-  const { onOpen, phone, testID } = props;
+  const { onOpen, onOpenCheck, phone, testID } = props;
   const check = useNoticeCheck(props.artifactId, props.title, props.serverId);
   const [resuming, resume] = useHappyAction(async () => { if (check) await check.actions.resume(check.metric); });
   const kind = check?.metric.state.kind;
@@ -110,7 +114,9 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
       evidence: noticeEvidence(props.sentence, props.curve, props.route), route: props.route };
     setAsking({ lifetime: binding, sources: [source] });
   };
-  return (
+  const checkRoute = check ? buildNumberCheckHref({ automationId: check.metric.automationId, triggerId: check.metric.triggerId, serverId: props.serverId }) : null;
+  return <InboxNumberCard>
+    {props.row(checkRoute === null ? onOpen : () => onOpenCheck(checkRoute))}
     <InboxRowControls style={styles.root}>
       {/* One number makes no line. */}
       {props.curve.points.length > 1 ? (
@@ -129,7 +135,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
       </View>
       {asking ? <InvestigationStart {...asking} onEnd={endAsking} /> : null}
     </InboxRowControls>
-  );
+  </InboxNumberCard>;
 });
 
 const styles = StyleSheet.create((theme) => ({

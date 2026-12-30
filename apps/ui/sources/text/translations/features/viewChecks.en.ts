@@ -111,4 +111,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: 'Also send to, if you like',
     inbox: 'Inbox',
     phone: 'Phone',
+    noneYet: 'No check yet',
+    checksAgo: ({ count }) => `${count} checks ago`,
+    pausedLine: 'Until then it doesn’t look. Then it goes on by itself.',
+    goOnNow: 'Go on now',
+    stoppedForGood: 'It looks no more. What it saw stays here.',
+    sealedNumbers: 'Your account is encrypted. Your Home keeps whether the number was past your limit, but not the number.',
+    firstLookAt: ({ day, time }) => day === null ? `The first look is at ${time}.` : `The first look is ${day} at ${time}.`,
+    lastLookAt: ({ time }) => `Last look: ${time}.`,
 });

@@ -105,4 +105,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: 'ほかの送信先（任意）',
     inbox: '受信トレイ',
     phone: 'スマートフォン',
+    noneYet: 'まだチェックなし',
+    checksAgo: ({ count }) => `${count}回前のチェック`,
+    pausedLine: 'それまでは確認しません。その後は自動で再開します。',
+    goOnNow: '今すぐ再開',
+    stoppedForGood: 'もう確認しません。これまでの記録はここに残ります。',
+    sealedNumbers: 'アカウントは暗号化されています。Homeは数値が上限や下限を越えたかだけを保存し、数値は保存しません。',
+    firstLookAt: ({ day, time }) => day === null ? `最初の確認は${time}です。` : `最初の確認は${day}の${time}です。`,
+    lastLookAt: ({ time }) => `前回の確認：${time}。`,
 });

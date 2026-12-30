@@ -132,6 +132,17 @@ export type ViewCheckCopy = Readonly<{
     alsoTo: string;
     inbox: string;
     phone: string;
+    /** Under the bars of the last checks, where the first of them would be named. */
+    noneYet: string;
+    checksAgo: (params: Readonly<{ count: number }>) => string;
+    pausedLine: string;
+    goOnNow: string;
+    stoppedForGood: string;
+    /** An encrypted Account's Home knows that a limit was passed, never by which number. */
+    sealedNumbers: string;
+    /** `day` is "tomorrow" and the like, or null for today. */
+    firstLookAt: (params: Readonly<{ day: string | null; time: string }>) => string;
+    lastLookAt: (params: Readonly<{ time: string }>) => string;
 }>;
 
 export function createViewCheckTranslations(copy: ViewCheckCopy) {

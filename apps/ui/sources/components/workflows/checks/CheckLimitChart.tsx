@@ -99,7 +99,7 @@ const MESSAGE_POINT_PX = 9;
 const NO_TICKS: NonNullable<StackedSeriesChartProps['scaleTicks']> = [];
 
 /** The small line of a notice: the numbers up to the one it tells about, its limit, and that number marked. */
-export const CheckMessageCurve = React.memo(function CheckMessageCurve(props: Readonly<{ testID: string; name: string; preview: CheckPreview; limit: number; at: number }>) {
+export const CheckMessageCurve = React.memo(function CheckMessageCurve(props: Readonly<{ testID: string; name: string; preview: Readonly<{ series: Pick<CheckPreview['series'], 'periods'> }>; limit: number; at: number }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const chartTheme = usePluginUiTheme(theme);

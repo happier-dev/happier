@@ -20,7 +20,8 @@ type CheckSendToProps = Readonly<{
     options: readonly Readonly<{ value: string; label: string; unavailableReason?: string }>[] | null;
     /** The places chosen beside the Inbox and the phone, which every check tells. */
     selected: readonly NotificationSendTo[];
-    onChange: (selected: readonly NotificationSendTo[]) => void;
+    /** Null where the places are only shown. */
+    onChange: ((selected: readonly NotificationSendTo[]) => void) | null;
     machineId: string | null;
     /** The Home tells the phone and the Inbox itself, so another place is an extra. */
     homeTells: boolean;
@@ -30,9 +31,9 @@ type CheckSendToProps = Readonly<{
 /** Where a check's message goes, all of it in view: the Inbox, the phone and every other place somebody set up. */
 export function CheckSendTo(props: CheckSendToProps) {
     const styles = stylesheet;
-    const { selected, homeTells, testID } = props;
+    const { selected, homeTells, testID, onChange } = props;
     const extras = (props.options ?? []).filter(option => option.value !== PHONE);
-    const { toggle, recipientsUnavailable } = useNotificationSendToChoice({ selected, machineId: props.machineId, onChange: props.onChange });
+    const { toggle, recipientsUnavailable } = useNotificationSendToChoice({ selected, machineId: props.machineId, onChange: next => onChange?.(next) });
     const own = <>
         <SendToChip testID={`${testID}:inbox`} label={t('viewChecks.inbox')} icon="tray" on />
         <SendToChip testID={`${testID}:phone`} label={t('viewChecks.phone')} icon="device-mobile" on />
@@ -41,7 +42,7 @@ export function CheckSendTo(props: CheckSendToProps) {
         const chosen = selected.find(entry => entry.channelId === option.value);
         return <SendToChip key={option.value} testID={`${testID}:${option.value}`} icon="paper-plane-tilt" on={chosen !== undefined}
             label={chosen ? formatNotificationSendTo(option.label, chosen.destination) : option.label} hint={option.unavailableReason}
-            {...(option.unavailableReason === undefined || chosen ? { onPress: () => toggle(option.value) } : {})} />;
+            {...(onChange && (option.unavailableReason === undefined || chosen) ? { onPress: () => toggle(option.value) } : {})} />;
     });
     const group = (title: string, chips: React.ReactNode) => <View style={styles.group}>
         <Text variant="meta" style={styles.quiet}>{title}</Text>

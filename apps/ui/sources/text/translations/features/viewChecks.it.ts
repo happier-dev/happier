@@ -106,4 +106,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: 'Se vuoi, invia anche a',
     inbox: 'Posta in arrivo',
     phone: 'Telefono',
+    noneYet: 'Ancora nessun controllo',
+    checksAgo: ({ count }) => `${count} controlli fa`,
+    pausedLine: 'Fino ad allora non guarda. Poi riprende da solo.',
+    goOnNow: 'Riprendi ora',
+    stoppedForGood: 'Non guarda più. Quello che ha visto resta qui.',
+    sealedNumbers: 'Il tuo account è cifrato. La tua Home conserva se il numero ha superato il limite, ma non il numero.',
+    firstLookAt: ({ day, time }) => day === null ? `Guarda per la prima volta alle ${time}.` : `Guarda per la prima volta ${day} alle ${time}.`,
+    lastLookAt: ({ time }) => `Ultimo controllo: ${time}.`,
 });

@@ -189,6 +189,11 @@ function defaultTexts(name: string, side: CheckSide, limit: number | null) {
 /** The number leads the message; the words after it are the person's to change. */
 const messageOf = (words: string) => buildCheckMessage(value => t('viewChecks.message', { value, words }), t('viewChecks.value'));
 
+/** A check's message as it arrives, with the number it was about; its usual words unless somebody wrote others. */
+export function checkMessageOf(own: ViewCheckValue['message'] | null, rule: Readonly<{ side: CheckSide; limit: string }> , value: string): string {
+    return renderCheckMessage(own ?? messageOf(t('viewChecks.messageWords', rule)), value);
+}
+
 /** Only what somebody wrote: words that just repeat the rule follow it. A message of another shape stays as it is until it is replaced. */
 function readOwnTexts(name: string, { side, limit, title, message }: ViewCheckValue) {
     const usual = defaultTexts(name, side, limit);
@@ -497,7 +502,7 @@ function CheckNumbers(props: Readonly<{
 }
 
 /** The notice for a day it would have been sent: its title, its words and the line that led there. */
-function CheckMessagePreview(props: Readonly<{ title: string; text: string | null; label: string; curve: React.ReactNode }>) {
+export function CheckMessagePreview(props: Readonly<{ title: string; text: string | null; label: string; curve: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     return <View testID="view-check.message" style={styles.preview}>

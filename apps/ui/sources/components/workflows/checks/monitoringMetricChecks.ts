@@ -154,21 +154,26 @@ export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime |
     const { sets, status, retry } = useWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, lifetime, { demanded: presented });
     const [privateChecks, setPrivateChecks] = useState<Readonly<{
         lifetime: ServerAccountScopeLifetime;
-        sets: readonly WorkflowTriggerSetV1[];
         conditions: PrivateCheckConditions;
     }> | null>(null);
+    const hasPrivate = useMemo(() => sets.some(set => set.observationOnly?.brokerDelivery && !readPrivateDelivery(set)), [sets]);
     useEffect(() => {
-        if (!presented || !lifetime?.isCurrent() || !sets.some(set => set.observationOnly?.brokerDelivery && !readPrivateDelivery(set))) return;
+        if (!presented || !lifetime?.isCurrent() || !hasPrivate) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         void readPrivateMonitoringChecks(sets, lifetime, controller.signal).then(conditions => {
-            if (!controller.signal.aborted) setPrivateChecks({ lifetime, sets, conditions });
-        }, () => {});
+            if (!controller.signal.aborted) setPrivateChecks({ lifetime, conditions });
+        }, () => {
+            // What was known before stays; without it the private checks remain unlisted.
+            if (!controller.signal.aborted) setPrivateChecks(known => known?.lifetime === lifetime ? known : { lifetime, conditions: new Map() });
+        });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [lifetime, presented, sets]);
-    const conditions = privateChecks?.lifetime === lifetime && privateChecks.sets === sets ? privateChecks.conditions : undefined;
+    }, [hasPrivate, lifetime, presented, sets]);
+    const conditions = privateChecks && privateChecks.lifetime === lifetime ? privateChecks.conditions : undefined;
     const rows = useMemo(() => projectMonitoringMetricChecks(sets, conditions), [sets, conditions]);
-    return { rows, status: status === 'failed' ? 'unavailable' : status, retry };
+    // A private check is recognised only once its own details were read: until then the list isn't complete.
+    const identifying = status === 'ready' && hasPrivate && conditions === undefined;
+    return { rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, retry };
 }
 
 function projectCheckReading(reading: WorkflowCheckReadingV1): MetricCheckReading {

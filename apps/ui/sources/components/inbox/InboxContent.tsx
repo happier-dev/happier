@@ -35,7 +35,7 @@ import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNo
 import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
-import { InboxNumberCard, InboxNumberMark, InboxNumberNotice, readNumberNoticeView } from '@/components/inbox/cards/InboxNumberNotice';
+import { InboxNumberMark, InboxNumberNotice, readNumberNoticeView } from '@/components/inbox/cards/InboxNumberNotice';
 import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -224,7 +224,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
             reminder={noticeEntry ? { entry: noticeEntry,
                 onSetReminder: (remindAt, signal) => props.setNoticeReminder(noticeEntry, remindAt, signal) } : undefined} />
     ) : undefined;
-    const row = <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
+    const openCheck = async (route: string) => { await markOpened(item); navigate(route); };
+    const row = (onPress: () => unknown) => <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
         : item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}`
         : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={item.title}
         facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null,
@@ -252,13 +253,12 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
             <AccountNoticeRecoveryChoices entry={props.noticeEntry} recovery={props.noticeRecovery}
                 testID={`inbox.item.${item.key}.recovery`} />
         ) : undefined}
-        onPress={open} />;
-    return curve && numberView !== null ? <InboxNumberCard>
-        {row}
-        <InboxNumberNotice testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} artifactId={numberView}
+        onPress={onPress} />;
+    return curve && numberView !== null
+        ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} artifactId={numberView}
             itemKey={item.key} noticeId={item.source.id} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
             serverId={item.source.serverId} phone={props.narrow} menu={noticeMenu} onOpen={() => { void open(); }} />
-    </InboxNumberCard> : row;
+        : row(open);
 });
 
 /** Somebody asks this person: who and why as the row, then the questions to answer right here. */

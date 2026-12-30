@@ -108,4 +108,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: 'Отправлять также, если хотите',
     inbox: 'Входящие',
     phone: 'Телефон',
+    noneYet: 'Проверок ещё не было',
+    checksAgo: ({ count }) => `проверок назад: ${count}`,
+    pausedLine: 'До этого она не смотрит. Потом продолжит сама.',
+    goOnNow: 'Продолжить сейчас',
+    stoppedForGood: 'Она больше не смотрит. Всё, что она видела, остаётся здесь.',
+    sealedNumbers: 'Ваш аккаунт зашифрован. Ваш Home хранит, было ли число за пределом, но не само число.',
+    firstLookAt: ({ day, time }) => day === null ? `Первая проверка в ${time}.` : `Первая проверка ${day} в ${time}.`,
+    lastLookAt: ({ time }) => `Последняя проверка: ${time}.`,
 });

@@ -106,4 +106,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: 'Envia-ho també a, si vols',
     inbox: 'Safata d’entrada',
     phone: 'Telèfon',
+    noneYet: 'Encara cap comprovació',
+    checksAgo: ({ count }) => `fa ${count} comprovacions`,
+    pausedLine: 'Fins llavors no mira. Després continua tota sola.',
+    goOnNow: 'Continua ara',
+    stoppedForGood: 'Ja no mira. El que ha vist es queda aquí.',
+    sealedNumbers: 'El teu compte està xifrat. El teu Home desa si el nombre ha passat el límit, però no el nombre.',
+    firstLookAt: ({ day, time }) => day === null ? `Mira per primera vegada a les ${time}.` : `Mira per primera vegada ${day} a les ${time}.`,
+    lastLookAt: ({ time }) => `Última comprovació: ${time}.`,
 });

@@ -108,4 +108,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: 'Wyślij też do, jeśli chcesz',
     inbox: 'Skrzynka odbiorcza',
     phone: 'Telefon',
+    noneYet: 'Jeszcze bez sprawdzenia',
+    checksAgo: ({ count }) => `liczba sprawdzeń temu: ${count}`,
+    pausedLine: 'Do tego czasu nie sprawdza. Potem rusza samo.',
+    goOnNow: 'Wznów teraz',
+    stoppedForGood: 'Już nie sprawdza. To, co widziało, zostaje tutaj.',
+    sealedNumbers: 'Twoje konto jest zaszyfrowane. Twój Home zapisuje, czy liczba przekroczyła limit, ale nie samą liczbę.',
+    firstLookAt: ({ day, time }) => day === null ? `Pierwsze sprawdzenie o ${time}.` : `Pierwsze sprawdzenie ${day} o ${time}.`,
+    lastLookAt: ({ time }) => `Ostatnie sprawdzenie: ${time}.`,
 });

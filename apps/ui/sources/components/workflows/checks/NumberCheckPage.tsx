@@ -1,0 +1,327 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { readServiceCheckRouteParams } from '@/components/projects/deployments/deploymentNavigation';
+import { formatServiceCheckMoment } from '@/components/projects/deployments/formatServiceCheckMoment';
+import { metricCheckByline, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckPausedUntil, metricCheckState, metricCheckTitle, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
+import { ServiceCheckBars, type ServiceCheckBarCell } from '@/components/projects/deployments/ServiceCheckBars';
+import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord } from '@/components/projects/deployments/serviceCheckPresentation';
+import { useMetricCheckRowActions } from '@/components/projects/deployments/useMetricCheckRowActions';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { Switch } from '@/components/ui/forms/Switch';
+import { PageHeaderMenu, type PageHeaderMenuIntent } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { FactStrip } from '@/components/ui/lists/FactStrip';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { InlineStatus } from '@/components/ui/status/InlineStatus';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
+import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
+import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
+import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+
+import { CheckMessageCurve } from './CheckLimitChart';
+import { CheckSendTo } from './CheckSendTo';
+import { CheckToldChart } from './CheckToldChart';
+import { formatCheckNumber } from './checkFormat';
+import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
+import { readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
+import { useOpenedHomeCheck } from './useHomeCheck';
+import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
+import { readCheckedViewId, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
+import { CheckMessagePreview, checkMessageOf } from './ViewCheckSheet';
+
+const m = 'projects.deployments.monitoring' as const;
+const n = `${m}.metric` as const;
+const DAYS = 30;
+const RESULTS_FIRST = 5;
+const RESULTS_MORE = 10;
+const DAY_MS = 86_400_000;
+/** The narrowest column a fact reads in at title size on one line, as on every check's page. */
+const FACT_MIN_WIDTH_PX = 128;
+const TONE_RANK = { unobserved: 0, up: 1, degraded: 2, down: 3 } as const;
+const ACCOUNT_CHECKS = { scope: 'account_all' } as const;
+const NO_READINGS: readonly MetricCheckReading[] = Object.freeze([]);
+
+const formatDay = (at: number) => formatWithCachedDateTimeFormatter(at, undefined, { month: 'long', day: 'numeric' });
+
+/** One check of a number on its own page: what it reads, how that went, when it tells and how to change that. */
+export function NumberCheckPage() {
+    const address = readServiceCheckRouteParams(useLocalSearchParams<Record<string, string | string[] | undefined>>());
+    const active = useActiveServerAccountScopeLifetime(address?.serverId === undefined);
+    const { binding } = useServerCredentialAccountScopeBinding(address?.serverId ?? null);
+    const lifetime = address?.serverId === undefined ? active : binding;
+    const presented = useLayoutPresentationActive();
+    const { rows, status, retry } = useMonitoringMetricChecks(lifetime, presented);
+    const metric = address ? findMonitoringMetricCheck(rows, address) : undefined;
+    if (metric && lifetime) return <SavedNumberCheck key={metric.key} metric={metric} lifetime={lifetime} presented={presented} />;
+    return <ItemList testID="number-check.page">
+        <MainScreenHeader testID="number-check.header" title={t('projects.deployments.services.checkPageTitle')} alwaysShowTitle />
+        {status === 'unavailable' ? <SurfaceStateCard testID="number-check.failed" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: retry }} />
+            : address && status === 'loading' ? <ItemGroup surface="none" testID="number-check.loading"><SkeletonRows rows={4} /></ItemGroup>
+                : <EmptyState testID="number-check.missing" layout="page" scene="noMatch" title={t('projects.deployments.services.checkMissingTitle')}
+                    subtitle={t('projects.deployments.services.checkMissingBody')} />}
+    </ItemList>;
+}
+
+function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: ServerAccountScopeLifetime; presented: boolean }>) {
+    const { metric, lifetime, presented } = props;
+    const { automationId, triggerId } = metric;
+    const { serverId } = lifetime.scope;
+    const router = useRouter();
+    const shown = React.useMemo(() => [metric], [metric]);
+    const history = useMonitoringMetricCheckHistory(lifetime, shown, presented);
+    const looks = useNumberCheckLooks(metric, lifetime, history.get(metric.key) ?? NO_READINGS, presented);
+    const { sets } = useWorkflowTriggerSets(ACCOUNT_CHECKS, lifetime, { demanded: presented });
+    const set = sets.find(candidate => candidate.automationId === automationId);
+    const viewId = set ? readCheckedViewId(set) : null;
+    const listed = React.useMemo(() => set && viewId
+        ? readViewChecks([set], viewId, readListedHostedDataViewDelivery).find(check => check.triggerId === triggerId) ?? null : null, [set, viewId, triggerId]);
+    const record = useOpenedHomeCheck(listed, viewId ?? '', lifetime);
+    const [viewTitle] = useArtifactTitleProjections(lifetime.scope, viewId ? [viewId] : [], viewId !== null, null, lifetime);
+    const name = metric.name ?? viewTitle ?? null;
+    const named = React.useMemo(() => ({ ...metric, name }), [metric, name]);
+    const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], new Map([[metric.key, looks.readings]]))[0]!, [lifetime, named, metric.key, looks.readings]);
+    const byComputer = record?.kind === 'window' && record.looker === 'computer' ? record : null;
+    const machine = useServerScopedMachineLabel(serverId, byComputer?.machineId ?? null);
+    const channels = useNotifyMeChannelOptions(byComputer !== null && byComputer.value.sendTo.length > 0, lifetime);
+    const sealed = useAccountEncryptionMode({ binding: lifetime }) === 'e2ee' && metric.looker === 'home';
+    const actions = React.useMemo(() => {
+        const checks = monitoringMetricCheckActions(lifetime);
+        // A computer's check of a saved View is changed in the window it was made in, too.
+        return viewId === null ? checks : { ...checks, open: async () => {
+            const { showExistingViewCheckSheet } = await import('./ViewCheckSheet');
+            showExistingViewCheckSheet({ artifactId: viewId, automationId, triggerId, accountLifetime: lifetime, ...(name === null ? {} : { name }) });
+        } };
+    }, [lifetime, viewId, automationId, triggerId, name]);
+    return <MetricCheckActionsContext.Provider value={actions}>
+        <NumberCheckDetail row={row} looks={looks} record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
+            channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
+            onOpenView={viewId ? () => router.push(artifactViewRoute(viewId, { serverId })) : null}
+            onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
+    </MetricCheckActionsContext.Provider>;
+}
+
+/** The page itself, on facts somebody else read. Changing the check happens in the window it was made in. */
+export function NumberCheckDetail(props: Readonly<{
+    row: MetricCheckListRow;
+    looks: Pick<ReturnType<typeof useNumberCheckLooks>, 'loaded' | 'complete' | 'reading' | 'failed' | 'read'>;
+    /** What the window can show of it; null where the check was written elsewhere or can't be opened here. */
+    record: ViewCheckRecord | null;
+    /** An encrypted Account's Home: its message names no number. */
+    sealed: boolean;
+    viewTitle: string | null;
+    /** The computer that looks; null when the Home does. */
+    looker: string | null;
+    channelOptions: React.ComponentProps<typeof CheckSendTo>['options'];
+    onOpenView: (() => void) | null;
+    onOpenWorkflow: () => void;
+    nowMs?: number;
+}>) {
+    const { row, looks } = props;
+    const { metric, readings } = row;
+    const styles = stylesheet;
+    const nowMs = props.nowMs ?? Date.now();
+    const phone = useDeviceType() === 'phone';
+    const rowActions = useMetricCheckRowActions(row);
+    const [shown, setShown] = React.useState(RESULTS_FIRST);
+    const [factsWidth, setFactsWidth] = React.useState<number | null>(null);
+    const title = metricCheckTitle(metric);
+    const limit = metric.limits.kind === 'available' ? metric.limits.value[0] ?? null : null;
+    const sided = limit && limit.direction !== 'either' ? { side: limit.direction, limit: formatCheckNumber(limit.value) } : null;
+    const facts = React.useMemo(() => readNumberCheckFacts(readings.slice(-NUMBER_CHECK_LOOKS), limit), [readings, limit]);
+    const listed = metricCheckListFacts(row);
+    const bars = React.useMemo(() => readings.length <= SERVICE_CHECK_ROW_BARS
+        ? [...metricCheckListFacts({ ...row, readings: [] }).recent.bars.map(bar => ({ ...bar, key: `earlier:${bar.key}` })), ...listed.recent.bars]
+        : [...metricCheckListFacts({ ...row, readings: readings.slice(0, -SERVICE_CHECK_ROW_BARS) }).recent.bars, ...listed.recent.bars], [row, readings, listed.recent.bars]);
+    const days = React.useMemo(() => readNumberCheckDays(bars, bar => TONE_RANK[bar.tone], DAYS, nowMs), [bars, nowMs]);
+    const unitText = metric.unit.kind === 'available' ? metric.unit.value : null;
+    const numberText = (value: number) => [formatCheckNumber(value), unitText].filter(Boolean).join(' ');
+    /** What one look found, in the words its row in Monitoring uses. */
+    const word = (state: MetricCheckRow['state']) => metricCheckState({ ...metric, state })?.label ?? serviceCheckStatusWord('up');
+    const wordAt = new Map(readings.map(reading => [reading.at, word({ kind: reading.state })]));
+    const cell = (bar: (typeof bars)[number]): ServiceCheckBarCell => ({ key: bar.key, tone: bar.tone,
+        label: bar.observedAt === null ? t('projects.deployments.healthNotChecked') : formatServiceCheckMoment(bar.observedAt, nowMs),
+        ...(bar.observedAt === null ? {} : { valueLabel: wordAt.get(bar.observedAt) }) });
+    const last = readings.at(-1);
+    const { kind } = metric.state;
+    const past = kind === 'crossed' || kind === 'crossed_second_limit';
+    const paused = kind === 'paused';
+    const stopped = kind === 'stopped';
+    const waiting = looks.loaded && last === undefined && kind === 'unavailable';
+    const kept = readRule(props.record, facts.unit);
+    const since = facts.since === null ? null : formatDay(facts.since);
+    const nextLookAt = metric.nextLookAt ?? null;
+    const again = !paused && !stopped && nextLookAt !== null && nextLookAt > nowMs ? looksNext(nextLookAt, nowMs, last === undefined) : null;
+    const pausedUntil = metricCheckPausedUntil(metric);
+    const happened = paused && last ? [`${pausedUntil ?? word(metric.state)}.`, t('viewChecks.lastLookAt', { time: formatServiceCheckMoment(last.at, nowMs) })].join(' ')
+        : since === null ? null : facts.told > 0 ? t('viewChecks.toldSince', { count: facts.told, since })
+        : t('viewChecks.quietFor', { count: facts.looks, unit: facts.unit, since });
+    // Until older looks are read, the first bar is only the first one shown.
+    const firstBar = !looks.loaded ? '' : last === undefined ? t('viewChecks.noneYet')
+        : readings.length >= NUMBER_CHECK_LOOKS ? t('viewChecks.checksAgo', { count: NUMBER_CHECK_LOOKS }) : looks.complete && since ? t('viewChecks.firstLook', { date: since }) : since ?? '';
+    const lastBar = waiting ? t(`${m}.waiting`) : !looks.loaded ? '' : word(last ? { kind: last.state } : metric.state);
+    const strip = [
+        { key: 'latest', label: title, value: listed.valueText ?? '—', ...(sided ? { detail: t('viewChecks.latestLimit', sided) } : facts.sealed ? { detail: t(`${n}.notHere`) } : {}), ...(past ? { tone: 'attention' as const } : {}) },
+        { key: 'average', label: t(`${m}.average`), value: facts.counted.average === null ? '—' : numberText(facts.counted.average),
+            ...(facts.counted.count > 0 ? { detail: t(`${m}.averageDetail`, { count: facts.counted.count }) } : {}) },
+        { key: 'told', label: t('viewChecks.toldYou'), value: looks.loaded ? t('viewChecks.toldCount', { count: facts.told }) : '—', ...(since ? { detail: t('viewChecks.since', { date: since }) } : {}) },
+        { key: 'within', label: t('viewChecks.within'), value: listed.uptimePercent === null ? '—' : `${listed.uptimePercent}%`, detail: t(`${m}.uptimeDays`) },
+    ];
+    // A check that looks every hour fills its bars in a few days: the days before those aren't days without a check.
+    const daysKnown = looks.complete || (facts.since !== null && nowMs - facts.since >= (DAYS - 1) * DAY_MS);
+    const firstDay = days.findIndex(({ bar }) => bar !== null);
+    const summary = formatTriggerSummary(metric.trigger);
+    const looksWhen = joinHappierFacts(summary, props.looker ? t('viewChecks.computerLooks', { computer: props.looker }) : metric.looker === 'home' ? t('viewChecks.homeLooks') : null);
+    const act = (id: string) => rowActions.secondaryActions?.some(action => action.id === id) ? (anchorRef?: React.RefObject<View | null>) => rowActions.onSecondaryAction?.(id, { anchorRef }) : null;
+    const change = act('change');
+    const goOn = act('resume');
+    const pause = act('pause');
+    const pressable = change ? { onPress: () => change() } : { mode: 'info' as const };
+    const pausedRow = React.useRef<View>(null);
+    const menu = <PageHeaderMenu triggerTestID="number-check.menu" actions={[
+        { id: 'workflow', testID: 'number-check.menu.workflow', title: t('viewChecks.openWorkflow'), onSelect: props.onOpenWorkflow },
+        ...(rowActions.secondaryActions ?? []).map(({ id, label, subtitle, disabled, destructive }) => ({ id, testID: `number-check.menu.${id}`, title: label, subtitle, disabled, destructive,
+            onSelect: (intent?: PageHeaderMenuIntent) => { rowActions.onSecondaryAction?.(id, { anchorRef: intent?.anchor?.kind === 'view' ? intent.anchor.ref : undefined }); } })),
+    ]} />;
+    const meta = (text: string, testID?: string) => <Text testID={testID} variant="meta" style={styles.quiet}>{text}</Text>;
+    return <CorePluginUiPresentationScope><ItemList testID="number-check.page">
+        <MainScreenHeader testID="number-check.header" title={title} alwaysShowTitle leading={<PageHeaderMarkIcon name="pulse" />}
+            description={sided ? t('viewChecks.tellsYou', { name: title, ...sided, row: kept?.row ?? null }) : metricCheckByline(row)}
+            actions={menu} />
+        {paused || stopped ? <AttentionBanner testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
+            title={(paused ? pausedUntil : null) ?? word(metric.state)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
+            action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
+        {past && last ? <AttentionBanner testID="number-check.past" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
+            title={sided ? t('viewChecks.pastOn', { ...sided, day: formatWithCachedDateTimeFormatter(last.at, undefined, { weekday: 'long' }) }) : word(metric.state)}
+            description={sided ? t('viewChecks.messageWords', sided) : metricCheckByline(row)} />
+            : kind === 'source_not_reachable' ? <AttentionBanner testID="number-check.unread" tone="warning" title={word(metric.state)} description={metricCheckByline(row)} /> : null}
+        <ItemGroup surface="none" testID="number-check.recent"><View style={styles.bars}>
+            <ServiceCheckBars cells={bars.map(cell)} slots={NUMBER_CHECK_LOOKS} size="full" label={t(`${m}.columnRecent`, { count: NUMBER_CHECK_LOOKS })} decorative={false} testID="number-check.bars" />
+            <View style={styles.caption}>{meta(firstBar)}
+                {meta(joinHappierFacts(lastBar, last ? t(`${m}.checkedAt`, { time: formatServiceCheckMoment(last.at, nowMs) }) : null) ?? '', 'number-check.state')}</View>
+        </View></ItemGroup>
+        <ItemGroup surface="none" testID="number-check.facts"><View style={styles.aligned} onLayout={event => setFactsWidth(Math.round(event.nativeEvent.layout.width))}>
+            <FactStrip facts={strip} layout="columns" scale="headline" narrow={factsWidth !== null && factsWidth < strip.length * FACT_MIN_WIDTH_PX} />
+        </View></ItemGroup>
+        {looks.loaded && (facts.curve || happened || again) ? <ItemGroup surface="none" title={title} action={facts.unit !== 'reading' ? meta(t('viewChecks.each', { unit: facts.unit })) : undefined} testID="number-check.numbers">
+            <View style={styles.numbers}>
+                {happened || again ? <Text testID="number-check.happened" variant="meta" style={styles.quiet}>{[happened, again].filter(Boolean).join(' ')}</Text> : null}
+                {facts.sealed ? <Text testID="number-check.sealed" variant="meta" style={styles.quiet}>{t('viewChecks.sealedNumbers')}</Text> : null}
+                {facts.curve ? <CheckToldChart testID="number-check.chart" name={title} curve={facts.curve} phone={phone} onPress={props.onOpenView ?? props.onOpenWorkflow} /> : null}
+            </View>
+        </ItemGroup> : null}
+        {looks.loaded && daysKnown ? <ItemGroup surface="none" title={t('projects.deployments.services.lastDays')} testID="number-check.days"
+            action={firstDay > 0 ? meta(t(`${m}.noChecksBefore`, { day: formatDay(days[firstDay]!.at) })) : undefined}>
+            <View style={styles.bars}>
+                <ServiceCheckBars size="tile" slots={DAYS} label={t('projects.deployments.services.lastDays')} decorative={false}
+                    cells={days.map(({ at, bar }) => ({ key: String(at), tone: bar?.tone ?? 'unobserved', label: formatDay(at),
+                        valueLabel: (bar?.observedAt == null ? undefined : wordAt.get(bar.observedAt)) ?? t('projects.deployments.healthNotChecked') }))} />
+                <View style={styles.caption}>{meta(formatDay(days[0]!.at))}{meta(t(`${m}.today`))}</View>
+            </View>
+        </ItemGroup> : null}
+        {readings.length > 0 ? <ItemGroup title={t('projects.deployments.services.recentResults')} description={t('projects.deployments.services.recentResultsBody')} testID="number-check.results">
+            {[...readings].reverse().slice(0, shown).map((reading, index, page) => {
+                const state = metricCheckState({ ...metric, state: { kind: reading.state } });
+                return <Item key={reading.at} testID={`number-check.result.${reading.at}`} mode="info" wrapDetail subtitle={formatServiceCheckMoment(reading.at, nowMs)} {...(index === page.length - 1 ? { showDivider: false } : {})}
+                    title={<InlineStatus tone={state?.tone === 'warning' || state?.tone === 'danger' ? state.tone : 'secondary'} label={state?.label ?? serviceCheckStatusWord('up')} />}
+                    detail={reading.value.kind === 'available' ? numberText(reading.value.value) : undefined} />;
+            })}
+            {readings.length > shown || !looks.complete ? <View key="older" style={styles.older}>
+                <TextLinkButton testID="number-check.older" size="body" label={t('projects.deployments.pageOlder')} disabled={looks.reading} onPress={() => {
+                    setShown(shown + RESULTS_MORE);
+                    if (!looks.complete && shown + RESULTS_MORE > readings.length) void looks.read(shown + RESULTS_MORE);
+                }} />
+            </View> : null}
+            {looks.failed ? <SurfaceStateCard testID="number-check.older-failed" size="line" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: () => void looks.read(shown) }} /> : null}
+        </ItemGroup> : null}
+        {stopped ? null : <>
+        <ItemGroup title={t('viewChecks.tells')} testID="number-check.tells">
+            <Item testID="number-check.limit" title={sided ? t('viewChecks.crosses', { side: sided.side }) : t('viewChecks.limit')} detail={limit ? numberText(limit.value) : t(`${n}.notHere`)} {...pressable} />
+            {kept ? <Item testID="number-check.how-long" title={t('viewChecks.howLong')} detail={kept.howLong} {...pressable} /> : null}
+            <Item testID="number-check.looks" title={t('viewChecks.looks')} detail={looksWhen ?? undefined} wrapDetail {...pressable} />
+            {facts.unit !== 'reading' ? <Item testID="number-check.counted" title={t('viewChecks.counted')} detail={t('viewChecks.countedValue', { unit: facts.unit })} {...pressable} /> : null}
+            {kept && kept.atLeast !== null ? <Item testID="number-check.at-least" title={t('viewChecks.atLeast')} detail={formatCheckNumber(kept.atLeast)} {...pressable} /> : null}
+            {kept ? <Item testID="number-check.again" title={t('viewChecks.again')} detail={t('viewChecks.againValue', { worse: kept.worse })} wrapDetail {...pressable} /> : null}
+        </ItemGroup>
+        <ItemGroup surface="none" title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.healthCheckInfo')} testID="number-check.then"><View style={styles.then}>
+            <Text variant="body" emphasis="semiBold" style={styles.thenTitle}>{t('viewChecks.then')}</Text>
+            <View style={phone ? styles.stack : styles.beside}>
+                {props.sealed || facts.sealed ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null} title={t('viewChecks.homeSealed')} text={null} />
+                    : sided ? <CheckMessagePreview label={facts.lastPast ? t('viewChecks.asOn', { date: formatDay(facts.lastPast.at) }) : t('viewChecks.asExample')}
+                        curve={facts.lastPast && limit ? <CheckMessageCurve testID="number-check.message.curve" name={title} preview={facts.series} limit={limit.value} at={facts.lastPast.from} /> : null}
+                        title={kept?.title ?? t('viewChecks.defaultTitle', { name: title, ...sided })}
+                        text={facts.lastPast || kept?.message ? checkMessageOf(kept?.message ?? null, sided, facts.lastPast ? formatCheckNumber(facts.lastPast.value) : '…') : t('viewChecks.messageWords', sided)} /> : null}
+                <View style={phone ? styles.stackedFields : styles.fields}>
+                    <CheckSendTo testID="number-check.to" options={props.channelOptions?.filter(option => kept?.sendTo.some(({ channelId }) => channelId === option.value)) ?? null}
+                        selected={kept?.sendTo ?? []} onChange={null} machineId={null} homeTells={metric.looker === 'home'} failure={null} />
+                    {meta(t('viewChecks.noAi'))}
+                </View>
+            </View>
+            <View style={styles.workflow}><TextLinkButton testID="number-check.workflow" size="body" icon="tree-structure" trailingIcon="caret-right" label={t('viewChecks.openWorkflow')} onPress={props.onOpenWorkflow} /></View>
+        </View></ItemGroup>
+        {props.viewTitle || pause || goOn ? <ItemGroup title={t('viewChecks.settings')} testID="number-check.settings">
+            {props.viewTitle ? <Item testID="number-check.view" title={t('viewChecks.looksAt')} subtitle={props.viewTitle} {...(props.onOpenView ? { onPress: props.onOpenView } : { mode: 'info' as const })} /> : null}
+            {pause || goOn ? <Item testID="number-check.paused-switch" title={t('viewChecks.paused')} showChevron={false} subtitle={paused ? pausedUntil ?? undefined : undefined}
+                rightElement={<View ref={pausedRow}><Switch testID="number-check.paused-switch.control" value={paused} disabled={rowActions.busy} onValueChange={next => { if (next) pause?.(pausedRow); else goOn?.(); }} /></View>} /> : null}
+        </ItemGroup> : null}
+        </>}
+    </ItemList></CorePluginUiPresentationScope>;
+}
+
+/** What the window knows of the check beyond its limit. */
+function readRule(saved: ViewCheckRecord | null, unit: CheckUnit) {
+    if (saved?.kind !== 'window') return null;
+    const { care } = saved.value;
+    const own = saved.looker === 'computer' ? saved.value : null;
+    const waits = care.readings > 1 ? { count: care.readings, unit } : null;
+    return { computer: own !== null, atLeast: care.atLeast, worse: care.secondLimit !== null, sendTo: own?.sendTo ?? [], title: own?.title ?? null, message: own?.message ?? null,
+        howLong: waits ? t('viewChecks.inARow', waits) : t('viewChecks.atOnce'), row: waits ? t('viewChecks.rowWords', waits) : null };
+}
+
+/** "It looks again tomorrow at 08:00", or the day by name once that is further away. */
+function looksNext(at: number, nowMs: number, first: boolean): string {
+    const midnight = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+    const ahead = Math.round((midnight(at) - midnight(nowMs)) / DAY_MS);
+    return t(first ? 'viewChecks.firstLookAt' : 'viewChecks.looksAgain', { day: ahead <= 0 ? null : t('workflows.triggers.row.nextDays', { count: ahead }),
+        time: formatWithCachedDateTimeFormatter(at, undefined, { hour: 'numeric', minute: '2-digit' }) });
+}
+
+const stylesheet = StyleSheet.create(theme => ({
+    aligned: { paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
+    bars: { gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
+    older: { alignItems: 'flex-start', paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingTop: theme.space.s12 },
+    caption: { flexDirection: 'row', justifyContent: 'space-between', gap: theme.space.s12 },
+    quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
+    numbers: { gap: theme.space.s16, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
+    then: { gap: theme.space.s16, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
+    workflow: { marginTop: theme.space.s8 },
+    thenTitle: { marginTop: theme.space.s16 },
+    beside: { flexDirection: 'row', gap: theme.space.s16 },
+    stack: { gap: theme.space.s16 },
+    stackedFields: { gap: theme.space.s12 },
+    fields: { flex: 1, minWidth: 0, gap: theme.space.s12 },
+}));

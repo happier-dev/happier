@@ -1,12 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { MetricCheckActionsContext, metricCheckListRows, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { CheckSendTo } from '@/components/workflows/checks/CheckSendTo';
+import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
+import { NumberCheckDetail } from '@/components/workflows/checks/NumberCheckPage';
 import { CheckForm, VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import type { CheckPreviewRead } from '@/components/workflows/checks/useCheckPreview';
 import { AT_ONCE, defaultCheckSchedule, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { t } from '@/text';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -34,6 +41,29 @@ const SCENES: Readonly<Record<string, CheckPreviewRead>> = {
     failed: { kind: 'failed', source: SOURCE, machineId: null, homeCanLook: false, message: null },
 };
 
+const QUIET = [61, 59, 60, 62, 58, 61, 63, 60, 59, 61, 62, 60, 57, 59, 61, 60, 62, 59, 61, 60, 62];
+
+const LOOKS = { loaded: true, complete: true, reading: false, failed: false, read: async () => {} };
+
+/** A check three weeks after it was set: quiet all the while, past its limit today, unread, paused, stopped, on an encrypted Account, or not looked yet. */
+function pageRow(scene: string, name: string, nowMs: number): MetricCheckListRow {
+    const today = Math.floor(nowMs / DAY) * DAY;
+    const values = scene === 'page-first' ? [] : scene === 'page-told' ? [...QUIET, 62, 41] : QUIET;
+    const sealed = scene === 'page-sealed';
+    const readings = values.map((value, index): MetricCheckReading => {
+        const at = nowMs - (values.length - 1 - index) * DAY - 5 * 60_000;
+        const unread = scene === 'page-unread' && index === values.length - 1;
+        return { at, period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY },
+            value: unread || sealed ? { kind: 'unavailable' } : { kind: 'available', value }, state: unread ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine' };
+    });
+    const last = readings.at(-1);
+    const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: 'home', nextLookAt: nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
+        limits: sealed ? { kind: 'unavailable' } : { kind: 'available', value: [{ value: 50, direction: 'below' }] }, lastReadingAt: null, canChange: true, setUpBy: null,
+        state: scene === 'page-paused' ? { kind: 'paused', until: nowMs + 7 * DAY } : scene === 'page-stopped' ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
+        trigger: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null } }, destination: { kind: 'data_view', artifactId: 'specimen' } };
+    return metricCheckListRows({ serverId: 'specimen', accountId: 'specimen' }, [metric], new Map([['specimen', readings]]))[0]!;
+}
+
 /** One the Home already makes for the same numbers. */
 const HOME_CHECK = { kind: 'window', looker: 'home', triggerId: 'specimen' as never,
     set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
@@ -48,6 +78,33 @@ function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: str
 
 /** The window "Tell me when…" with numbers of its own, for looking at each state. Nothing here is saved. */
 export function ViewCheckSpecimen(props: Readonly<{ scene: string; name: string }>) {
+    if (props.scene === 'send-to') return <SendToSpecimen />;
+    if (props.scene.startsWith('page')) return <NumberCheckSpecimen {...props} />;
+    return <WindowSpecimen {...props} />;
+}
+
+const PLACES = [{ value: 'builtin:expo_push', label: 'Phone' }, { value: 'email', label: 'Email' }, { value: 'telegram', label: 'Telegram' }];
+
+/** The places a message goes to, once with only the Home telling and once with a computer that can send further. */
+function SendToSpecimen() {
+    const [selected, setSelected] = React.useState<React.ComponentProps<typeof CheckSendTo>['selected']>([]);
+    return <ItemList testID="send-to.page"><ItemGroup surface="none" title={t('viewChecks.then')}><View style={{ gap: 12 }}>
+        <CheckSendTo testID="send-to.home" options={PLACES} selected={selected} onChange={setSelected} machineId={null} homeTells failure={null} />
+        <CheckSendTo testID="send-to.computer" options={PLACES} selected={[{ channelId: 'builtin:expo_push' }, { channelId: 'email' }]} onChange={null} machineId={null} homeTells={false} failure={null} />
+    </View></ItemGroup></ItemList>;
+}
+
+function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: string }>) {
+    const nowMs = React.useMemo(() => Date.now(), []);
+    const row = React.useMemo(() => pageRow(scene, name, nowMs), [scene, name, nowMs]);
+    const nothing = async () => {};
+    return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ open: nothing, pause: nothing, resume: nothing, stop: async () => ({ undo: nothing }) }), [])}>
+        <NumberCheckDetail row={row} record={scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={null} channelOptions={null} nowMs={nowMs}
+            onOpenView={() => {}} onOpenWorkflow={() => {}} />
+    </MetricCheckActionsContext.Provider>;
+}
+
+function WindowSpecimen(props: Readonly<{ scene: string; name: string }>) {
     React.useEffect(() => {
         const id = Modal.show({ component: Specimen, ...VIEW_CHECK_SHEET, props });
         return () => Modal.hide(id);

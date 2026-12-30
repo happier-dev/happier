@@ -106,4 +106,12 @@ export const viewChecks = createViewCheckTranslations({
     alsoTo: '如果需要，也发送到',
     inbox: '收件箱',
     phone: '手机',
+    noneYet: '尚未检查',
+    checksAgo: ({ count }) => `${count} 次检查前`,
+    pausedLine: '在那之前不会查看，之后会自动继续。',
+    goOnNow: '立即继续',
+    stoppedForGood: '它不再查看。已看到的内容会保留在这里。',
+    sealedNumbers: '你的账户已加密。你的 Home 只保存数字是否超过限值，不保存数字本身。',
+    firstLookAt: ({ day, time }) => day === null ? `首次查看在 ${time}。` : `首次查看在${day} ${time}。`,
+    lastLookAt: ({ time }) => `上次查看：${time}。`,
 });

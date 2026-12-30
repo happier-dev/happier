@@ -90,6 +90,17 @@ it('draws a number’s notice on the numbers it was written with, and lets the p
   const press = screen.root.findAll((node) => String(node.props.testID ?? '').endsWith('specimen-baskets.number.chart') && typeof node.props.onPress === 'function')[0]!;
   await act(async () => { await press.props.onPress(); });
   expect(String(routerPush.mock.calls[0]?.[0])).toContain('view-specimen-baskets');
+  // The title leads to the check itself; a notice whose check isn't on this Home still leads to its View.
+  const openRow = async (id: string) => {
+    routerPush.mockClear();
+    const row = screen.root.findAll((node) => /^inbox\.item\./u.test(String(node.props.testID ?? '')) && String(node.props.testID).endsWith(id) && typeof node.props.onPress === 'function')[0]!;
+    await act(async () => { await row.props.onPress(); });
+    await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalled());
+    return String(routerPush.mock.calls[0]?.[0]);
+  };
+  expect(await openRow('specimen-baskets')).toMatch(new RegExp(`^/monitoring/check\\?automation=baskets&trigger=${TRIGGER}`, 'u'));
+  const other = buttons('ask').map((id) => id.slice(0, -'.number.ask'.length)).find((id) => !id.endsWith('specimen-baskets'))!;
+  expect(await openRow(other)).toContain('/view-specimen-signups?');
 }, 60_000);
 
 it('draws a number that is back within its limit under Updates', async () => {
