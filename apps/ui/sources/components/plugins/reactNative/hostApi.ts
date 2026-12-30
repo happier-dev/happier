@@ -1103,7 +1103,8 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             // This mount's structural contract is stable. Transient daemon
             // reachability is reported by assertInstalled as typed
             // `unavailable`, matching the hosted-web negotiation semantics.
-            methods: resolveStructuralMethods(),
+            // Only the framed question page can propose an answer.
+            methods: Object.freeze(resolveStructuralMethods().filter((method) => method !== 'proposeAnswer')),
         }),
         publishCurrentUiContext: (enrichment) => {
             const payload = PluginUiPublishCurrentUiContextRequestV1Schema.safeParse({ enrichment });
