@@ -8,6 +8,8 @@ import { spawn as observedSpawn } from 'node:child_process';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -2123,7 +2125,10 @@ it('recovers the captured Session requester before Project preparation and proje
       return native;
     };
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
-    onTestFinished(() => voiceAgentManager.dispose());
+    onTestFinished(async () => {
+      refuseNativeOpen(new Error('Fixture ended before native open settled'));
+      await voiceAgentManager.dispose();
+    });
     const finish: Parameters<typeof stopExecutionRun>[0]['finishRun'] = async (runId, next, toolResult) => {
       await finishExecutionRun({ runId, next, toolResult, runs, controllers, budgetRegistry: null,
         parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
@@ -2203,11 +2208,31 @@ it('recovers the captured Session requester before Project preparation and proje
     expect(h.admission.dependencies()).toMatchObject([{ operationId: runId, state: 'setup' }]);
     const digest = held.operation.setupReview.reviewedEffectDigest;
     expect(held.operation.cancellation).toBe('supported');
-    const decide = () => h.machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_PROJECTS_PREPARE, {
-      workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: h.cwd },
-      heldOperationId: runId, phase: 'setup', expectedEffectDigest: digest,
-      ...(choice === 'skip' ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
-    }, { signal: h.signal, rpcContext, localActionContext: { surface: 'rpc', authority: 'present_user', actionRequestId: randomUUID() } });
+    const decide = (confirmed = true) => {
+      const actionRequestId = randomUUID();
+      const input = {
+        workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: h.cwd },
+        heldOperationId: runId, phase: 'setup',
+        expectedEffectDigest: digest,
+        ...(choice === 'skip' ? { skipForInvocation: true } : { consentScope: 'thisTime' }),
+      };
+      // The private RPC receives the exact confirmation its App review owner admitted.
+      return h.machine.invokeLocalMachineAction(RPC_METHODS.DAEMON_PROJECTS_PREPARE, input, {
+        signal: h.signal, rpcContext, localActionContext: {
+          surface: 'rpc', authority: 'present_user', actionRequestId,
+          ...(confirmed ? { presentUserApproval: {
+            actionId: PROJECT_PREPARE_ACTION_ID_V1, requestId: actionRequestId,
+            decidingAccountId: rpcContext.machineAdmission.actorAccountId,
+            inputDigest: computeActionInputApprovalDigestV1(PROJECT_PREPARE_ACTION_ID_V1, input),
+          } } : {}),
+        },
+      });
+    };
+    if (choice === 'thisTime') {
+      expect(await decide(false)).toMatchObject({ operation: { operationId: runId,
+        setupReview: { code: 'project_setup_consent_required' } } });
+      expect(h.nativeEffects()).toBe(beforeNative);
+    }
     if (choice === 'deny' || choice === 'stop' || choice === 'refused') {
       if (choice === 'deny') {
         expect(await h.machine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V1.cancel,
@@ -2263,6 +2288,9 @@ it('recovers the captured Session requester before Project preparation and proje
       await read();
     } else {
       expect(await decide(), choice).toMatchObject({ operation: { operationId: runId } });
+      const answered = await read();
+      expect(answered.kind).toBe('found');
+      if (answered.kind === 'found') expect(answered.operation.setupReview).toBeUndefined();
     }
     expect(await launching).toMatchObject({ ok: true, result: { kind: 'plugin_services.result_v1' } });
     expect(h.trustWrites()).toBe(choice === 'untilChanged' ? 2 : 1);
