@@ -709,7 +709,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 if (renewed?.kind !== 'broker_delivery' || !renewed.brokerDeliveryReview) throw new Error('Expected the renewed report');
                 const review = await readHostedDataViewBrokerReview(custody.broker, renewed.brokerDelivery, renewed.brokerDeliveryReview,
                     { ...identity, artifactId, target });
-                expect(review.delivery.credential.resourceRevision).toBe(2);
+                expect(review.delivery.credential?.resourceRevision).toBe(2);
                 const next = await runDue(renewed.brokerDelivery, nextDue);
                 expect(next.json(), next.body).toMatchObject({ ok: true });
                 expect(sends).toEqual([initialToken, replacementToken]);
