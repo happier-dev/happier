@@ -497,18 +497,22 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                     if (crossAccount) throw new ManagedMachineError(WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER);
                     if (homeFunding || escrowCopy?.content.funding?.kind === 'home') throw new ManagedMachineError('acquisition_disabled');
                 }
+                const signedPlainRental = brokerRental !== undefined && brokerRental.input.renterEncryptionPublicKey === undefined
+                    && requester?.encryptionMode === 'plain' && presetContent.content.t === 'plain';
                 if (homeFunding && (!params.homeCreation || params.homeCreation.required || params.hostedPreset
                     || params.homeCreation.agentStart || request.continuationPresent || request.acquisitionMode || request.reuseIdle
                     || controller || selected.preset.controllerPoolId || reuse
                     || selected.preset.owner.kind !== 'account' || selected.custodianAccountId !== params.requesterAccountId
-                    || requester?.encryptionMode !== 'e2ee' || presetContent.content.t !== 'encrypted'
+                    || (!signedPlainRental && (requester?.encryptionMode !== 'e2ee' || presetContent.content.t !== 'encrypted'))
                     || request.input.presetContentOverride || request.input.retention !== undefined
                     || request.input.wakeOnAcceptedMessage !== undefined || request.input.creationScopeRetention !== undefined)) {
                     throw new ManagedMachineError('acquisition_disabled');
                 }
                 const plainContent = (params.hostedPreset || params.homeCreation) && presetContent.content.t === 'plain'
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
-                const plainHomeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
+                if (signedPlainRental && (!homeFunding || plainContent?.t !== 'plain'
+                    || !sameManagedInput(plainContent.v.funding, homeFunding))) throw new ManagedMachineError('request_conflict');
+                const plainHomeCreation = !brokerRental && !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
                     && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
                     ? { pending: true as const, ...(params.homeCreation.agentStart
                         ? { agentStart: projectNativeJsonValueForTransport(workflowComputer && runStart
@@ -551,7 +555,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 }
                 const hostedContent = params.hostedPreset || plainHomeCreation ? plainContent : undefined;
                 // Nobody else makes a computer the Home provides, and it can't finish one for an encrypted Account.
-                if (!hostedContent) requireControllerPresetFunding(presetContent.content);
+                if (!hostedContent && !brokerRental) requireControllerPresetFunding(presetContent.content);
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
                 const homeProvided = homeFunding ?? (!privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined);
                 if (homeProvided && !homeFunding && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');

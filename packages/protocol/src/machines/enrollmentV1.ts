@@ -246,14 +246,16 @@ export const ManagedBrokerRentalEnrollmentActionV1Schema = lazyZodSchema(() => z
     z.strictObject({ kind: z.literal('prepare') }),
     z.strictObject({ kind: z.literal('issue'), installationBinding: MachineInstallationBindingV1Schema,
       installationKeySelfBindingV1: MachineInstallationKeySelfBindingV1Schema }),
+    z.strictObject({ kind: z.literal('issue-machine-plain'), installation: MachineInstallationPublicFactsV1Schema }),
     z.strictObject({ kind: z.literal('complete'), registration: ManagedSealedBootstrapRegistrationV1Schema }),
   ]),
 }));
 export type ManagedBrokerRentalEnrollmentActionV1 = z.infer<typeof ManagedBrokerRentalEnrollmentActionV1Schema>;
 
-export const ManagedBrokerRentalEnrollmentContextV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('machine'), accountBinding: AccountPqCurrentBindingProofSchema,
-}));
+export const ManagedBrokerRentalEnrollmentContextV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('machine'), accountBinding: AccountPqCurrentBindingProofSchema }),
+  z.strictObject({ kind: z.literal('machine-plain') }),
+]));
 export const ManagedBrokerRentalEnrollmentCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   token: id(), expiresAt: z.int().check(z.positive()),
 }));

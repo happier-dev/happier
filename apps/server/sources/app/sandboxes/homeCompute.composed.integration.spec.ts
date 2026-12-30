@@ -240,11 +240,12 @@ it('refuses a rental signed by a key outside the present Account before any Home
     }
 }, 60_000);
 
-it('reissues one restricted sign-in for the same rental and retires the prior enrollment credential', async () => {
+it.each(['e2ee', 'plain'] as const)('reissues one restricted sign-in for the same %s rental and retires the prior enrollment credential', async mode => {
     const seed = 49;
-    const { accountId, currentRecipient, rotatedRoot } = await createRotatedE2eeAccount({ seed });
+    const encryptedAccount = mode === 'e2ee' ? await createRotatedE2eeAccount({ seed }) : null;
+    const accountId = encryptedAccount?.accountId ?? (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
     const current = await inTx(tx => readCurrentAccountPqBindingInTx(tx, accountId));
-    if (!current) throw new Error('Expected the Account binding');
+    if (encryptedAccount && !current) throw new Error('Expected the Account binding');
     const presetId = randomUUID();
     const managedId = randomUUID();
     const operationId = randomUUID();
@@ -261,7 +262,8 @@ it('reissues one restricted sign-in for the same rental and retires the prior en
         const entryDigest = randomBytes(32).toString('base64url');
         const input = {
             kind: 'rental-start', entries: [{ entryDigest, providerId: 'first' }],
-            renterSigningPublicKey: current.binding.mlDsa65Pk, renterEncryptionPublicKey: current.binding.xWingDraft11Pk, funding: { kind: 'home', size: 'small' },
+            renterSigningPublicKey: current?.binding.mlDsa65Pk ?? Buffer.from(await deriveAccountMlDsa65PublicKey(ownerSeed)).toString('base64url'),
+            ...(current ? { renterEncryptionPublicKey: current.binding.xWingDraft11Pk } : {}), funding: { kind: 'home', size: 'small' },
             retention: { kind: 'run', endsAt }, sealedOperand,
             home: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
                 endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
@@ -277,9 +279,13 @@ it('reissues one restricted sign-in for the same rental and retires the prior en
         const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
             ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
         }));
-        const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee', content,
-            recipientCensus: census.recipients, randomBytes, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey } });
-        const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] });
+        const launch = encryptedAccount
+            ? await (async () => {
+                const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee', content,
+                    recipientCensus: census.recipients, randomBytes, actor: { accountId, readXWingPublicKey: async () => encryptedAccount.currentRecipient.publicKey } });
+                return storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] });
+            })()
+            : storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: { t: 'plain', v: content }, recipients: [] });
         // Pre-existing Home admission and receipt are the input to this enrollment-owner contract.
         await db.managedMachine.create({ data: {
             id: managedId, homeId, custodianAccountId: accountId, presetId, presetRevision: 1, admittedActionRequestId: operationId,
@@ -294,18 +300,22 @@ it('reissues one restricted sign-in for the same rental and retires the prior en
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
         const installationPublicKey = tweetnacl.sign.keyPair().publicKey;
         const scope = { homeId, accountId, machineId, installationId };
-        const installationBinding = await signMachineInstallationBindingV1({
-            payload: { v: 1, ...scope, installationEd25519Pk: Buffer.from(installationPublicKey).toString('base64url'),
-                installationXWingPk: Buffer.from(guest.publicKey).toString('base64url') },
+        const installation = { installationId, installationEd25519Pk: Buffer.from(installationPublicKey).toString('base64url'),
+            installationXWingPk: Buffer.from(guest.publicKey).toString('base64url') };
+        const installationBinding = current ? await signMachineInstallationBindingV1({
+            payload: { v: 1, ...scope, ...installation },
             recoverySecret: ownerSecret, accountMlDsa65Pk: current.binding.mlDsa65Pk, randomBytes,
-        });
-        if (!installationBinding) throw new Error('Expected signed restricted installation');
-        const installationKeySelfBindingV1 = sealMachineInstallationKeySelfBindingV1({
-            target: { ...scope, installationPublicKey, installationXWingPublicKey: guest.publicKey },
-            contentRoot: rotatedRoot, restricted: true, randomBytes,
-        });
+        }) : null;
+        const issuePlain = { kind: 'issue-machine-plain', installation };
+        const issuance = encryptedAccount ? {
+            kind: 'issue', installationBinding,
+            installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+                target: { ...scope, installationPublicKey, installationXWingPublicKey: guest.publicKey },
+                contentRoot: encryptedAccount.rotatedRoot, restricted: true, randomBytes,
+            }),
+        } : issuePlain;
         const correlation = { homeId, managedId, requestId: operationId, expectedIntentRevision: 0 };
-        const issue = async () => {
+        const issue = async (brokerRentalEnrollment = issuance) => {
             const token = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
             const app = createAuthenticatedTestApp({ authentication: 'real' });
             try {
@@ -313,18 +323,27 @@ it('reissues one restricted sign-in for the same rental and retires the prior en
                 await app.ready();
                 const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/enrollment-context',
                     headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' },
-                    payload: { ...correlation, brokerRentalEnrollment: { kind: 'issue', installationBinding, installationKeySelfBindingV1 } } });
-                expect(response.statusCode, response.body).toBe(200);
-                return ManagedBrokerRentalEnrollmentCredentialV1Schema.parse(response.json());
+                    payload: { ...correlation, brokerRentalEnrollment } });
+                return { status: response.statusCode, body: response.json() };
             } finally {
                 await app.close();
             }
         };
+        if (mode === 'e2ee') {
+            const mismatched = await issue(issuePlain);
+            expect(mismatched.status).toBe(403);
+            expect(mismatched.body.code).toBe('permission_denied');
+        }
+        const issueCredential = async () => {
+            const response = await issue();
+            expect(response.status, response.status === 200 ? undefined : response.body.code).toBe(200);
+            return ManagedBrokerRentalEnrollmentCredentialV1Schema.parse(response.body);
+        };
         const verify = (token: string) => auth.verifyTokenDisposition(token, { allowLegacyHome: false });
-        const first = await issue();
+        const first = await issueCredential();
         const firstAuth = await verify(first.token);
         if (firstAuth.status !== 'verified' || !firstAuth.credential.signIn) throw new Error('Expected verified initial enrollment sign-in');
-        const second = await issue();
+        const second = await issueCredential();
         const secondAuth = await verify(second.token);
         if (secondAuth.status !== 'verified' || !secondAuth.credential.signIn) throw new Error('Expected verified replacement sign-in');
         await expect(verify(first.token)).resolves.toEqual({ status: 'invalid' });
@@ -333,9 +352,17 @@ it('reissues one restricted sign-in for the same rental and retires the prior en
             homeId, machineId, installationId, managedEnrollment: { managedId, requestId: operationId },
         } });
         await db.machine.create({ data: { id: machineId, accountId, installationId, installationPublicKey: Buffer.from(installationPublicKey),
-            installationBinding, accessClass: 'restricted', metadata: '', metadataVersion: 1 } });
+            ...(installationBinding ? { installationBinding } : {}),
+            installationXWingPublicKey: Buffer.from(guest.publicKey), accessClass: 'restricted', metadata: '', metadataVersion: 1 } });
         const link = (signInId: string) => inTx(tx => linkManagedEnrollmentInTx(tx, correlation, accountId, machineId, undefined, signInId));
         await expect(link(firstAuth.credential.signIn.id)).rejects.toMatchObject({ code: 'enrollment_retired' });
+        if (mode === 'plain') {
+            await db.machine.update({ where: { id: machineId }, data: { accessClass: 'full' } });
+            await expect(link(secondAuth.credential.signIn.id)).rejects.toMatchObject({ code: 'enrollment_retired' });
+            await db.machine.update({ where: { id: machineId }, data: { accessClass: 'restricted', installationXWingPublicKey: null } });
+            await expect(link(secondAuth.credential.signIn.id)).rejects.toMatchObject({ code: 'enrollment_retired' });
+            await db.machine.update({ where: { id: machineId }, data: { installationXWingPublicKey: Buffer.from(guest.publicKey) } });
+        }
         await expect(link(secondAuth.credential.signIn.id)).resolves.toBeUndefined();
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId }, select: { enrolledMachineId: true } }))
             .toEqual({ enrolledMachineId: machineId });
@@ -344,7 +371,7 @@ it('reissues one restricted sign-in for the same rental and retires the prior en
         guest.secretKey.fill(0);
         ownerSecret.fill(0);
         ownerSeed.fill(0);
-        rotatedRoot.fill(0);
+        encryptedAccount?.rotatedRoot.fill(0);
     }
 }, 60_000);
 

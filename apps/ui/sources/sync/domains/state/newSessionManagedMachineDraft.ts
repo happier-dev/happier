@@ -55,9 +55,8 @@ type OriginPreset = ManagedMachinePresetAcquireOriginV1 & Pick<ManagedMachinePre
     & { recipientProjection?: ManagedMachinePresetRecipientProjectionV1 };
 
 /** What the start of a computer keeps from the Preset it was opened from. */
-export function managedMachinePresetOrigin(preset: OriginPreset, directHomeRental = false): ManagedMachinePresetAcquireOriginDraft {
-    // Only the interactive rental passes opened funding to a Home that cannot read the encrypted preset.
-    const encryptedFunding = directHomeRental && preset.contentEncryptionMode === 'e2ee' && preset.owner.kind === 'account'
+export function managedMachinePresetOrigin(preset: OriginPreset, directHomeRental = false, plainBrokerOffer = false): ManagedMachinePresetAcquireOriginDraft {
+    const pressedFunding = directHomeRental && (preset.contentEncryptionMode === 'e2ee' || plainBrokerOffer) && preset.owner.kind === 'account'
         && !preset.controller && !preset.controllerPoolId && !preset.launch && preset.funding?.kind === 'home'
         ? preset.funding : undefined;
     return { id: preset.id, homeId: preset.homeId, revision: preset.revision,
@@ -65,7 +64,7 @@ export function managedMachinePresetOrigin(preset: OriginPreset, directHomeRenta
         retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage,
         ...(preset.teamAcquireDelegated ? { teamAcquireDelegated: true as const } : {}),
         ...(preset.contentEncryptionMode === 'e2ee' ? { recipientEnvelope: preset.recipientProjection?.recipientEnvelope } : {}),
-        ...(encryptedFunding ? { homeCreates: true as const, homeFunding: encryptedFunding }
+        ...(pressedFunding ? { homeCreates: true as const, homeFunding: pressedFunding }
             : isHomeManagedPreset(preset) && canHomeCreateFromPresetContentV1(preset) ? { homeCreates: true as const } : {}) };
 }
 

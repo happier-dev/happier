@@ -1684,7 +1684,7 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
             id: true,
             accountId: true,
             installationId: true,
-            ...(brokerRental ? { installationBinding: true } : {}),
+            ...(brokerRental ? { installationBinding: true, installationPublicKey: true, installationXWingPublicKey: true, accessClass: true } : {}),
             revokedAt: true,
             replacedByMachineId: true,
         },
@@ -1700,8 +1700,18 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
     if (brokerRental) {
         const enrollment = admitted.brokerRentalEnrollment;
         if (!enrollment || enrollment.signInId !== signInId || input.requestId !== row.admittedActionRequestId
-            || (!row.enrolledMachineId && enrollment.expiresAt <= Date.now())
-            || !sameManagedInput(machine.installationBinding, enrollment.installationBinding)) {
+            || (!row.enrolledMachineId && enrollment.expiresAt <= Date.now())) {
+            throw new ManagedMachineError('enrollment_retired');
+        }
+        if ('installation' in enrollment) {
+            const expected = enrollment.installation;
+            if (machine.accessClass !== 'restricted' || machine.installationBinding || machine.id !== expected.machineId
+                || machine.installationId !== expected.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey
+                || Buffer.from(machine.installationPublicKey).toString('base64url') !== expected.installationEd25519Pk
+                || Buffer.from(machine.installationXWingPublicKey).toString('base64url') !== expected.installationXWingPk) {
+                throw new ManagedMachineError('enrollment_retired');
+            }
+        } else if (!sameManagedInput(machine.installationBinding, enrollment.installationBinding)) {
             throw new ManagedMachineError('enrollment_retired');
         }
     }

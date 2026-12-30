@@ -42,14 +42,17 @@ export async function prepareInstalledUiBrokerRentalStart(authority: InstalledBr
     providers: Providers;
     operationId: string;
     funding: Funding;
-    renterEncryptionPublicKey: string;
+    renterEncryptionPublicKey?: string;
     requesterSessionId?: BrokerPressV1['requester']['sessionId'];
     retention?: BrokerRentalRetentionV1;
     workflow?: BrokerRentalWorkflowStartV1;
     presetLaunch?: BrokerRentalPresetLaunchV1;
 }>): Promise<BrokerJobV1 | null> {
     const { pin, home, providers, operationId, funding } = input;
-    if (authority.encryptionMode !== 'e2ee' || home.homeServerIdentityId !== pin.homeId) return null;
+    const plain = authority.encryptionMode === 'plain';
+    if (home.homeServerIdentityId !== pin.homeId
+        || (plain ? input.renterEncryptionPublicKey !== undefined || Boolean(input.workflow) || input.retention?.kind === 'run'
+            : authority.encryptionMode !== 'e2ee' || !input.renterEncryptionPublicKey)) return null;
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
         if (homeId !== pin.homeId) return null;
         const { accountId } = authority;
@@ -86,7 +89,8 @@ export async function prepareInstalledUiBrokerRentalStart(authority: InstalledBr
                 value: { answerKey: encodeBase64(answerKey, 'base64url'), ...(launch ? { presetLaunch: launch } : {}) }, randomBytes: getRandomBytes });
             const start = BrokerRentalStartV1Schema.safeParse({
                 kind: 'rental-start', entries, renterSigningPublicKey,
-                renterEncryptionPublicKey: input.renterEncryptionPublicKey, funding, home, sealedOperand, ...(input.workflow ? { workflow: input.workflow } : {}), retention: desired.kind === 'computer'
+                ...(input.renterEncryptionPublicKey ? { renterEncryptionPublicKey: input.renterEncryptionPublicKey } : {}),
+                funding, home, sealedOperand, ...(input.workflow ? { workflow: input.workflow } : {}), retention: desired.kind === 'computer'
                     ? { kind: 'computer', storageMs: duration } : { kind: 'run', endsAt: issuedAt + duration },
             });
             if (!start.success) return null;
@@ -166,14 +170,16 @@ export async function prepareUiBrokerRentalStart({ account, funding, operationId
         || new URL(home.canonicalServerUrl).origin !== new URL(bound.pin.homeOrigin).origin) {
         throw new ManagedMachineControllerError('provider_unavailable');
     }
-    const encryptionPublicKey = renterEncryptionPublicKey ?? (await requireTerminalRecoveryDeviceForRental({
+    const authority = await bound.authority();
+    const encryptionPublicKey = authority.encryptionMode === 'plain' ? undefined
+        : renterEncryptionPublicKey ?? (await requireTerminalRecoveryDeviceForRental({
         credentials: account.credentials, homeId: bound.pin.homeId,
         readCurrentness: () => readAccountResourceSealCurrentness({
             request: account.request, homeId: bound.pin.homeId, accountId: account.accountId, signal,
             assertCurrent: account.assertCurrent,
         }),
     })).xWingDraft11Pk;
-    const job = await prepareInstalledUiBrokerRentalStart(await bound.authority(), {
+    const job = await prepareInstalledUiBrokerRentalStart(authority, {
         pin: { ...bound.pin, rentalReceiptPublicKey }, home, providers, operationId, funding, renterEncryptionPublicKey: encryptionPublicKey, requesterSessionId, retention, workflow, presetLaunch,
     });
     if (job) return job;
@@ -187,7 +193,9 @@ export async function openInstalledUiBrokerRentalReceipt(authority: InstalledBro
     managedId: string;
 }>) {
     const job = BrokerJobV1Schema.safeParse(input.job);
-    if (!job.success || authority.encryptionMode !== 'e2ee') return null;
+    if (!job.success) return null;
+    const start = BrokerRentalStartV1Schema.safeParse(job.data.input);
+    if (!start.success || (start.data.renterEncryptionPublicKey ? 'e2ee' : 'plain') !== authority.encryptionMode) return null;
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
         if (homeId !== input.pin.homeId) return null;
         const { accountId } = authority;

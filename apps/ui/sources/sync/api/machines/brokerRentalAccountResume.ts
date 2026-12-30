@@ -1,6 +1,5 @@
 import { MANAGED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 
-import { hasActiveTerminalRecoveryKey } from '@/auth/terminal/resolveProvisioningMaterial';
 import { log } from '@/log';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -15,7 +14,7 @@ export async function resumeUiBrokerRentals(scope: ServerAccountScope, managedId
     try {
         const { serverIdentityId: homeId } = account;
         const broker = bindUiBrokerAccountCustody(account);
-        if (!homeId || !broker?.pin.rentalReceiptPublicKey || !hasActiveTerminalRecoveryKey(account.credentials)) return;
+        if (!homeId || !broker?.pin.rentalReceiptPublicKey) return;
         if (!managedIds) {
             const { machines } = await createManagedMachineActionClient({ request: account.request }).execute(
                 MANAGED_LIST_ACTION_ID_V1, { homeId });

@@ -64,7 +64,8 @@ export async function reviseManagedMachinePresetSelection(draft: ManagedMachineS
     preset: OpenedManagedMachinePresetV1, scope: ServerAccountScope): Promise<ManagedMachineSelectionDraft | null> {
     if (draft.selection.kind !== 'preset' || !draft.presetContentOverride || !draft.presetOrigin || preset.archivedAt !== undefined) return null;
     const { revision: _previousRevision, name: _previousName, recipientEnvelope, ...previousOrigin } = draft.presetOrigin;
-    const presetOrigin = managedMachinePresetOrigin(preset, previousOrigin.homeFunding !== undefined);
+    const hadPressedFunding = previousOrigin.homeFunding !== undefined;
+    const presetOrigin = managedMachinePresetOrigin(preset, hadPressedFunding, hadPressedFunding);
     const { revision: _revision, recipientEnvelope: _currentEnvelope, ...currentOrigin } = presetOrigin;
     if (!sameStrictJsonValue(previousOrigin, currentOrigin, { omitUndefinedObjectMembers: true })) return null;
 

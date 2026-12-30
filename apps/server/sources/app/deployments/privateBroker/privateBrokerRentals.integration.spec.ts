@@ -386,7 +386,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         }
         const start = async (digest: string = entryDigest, renterAccount = renter, storageMs?: number, withdrawalPublicKey?: string,
             status = 200, nextDigest?: string, explicit?: { digest: string; launch: BrokerRentalPresetLaunchV1 },
-            options: { providerId?: string; teamId?: string } = {}) => {
+            options: { providerId?: string; teamId?: string; plain?: boolean } = {}) => {
             const { providerId = 'operator-boat', teamId } = options;
             const operationId = randomUUID();
             const answerKey = randomBytes(32);
@@ -400,7 +400,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 kind: 'rental-start', entries: [digest, ...(nextDigest ? [nextDigest] : [])].map(entryDigest => ({
                     entryDigest, providerId, ...(explicit ? { presetLaunchDigest: explicit.digest } : {}),
                 })),
-                renterSigningPublicKey: renterAccount.publicKey, renterEncryptionPublicKey: encodeBase64(wrapping.publicKey, 'base64url'),
+                renterSigningPublicKey: renterAccount.publicKey,
+                ...(options.plain ? {} : { renterEncryptionPublicKey: encodeBase64(wrapping.publicKey, 'base64url') }),
                 ...(withdrawalPublicKey ? { withdrawalPublicKey } : {}),
                 funding: { kind: 'home', size: 'small' as const, ...(teamId ? { teamId } : {}) },
                 retention: storageMs === undefined ? { kind: 'run' as const, endsAt: lease.expiresAt.getTime() }
@@ -1176,10 +1177,10 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         } });
         expect(deletionKeys.slice(beforeAuthorizedDeletion)).toEqual(['Bearer key-of-withdrawing-owner', 'Bearer key-of-withdrawing-owner']);
 
-        const verifyTeamStart = async () => {
+        const verifyTeamStart = async (plain: boolean) => {
             const teamId = randomUUID();
-            const teamOwner = await account(182);
-            const teamMember = await account(88);
+            const teamOwner = await account(plain ? 183 : 182);
+            const teamMember = await account(plain ? 184 : 88);
             const teamEntry = await enroll(1, 'key-of-team-owner', teamOwner, {
                 ...header,
                 settings: { ...header.settings, rentalTeamId: teamId, rental: { ...header.settings.rental, authority: 'team' } },
@@ -1212,7 +1213,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             const beforeTeam = provider.state.created;
             const callsBeforeTeam = provider.calls.length;
             const tryTeam = (status: number, id = teamId) =>
-                start(teamEntry, teamMember, 300_000, undefined, status, undefined, undefined, { teamId: id });
+                start(teamEntry, teamMember, 300_000, undefined, status, undefined, undefined, { teamId: id, plain });
             expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
             await enrollPerson(false);
             expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
@@ -1239,7 +1240,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 { kind: 'rental-control', command: 'delete', managedIds: [allocated.managedId] }, [teamEntry], teamMember);
             expect(await (await toBroker(BROKER_JOBS_PATH_V1, deletion)).json()).toMatchObject({ ok: true });
         };
-        await verifyTeamStart();
+        await verifyTeamStart(false);
+        await verifyTeamStart(true);
     } finally {
         for (const close of closing.reverse()) await close();
     }

@@ -121,10 +121,12 @@ const machineDetailResponse = z.object({ machine: MachinePublishedRowWireV1Schem
 export async function readMachineActionBootstrap(params: Readonly<{
     request: MachineRowsRequest;
     machineId: string;
+    includeAccessClass?: true;
     signal?: AbortSignal;
 }>): Promise<MachinePublishedRowV1 | null> {
     const response = await params.request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
-        headers: { Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }, signal: params.signal,
+        headers: { Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+            ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}) }, signal: params.signal,
     }, {
         requestOrigin: { owner: 'machine-rows', purpose: 'read-machine-rows',
             callSite: 'sync/api/machines/machineRowsApi.ts#readMachineActionBootstrap' },

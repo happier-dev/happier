@@ -344,9 +344,8 @@ async function readUiManagedAcquirePreset(params: UiManagedAcquireParams, select
     return preset;
 }
 
-async function requireUiPrivateCreationSetup(params: UiManagedAcquireParams, input: UiManagedPresetAcquireInput) {
+async function requireUiPrivateCreationSetup(params: UiManagedAcquireParams, input: UiManagedPresetAcquireInput, preset: ManagedMachinePresetV1) {
     const { account, signal } = params;
-    const preset = await readUiManagedAcquirePreset(params, input.selection);
     if (preset.contentEncryptionMode !== 'e2ee' || preset.content.t !== 'encrypted') throw new ManagedMachineControllerError('account_mode_mismatch');
     const custody = await captureManagedMachinePresetCustodyV1({ account, resourceMode: preset.contentEncryptionMode, signal });
     if (!custody) throw new ManagedMachineControllerError('content_unavailable');
@@ -395,16 +394,19 @@ async function admitUiHomeCreation(params: UiManagedAcquireParams): Promise<Read
     let pressedInput = input;
     if (input.homeFunding) {
         const { account, signal } = params;
-        let renterEncryptionPublicKey: string;
+        const preset = await readUiManagedAcquirePreset(params, input.selection);
+        const plain = preset.contentEncryptionMode === 'plain';
+        let renterEncryptionPublicKey: string | undefined;
         try {
-            const binding = await requireTerminalRecoveryDeviceForRental({
-                credentials: account.credentials, homeId: input.selection.homeId,
-                readCurrentness: () => readAccountResourceSealCurrentness({
-                    request: account.request, homeId: input.selection.homeId, accountId: account.accountId, signal,
-                    assertCurrent: account.assertCurrent,
-                }),
-            });
-            renterEncryptionPublicKey = binding.xWingDraft11Pk;
+            if (!plain) {
+                renterEncryptionPublicKey = (await requireTerminalRecoveryDeviceForRental({
+                    credentials: account.credentials, homeId: input.selection.homeId,
+                    readCurrentness: () => readAccountResourceSealCurrentness({
+                        request: account.request, homeId: input.selection.homeId, accountId: account.accountId, signal,
+                        assertCurrent: account.assertCurrent,
+                    }),
+                })).xWingDraft11Pk;
+            }
         } catch (error) {
             if (error instanceof AccountRecipientKeyUnavailableError || error instanceof PairingContentRelinkRequiredError
                 || error instanceof AccountEncryptionMaterialUnavailableError) {
@@ -412,11 +414,13 @@ async function admitUiHomeCreation(params: UiManagedAcquireParams): Promise<Read
             }
             throw error;
         }
-        const launch = await requireUiPrivateCreationSetup(params, input);
+        const launch = plain ? undefined : await requireUiPrivateCreationSetup(params, input, preset);
         if (!input.brokerRental && context.surface === 'ui' && isPresentUserHostInvocation(context)) {
             const job = await prepareUiBrokerRentalStart({ account, funding: input.homeFunding, operationId: params.requestId, renterEncryptionPublicKey, signal, launch });
             if (job) pressedInput = { ...input, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) };
         }
+        if (plain && pressedInput.brokerRental?.input.renterEncryptionPublicKey) throw new ManagedMachineControllerError('account_mode_mismatch');
+        if (plain && !pressedInput.brokerRental) throw new ManagedMachineControllerError('provider_unavailable');
         signal?.throwIfAborted();
         account.assertCurrent();
     }

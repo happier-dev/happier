@@ -56,10 +56,20 @@ export async function requireManagedBrokerRentalPress(input: Readonly<{
             .sort((left, right) => left.entryDigest < right.entryDigest ? -1 : 1))) {
         throw new ManagedMachineError('permission_denied');
     }
-    const account = await inReadSnapshot(tx => readCurrentAccountPqBindingInTx(tx, accountId));
-    if (!account || account.binding.mlDsa65Pk !== job.input.renterSigningPublicKey
-        || account.binding.xWingDraft11Pk !== job.input.renterEncryptionPublicKey
-        || !await verifyBrokerOwnerSignatureV1(account.binding.mlDsa65Pk, signature, createBrokerPressSigningInputV1(request))) {
+    const { renterSigningPublicKey, renterEncryptionPublicKey } = job.input;
+    const matchesRenterMode = renterEncryptionPublicKey === undefined
+        ? await inReadSnapshot(async tx => Boolean(await tx.account.findFirst({
+            where: { id: accountId, status: 'active', encryptionMode: 'plain' },
+            select: { id: true },
+        })), { singleStatementRead: true })
+        : await inReadSnapshot(async tx => {
+            const account = await readCurrentAccountPqBindingInTx(tx, accountId);
+            return account?.binding.mlDsa65Pk === renterSigningPublicKey
+                && account.binding.xWingDraft11Pk === renterEncryptionPublicKey;
+        });
+    // For Plain Accounts the Broker verifies this signer against the signed entry or member permission.
+    if (!matchesRenterMode
+        || !await verifyBrokerOwnerSignatureV1(renterSigningPublicKey, signature, createBrokerPressSigningInputV1(request))) {
         throw new ManagedMachineError('permission_denied');
     }
     const descriptor = await input.resolveHomeConnectionDescriptor?.();
@@ -148,34 +158,49 @@ export async function enrollManagedBrokerRental(input: Readonly<{
         return { row, job, answer: admitted.brokerRentalAnswer, enrollment: admitted.brokerRentalEnrollment };
     }
 
+    async function readEnrollmentContext(tx: Tx, job: RentalJob) {
+        const { renterEncryptionPublicKey, renterSigningPublicKey } = job.input;
+        if (!renterEncryptionPublicKey) {
+            const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
+            if (account?.encryptionMode !== 'plain') throw new ManagedMachineError('permission_denied');
+            return { kind: 'machine-plain' as const };
+        }
+        const account = await readCurrentAccountPqBindingInTx(tx, accountId);
+        if (!account || account.binding.xWingDraft11Pk !== renterEncryptionPublicKey
+            || account.binding.mlDsa65Pk !== renterSigningPublicKey) throw new ManagedMachineError('permission_denied');
+        return { kind: 'machine' as const, accountBinding: account.proof };
+    }
+
     if (action.kind === 'prepare') {
         return inReadSnapshot(async tx => {
-            const { row } = await readPending(tx);
+            const { row, job } = await readPending(tx);
             if (row.enrolledMachineId) throw new ManagedMachineError('enrollment_retired');
-            const account = await readCurrentAccountPqBindingInTx(tx, accountId);
-            if (!account) throw new ManagedMachineError('permission_denied');
-            return { kind: 'machine' as const, accountBinding: account.proof };
+            return readEnrollmentContext(tx, job);
         }, { transactionClass: 'managed-machine-broker-rental-context' });
     }
-    if (action.kind === 'issue') {
+    if (action.kind === 'issue' || action.kind === 'issue-machine-plain') {
         const deadline = await input.resolveEnrollmentExpiry();
         return inTx(async tx => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, 'serializing');
-            const { row, answer } = await readPending(tx);
+            const { row, job, answer } = await readPending(tx);
             if (row.enrolledMachineId) throw new ManagedMachineError('enrollment_retired');
-            const account = await readCurrentAccountPqBindingInTx(tx, accountId);
-            if (!account) throw new ManagedMachineError('permission_denied');
+            const context = await readEnrollmentContext(tx, job);
             const expiresAt = Math.min(deadline, answer.endsAt ?? deadline);
             if (expiresAt <= Date.now()) throw new ManagedMachineError('enrollment_retired');
-            return issueRestrictedBrokerRentalEnrollmentInTx(tx, { row, accountBinding: account.proof, expiresAt,
-                installationBinding: action.installationBinding, installationKeySelfBindingV1: action.installationKeySelfBindingV1 });
+            if (action.kind === 'issue-machine-plain' && context.kind === 'machine-plain') {
+                return issueRestrictedBrokerRentalEnrollmentInTx(tx, { row, expiresAt, ...action });
+            }
+            if (action.kind === 'issue' && context.kind === 'machine') {
+                return issueRestrictedBrokerRentalEnrollmentInTx(tx, { row, expiresAt, ...action, accountBinding: context.accountBinding });
+            }
+            throw new ManagedMachineError('permission_denied');
         }, { transactionClass: 'managed-machine-broker-rental-enrollment' });
     }
 
     const { registration } = action;
     const completion = await inReadSnapshot(async tx => {
         const { row, job, enrollment } = await readPending(tx);
-        const installation = enrollment?.installationBinding;
+        const installation = enrollment && ('installation' in enrollment ? enrollment.installation : enrollment.installationBinding);
         if (!enrollment || !installation || registration.homeId !== row.homeId || registration.managedId !== row.id
             || registration.operationId !== row.admittedActionRequestId || registration.expiresAt !== enrollment.expiresAt
             || registration.machineId !== installation.machineId || registration.installationId !== installation.installationId

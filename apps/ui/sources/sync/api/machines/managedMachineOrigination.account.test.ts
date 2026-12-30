@@ -381,16 +381,17 @@ describe('Account managed creation through the app Action executor', () => {
         const token = createAccountTokenForTests(accountId, { currentAccount: true });
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, readiness === 'keyless'
             ? { token } : { token, secret: encodeBase64(recoverySecret, 'base64url') });
-        const projection = readiness !== 'missing-pq' ? (await makeSignedAccountResourceRecipient({
+        const { projection: recipient } = await makeSignedAccountResourceRecipient({
             homeId, accountId, recoverySecret, pqSigningSeed: deriveAccountSigningSeedV2(readiness === 'different-signer'
                 ? new Uint8Array(32).fill(48) : recoverySecret),
-        })).projection : undefined;
+        });
+        const projection = readiness === 'missing-pq' ? undefined : recipient;
         const currentness = createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret });
         const selection = { kind: 'preset' as const, homeId, id: 'private-cloud-preset', revision: 1 };
         const classicalPublicKey = deriveBoxPublicKeyFromSeed(recoverySecret);
         const scriptSecret = { ref: 'happier:shared-secret:v1:setup-login', revision: 1 };
         const encryption = await createEncryptionFromAuthCredentials({ token, secret: encodeBase64(recoverySecret, 'base64url') });
-        const presetContent = projection && await sealManagedMachinePresetContentV1({
+        const presetContent = await sealManagedMachinePresetContentV1({
             mode: 'e2ee', presetId: selection.id, homeId,
             // Without the Account's own seal, whoever knows its public key could have made this content.
             actor: readiness === 'unproven-preset' || readiness === 'different-signer' ? null : { accountId,
@@ -411,7 +412,7 @@ describe('Account managed creation through the app Action executor', () => {
                 lastName: null, username: null, avatarUrl: null },
             readiness: { status: 'available', contentPublicKey: encodeBase64(classicalPublicKey),
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classicalPublicKey) }, envelopeStatus: 'missing',
-            ...projection }],
+            ...recipient }],
         });
         const preset = { id: selection.id, revision: selection.revision, homeId, owner: { kind: 'account', accountId },
             contentEncryptionMode: 'e2ee', ...presetContent };

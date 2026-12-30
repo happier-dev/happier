@@ -138,37 +138,45 @@ export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, inp
 /** A present Account approves one exact installation of its retained Broker rental. */
 export async function issueRestrictedBrokerRentalEnrollmentInTx(tx: Tx, input: Readonly<{
     row: StoredManagedMachine;
-    accountBinding: AccountPqCurrentBindingProof;
-    installationBinding: MachineInstallationBindingV1;
-    installationKeySelfBindingV1: string;
     expiresAt: number;
-}>) {
-    const { row, installationBinding, accountBinding, expiresAt } = input;
+} & (
+    { kind: 'issue'; accountBinding: AccountPqCurrentBindingProof; installationBinding: MachineInstallationBindingV1; installationKeySelfBindingV1: string }
+    | { kind: 'issue-machine-plain'; installation: MachineInstallationPublicFactsV1 }
+)>) {
+    const { row, expiresAt } = input;
     const { id: managedId, homeId, admittedActionRequestId: requestId, custodianAccountId: accountId } = row;
-    const { installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
+    const { installationId, installationEd25519Pk, installationXWingPk } = input.kind === 'issue' ? input.installationBinding : input.installation;
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
-    const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
-    if (!await verifyRestrictedMachineProof({ binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk })) {
+    const installation = { machineId, installationId, installationEd25519Pk, installationXWingPk };
+    if (input.kind === 'issue' && !await verifyRestrictedMachineProof({
+        binding: input.installationBinding,
+        expected: { v: 1, homeId, accountId, ...installation },
+        accountMlDsa65Pk: input.accountBinding.binding.mlDsa65Pk,
+    })) {
         throw new ManagedMachineError('permission_denied');
     }
     const admitted = readManagedAdmissionState(row.admittedInput);
     const previous = admitted.brokerRentalEnrollment;
     const rental = readManagedBrokerRental(admitted);
-    if (previous && (previous.installationBinding.machineId !== machineId
-        || previous.installationBinding.installationId !== installationId
-        || previous.installationBinding.installationEd25519Pk !== installationEd25519Pk
-        || previous.installationBinding.installationXWingPk !== installationXWingPk)) {
-        throw new ManagedMachineError('resource_mismatch');
+    if (previous) {
+        const previousPlain = 'installation' in previous;
+        const prior = previousPlain ? previous.installation : previous.installationBinding;
+        if (previousPlain !== (input.kind === 'issue-machine-plain') || prior.machineId !== machineId
+            || prior.installationId !== installationId || prior.installationEd25519Pk !== installationEd25519Pk
+            || prior.installationXWingPk !== installationXWingPk) throw new ManagedMachineError('resource_mismatch');
     }
     const { token, signInId } = await mintRestrictedControllerEnrollmentInTx(tx, {
-        homeId, accountId, managedId, requestId, installationBinding, armingGrantId: null, freshSignIn: true,
+        homeId, accountId, managedId, requestId, installationBinding: installation, armingGrantId: null, freshSignIn: true,
         ...(rental?.input.workflow ? { pressedWorkflow: true as const } : {}),
     });
+    const enrollment = { signInId, expiresAt };
     const updated = await tx.managedMachine.updateMany({
         where: { id: row.id, enrolledMachineId: null, intentRevision: row.intentRevision,
             admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
-        data: { admittedInput: { ...admitted, brokerRentalEnrollment: { signInId, expiresAt, installationBinding },
-            restrictedKeySelfBinding: { machineId, installationId, seal: input.installationKeySelfBindingV1 } } },
+        data: { admittedInput: { ...admitted, ...(input.kind === 'issue'
+            ? { brokerRentalEnrollment: { ...enrollment, installationBinding: input.installationBinding },
+                restrictedKeySelfBinding: { machineId, installationId, seal: input.installationKeySelfBindingV1 } }
+            : { brokerRentalEnrollment: { ...enrollment, installation } }) } },
     });
     if (updated.count !== 1) throw new ManagedMachineError('enrollment_retired');
     if (previous) await revokeAccountSignInInTx(tx, accountId, previous.signInId);

@@ -12,6 +12,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { prepareInstalledBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
 import type { AppConfig } from '@/sync/runtime/appConfig';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -50,7 +51,7 @@ function app(id: string, seed: number, signInId?: string) {
 const sshPreset = { provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' },
     schemaVersion: 1, choices: { image: 'chosen-image', region: 'fsn1', size: 'cx23' } };
 
-async function start(presetLaunch?: typeof sshPreset, approval: 'exact' | 'different' | 'own' = 'exact') {
+async function start(presetLaunch?: typeof sshPreset, approval: 'exact' | 'different' | 'own' = 'exact', plain = false) {
     const { prepareInstalledUiBrokerRentalStart } = await import('./brokerRentalAccountStart');
     const recipient = await createXWingDraft11Recipient(installationXWingSeed);
     const wrappingKey = { keyId: 'broker-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') };
@@ -60,12 +61,14 @@ async function start(presetLaunch?: typeof sshPreset, approval: 'exact' | 'diffe
     const home = HomeConnectionDescriptorV1Schema.parse({
         v: 1, revision: 1, homeServerIdentityId: homeId, canonicalServerUrl: homeOrigin, endpoints: [{ kind: 'https', url: homeOrigin }],
     });
+    const teamId = plain ? 'team-plain-rental' : undefined;
     const entries = await Promise.all(['boat', 'rail'].map(async (providerId, index) => {
         const enrollment = await prepareInstalledBrokerEntry(approval === 'own' ? app(accountId, 17) : app('operator', 38), {
             brokerId, wrappingKey,
             entry: { entryId: `d2a3d8e1-f208-4c7a-b32b-d924d08f8e9${index}`, entryVersion: 1,
                 ref: { service: { pluginId: 'happier.machine.boat', localId: 'boat-account' }, accountId: 'operator-boat' },
-                authenticationModeId: 'token', destination: null, settings: { rental: { authority: 'operator',
+                authenticationModeId: 'token', destination: null, settings: { ...(teamId ? { rentalTeamId: teamId } : {}),
+                    rental: { authority: teamId ? 'team' : 'operator',
                     ...(presetLaunch && approval !== 'own' ? { presetLaunches: [{ size: 'small',
                         digest: computeCanonicalDomainSeparatedDigest('happier:broker:rental-preset-launch:v1', [
                             createCanonicalJsonSigningInput(approval === 'different' ? { ...presetLaunch, choices: { ...presetLaunch.choices, image: 'owner-image' } } : presetLaunch),
@@ -77,12 +80,19 @@ async function start(presetLaunch?: typeof sshPreset, approval: 'exact' | 'diffe
         if (!enrollment) throw new Error('Operator entry failed');
         return { providerId, sizes: ['small' as const], entryDigest: enrollment.entryDigest, signedTerms: enrollment.signedEntry };
     }));
-    const first = app(accountId, 17);
+    const first = plain ? {
+        ...app(accountId, 17), encryptionMode: 'plain' as const,
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+    } : app(accountId, 17);
+    if (plain) {
+        const { withInstalledBrokerJobSigningSeed } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+        await withInstalledBrokerJobSigningSeed(first, true, async () => {});
+    }
     const job = await prepareInstalledUiBrokerRentalStart(first, { pin, home, providers: [...entries, { providerId: 'direct', sizes: ['small'] }], presetLaunch,
-        operationId, renterEncryptionPublicKey: wrappingKey.publicKey, funding: { kind: 'home', size: 'small' } });
+        operationId, ...(!plain ? { renterEncryptionPublicKey: wrappingKey.publicKey } : {}), funding: { kind: 'home', size: 'small', ...(teamId ? { teamId } : {}) } });
     if (!job) throw new Error('Rental Start was not signed');
     const body = BrokerRentalStartV1Schema.parse(job.input);
-    expect(body.renterEncryptionPublicKey).toBe(wrappingKey.publicKey);
+    expect(body.renterEncryptionPublicKey).toBe(plain ? undefined : wrappingKey.publicKey);
     const opened = await openXWingBoxV1WithPortableKem({
         envelope: decodeBase64(body.sealedOperand.ciphertext, 'base64url'),
         recipient, purpose: 'private-deployment-broker',
@@ -105,6 +115,66 @@ async function start(presetLaunch?: typeof sshPreset, approval: 'exact' | 'diffe
 }
 
 describe('person-pressed Broker rental', () => {
+    it('signs the Plain Team renter and leaves the encryption key out of the signed Start', async () => {
+        const { Platform } = await import('react-native');
+        const previousPlatform = Platform.OS;
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        Object.defineProperty(Platform, 'OS', { value: 'web' });
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+            Object.defineProperty(Platform, 'OS', { value: previousPlatform });
+        });
+        const { job, body } = await start(undefined, 'exact', true);
+        expect(job.press.request.requester).toEqual({ accountId, sessionId: null });
+        expect(body.funding.teamId).toBe('team-plain-rental');
+        expect(body).not.toHaveProperty('renterEncryptionPublicKey');
+    });
+
+    it('refuses a Plain Preset for an encrypted rental before sending Start', async () => {
+        const { restoreServerAccountForTest, configureConnectedServerSocketBoundary } =
+            await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { executeUiManagedAccountAcquire } = await import('./managedMachineAccountAcquire');
+        const { job, body } = await start();
+        const preset = createPlainManagedMachinePresetFixture({
+            id: 'my-preset', homeId, revision: 1, name: 'Reported Plain', launch: { ...sshPreset, name: 'Reported Plain' }, owner: { kind: 'account', accountId },
+        });
+        const actor = app(accountId, 17);
+        const secret = decodeBase64(actor.credentials.secret, 'base64url');
+        const { projection } = await makeSignedAccountResourceRecipient({ accountId, homeId, recoverySecret: secret,
+            pqSigningSeed: deriveAccountSigningSeedV2(secret) });
+        const currentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret }), ...projection };
+        const admissions: string[] = [];
+        const connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId,
+            credentials: actor.credentials, configureSocket: configureConnectedServerSocketBoundary,
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
+                if (path === '/v1/machines/managed/controller/admit') {
+                    admissions.push(path);
+                    return Response.json({ code: 'provider_unavailable' }, { status: 503 });
+                }
+                return null;
+            },
+        });
+        onTestFinished(() => connection.dispose());
+        const account = await captureLazyActionAccountContext(connection.serverId);
+        onTestFinished(() => account.dispose());
+        const input = {
+            selection: { kind: 'preset' as const, homeId, id: preset.id, revision: preset.revision },
+            homeFunding: body.funding, brokerRental: job,
+        };
+        const outcome = await executeUiManagedAccountAcquire({ account, requestId: operationId, presetSnapshot: preset, input,
+            context: { surface: 'ui', authority: 'present_user' },
+        }).catch((error: unknown) => error);
+        expect({ outcome, admissions }).toEqual({
+            outcome: expect.objectContaining({ code: 'account_mode_mismatch' }), admissions: [],
+        });
+    });
+
     it('sends the owner-approved preset choices only in the sealed operand of the signed rental', async () => {
         const { job, body, operand } = await start(sshPreset);
         expect(body.entries.every(entry => entry.presetLaunchDigest?.length === 43)).toBe(true);

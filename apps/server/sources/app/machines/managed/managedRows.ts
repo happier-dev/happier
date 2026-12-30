@@ -1,4 +1,4 @@
-import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV1Schema, MachineInstallationPublicFactsV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { HostedComputeRenewalRefusalSchema } from '@/app/sandboxes/homeComputeProviderStorage';
 import { BrokerRentalScheduledDeliveryV1Schema } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -192,14 +192,22 @@ const ManagedForegroundPairingBindingSchema = z.extend(
 const ManagedPairingBindingSchema = z.union([ManagedControllerPairingBindingSchema, ManagedForegroundPairingBindingSchema]);
 export type ManagedPairingBinding = z.infer<typeof ManagedPairingBindingSchema>;
 
+const BrokerRentalEnrollmentTiming = {
+    signInId: z.string().check(z.minLength(1)),
+    expiresAt: z.int().check(z.positive()),
+};
+const StoredBrokerRentalEnrollmentSchema = z.union([
+    z.strictObject({ ...BrokerRentalEnrollmentTiming, installationBinding: MachineInstallationBindingV1Schema }),
+    z.strictObject({
+        ...BrokerRentalEnrollmentTiming,
+        installation: z.strictObject({ ...MachineInstallationPublicFactsV1Schema.shape, machineId: z.string().check(z.minLength(1)) }),
+    }),
+]);
+
 const StoredManagedAdmissionSchema = z.strictObject({
     scheduledBrokerRental: z.optional(BrokerRentalScheduledDeliveryV1Schema),
     brokerRentalAnswer: z.optional(ManagedBrokerRentalAnswerV1Schema),
-    brokerRentalEnrollment: z.optional(z.strictObject({
-        signInId: z.string().check(z.minLength(1)),
-        expiresAt: z.int().check(z.positive()),
-        installationBinding: MachineInstallationBindingV1Schema,
-    })),
+    brokerRentalEnrollment: z.optional(StoredBrokerRentalEnrollmentSchema),
     privateProvisionBroker: z.optional(z.extend(StoredPrivateProvisionBrokerSchema, {
         receipt: z.optional(PrivateProvisionBrokerOperationReceiptV1Schema),
     })),

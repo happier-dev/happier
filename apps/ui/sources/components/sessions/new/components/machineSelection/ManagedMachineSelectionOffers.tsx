@@ -333,10 +333,12 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             if (!preset || !mounted.current || !binding.isCurrent()) return;
             input.onConfigure?.();
             if (input.onChoosePreset) { input.onChoosePreset(preset); return; }
+            const plainBrokerOffer = funding.teamId !== undefined && offer?.providers?.some(({ signedTerms, sizes }) =>
+                signedTerms?.entry.settings.rentalTeamId === funding.teamId && sizes?.includes(funding.size));
             input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
                 selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, ...(poolId ? { poolId } : {}) },
                 presetContentOverride: { content: preset.recipientProjection.content },
-                presetOrigin: { ...managedMachinePresetOrigin(preset, true), name: preset.name } }));
+                presetOrigin: { ...managedMachinePresetOrigin(preset, true, plainBrokerOffer), name: preset.name } }));
         } catch {
             if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
         } finally { making.current = false; }
