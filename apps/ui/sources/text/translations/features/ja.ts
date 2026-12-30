@@ -8142,6 +8142,7 @@ const ja: typeof en = {
         personSays: '自分で判断する',
         secondAgentChecks: '別のエージェントが確認する',
         answerNotSaved: 'その間に目標が変更されたため、回答は保存されませんでした。条件をもう一度読んで回答してください。',
+        measureByOwner: '新しく測定するものを追加できるのは、このセッションの所有者だけです。セッションのチャットで頼めば十分です。',
         scriptSays: ({ name }) => `スクリプト: ${name}`,
         commandSays: ({ name }) => `コマンド: ${name}`,
         serviceSays: ({ name }) => `${name} から読み取り`,

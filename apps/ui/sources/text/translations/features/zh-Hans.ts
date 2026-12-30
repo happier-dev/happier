@@ -8082,6 +8082,7 @@ const zhHans: typeof en = {
         personSays: '由我来判断',
         secondAgentChecks: '由另一个智能体检查',
         answerNotSaved: '目标在此期间已更改，因此你的回答未保存。请重新阅读条件后再回答。',
+        measureByOwner: '只有此会话的所有者可以添加新的测量内容。在会话聊天中告诉对方即可。',
         scriptSays: ({ name }) => `脚本：${name}`,
         commandSays: ({ name }) => `命令：${name}`,
         serviceSays: ({ name }) => `读取自 ${name}`,

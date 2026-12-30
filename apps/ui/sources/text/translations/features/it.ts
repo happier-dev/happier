@@ -8193,6 +8193,7 @@ const it: typeof en = {
         personSays: 'Lo dico io',
         secondAgentChecks: 'Lo controlla un secondo agente',
         answerNotSaved: 'L’obiettivo è cambiato nel frattempo, quindi la tua risposta non è stata salvata. Rileggi la condizione e rispondi.',
+        measureByOwner: 'Solo il proprietario di questa sessione può aggiungere qualcosa di nuovo da misurare. Basta chiederglielo nella chat della sessione.',
         scriptSays: ({ name }) => `Uno script: ${name}`,
         commandSays: ({ name }) => `Un comando: ${name}`,
         serviceSays: ({ name }) => `Letto da ${name}`,

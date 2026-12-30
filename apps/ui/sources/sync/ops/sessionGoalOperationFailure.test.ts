@@ -60,6 +60,14 @@ describe('resolveSessionGoalFailurePresentation', () => {
             .toEqual({ title: 't:common.error', message: 't:errors.actionTargetUnavailable' });
     });
 
+    it('says who can add a new measurement when a condition edit is refused', () => {
+        const refusal = { ok: false as const, error: 'permission_denied', errorCode: 'permission_denied' };
+        expect(resolveSessionGoalFailurePresentation(refusal, { conditionEdit: true })).toEqual({
+            title: 't:session.workState.notChangedTitle', message: 't:goalControl.conditions.measureByOwner' });
+        // Any other goal change keeps the general sentence.
+        expect(resolveSessionGoalFailurePresentation(refusal).message).toBe('t:errors.permissionDenied');
+    });
+
     it('says that the computer does not answer when the Action was refused for it', () => {
         const result = readGoalOperationResult({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable',
             details: { diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }, machineDisplayName: 'Studio' } });

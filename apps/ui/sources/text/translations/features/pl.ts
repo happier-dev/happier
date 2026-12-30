@@ -8209,6 +8209,7 @@ const pl: typeof en = {
         personSays: 'Stwierdzam to ja',
         secondAgentChecks: 'Sprawdza to drugi agent',
         answerNotSaved: 'Cel zmienił się w międzyczasie, więc odpowiedź nie została zapisana. Przeczytaj warunek jeszcze raz i odpowiedz.',
+        measureByOwner: 'Tylko właściciel tej sesji może dodać coś nowego do zmierzenia. Wystarczy poprosić go o to na czacie sesji.',
         scriptSays: ({ name }) => `Skrypt: ${name}`,
         commandSays: ({ name }) => `Polecenie: ${name}`,
         serviceSays: ({ name }) => `Odczyt z ${name}`,

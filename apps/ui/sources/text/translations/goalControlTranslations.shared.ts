@@ -64,6 +64,7 @@ export const en = {
         personSays: 'I say so myself',
         secondAgentChecks: 'A second agent checks it',
         answerNotSaved: 'The goal was changed in the meantime, so your answer wasn’t saved. Read the condition again and answer it.',
+        measureByOwner: 'Only the owner of this Session can add something new to measure. Asking them in its chat is enough.',
         scriptSays: ({ name }: { name: string }) => `A script: ${name}`,
         commandSays: ({ name }: { name: string }) => `A command: ${name}`,
         serviceSays: ({ name }: { name: string }) => `Read from ${name}`,

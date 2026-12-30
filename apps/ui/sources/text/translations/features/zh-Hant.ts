@@ -8103,6 +8103,7 @@ const zhHant: typeof en = {
         personSays: '由我來判斷',
         secondAgentChecks: '由另一個代理檢查',
         answerNotSaved: '目標在此期間已變更，因此你的回答未儲存。請重新閱讀條件後再回答。',
+        measureByOwner: '只有此工作階段的擁有者可以新增要測量的內容。在工作階段的聊天中告訴對方即可。',
         scriptSays: ({ name }) => `指令碼：${name}`,
         commandSays: ({ name }) => `命令：${name}`,
         serviceSays: ({ name }) => `讀取自 ${name}`,

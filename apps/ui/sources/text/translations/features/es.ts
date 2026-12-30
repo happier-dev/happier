@@ -8080,6 +8080,7 @@ const es: typeof en = {
         personSays: 'Lo digo yo',
         secondAgentChecks: 'Lo comprueba un segundo agente',
         answerNotSaved: 'El objetivo cambió mientras tanto, así que tu respuesta no se guardó. Lee la condición de nuevo y responde.',
+        measureByOwner: 'Solo el propietario de esta sesión puede añadir algo nuevo que medir. Basta con pedírselo en el chat de la sesión.',
         scriptSays: ({ name }) => `Un script: ${name}`,
         commandSays: ({ name }) => `Un comando: ${name}`,
         serviceSays: ({ name }) => `Leído de ${name}`,

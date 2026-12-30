@@ -8185,6 +8185,7 @@ const ca: typeof en = {
         personSays: 'Ho dic jo',
         secondAgentChecks: 'Ho comprova un segon agent',
         answerNotSaved: 'L’objectiu ha canviat mentrestant i la resposta no s’ha desat. Torna a llegir la condició i respon.',
+        measureByOwner: 'Només el propietari d’aquesta sessió pot afegir una cosa nova per mesurar. N’hi ha prou amb demanar-l’hi al xat de la sessió.',
         scriptSays: ({ name }) => `Un script: ${name}`,
         commandSays: ({ name }) => `Una ordre: ${name}`,
         serviceSays: ({ name }) => `Llegit de ${name}`,

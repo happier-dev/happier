@@ -8218,6 +8218,7 @@ const fr: typeof en = {
         personSays: 'Je le dis moi-même',
         secondAgentChecks: 'Un second agent le vérifie',
         answerNotSaved: 'L’objectif a changé entre-temps, votre réponse n’a donc pas été enregistrée. Relisez la condition et répondez.',
+        measureByOwner: 'Seul le propriétaire de cette session peut ajouter une nouvelle mesure. Il suffit de le lui demander dans la conversation de la session.',
         scriptSays: ({ name }) => `Un script : ${name}`,
         commandSays: ({ name }) => `Une commande : ${name}`,
         serviceSays: ({ name }) => `Lu depuis ${name}`,

@@ -8179,6 +8179,7 @@ const pt: typeof en = {
         personSays: 'Eu mesmo digo',
         secondAgentChecks: 'Um segundo agente verifica',
         answerNotSaved: 'O objetivo mudou nesse meio-tempo, por isso sua resposta não foi salva. Leia a condição de novo e responda.',
+        measureByOwner: 'Só o proprietário desta sessão pode adicionar algo novo para medir. Basta pedir a ele no chat da sessão.',
         scriptSays: ({ name }) => `Um script: ${name}`,
         commandSays: ({ name }) => `Um comando: ${name}`,
         serviceSays: ({ name }) => `Lido de ${name}`,

@@ -114,6 +114,13 @@ export function resolveSessionGoalFailurePresentation(
             message: t('goalControl.conditions.changedMeanwhile'),
         };
     }
+    // Whoever may edit the Goal keeps what it measures; only the Session's owner brings in something new.
+    if (options?.conditionEdit === true && result.errorCode === 'permission_denied') {
+        return {
+            title: t('session.workState.notChangedTitle'),
+            message: t('goalControl.conditions.measureByOwner'),
+        };
+    }
     if (result.errorCode && GOAL_CHANGE_UNSUPPORTED_ERROR_CODES.has(result.errorCode)) {
         return {
             title: t('session.workState.notChangedTitle'),
