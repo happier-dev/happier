@@ -113,6 +113,26 @@ describe('ArtifactHtmlBody', () => {
         expect(said.at(-1)).toBeUndefined();
     });
 
+    it('goes back to the page when its full screen copy does not arrive', async () => {
+        setPlatform('web');
+        let openFullScreen: (() => void) | null = null;
+        const screen = await renderBody(<ArtifactBodyActionsProvider value={actions => { openFullScreen = actions?.openFullScreen ?? null; }}>
+            <ArtifactHtmlBody {...props} readPreview={async () => preview} />
+        </ArtifactBodyActionsProvider>);
+        const { frame } = await openGuest(screen);
+        await act(async () => openFullScreen?.());
+        await act(async () => screen.tree.root.findAll(node => node.type === 'View' && typeof node.props.onLayout === 'function'
+            && node.parent !== null && screen.findByTestId('artifact:openedPage-screen') !== null)
+            .forEach(node => node.props.onLayout({ nativeEvent: { layout: { width: 900, height: 700 } } })));
+        const opened = screen.tree.root.findAllByType('iframe').find(candidate => candidate.props['data-testid'] === 'artifact:openedPage-frame');
+        expect(opened).toBeDefined();
+        await act(async () => { opened!.props.onError(); });
+        expect(screen.findByTestId('artifact:openedPage-screen')).toBeNull();
+        expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
+        expect(screen.tree.root.findAllByType('iframe').map(candidate => candidate.props.src)).toEqual([frame.props.src]);
+        await screen.unmount();
+    });
+
     it('shows a failed private read without mounting a guest', async () => {
         setPlatform('web');
         const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => { throw new Error('Private read unavailable'); }} />);

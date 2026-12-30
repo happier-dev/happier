@@ -76,7 +76,7 @@ export function ArtifactHtmlBody(props: Readonly<{
         {probe}
         {ready && opened ? <OpenedPage name={props.name} onClose={() => setOpened(false)}>
             {room => <HtmlDocumentFrame testID="artifact:openedPage" frameTestID="artifact:openedPage-frame" frameKey={key} title={props.name}
-                height={room} state={current} onError={() => { setOpened(false); fail(); }} failure={null} loading={null} />}
+                height={room} state={current} onError={() => setOpened(false)} failure={null} loading={null} />}
         </OpenedPage> : null}
         <View style={height === null ? styles.unseen : null}><HtmlDocumentFrame testID="artifact:htmlBody" frameTestID="artifact:htmlPreview" frameKey={key} title={props.name} height={height ?? most}
         state={current?.phase === 'ready' ? current : { phase: current?.phase ?? 'loading' }}

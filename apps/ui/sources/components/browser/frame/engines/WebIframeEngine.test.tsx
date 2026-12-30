@@ -144,6 +144,65 @@ describe('WebIframeEngine diagnostics wiring', () => {
             }), '*');
         } finally { await screen.unmount(); }
     });
+    it('reports a hosted page that never arrived, once, and never a healthy, closed or other page', async () => {
+        const host = installTestWindow();
+        Object.defineProperty(host, 'location', { value: new URL('https://app.example.test/') });
+        type Entry = Readonly<{ name: string; responseStatus: number | undefined }>;
+        const listOf = (entries: readonly Entry[]) => ({ getEntriesByName: (name: string) => entries.filter(entry => entry.name === name) });
+        const records: Entry[] = [];
+        const observers = new Set<(list: ReturnType<typeof listOf>) => void>();
+        vi.stubGlobal('PerformanceObserver', class {
+            constructor(private readonly tell: (list: ReturnType<typeof listOf>) => void) {}
+            observe(options: { buffered?: boolean }) { observers.add(this.tell); if (options.buffered && records.length > 0) this.tell(listOf(records)); }
+            disconnect() { observers.delete(this.tell); }
+        });
+        const open = async () => {
+            const onError = vi.fn();
+            const page = (html = '<p>letter</p>') => <WebIframeEngine title="Letter" html={html} sandbox="allow-scripts" onError={() => onError()} testID="hosted-page" />;
+            const screen = await renderScreen(page());
+            const readAddress = (): string => screen.findByType('iframe').props.src;
+            return { onError, screen, address: readAddress(), readAddress, renderAgain: (html?: string) => screen.update(page(html)), record: (responseStatus: number | undefined, address = readAddress()) => act(async () => {
+                const entry = { name: address, responseStatus };
+                records.push(entry);
+                for (const tell of [...observers]) tell(listOf([entry]));
+            }) };
+        };
+
+        const cut = await open();
+        const beside = await open();
+        await cut.renderAgain();
+        expect(cut.readAddress()).toBe(cut.address);
+        await cut.record(0);
+        await cut.record(0);
+        expect(cut.onError).toHaveBeenCalledOnce();
+        expect(beside.onError).not.toHaveBeenCalled();
+        await cut.screen.unmount();
+
+        // The next try is another frame: the kept record of the first one doesn't fail it.
+        const retried = await open();
+        await retried.record(200);
+        expect(retried.onError).not.toHaveBeenCalled();
+        // Its next document comes in a new frame, which can fail by itself.
+        await retried.renderAgain('<p>next letter</p>');
+        expect(retried.readAddress()).not.toBe(retried.address);
+        await retried.record(0);
+        expect(retried.onError).toHaveBeenCalledOnce();
+        await retried.screen.unmount();
+
+        await beside.record(503);
+        expect(beside.onError).toHaveBeenCalledOnce();
+        await beside.screen.unmount();
+
+        const safari = await open();
+        await safari.record(undefined);
+        expect(safari.onError).not.toHaveBeenCalled();
+        await safari.screen.unmount();
+
+        const closed = await open();
+        await closed.screen.unmount();
+        await closed.record(0, closed.address);
+        expect(closed.onError).not.toHaveBeenCalled();
+    });
     it('gives a page that became ready while its screen was hidden its document when the screen returns', async () => {
         const host = installTestWindow();
         Object.defineProperty(host, 'location', { value: new URL('https://app.example.test/') });

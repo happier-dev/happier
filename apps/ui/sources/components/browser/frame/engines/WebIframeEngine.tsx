@@ -34,6 +34,7 @@ import {
     buildCooperativeKeyboardConfiguration, parseCooperativeKeyboardEvent,
     type CooperativeNavigationCommand,
 } from '@happier-dev/peer-mediation/browser/collector/cooperative';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveWebSandboxPageUrl } from '@/utils/web/resolveWebDeploymentBaseUrl';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { resolveBrowserPreviewRefusal, type BrowserPreviewRefusal, type BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
@@ -192,6 +193,13 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         : ['allow-scripts', ...hostedSandboxTokens].join(' ');
     const hostOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined;
     const sandboxUrl = React.useMemo(() => hostOrigin ? resolveWebSandboxPageUrl(hostOrigin) : undefined, [hostOrigin]);
+    const frameKey = hostedDocument ? `${navigationKey ?? ''}:${navigationSource.documentRevision}` : navigationKey;
+    // The mark names this frame in the browser's record of its request. It never leaves the browser and stays the same
+    // for as long as the frame lives, so rendering again doesn't load the page again.
+    const frameMark = React.useId();
+    const hostedPageUrl = sandboxUrl && `${sandboxUrl}&${new URLSearchParams({ frame: `${frameMark}${frameKey ?? ''}` })}`;
+    const onErrorRef = React.useRef(props.onError);
+    onErrorRef.current = props.onError;
     const hostedLoadRef = React.useRef<() => void>(() => undefined);
     const listenedFrameRef = React.useRef<HTMLIFrameElement | null>(null);
 
@@ -225,6 +233,22 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         listenedFrameRef.current = iframeRef.current;
         return () => window.removeEventListener('message', receive);
     }, [hostedDocument, hostedSandbox, props.allow, props.html, props.onUnexpectedNavigation, props.title, navigationKey]);
+
+    // A frame gives no error when its page never arrives. The browser's record of the request tells: status 0 for a cut
+    // connection, 400 and up for a refusal. Safari records no status, so a cut stays unnoticed there. The page always
+    // has the App's own address (another origin would record 0 for a healthy answer too); the desktop app brings it along.
+    React.useEffect(() => {
+        if (!hostedDocument || !hostedPageUrl || isDesktopHost() || typeof PerformanceObserver === 'undefined') return;
+        const observer = new PerformanceObserver((list) => {
+            const record = (list.getEntriesByName(hostedPageUrl) as PerformanceResourceTiming[])[0];
+            if (!record) return;
+            observer.disconnect();
+            if (record.responseStatus === 0 || record.responseStatus >= 400) onErrorRef.current?.();
+        });
+        // Buffered: the request may have ended before this starts to listen.
+        observer.observe({ type: 'resource', buffered: true });
+        return () => observer.disconnect();
+    }, [hostedDocument, hostedPageUrl]);
     const collectorScript = React.useMemo(() => {
         const diagnostics = props.diagnostics;
         const targetOrigin = normalizePostMessageOrigin(diagnostics?.webPostMessageTargetOrigin);
@@ -958,7 +982,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             {React.createElement('iframe', {
                 'data-browser-navigation-key': navigationKey,
                 'data-testid': props.testID,
-                key: hostedDocument ? `${navigationKey ?? ''}:${navigationSource.documentRevision}` : navigationKey,
+                key: frameKey,
                 onError: props.onError,
                 onLoad: hostedDocument ? undefined : handleLoad,
                 ref: iframeRef,
@@ -966,7 +990,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 ...(props.allow ? { allow: props.allow } : {}),
                 ...(!hostedDocument && props.csp ? { csp: props.csp } : {}),
                 sandbox: hostedDocument ? hostedProxySandbox : props.sandbox,
-                src: hostedDocument ? sandboxUrl : cooperativeNavigation?.url ?? navigationUrl,
+                src: hostedDocument ? hostedPageUrl : cooperativeNavigation?.url ?? navigationUrl,
                 style: theme.dark ? pageIframeStyleDark : pageIframeStyleLight,
                 title: props.title,
             })}
