@@ -1,17 +1,16 @@
 import * as React from 'react';
 import { ScrollView, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBreadcrumb } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { firstMarkdownProse } from '@happier-dev/protocol/messages/markdownPlainText';
 import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
+import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { Icon } from '@/components/ui/icons/Icon';
 import { useNavigationChromeShowsBack } from '@/components/ui/layout/navigationTitleChrome';
-import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { usePageScroller } from '@/components/ui/lists/pageScroller';
@@ -94,39 +93,28 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
     );
 }
 
-/** Where the change belongs, its two answers, and its content on the page's own column. */
+/** Where the change belongs, its two answers, and its content across the whole page, as the job's own page has it. */
 function PlanChangeFrame(props: React.PropsWithChildren<Readonly<{
     job?: string; onOpenJob?: () => void; title?: string; reason?: React.ReactNode; answers?: readonly React.ReactElement[];
 }>>) {
-    const { theme } = useUnistyles();
     const router = useRouter();
     const phone = useWindowDimensions().width < PHONE_WIDTH_PX;
     const chromeShowsBack = useNavigationChromeShowsBack();
     const scrollRef = React.useRef<ScrollView>(null);
     const page = usePageScroller({ presentation: 'page', style: styles.scroll, scrollRef });
     const { onWheel, ...handlers } = page.handlers;
-    const crumbs = chromeShowsBack ? null : (
-        <HappierBreadcrumb accessibilityRole="toolbar" style={styles.crumbs}
-            separator={<Icon name="caret-right" size={12} color={theme.colors.text.secondary} />}
-            colors={{ focus: theme.colors.border.focus, hover: theme.colors.surface.hover }}
-            items={[
-                { key: 'tasks', label: t('session.planOutput.versionTasksPage'), onPress: () => router.push(tasksHref() as never) },
-                ...(props.job ? [{ key: 'job', label: props.job, onPress: props.onOpenJob }] : []),
-                { key: 'change', label: t('session.planOutput.versionPage') },
-            ]}
-            renderLabel={item => <Text numberOfLines={1} style={styles.crumb}>{item.label}</Text>} />
-    );
+    const { job, onOpenJob } = props;
+    const path = React.useMemo(() => ({ ruled: true, items: [
+        { key: 'tasks', testID: 'plan-change-tasks', label: t('session.planOutput.versionTasksPage'), onPress: () => router.push(tasksHref() as never) },
+        ...(job ? [{ key: 'job', testID: 'plan-change-job', label: job, ...(onOpenJob ? { onPress: onOpenJob } : {}) }] : []),
+    ] }), [job, onOpenJob, router]);
     return page.provide(
         <View style={styles.page}>
-            <ScrollView ref={scrollRef} testID="plan-change-page" style={[...page.style]} {...handlers} {...(onWheel ? { onWheel } as object : {})}>
-                <PageFrame column="wide">
-                    {crumbs || (props.answers && !phone) ? <View style={styles.top}>
-                        <View style={styles.place}>{crumbs}</View>
-                        {phone ? null : <View style={styles.answers}>{props.answers}</View>}
-                    </View> : null}
-                    {props.title ? <PageHeader title={props.title} titleStatement alwaysShowTitle description={props.reason} testID="plan-change-header" /> : null}
-                    {props.children}
-                </PageFrame>
+            {phone && chromeShowsBack ? null : <PaneHeader testID="plan-change-place" size="large" path={path} title={t('session.planOutput.versionPage')}
+                actions={phone || !props.answers ? undefined : <View style={styles.answers}>{props.answers}</View>} />}
+            <ScrollView ref={scrollRef} testID="plan-change-page" style={[...page.style]} contentContainerStyle={styles.content} {...handlers} {...(onWheel ? { onWheel } as object : {})}>
+                {props.title ? <PageHeader title={props.title} titleStatement alwaysShowTitle columnWidth="pane" description={props.reason} testID="plan-change-header" /> : null}
+                <View style={styles.body}>{props.children}</View>
             </ScrollView>
             {phone && props.answers ? <PagePinnedBar testID="plan-change-foot"><View style={styles.foot}>{props.answers.map(answer => <View key={answer.key} style={styles.half}>{answer}</View>)}</View></PagePinnedBar> : null}
         </View>,
@@ -142,10 +130,8 @@ function tasksHref(): string {
 const styles = StyleSheet.create(theme => ({
     page: { flex: 1, minHeight: 0 },
     scroll: { flex: 1, minHeight: 0 },
-    top: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 32 },
-    place: { flex: 1, minWidth: 0 },
-    crumbs: { gap: theme.space.s6 },
-    crumb: { color: theme.colors.text.secondary, ...Typography.variant('body') },
+    content: { paddingTop: theme.space.s24, paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx, gap: HAPPIER_PAGE_METRICS.sectionGapPx },
+    body: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
     answers: { flexDirection: 'row', gap: theme.space.s8 },
     foot: { flexDirection: 'row', gap: theme.space.s8 },
     half: { flex: 1, minWidth: 0 },

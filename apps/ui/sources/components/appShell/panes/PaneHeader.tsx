@@ -348,7 +348,8 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
     /**
      * A large header while main is hidden: main's restore control and what the thing stands inside lead the title on
      * its own line, quiet and in its size ("Tasks / New checkout / Build"). `ruled` parts that line from the facts
-     * beneath it. Without it, and beside main, the header is its title alone.
+     * beneath it. Without it, and beside main, the header is its title alone. A page of its own has no main to restore
+     * (`mainRestoreChip` unset), and its items are the whole way there.
      */
     path?: Readonly<{ items: readonly HappierDetailPlaceItem[]; ruled: boolean }>;
     /**
@@ -390,7 +391,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     const nameRoomPx = HAPPIER_PAGE_METRICS.sectionTextMinWidthPx * textGrowth;
     const line = props.line ?? (props.subtitle ? { segments: [props.subtitle] } : null);
     const chipVisible = usePaneMainRestoreChipVisible() && props.mainRestoreChip === true;
-    const path = large && chipVisible ? props.path : undefined;
+    const path = large && (chipVisible || props.mainRestoreChip !== true) ? props.path : undefined;
     const insets = useChromeSafeAreaInsets();
     const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
     const topInset = props.navigation?.includeTopInset ? insets.top : 0;
@@ -452,9 +453,9 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             {props.overline ?? null}
             <View style={[styles.largeIdentityRow, path === undefined ? null : styles.pathRow]}>
                 {path !== undefined ? <>
-                    <View style={styles.pathMain}><PaneMainRestoreChip crumb /></View>
+                    {chipVisible ? <View style={styles.pathMain}><PaneMainRestoreChip crumb /></View> : null}
                     {path.items.length === 0 ? null : <>
-                        <Text style={styles.pathText}>/</Text>
+                        {chipVisible ? <Text style={styles.pathText}>/</Text> : null}
                         <HappierBreadcrumb testID={`${testID}.path`} items={path.items} style={styles.pathItems}
                             colors={{ focus: theme.colors.border.focus, hover: theme.colors.surface.selected }} linkStyle={styles.pathLink}
                             separator={<Text style={styles.pathText}>/</Text>}

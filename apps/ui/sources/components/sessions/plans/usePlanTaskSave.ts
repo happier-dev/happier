@@ -189,15 +189,11 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     ): Promise<Review | undefined> => {
         if (reply?.status !== 'refused' || reply.reason !== 'task_plan_changed' || !('comparison' in reply) || !reply.comparison) return;
         try {
-            const address = { ownerAccountId, taskId: reply.jobTaskId };
-            const [listed, job] = await Promise.all([
-                executeValue('tasks.internal.list', { descendantsOf: address }),
-                // The list holds what is inside the job. Without its name the comparison still stands.
-                executeValue('tasks.internal.read', address).then(value => InternalTaskReadOutputSchema.parse(value)).catch(() => null),
-            ]);
-            const list = InternalTaskListOutputSchema.parse(listed);
+            // The whole list: only it carries the job itself, its phases and the order it was saved in.
+            const list = InternalTaskListOutputSchema.parse(await executeValue(INTERNAL_TASK_LIST_ACTION_ID_V1, {}));
             if (list.status !== 'ok') return;
-            const jobTitle = job?.status === 'applied' && 'todo' in job ? job.todo.title : undefined;
+            // Without the job's name the comparison still stands.
+            const jobTitle = list.todos.find(task => task.id === reply.jobTaskId && (task.ownerAccountId ?? list.scope.accountId) === ownerAccountId)?.title;
             return projectReview(plan, reply.comparison, list, { ownerAccountId, jobTaskId: reply.jobTaskId }, jobTitle, before);
         } catch {
             return undefined;

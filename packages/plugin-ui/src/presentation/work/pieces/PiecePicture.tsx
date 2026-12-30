@@ -92,6 +92,12 @@ const slash = (box: PiecePictureBox) => {
   return `M${n(box.x + inset)} ${n(box.y + box.size - inset)}L${n(box.x + box.size - inset)} ${n(box.y + inset)}`;
 };
 
+/** What a change leaves out is struck the other way, so it isn't read as stopped work. */
+const strike = (box: PiecePictureBox) => {
+  const inset = box.size * 0.12;
+  return `M${n(box.x + inset)} ${n(box.y + inset)}L${n(box.x + box.size - inset)} ${n(box.y + box.size - inset)}`;
+};
+
 const plus = (box: PiecePictureBox) => {
   const arm = box.size * 0.22;
   const x = box.x + box.size / 2;
@@ -153,7 +159,7 @@ const PieceMarks = memo(function PieceMarks(props: Readonly<{ layout: PiecePictu
     {edge('new', colors.text, 0.86)}
     {line('new', 0.86, plus)}
     {edge('gone', colors.text, 0.16)}
-    {line('gone', 0.46)}
+    {line('gone', 0.46, strike)}
   </>;
 });
 

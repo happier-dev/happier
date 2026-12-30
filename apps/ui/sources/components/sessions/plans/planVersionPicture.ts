@@ -17,7 +17,16 @@ export function projectPlanVersionPicture(input: Readonly<{
     const { list, ownerAccountId, jobTaskId, plan, comparison } = input;
     // The list arrives newest first; a job stands in the order it was saved in. Finished work has left that order and leads.
     const saved = new Map(list.undoneOrder.map((id, index) => [id, index]));
-    const todos = list.todos.filter(todo => todo.id !== jobTaskId && (todo.ownerAccountId ?? list.scope.accountId) === ownerAccountId)
+    const own = new Map(list.todos.filter(todo => (todo.ownerAccountId ?? list.scope.accountId) === ownerAccountId).map(todo => [todo.id, todo]));
+    const inside = (id: string) => {
+        const seen = new Set<string>();
+        for (let at = own.get(id)?.parentId; at !== undefined && !seen.has(at); at = own.get(at)?.parentId) {
+            if (at === jobTaskId) return true;
+            seen.add(at);
+        }
+        return false;
+    };
+    const todos = [...own.values()].filter(todo => inside(todo.id))
         .sort((a, b) => (saved.get(a.id) ?? -1) - (saved.get(b.id) ?? -1) || a.createdAt - b.createdAt);
     const gone = new Set(comparison.removable);
     const parents = new Map(todos.map(todo => [todo.id, todo]));

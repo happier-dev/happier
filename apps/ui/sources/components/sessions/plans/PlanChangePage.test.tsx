@@ -54,6 +54,15 @@ it('reads the changed plan from its address, says what it would do, and goes to 
     expect(home.batches[0]!.removals.map(({ taskId }) => taskId)).toEqual([saved.tasks[1]!.taskId]);
 });
 
+it('names where the change belongs, and leads back to the Tasks page and to the job', async () => {
+    const { saved, screen } = await openChange();
+    expect(screen.findByTestId('plan-change-place.title')).toBeTruthy();
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-job')!);
+    expect(router.current!.spies.push).toHaveBeenLastCalledWith(expect.stringContaining(saved.jobTaskId!));
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-tasks')!);
+    expect(router.current!.spies.push).toHaveBeenLastCalledWith(expect.not.stringContaining(saved.jobTaskId!));
+});
+
 it('opens the newest revision from the saved job address with only the new request loaded', async () => {
     const { home, saved, screen, words } = await openChange(true);
     expect(words()).toContain('Show their payment page');

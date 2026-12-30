@@ -464,6 +464,24 @@ it('compares by request and recovers a revised job after keeping a discussed Tas
     expect(home.writes).toBe(2);
 });
 
+it('lays the change over the job in its own phases and saved order, without the person\'s other Tasks', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const offer = { ...home.offer, milestones: [{ id: 'write', title: 'Write' }, { id: 'send', title: 'Send' }],
+        tasks: [{ id: 'text', title: 'Write the text', milestoneId: 'write' }, { id: 'photos', title: 'Choose the photos', milestoneId: 'write' }, { id: 'mail', title: 'Send the mail', milestoneId: 'send' }] };
+    const other = await home.mount({ ...home.offer, title: 'Another job', source: { kind: 'plan_run', id: 'other' } });
+    await act(async () => { await other.getCurrent().save(); });
+    await other.unmount();
+    const card = await home.mount(offer);
+    await act(async () => { await card.getCurrent().save(); });
+    await card.rerender({ ...offer, tasks: [...offer.tasks, { id: 'thanks', title: 'Say thank you', milestoneId: 'send' }] });
+    await vi.waitFor(() => expect(card.getCurrent().state).toEqual({ kind: 'changed' }));
+    await act(async () => { await card.getCurrent().compare(); });
+    expect(card.getCurrent().state).toMatchObject({ kind: 'changed', change: { picture: [
+        { title: 'Write', tasks: [{ title: 'Write the text' }, { title: 'Choose the photos' }] },
+        { title: 'Send', tasks: [{ title: 'Send the mail' }, { title: 'Say thank you', state: 'new' }] },
+    ] } });
+});
+
 it('counts rearranged Tasks once even when their titles are missing from the job list', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
     const card = await home.mount();
