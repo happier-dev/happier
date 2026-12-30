@@ -594,6 +594,7 @@
   "plugins.triage.surface.actions.restoreDescription": "組み込みの操作を出荷時の状態に戻し、追加した操作を削除します。",
   "plugins.triage.surface.actions.restoreAction": "戻す",
   "plugins.triage.tasks.title": "タスク",
+  "plugins.triage.tasks.links": "リンク",
   "plugins.triage.tasks.description": "あなたの仕事と、一緒に働くエージェント。",
   "plugins.triage.latest.description": "ソースから届いた最新のプルリクエスト、Issue、エラー。",
   "plugins.triage.tasks.audience": "タスクを表示",

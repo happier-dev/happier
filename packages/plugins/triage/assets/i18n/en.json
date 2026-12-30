@@ -595,6 +595,7 @@
   "plugins.triage.surface.actions.restoreDescription": "Brings back the built-in actions as they shipped and removes the ones you added.",
   "plugins.triage.surface.actions.restoreAction": "Restore",
   "plugins.triage.tasks.title": "Tasks",
+  "plugins.triage.tasks.links": "Links",
   "plugins.triage.tasks.description": "Your work, and the agents working with you.",
   "plugins.triage.latest.description": "The latest pull requests, issues and errors from your sources.",
   "plugins.triage.tasks.audience": "Show tasks",

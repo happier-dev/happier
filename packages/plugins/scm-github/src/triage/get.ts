@@ -73,6 +73,8 @@ export type GithubGetInputV1 = Readonly<{
   routingToken: unknown;
   /** The detail will offer task edits: also read the repository's people and labels. */
   includeTaskFieldChoices?: true;
+  /** A link's title and state: the entry's own response, without its relations, checks, viewer or detail. */
+  summaryOnly?: true;
 }>;
 
 export type GithubGetDependenciesV1 = Readonly<{
@@ -306,6 +308,12 @@ async function readGithubNonAlertTriageGet(
   }
   const repositories = dependencies.repositories
     ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
+  if (input.summaryOnly === true && (input.localRef.kindId === 'pull-request' || input.localRef.kindId === 'issue')) {
+    const read = input.localRef.kindId === 'issue'
+      ? await readGithubIssue(input.localRef, route, repositories, dependencies)
+      : preloadedPullRequestRead ?? await readGithubPullRequest(input.localRef, route, repositories, dependencies);
+    return read.observation;
+  }
   // Beside the entry's own read, so knowing the viewer adds no wait of its own.
   const viewerLogin = dependencies.readViewerLogin?.();
 

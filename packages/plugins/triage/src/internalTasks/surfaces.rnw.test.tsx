@@ -181,7 +181,7 @@ it('opens an unrelated Document and a disconnected issue externally from the Tas
   expect(opened).toEqual([document.url, issue.url]);
 });
 
-it('resolves a connected issue on press and opens its App detail from the Task', async () => {
+it('resolves a connected issue once and opens its App detail from the Task', async () => {
   const { observation, instance } = createTriageSourceV1Fixture().detailInput;
   const link = { title: observation.locator.displayPath, url: 'https://github.com/acme/work/issues/42' };
   const opens: unknown[] = [];
@@ -198,7 +198,6 @@ it('resolves a connected issue on press and opens its App detail from the Task',
     openSurface: ({ view, subPath }) => { opens.push([view, parseTriageRouteSubPathV1(subPath).selection]); },
     openExternalLink: ({ url }) => { opens.push(url); },
   });
-  expect(calls).toEqual([]);
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: link.title })); });
   expect(opens).toEqual([[TRIAGE_ENTRY_DETAIL_DESTINATION_V1, observation.entryRef]]);
   expect(calls).toEqual([{ v: 1, kind: 'conversationAmongLinks', links: [{ url: link.url }] }]);

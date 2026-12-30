@@ -128,6 +128,11 @@ export const triageGetInputFieldsV1 = {
     lastKnownLocator: TriageEntryLocatorV1Schema.optional(),
     /** The detail about to offer task editing; a source with a directory answers with `taskFieldChoices`. */
     includeTaskFieldChoices: defineProtocolLiteral(true).optional(),
+    /**
+     * Only what a link to this entry shows: its title, place and state. The source leaves out what that needs no
+     * read for (relations, viewer, detail); an omitted fact stays unknown. Sent only to a kind that declares `summaryRead`.
+     */
+    summaryOnly: defineProtocolLiteral(true).optional(),
     /** Resolve this admitted pull request head when the source retains historical versions. */
     comparisonHeadSha: TriageIdentifierV1ProtocolSchema.optional(),
 } as const;

@@ -1255,6 +1255,18 @@ mounted projection use the same completion-membership predicate as pinned task
 rows. Omission of a completion timestamp remains unknown, never evidence of no
 completed work.
 
+A Task's **Links** rows need only an entry's title and state. Each row reads its
+entry through the existing exact read (`entries/reobserve-v1` and the source's
+`get`) with `summaryOnly: true`, once per opening of the Task. The option is
+forwarded only to a kind whose declaration says `summaryRead: true`; every other
+source, including one built before these fields, receives the unchanged input and
+answers in full. GitHub declares it for issues and pull requests and then returns
+the entry's own response, without its viewer, relations, checks or field choices.
+A summary answer leaves those fields out: absent means not asked, never empty.
+It is shown in its row only and is not published to the list or to an open entry,
+so opening the entry afterwards reads it in full. Both fields are optional
+additions to the unreleased V1 development contract.
+
 A source can explicitly declare `taskCapabilities.completingTransitionId` to name
 an offered native completed transition for one-step completion. The personal
 Happier source opts in. External tracker sources omit it so their row glyph opens

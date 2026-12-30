@@ -594,6 +594,7 @@
   "plugins.triage.surface.actions.restoreDescription": "Ripristina le azioni integrate come fornite e rimuove quelle che hai aggiunto.",
   "plugins.triage.surface.actions.restoreAction": "Ripristina",
   "plugins.triage.tasks.title": "Attività",
+  "plugins.triage.tasks.links": "Link",
   "plugins.triage.tasks.description": "Il tuo lavoro e gli agenti al tuo fianco.",
   "plugins.triage.latest.description": "Le ultime pull request, issue ed errori dalle tue fonti.",
   "plugins.triage.tasks.audience": "Mostra attività",

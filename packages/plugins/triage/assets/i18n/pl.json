@@ -596,6 +596,7 @@
   "plugins.triage.surface.actions.restoreDescription": "Przywraca wbudowane akcje w pierwotnym kształcie i usuwa te, które dodano.",
   "plugins.triage.surface.actions.restoreAction": "Przywróć",
   "plugins.triage.tasks.title": "Zadania",
+  "plugins.triage.tasks.links": "Linki",
   "plugins.triage.tasks.description": "Twoja praca i pomagający Ci agenci.",
   "plugins.triage.latest.description": "Najnowsze pull requesty, zgłoszenia i błędy z Twoich źródeł.",
   "plugins.triage.tasks.audience": "Pokaż zadania",

@@ -594,6 +594,7 @@
   "plugins.triage.surface.actions.restoreDescription": "還原內建操作的原始狀態，並移除你新增的操作。",
   "plugins.triage.surface.actions.restoreAction": "還原",
   "plugins.triage.tasks.title": "任務",
+  "plugins.triage.tasks.links": "連結",
   "plugins.triage.tasks.description": "你的工作，以及與你協作的代理。",
   "plugins.triage.latest.description": "來自你的來源的最新拉取請求、議題和錯誤。",
   "plugins.triage.tasks.audience": "顯示任務",

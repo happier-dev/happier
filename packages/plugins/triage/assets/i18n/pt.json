@@ -594,6 +594,7 @@
   "plugins.triage.surface.actions.restoreDescription": "Traz de volta as ações integradas como foram entregues e remove as que você adicionou.",
   "plugins.triage.surface.actions.restoreAction": "Restaurar",
   "plugins.triage.tasks.title": "Tarefas",
+  "plugins.triage.tasks.links": "Links",
   "plugins.triage.tasks.description": "Seu trabalho e os agentes ao seu lado.",
   "plugins.triage.latest.description": "Os pull requests, issues e erros mais recentes das suas fontes.",
   "plugins.triage.tasks.audience": "Mostrar tarefas",

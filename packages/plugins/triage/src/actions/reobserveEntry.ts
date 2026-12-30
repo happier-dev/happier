@@ -44,6 +44,7 @@ export type TriageReobserveEntryInputV1 = Readonly<{
   lastKnownLocator?: TriageEntryLocatorV1;
   includeTaskFields?: true;
   includeTaskFieldChoices?: true;
+  summaryOnly?: true;
   includeComparisonSource?: true;
   comparisonHeadSha?: string;
 }>;
@@ -125,6 +126,9 @@ export async function reobserveTriageEntry(
         ? {}
         : { lastKnownLocator: input.lastKnownLocator }),
       ...(input.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
+      ...(input.summaryOnly === true
+        && contribution.descriptor.kinds.find((kind) => kind.id === input.entryRef.kindId)?.summaryRead === true
+        ? { summaryOnly: true as const } : {}),
       ...(input.comparisonHeadSha === undefined ? {} : { comparisonHeadSha: input.comparisonHeadSha }),
     }, options);
     const identity = {

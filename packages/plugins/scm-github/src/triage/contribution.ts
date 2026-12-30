@@ -204,6 +204,7 @@ export const GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
     Object.freeze({
       id: 'pull-request',
       workflowSubject: 'pullRequest',
+      summaryRead: true,
       displayName: 'Pull request',
       displayNameKey: 'plugins.github.kind.pullRequest',
       pluralDisplayName: 'Pull requests',
@@ -225,6 +226,7 @@ export const GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
     Object.freeze({
       id: 'issue',
       workflowSubject: 'issue',
+      summaryRead: true,
       displayName: 'Issue',
       displayNameKey: 'plugins.github.kind.issue',
       pluralDisplayName: 'Issues',

@@ -614,7 +614,8 @@ export async function getGithubTriageEntry(
   }
 
   const read = await runGithubTriageGet({ localRef, routingToken,
-    ...(getInput.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}) }, {
+    ...(getInput.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
+    ...(getInput.summaryOnly === true ? { summaryOnly: true as const } : {}) }, {
     client: opened.client,
     now: dependencies.now ?? (() => context.invokedAtMs),
     signal: context.signal,

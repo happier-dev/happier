@@ -42,6 +42,8 @@ export const TriageReobserveEntryInputV1Schema = defineProtocolObject({
   /** A Session PR review requires an available observation with a comparison. */
   forSessionPullRequest: defineProtocolLiteral(true).optional(),
   includeComparisonSource: defineProtocolLiteral(true).optional(),
+  /** A link's title and state; a source that cannot answer less is read in full. */
+  summaryOnly: defineProtocolLiteral(true).optional(),
   comparisonHeadSha: TriageIdentifierV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriageReobserveEntryActionInputV1 = ReturnType<

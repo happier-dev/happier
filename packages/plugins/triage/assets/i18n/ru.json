@@ -596,6 +596,7 @@
   "plugins.triage.surface.actions.restoreDescription": "Возвращает встроенные действия в исходном виде и удаляет добавленные вами.",
   "plugins.triage.surface.actions.restoreAction": "Восстановить",
   "plugins.triage.tasks.title": "Задачи",
+  "plugins.triage.tasks.links": "Ссылки",
   "plugins.triage.tasks.description": "Ваша работа и помогающие вам агенты.",
   "plugins.triage.latest.description": "Последние pull request, задачи и ошибки из ваших источников.",
   "plugins.triage.tasks.audience": "Показать задачи",

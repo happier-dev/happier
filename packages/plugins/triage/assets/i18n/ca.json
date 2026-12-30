@@ -594,6 +594,7 @@
   "plugins.triage.surface.actions.restoreDescription": "Recupera les accions integrades tal com es van lliurar i elimina les que has afegit.",
   "plugins.triage.surface.actions.restoreAction": "Restaura",
   "plugins.triage.tasks.title": "Tasques",
+  "plugins.triage.tasks.links": "Enllaços",
   "plugins.triage.tasks.description": "La teva feina i els agents que t’ajuden.",
   "plugins.triage.latest.description": "Les últimes pull requests, issues i errors de les teves fonts.",
   "plugins.triage.tasks.audience": "Mostra tasques",
