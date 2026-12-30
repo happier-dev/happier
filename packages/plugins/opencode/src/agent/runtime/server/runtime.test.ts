@@ -4288,7 +4288,7 @@ describe('createOpenCodeServerRuntime', () => {
       await ask('directory-again', directory);
       await ask('other-directory', { ...directory, resources: ['/etc/*'], save: ['/etc/*'] }, 'deny');
       handler.setPermissionMode('plan');
-      const refusal = 'Plan refused this write. Exit Plan in the Mode picker to allow writes.';
+      const refusal = 'permission_exceeds_ceiling: Show your plan and wait for the person to start work.';
       await ask('plan', build, undefined, refusal);
       expect(session.__getAgentState().requests ?? {}).toEqual({});
       expect(Object.values(session.__getAgentState().completedRequests ?? {})).toContainEqual(
