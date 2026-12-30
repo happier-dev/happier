@@ -21725,7 +21725,6 @@ settingsSession: {
         sessions: "会话",
         localChanges: "本地更改",
         sinceYouWereHere: "自你上次来过",
-        nothingSinceYouWereHere: "这里没有等你处理的事",
         sinceYouWereHerePartly: "有些内容无法读取",
     },
     dashboard: {

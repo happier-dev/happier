@@ -22043,7 +22043,6 @@ settingsSession: {
         sessions: "Сессии",
         localChanges: "Локальные изменения",
         sinceYouWereHere: "С вашего последнего визита",
-        nothingSinceYouWereHere: "Здесь вас ничего не ждёт",
         sinceYouWereHerePartly: "Не всё удалось прочитать",
     },
     dashboard: {

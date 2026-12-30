@@ -22194,7 +22194,6 @@ settingsSession: {
             sessions: "Sessions",
             localChanges: "Lokale Änderungen",
             sinceYouWereHere: "Seit du hier warst",
-            nothingSinceYouWereHere: "Hier wartet nichts auf dich",
             sinceYouWereHerePartly: "Nicht alles konnte gelesen werden",
             add: "Widget hinzufügen",
             addTo: ({ dashboard, area }: { dashboard: string; area: string }) => `Zu ${dashboard} hinzufügen · ${area}`,

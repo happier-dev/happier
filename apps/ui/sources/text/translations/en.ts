@@ -24500,7 +24500,6 @@ const enProjects = {
       sessionsMore: "Show more sessions",
       localChanges: "Local changes",
       sinceYouWereHere: "Since you were here",
-      nothingSinceYouWereHere: "Nothing waits for you here",
       sinceYouWereHerePartly: "Not everything could be read",
       scriptsEmpty: "No scripts found",
       scriptsPartial: "Some script definitions could not be inspected",

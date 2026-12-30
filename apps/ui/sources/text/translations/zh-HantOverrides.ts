@@ -17677,7 +17677,6 @@ settingsSession: {
             sessions: '工作階段',
             localChanges: '本機變更',
             sinceYouWereHere: '自你上次來過',
-            nothingSinceYouWereHere: '這裡沒有等你處理的事',
             sinceYouWereHerePartly: '有些內容無法讀取',
         },
         dashboard: {

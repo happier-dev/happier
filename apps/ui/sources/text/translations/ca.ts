@@ -20971,7 +20971,6 @@ La meva pregunta: `,
           sessions: "Sessions",
           localChanges: "Canvis locals",
           sinceYouWereHere: "Des de la teva última visita",
-          nothingSinceYouWereHere: "Aquí no t’espera res",
           sinceYouWereHerePartly: "No s’ha pogut llegir tot",
         },
         dashboard: {

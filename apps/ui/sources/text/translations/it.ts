@@ -22099,7 +22099,6 @@ settingsSession: {
         sessions: "Sessioni",
         localChanges: "Modifiche locali",
         sinceYouWereHere: "Da quando sei stato qui",
-        nothingSinceYouWereHere: "Qui non ti aspetta nulla",
         sinceYouWereHerePartly: "Non è stato possibile leggere tutto",
     },
     dashboard: {

@@ -22014,7 +22014,6 @@ settingsSession: {
         sessions: "セッション",
         localChanges: "ローカルの変更",
         sinceYouWereHere: "前回ここを見てから",
-        nothingSinceYouWereHere: "ここであなたを待っているものはありません",
         sinceYouWereHerePartly: "一部を読み込めませんでした",
     },
     dashboard: {
