@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
+import type { Href } from 'expo-router';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
@@ -89,7 +90,7 @@ function useStoppedSearchAgent(state: WorkflowLocatorRepairState | null, serverI
     const serverIdentityId = errorCode === 'agent_signed_out' && machineId !== null && serverId !== null && agentTarget.definitionId === undefined
         ? resolvePortableServerIdentityForRoutingId(serverId) : null;
     return { name, onSignIn: serverIdentityId === null ? null : () => router.push(createAgentSettingsRoute({
-        agentId: agentTarget.identity.localId, identity: agentTarget.identity, machine: { machineId: machineId!, serverIdentityId } })) };
+        agentId: agentTarget.identity.localId, identity: agentTarget.identity, machine: { machineId: machineId!, serverIdentityId } }) as Href) };
 }
 
 export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps & Readonly<{

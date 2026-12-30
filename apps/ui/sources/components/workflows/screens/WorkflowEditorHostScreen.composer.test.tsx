@@ -1143,8 +1143,8 @@ describe('editor workflow composer', () => {
             const screen = await open({ workflow: repositorySignIn });
             try {
                 await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
-                const entry = screen.root.findByType(WorkflowEditorBody).props.menuActions.find((action: { id: string }) => action.id === 'add-to-suite');
-                await act(async () => { await entry.onSelect(); });
+                const entry = screen.root.findByType(WorkflowEditorBody).props.menuActions?.find((action: { id: string }) => action.id === 'add-to-suite');
+                await act(async () => { await entry!.onSelect(); });
                 await waitForHomeGovernance(() => expect(screen.findByTestId(`workflow-add-to-suite:${target}`)).not.toBeNull());
                 await screen.pressByTestIdAsync(`workflow-add-to-suite:${target}`);
                 await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-suite`)).not.toBeNull());
@@ -2893,7 +2893,7 @@ describe('editor workflow composer', () => {
             await screen.pressByTestIdAsync('workflow-editor-view:flow');
             const body = screen.findByType(WorkflowEditorBody);
             const draft = body.props.draftStore.get();
-            await act(async () => body.props.onChange({ ...draft, blocks: draft.blocks.map(block =>
+            await act(async () => body.props.onChange({ ...draft, blocks: draft.blocks.map((block: WorkflowBlock) =>
                 block.kind === 'action' && block.id === 'preview' ? { ...block, input: { ...block.input,
                     source: literal({ action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
                         inputs: { depot: 'west' }, measure: 'dispatched', unit: 'parcels', subject: 'west',
