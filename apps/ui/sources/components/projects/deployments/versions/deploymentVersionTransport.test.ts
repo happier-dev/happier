@@ -1,6 +1,7 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import {
     DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1,
     DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, deploymentVersionWriteHttpPathV1,
@@ -139,6 +140,67 @@ describe('the Deployment Changes Home read', () => {
             lease.release();
             controller.retire();
         }
+    });
+
+    it('uses private Environment titles for published changes and drafts once their names arrive', async () => {
+        const accountId = 'names-reader';
+        const homeId = `srv_${'8'.repeat(32)}`;
+        const projectSourceId = 'project-source';
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const { serverId } = await addSealingAccountHomeForTests(homes, {
+            name: 'Versions', serverUrl: 'https://deployment-version-names.test', serverIdentityId: homeId, accountId,
+            credentials: { token, secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') },
+        });
+        const writer = await captureLazyActionAccountContext(serverId);
+        const namesReady = createDeferred<void>();
+        try {
+            const environments = await Promise.all([['preview', 'Private Preview'], ['draft', 'Private Draft Environment']]
+                .map(async ([id, title]) => {
+                    const environment = createDeploymentEnvironmentHeaderV1({ id, serverId: homeId, projectSourceId,
+                        owner: { kind: 'account', accountId }, contentArtifactId: `env-${id}` });
+                    const { revision } = await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title }, body: '{}' });
+                    return { ...environment, contentHeaderVersion: revision.headerVersion, contentBodyVersion: revision.bodyVersion };
+                }));
+            const draft = await writer.createArtifactDocument({
+                header: { environmentId: 'draft', kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: 'Private draft' },
+                body: JSON.stringify({ title: 'Private draft', sentence: null, choices: [] }),
+            });
+            const serving: DeploymentVersionServingV1 = { originalVersionId: 'original',
+                versions: [{ id: 'original', value: { kind: 'text', text: 'Original' } }],
+                rules: [{ id: 'all', kind: 'everyone', off: false, versionId: 'original' }], allowedOrigins: [], test: null };
+            const published = { mayChange: true, revision: 1, changedAtMs: 1, production: false, lastAskedOnDay: null,
+                key: 'preview-flag', environmentId: 'preview', environmentName: 'preview', serving, content: null };
+            homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { body: { items: [published,
+                { ...published, key: 'public-flag', environmentId: 'prod', environmentName: 'Public Production' },
+                { ...published, key: 'draft-flag', environmentId: 'draft', environmentName: 'draft', serving: null,
+                    content: { artifactId: draft.artifactId, ...draft.revision } },
+            ] } });
+            homes.answer(serverId, '/v1/deployments/environments', { select: async () => {
+                await namesReady.promise;
+                return { body: { ok: true, coverage: 'complete', nextCursor: null, items: environments } };
+            } });
+            const demand = { mounted: true, visible: true, focused: true };
+            const read = await renderHook(() => useDeploymentChanges(writer.accountLifetime, { projectSourceId }, demand));
+            try {
+                await vi.waitFor(() => expect(read.getCurrent().status).toBe('ready'));
+                const change = (key: string) => read.getCurrent().items.find(item => item.key === key);
+                expect(change('preview-flag')?.environments[0]?.environmentName).toBe('preview');
+                expect(read.getCurrent().drafts[0]?.environmentName).toBe('draft');
+                const publicChange = change('public-flag');
+                expect(publicChange?.environments[0]?.environmentName).toBe('Public Production');
+
+                await act(async () => namesReady.resolve());
+                await vi.waitFor(() => {
+                    expect(change('preview-flag')?.environments[0]?.environmentName).toBe('Private Preview');
+                    expect(read.getCurrent().drafts[0]?.environmentName).toBe('Private Draft Environment');
+                });
+                expect(change('public-flag')).toBe(publicChange);
+            } finally {
+                namesReady.resolve();
+                await read.unmount();
+            }
+        } finally { writer.dispose(); }
     });
 
     it('starts, reopens, stops, and retains Home refusals through the App Action front door', async () => {

@@ -172,6 +172,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const people = names.length > 0 && !version.off ? names.join(', ') : null;
     // Past its result date a test gives everybody the original until somebody chooses.
     const tests = !testRuns ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
+    const originalLabel = t(tests === null && share >= 100 ? 'visitorVersions.before' : 'visitorVersions.today');
     const sides = tests !== null ? [
         { choice: original, who: t('visitorVersions.ofHundred', { count: 100 - tests }), count: 100 - tests, from: 'end' as const },
         { choice: changed, who: t('visitorVersions.ofHundred', { count: tests }), count: tests, from: 'start' as const },
@@ -208,10 +209,10 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                         <View style={[styles.panel, phone ? styles.panelPhone : null]}>
                             <View style={[styles.sides, phone ? styles.sidesPhone : null]}>
                                 {sides.map(({ choice, who, count, from }) => (
-                                    <View key={choice.id} style={styles.side} accessibilityLabel={`${versionName(choice) || (choice.original ? t('visitorVersions.today') : changeTitle(change))}. ${who}`}>
+                                    <View key={choice.id} style={styles.side} accessibilityLabel={`${versionName(choice) || (choice.original ? originalLabel : changeTitle(change))}. ${who}`}>
                                         <VersionPicture version={choice} />
                                         <View style={styles.sideHead}>
-                                            <Text variant="label" emphasis="semiBold" style={styles.sideName} numberOfLines={1}>{versionName(choice) || t(choice.original ? 'visitorVersions.today' : 'visitorVersions.newOne')}</Text>
+                                            <Text variant="label" emphasis="semiBold" style={styles.sideName} numberOfLines={1}>{versionName(choice) || (choice.original ? originalLabel : t('visitorVersions.newOne'))}</Text>
                                             <Text variant="body" style={styles.sideWho} numberOfLines={1}>{who}</Text>
                                         </View>
                                         {choice === changed && !choice.original && typed && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}

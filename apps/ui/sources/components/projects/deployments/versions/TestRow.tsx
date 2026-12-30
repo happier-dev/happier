@@ -28,6 +28,8 @@ export const TestRow = React.memo(function TestRow({ change, version, reading, a
 }>) {
     const { theme } = useUnistyles();
     const goal = reading?.comparison.goals.find((candidate) => candidate.purpose === 'main');
+    const keptId = version.test?.state === 'kept' ? version.test.keptVersionId : null;
+    const keptNew = version.choices.some((choice) => choice.id === keptId && !choice.original);
     const measure = goal && reading ? measureOf(reading, goal.id) : null;
     const people = goal?.versions.reduce((sum, entry) => sum + entry.n, 0) ?? 0;
     const line = [change.sentence, measure ? [measureSuffix(measure.kind, false), measure.title].filter(Boolean).join(' ') : null].filter(Boolean).join(' · ');
@@ -48,12 +50,12 @@ export const TestRow = React.memo(function TestRow({ change, version, reading, a
             <View style={styles.versions}>
                 {version.choices.map((choice, index) => {
                     const value = goal?.versions.find((entry) => entry.version === choice.id)?.value;
-                    const won = answer?.winner === true && answer.versionId === choice.id;
+                    const won = keptId !== null ? keptNew && keptId === choice.id : answer?.winner === true && answer.versionId === choice.id;
                     return (
                         <View key={choice.id} style={styles.version}>
                             <VersionPicture version={choice} heightPx={60} />
                             <View style={styles.figure}>
-                                <VersionBadge original={choice.original} index={index} winner={won} />
+                                <VersionBadge original={choice.original} index={index} winner={won} replaced={keptNew} />
                                 {goal && measure && value != null ? <Text variant="label" emphasis="semiBold" style={[styles.number, won ? styles.won : styles.title]}>{measureFigure(measure.kind, goal.unit, value)}</Text> : null}
                             </View>
                         </View>

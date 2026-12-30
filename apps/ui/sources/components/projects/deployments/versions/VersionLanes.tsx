@@ -26,7 +26,7 @@ export function shareLine(share: number, takesNew: boolean): VersionLaneLine {
 }
 
 /** All visitors above, the versions below, and as many of them running into each version as it gets. */
-export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, below, testID }: Readonly<{
+export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, replaced = false, below, testID }: Readonly<{
     choices: readonly DeploymentVersionChoiceView[];
     /** In the order of `choices`, out of 100. */
     shares: readonly number[];
@@ -38,6 +38,8 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
     /** A wider lane for the versions the answer is about. */
     weights?: readonly number[];
     winnerId?: string | null;
+    /** Another version was kept, so the original is what people saw before. */
+    replaced?: boolean;
     /** The numbers of a version, under its name. */
     below?: (version: DeploymentVersionChoiceView, index: number, laneWidthPx: number) => React.ReactNode;
     testID?: string;
@@ -70,7 +72,7 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
                             accessibilityLabel={[versionSpokenName(version, index), words?.text].filter(Boolean).join('. ')}>
                             <View style={version.id === winnerId ? styles.winner : null}><VersionPicture version={version} /></View>
                             <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
-                                <VersionBadge original={version.original} index={index} winner={version.id === winnerId} />
+                                <VersionBadge original={version.original} index={index} winner={version.id === winnerId} replaced={replaced} />
                                 {named ? <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={1}>{name}</Text> : narrow ? null : share}
                             </View>
                             {named || narrow ? share : null}

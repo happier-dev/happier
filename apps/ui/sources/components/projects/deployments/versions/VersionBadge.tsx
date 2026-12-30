@@ -7,12 +7,12 @@ import { t } from '@/text';
 
 import { versionLetter } from './versionWords';
 
-/** "Today" for what visitors get anyway, a letter for each other version. */
-export const VersionBadge = React.memo(function VersionBadge({ original, index, winner = false }: Readonly<{ original: boolean; index: number; winner?: boolean }>) {
+/** "Today" for what visitors get anyway ("Before" once another version was kept), a letter for each other version. */
+export const VersionBadge = React.memo(function VersionBadge({ original, index, winner = false, replaced = false }: Readonly<{ original: boolean; index: number; winner?: boolean; replaced?: boolean }>) {
     return (
         <View style={[styles.badge, original ? styles.today : styles.letter, winner ? (original ? styles.todayWinner : styles.letterWinner) : null]}>
             <Text variant="meta" emphasis="semiBold" style={original ? styles.todayText : styles.letterText} disableUiFontScaling>
-                {original ? t('visitorVersions.today') : versionLetter(index)}
+                {original ? t(replaced ? 'visitorVersions.before' : 'visitorVersions.today') : versionLetter(index)}
             </Text>
         </View>
     );

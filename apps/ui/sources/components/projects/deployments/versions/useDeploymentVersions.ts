@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import type { DeploymentReadDemandV1, DeploymentReadFailureV1 } from '@happier-dev/deployments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readDeploymentEnvironmentDeployNames } from '../deploymentReadTransport';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentChangesRead, useDeploymentNamedEnvironments } from '../useDeploymentReads';
@@ -31,7 +32,40 @@ export function useDeploymentChanges(lifetime: ServerAccountScopeLifetime | null
     const { controller } = useDeploymentProject(lifetime, projectSourceId, demand);
     const { snapshot, refresh } = useDeploymentChangesRead(controller, demand);
     const closedIds = snapshot.value?.closedEnvironmentIds ?? EMPTY_IDS;
-    const named = useDeploymentNamedEnvironments(controller, closedIds, demand);
+    const items = snapshot.value?.items ?? EMPTY_CHANGES;
+    const drafts = snapshot.value?.drafts ?? EMPTY_DRAFTS;
+    const titleIds = React.useMemo(() => {
+        const ids = new Set(closedIds);
+        for (const change of items) {
+            for (const row of change.environments) {
+                if (row.environmentName === row.environmentId) ids.add(row.environmentId);
+            }
+        }
+        for (const draft of drafts) {
+            if (draft.environmentName === draft.environmentId) ids.add(draft.environmentId);
+        }
+        return ids.size === closedIds.length ? closedIds : [...ids];
+    }, [closedIds, items, drafts]);
+    const named = useDeploymentNamedEnvironments(controller, titleIds, demand);
+    const previous = React.useRef<{ controller: typeof controller; items: typeof items; drafts: typeof drafts } | undefined>(undefined);
+    const namedRows = React.useMemo(() => {
+        if (!named?.length) return { items, drafts };
+        const titles = new Map(named.map(row => [row.environment.id, row.title]));
+        function withTitle<T extends { environmentId: string; environmentName: string }>(row: T): T {
+            const title = titles.get(row.environmentId);
+            return title && row.environmentName === row.environmentId && title !== row.environmentName
+                ? { ...row, environmentName: title } : row;
+        }
+        const prior = previous.current?.controller === controller ? previous.current : undefined;
+        return {
+            items: retainDeep(prior?.items ?? items, items.map(change => {
+                const environments = change.environments.map(withTitle);
+                return environments.some((row, index) => row !== change.environments[index]) ? { ...change, environments } : change;
+            })),
+            drafts: retainDeep(prior?.drafts ?? drafts, drafts.map(withTitle)),
+        };
+    }, [controller, items, drafts, named]);
+    React.useLayoutEffect(() => { previous.current = { controller, ...namedRows }; }, [controller, namedRows]);
     const askNames = useClosedDeploymentNames(lifetime, closedIds, demand.mounted && demand.visible && demand.focused);
     return React.useMemo(() => {
         const failure = snapshot.failure ?? (snapshot.value?.coverage === 'partial' ? PARTIAL_CONTENT : null);
@@ -40,10 +74,10 @@ export function useDeploymentChanges(lifetime: ServerAccountScopeLifetime | null
             : snapshot.status === 'ready' ? 'ready' : 'loading';
         const closedEnvironments = status === 'denied' || !closedIds.length ? EMPTY_CLOSED
             : projectClosedDeploymentEnvironments(closedIds, named ?? [], askNames);
-        return { status, closedEnvironments, items: status === 'denied' ? EMPTY_CHANGES : snapshot.value?.items ?? EMPTY_CHANGES,
-            drafts: status === 'denied' ? EMPTY_DRAFTS : snapshot.value?.drafts ?? EMPTY_DRAFTS,
+        return { status, closedEnvironments, items: status === 'denied' ? EMPTY_CHANGES : namedRows.items,
+            drafts: status === 'denied' ? EMPTY_DRAFTS : namedRows.drafts,
             failure, code: failure?.code ?? null, retry: refresh, refresh };
-    }, [snapshot, refresh, closedIds, named, askNames]);
+    }, [snapshot, refresh, closedIds, named, namedRows, askNames]);
 }
 
 function useClosedDeploymentNames(lifetime: ServerAccountScopeLifetime | null, ids: readonly string[], active: boolean) {

@@ -124,7 +124,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
 
     const title = kept ? kept.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: letterOf(kept.id) })
         : answer?.title ?? (stopped ? t('visitorVersions.stoppedTitle') : choose ? t('visitorVersions.chooseTitle') : changeTitle(change));
-    const status = kept ? answer?.description || t('visitorVersions.changedAt', { when: formatMoment(version.changedAtMs, nowMs) })
+    const status = kept ? answer?.description
         : answer && !stopped ? [answer.description, t('visitorVersions.untilYouChoose')].filter(Boolean).join(' ')
         : choose ? t('visitorVersions.untilYouChoose')
         : running && test?.newVisitorsUntilMs && test.resultOnMs
@@ -195,7 +195,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                             <RoundButton testID="visitor-test.stay" display="secondary" title={t('visitorVersions.stay')} loading={staying} onPress={() => void stay()} />
                         </View>
                     ) : null}
-                    <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} below={below} />
+                    <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} />
                     {reading && running && reading.comparison.cohorts.length > 0 ? <TestDays cohorts={reading.comparison.cohorts} startedAtMs={test?.startedAtMs ?? reading.comparison.cohorts[0]!.at}
                         newVisitorsUntilMs={test?.newVisitorsUntilMs ?? null} resultOnMs={test?.resultOnMs ?? null} day={formatDay} /> : null}
                     <VersionNotes notes={notes} />

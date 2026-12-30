@@ -192,7 +192,7 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
         count={singlePage && (state.status === 'ready' || empty) ? state.items.length : null}
         create={picker || (!empty && state.items.length === 0) ? null : { label: t('common.enable'), testID: 'telemetry-insights.enable', onPress: () => open('enable') }}
         scrollContent={<VirtualizedList testID="telemetry-insights.environments" data={state.items}
-            keyExtractor={environmentKey} renderItem={renderEnvironment}
+            keyExtractor={environmentKey} renderItem={renderEnvironment} extraData={renderEnvironment}
             ListFooterComponent={listFooter} />}
     />;
 }

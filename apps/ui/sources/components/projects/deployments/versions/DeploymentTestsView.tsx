@@ -20,7 +20,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { testAnswer, type DeploymentTestReading } from './testReading';
 import { TestRow } from './TestRow';
 import { VersionsEmpty } from './VersionsEmpty';
-import { changeTitle, versionTestRuns, versionValueWords } from './versionWords';
+import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from './versionWords';
 
 export type DeploymentTestEntry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView }>;
 
@@ -39,7 +39,11 @@ function useStateLine(nowMs: number) {
         const { test, changedAtMs } = version;
         if (versionTestRuns(version) && test?.resultOnMs && test.resultOnMs > nowMs) return t('visitorVersions.timeLeft', { time: formatWithCachedNumberFormatter(Math.ceil((test.resultOnMs - nowMs) / DAY_MS), undefined, { style: 'unit', unit: 'day', unitDisplay: 'long' }) });
         if (versionTestRuns(version)) return t('visitorVersions.startedAt', { when: formatMoment(test?.startedAtMs ?? changedAtMs, nowMs) });
-        if (test?.state === 'stopped') return t('visitorVersions.stoppedLine', { when: formatMoment(test.endedAtMs ?? changedAtMs, nowMs) });
+        if (test?.state === 'stopped') return t('visitorVersions.histStopped');
+        if (test?.state === 'kept') {
+            const kept = version.choices.findIndex((choice) => choice.id === test.keptVersionId);
+            return kept < 0 || version.choices[kept]!.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: versionLetter(kept) });
+        }
         if (test?.state === 'decide') return t('visitorVersions.untilYouChoose');
         return test?.state === 'planned' ? t('visitorVersions.planned') : t('visitorVersions.waitsForStart');
     }, [nowMs]);

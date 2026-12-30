@@ -110,11 +110,13 @@ export const DeploymentVersionAudienceViewV1Schema = z.object({
 }).strict();
 
 export function projectDeploymentVersionAudiencesV1(
-    publication: Pick<DeploymentVersionServingV1, 'rules'>,
+    publication: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>,
     names: ReadonlyMap<string, string>,
 ) {
-    const on = publication.rules.filter(rule => !rule.off);
-    const off = publication.rules.filter(rule => rule.off);
+    // A rule that serves the original changes nothing for its people, on or off.
+    const changes = publication.rules.filter(rule => rule.versionId !== publication.originalVersionId);
+    const on = changes.filter(rule => !rule.off);
+    const off = changes.filter(rule => rule.off);
     return {
         audience: projectDeploymentVersionAudience(on, names),
         offFor: off.length ? projectDeploymentVersionAudience(off, names) : null,

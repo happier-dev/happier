@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { decideDeploymentVersionV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
+import { decideDeploymentVersionV1, projectDeploymentVersionAudiencesV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
 
 it('keeps admitted visitors until the result date, then serves the original if no version was kept', () => {
     const serving: DeploymentVersionServingV1 = {
@@ -29,4 +29,25 @@ it('keeps admitted visitors until the result date, then serves the original if n
     const stopped = { ...row, serving: { ...serving, rules: serving.rules.map(rule => ({ ...rule, off: true })),
         test: { ...serving.test!, state: 'stopped' as const, endedAtMs: 8 } } };
     expect(decideDeploymentVersionV1(stopped, returning, 9)).toMatchObject({ key: row.key, revision: row.revision, versionId: 'a', reason: 'off' });
+});
+
+it('counts only rules that serve a change, on or off', () => {
+    const original: Pick<DeploymentVersionServingV1, 'originalVersionId' | 'rules'> = {
+        originalVersionId: 'original',
+        rules: [{ id: 'initial', kind: 'everyone', off: false, versionId: 'original' }],
+    };
+    const names = new Map<string, string>();
+    expect(projectDeploymentVersionAudiencesV1(original, names)).toEqual({
+        audience: { us: false, people: [], groups: [], share: 0 }, offFor: null,
+    });
+    const mixed: typeof original = { ...original, rules: [
+        ...original.rules,
+        { id: 'change', kind: 'share', percent: 40, off: false, versionId: 'new' },
+        { id: 'disabled', kind: 'person', personIds: ['nora'], off: true, versionId: 'new' },
+        { id: 'fallback', kind: 'everyone', off: true, versionId: 'original' },
+    ] };
+    expect(projectDeploymentVersionAudiencesV1(mixed, names)).toEqual({
+        audience: { us: false, people: [], groups: [], share: 40 },
+        offFor: { us: false, people: [{ id: 'nora', name: null }], groups: [], share: 0 },
+    });
 });
