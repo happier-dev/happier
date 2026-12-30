@@ -417,7 +417,7 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
                 { layer: 'transport', phase: 'invocation', retryable: failure.retryable });
         }
         if (!outcome.result.ok) {
-            return errorPayload('unavailable', outcome.result.code);
+            return createPluginSurfaceHostApiError(outcome.result.code, [outcome.result.code]);
         }
         // Admission belongs to the request boundary. The mount/caller signal
         // still drops a late reply when its physical consumer has gone away.
