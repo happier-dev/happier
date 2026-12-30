@@ -81,8 +81,6 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
             ? 'teams.credentials.sessionBrokerUnreachableTitle'
             : 'teams.credentials.sessionDeniedTitle'),
         ...(details.length > 0 ? { body: details.join(' · ') } : {}),
-        actionLabel: reason === 'model_not_allowed'
-            ? t('session.providerBinding.chooseModelAction')
-            : t('teams.credentials.recovery.chooseAnother'),
+        actionLabel: t('session.providerBinding.chooseModelAction'),
     };
 }

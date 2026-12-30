@@ -103,7 +103,7 @@ describe('presentSessionTeamCredentialDenial', () => {
             resolveResourceDisplayName,
         });
         expect(presentation).toMatchObject({ kind: 'team-credential-denied', resourceId: 'resource-acme',
-            action: 'choose-model', actionLabel: 'Choose another credential' });
+            action: 'choose-model', actionLabel: 'Choose model' });
         expect(presentation?.body).toBe(`Acme OpenAI · ${t('session.startFailure.teamCredentialBinding.access_removed')}`);
     });
 
@@ -165,7 +165,7 @@ describe('presentSessionTeamCredentialDenial', () => {
         expect(presentation?.body).toContain('0 remaining');
         expect(presentation?.body).toContain('Resets');
         expect(presentation?.action).toBe('choose-model');
-        expect(presentation?.actionLabel).toBe('Choose another credential');
+        expect(presentation?.actionLabel).toBe('Choose model');
     });
 
     it('reads a structural refusal in the credential surfaces’ own words and names no limit', () => {

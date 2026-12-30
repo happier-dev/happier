@@ -214,7 +214,7 @@ describe('MessageView Team credential denial row', () => {
         const screen = await renderRow(projectFailure(teamIssueMeta), viewer);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(CREDENTIAL_NAME));
         expect(screen.getTextContent()).toContain(
-          'teams.credentials.recovery.chooseAnother',
+          'session.providerBinding.chooseModelAction',
         );
         expect(screen.findByTestId(RECOVERY)?.props.disabled).not.toBe(true);
         await act(async () => {
