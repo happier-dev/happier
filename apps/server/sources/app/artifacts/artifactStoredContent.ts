@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, type ArtifactPrivateRevisionMetadataV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, projectArtifactReaderProvenanceV1, type ArtifactPrivateRevisionMetadataV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
@@ -49,6 +50,7 @@ type ArtifactProvenanceModeParams = Readonly<{
 
 export function artifactProvenanceMatchesAccountMode(params: ArtifactProvenanceModeParams & Readonly<{
     accountRecipientAdmitted?: boolean;
+    actorAccountId?: string;
 }>): boolean {
     return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1Schema, envelope =>
         isLegacyEncryptedDataKeyEnvelopeV1(envelope) || (params.accountRecipientAdmitted === true
@@ -61,16 +63,26 @@ export function artifactStoredProvenanceMatchesAccountMode(params: ArtifactProve
         envelope => readEncryptedDataKeyEnvelopeV1Tag(envelope) !== null);
 }
 
-function provenanceMatchesAccountMode(params: ArtifactProvenanceModeParams,
+function provenanceMatchesAccountMode(params: ArtifactProvenanceModeParams & Readonly<{ actorAccountId?: string }>,
     schema: typeof ArtifactPrivateRevisionMetadataV1Schema, isAdmittedEnvelope: (bytes: Uint8Array) => boolean): boolean {
     if (params.mode === "plain") {
         if (params.provenanceDataEncryptionKey != null) return false;
         if (params.provenance == null) return true;
-        return readBoundPlainArtifactProvenance(params, decodePlainArtifactStoredContent(params.provenance), schema) !== null;
+        const version = readBoundPlainArtifactProvenance(params, decodePlainArtifactStoredContent(params.provenance), schema);
+        return version !== null && (params.actorAccountId === undefined
+            || plainArtifactAttributionMatchesWriter(params.actorAccountId, version.provenance));
     }
     if (params.provenanceDataEncryptionKey != null && !isAdmittedEnvelope(params.provenanceDataEncryptionKey)) return false;
     return params.provenance == null || (params.provenanceDataEncryptionKey != null
         && readSessionDataKeyBundleV0(params.provenance).status === "ready");
+}
+
+function plainArtifactAttributionMatchesWriter(
+    actorAccountId: string,
+    facts: Partial<Pick<ArtifactPrivateRevisionMetadataV1['provenance'], 'savedBy' | 'checks'>>,
+): boolean {
+    return (!facts.savedBy || facts.savedBy.accountId === actorAccountId)
+        && (!facts.checks || facts.checks.by.accountId === actorAccountId);
 }
 
 function readBoundPlainArtifactProvenance(
@@ -325,6 +337,7 @@ export function replacePlainArtifactVersionChecks(
     row: Readonly<{ id: string; bodyVersion: number; dataEncryptionKey: Uint8Array;
         provenance: Uint8Array | null; provenanceDataEncryptionKey: Uint8Array | null }>,
     submitted: Uint8Array,
+    actorAccountId: string,
 ) {
     if (!row.provenance || row.provenanceDataEncryptionKey !== null) return { ok: false, error: 'invalid-params' } as const;
     const binding = { artifactId: row.id, bodyVersion: row.bodyVersion };
@@ -337,6 +350,12 @@ export function replacePlainArtifactVersionChecks(
     if (!current) return { ok: false, error: 'internal' } as const;
     const { checks: _previousChecks, ...unchanged } = current.raw.provenance;
     const { checks } = update.provenance;
+    // A title save can carry either the full checks or the same checks from the reader projection.
+    if (isDeepStrictEqual(checks, current.metadata.provenance.checks)
+        || isDeepStrictEqual(checks, projectArtifactReaderProvenanceV1(current.metadata.provenance).checks)) {
+        return { ok: true, provenance: privacyKit.decodeBase64(encodePlainArtifactStoredContent(current.raw)) } as const;
+    }
+    if (!plainArtifactAttributionMatchesWriter(actorAccountId, { checks })) return { ok: false, error: 'invalid-params' } as const;
     return { ok: true, provenance: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
         ...current.raw, provenance: { ...unchanged, ...(checks === undefined ? {} : { checks }) },
     })) } as const;

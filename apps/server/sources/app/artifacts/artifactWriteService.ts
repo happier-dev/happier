@@ -1397,7 +1397,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     if (isReview !== (params.reviewMetadata !== undefined) || (params.reviewMetadata && !('startedAt' in params.reviewMetadata))) return { ok: false, error: 'invalid-params' };
     if (!teamOwned && params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (!artifactProvenanceMatchesAccountMode({ mode,
-        artifactId: params.artifactId, bodyVersion: 1, provenance: params.provenance,
+        artifactId: params.artifactId, bodyVersion: 1, provenance: params.provenance, actorAccountId: params.actorUserId,
         provenanceDataEncryptionKey: params.provenanceDataEncryptionKey, accountRecipientAdmitted })) return { ok: false, error: "invalid-params" };
     const storedProvenance = params.provenance == null ? null : plain
         ? storePlainArtifactDbBytes({ owner, artifactId: params.artifactId, field: "provenance", content: params.provenance })
@@ -2204,12 +2204,13 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         }))) return { ok: false, error: 'invalid-params' };
     let provenance = params.provenance ?? null;
     if (mode === 'plain' && !params.body && provenance) {
-        const updated = replacePlainArtifactVersionChecks(owner, current, provenance);
+        const updated = replacePlainArtifactVersionChecks(owner, current, provenance, params.actorUserId);
         if (!updated.ok) return updated;
         provenance = updated.provenance;
     } else if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
         provenance, provenanceDataEncryptionKey,
+        ...(params.body ? { actorAccountId: params.actorUserId } : {}),
         accountRecipientAdmitted: initializesProtectedProvenance || current.provenanceDataEncryptionKey !== null,
     })) return { ok: false, error: "invalid-params" };
 

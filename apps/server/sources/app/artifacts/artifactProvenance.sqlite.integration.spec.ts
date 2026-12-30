@@ -436,6 +436,56 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         });
     });
 
+    it('rejects new plain version attribution for another Account and accepts unchanged checks', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const url = `/v1/artifacts/${id}`;
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const editorHeaders = { 'x-test-user-id': editor.id };
+        const header = encodePlainArtifactStoredContent({ kind: 'text', title: 'Result' });
+        const body = encodePlainArtifactStoredContent({ body: 'Original' });
+        const author = { kind: 'person', accountId: owner.id };
+        const original = { savedBy: author, checks: { by: author, at: 1, items: [{ name: 'Owner check', outcome: 'passed' }] } };
+        const details = (bodyVersion: number, provenance: unknown) =>
+            encodePlainArtifactStoredContent({ v: 1, artifactId: id, bodyVersion, provenance });
+        await makeShareEligibleForTest(owner.id, editor.id);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: ownerHeaders, payload: {
+                id, header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, provenance: details(1, original),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const grant = await app.inject({ method: 'PUT', url: `${url}/access/grants`, headers: ownerHeaders, payload: {
+                artifactId: id, principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit',
+            } });
+            expect(grant.statusCode, grant.body).toBe(200);
+            const retitled = encodePlainArtifactStoredContent({ kind: 'text', title: 'Renamed' });
+            const saveHeader = (headerVersion: number, provenance: unknown) => app.inject({ method: 'POST', url,
+                headers: editorHeaders, payload: { header: retitled, provenance: details(1, provenance),
+                    expectedMetadataRevision: { headerVersion, bodyVersion: 1 } } });
+            const carried = await saveHeader(1, original);
+            expect(carried.json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 1 });
+            const forged = await saveHeader(2, { ...original, checks: { ...original.checks, at: 2 } });
+            expect.soft(forged.statusCode, forged.body).toBe(400);
+            const saved = await app.inject({ method: 'GET', url, headers: ownerHeaders });
+            expect.soft(decodePlainArtifactStoredContent(saved.json().provenance)).toEqual({
+                v: 1, artifactId: id, bodyVersion: 1, provenance: original,
+            });
+
+            const impersonatedBody = await app.inject({ method: 'POST', url, headers: editorHeaders, payload: {
+                body: encodePlainArtifactStoredContent({ body: 'Written by the editor' }), expectedBodyVersion: 1,
+                provenance: details(2, { savedBy: author }),
+            } });
+            expect.soft(impersonatedBody.statusCode, impersonatedBody.body).toBe(400);
+            const editorAgent = { kind: 'agent', accountId: editor.id, sessionId: 'edit-session' };
+            const honest = await app.inject({ method: 'POST', url, headers: editorHeaders, payload: {
+                body: encodePlainArtifactStoredContent({ body: 'Written by the editor with checks' }), expectedBodyVersion: 1,
+                provenance: details(2, { savedBy: editorAgent, checks: { ...original.checks, by: editorAgent } }),
+            } });
+            expect.soft(honest.json()).toMatchObject({ success: true, bodyVersion: 2 });
+        });
+    });
+
     it('keeps all stored Team version details when an Edit reader sends other details', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
