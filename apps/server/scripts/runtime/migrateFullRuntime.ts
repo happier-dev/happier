@@ -183,7 +183,7 @@ export async function runFullRuntimeMigration({
         requirePath(schemaWasmPath, 'file'),
     ]);
     const refusal = readForwardRecoveryUpdaterRefusal(env);
-    const released = (refusal || provider === 'mysql') ? await Promise.all(RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.map(async ({ name }) => {
+    const released = refusal ? await Promise.all(RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.map(async ({ name }) => {
         const directory = await stat(join(migrationRoot, name)).catch(() => null);
         return directory?.isDirectory() ? name : null;
     })) : [];
@@ -217,11 +217,9 @@ export async function runFullRuntimeMigration({
     };
 
     try {
-        if (migrationNames.length > 0) {
+        if (refusal && migrationNames.length > 0) {
             const finished = await readFinishedPrismaMigrationNames({ provider, databaseUrl, migrationNames, createClient });
-            if (migrationNames.some((name) => !finished?.has(name))) {
-                if (refusal) throw refusal;
-            }
+            if (migrationNames.some((name) => !finished?.has(name))) throw refusal;
         }
         const deployAll = async (): Promise<void> => { await deployServerMigrations({
             migrationsDir: migrationRoot,
