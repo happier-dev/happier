@@ -9,7 +9,8 @@ import {
 } from '@happier-dev/protocol/auth/keyChallenge';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { resolveCurrentVerifiedServerFeaturesSnapshotForTarget } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveCurrentVerifiedServerFeaturesSnapshotForTarget, type VerifiedHomeServerFeaturesObservation } from '@/sync/api/capabilities/serverFeaturesClient';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 import {
     getServerProfileById,
@@ -35,10 +36,14 @@ export type ResolvedHomeAuthenticationTarget = Readonly<{
     serverIdentityId: string;
 }>;
 
+export type HomeAuthenticationTargetObservation = Readonly<{
+    transport?: Parameters<typeof homeTransportFields>[0];
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
+}>;
+
 export function resolveHomeAuthenticationTarget(
     target: HomeTargetInput,
-    featureObservation?: Omit<Parameters<typeof resolveCurrentVerifiedServerFeaturesSnapshotForTarget>[0],
-        'endpointUrl' | 'serverId' | 'serverIdentityId'>,
+    observation?: HomeAuthenticationTargetObservation,
 ): ResolvedHomeAuthenticationTarget | null {
     if (target.kind === 'saved_profile') {
         const profile = getServerProfileById(target.profileRef);
@@ -47,9 +52,10 @@ export function resolveHomeAuthenticationTarget(
         const canonicalServerUrl = String(profile?.canonicalServerUrl ?? addressAnchorUrl).trim();
         if (!profile || !serverIdentityId || !addressAnchorUrl || !canonicalServerUrl) return null;
         return {
-            ...resolveSavedHomeAuthenticationAddresses(profile, featureObservation && (endpointUrl =>
+            ...resolveSavedHomeAuthenticationAddresses(profile, observation?.verifiedServerFeatures && (endpointUrl =>
                 resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
-                    ...featureObservation, endpointUrl, serverId: profile.id, serverIdentityId,
+                    verified: observation.verifiedServerFeatures, ...homeTransportFields(observation.transport),
+                    endpointUrl, serverId: profile.id, serverIdentityId,
                 })?.features.homeConnectionDescriptor)),
             canonicalServerUrl,
             addressAnchorUrl,

@@ -107,6 +107,7 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
                 actions={retry ? [retry] : loginActions}
                 openChosenAction={retry !== undefined}
                 transport={catalog.transport ?? undefined}
+                verifiedServerFeatures={catalog.verifiedServerFeatures}
                 returnTo={props.returnTo}
                 homeLabel={label}
                 onAuthenticated={() => props.onAuthenticated()}

@@ -235,7 +235,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     });
     const homeCertificate = useHomeAuthenticationCertificate(homeTarget, composedModel?.actions.some(({ action }) => (
         action.kind === 'authenticate' && action.request.authority.purpose === 'home' && action.request.execution.kind === 'mtls'
-    )) === true);
+    )) === true, { transport: options.homeTransport, verifiedServerFeatures: options.verifiedServerFeatures });
     const returningGreeting = useReturningGreeting({ besideLogin: composedModel?.hasLoginDoor ?? false });
     const policyField = homePolicy.lock ? 'home' : servicePolicy.lock ? 'accountService' : 'personalHome';
     const policyLock = homePolicy.lock ?? servicePolicy.lock ?? getOrganizationPolicyFieldLock('personalHome');

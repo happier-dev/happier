@@ -152,11 +152,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     React.useEffect(() => () => abortRef.current.abort(), []);
     const cancellation = React.useMemo(() => mergeAbortSignals([abortRef.current.signal, props.signal]), [props.signal]);
     React.useEffect(() => () => cancellation.dispose(), [cancellation]);
-    const resolvedTarget = resolveHomeAuthenticationTarget(props.target);
+    const resolvedTarget = resolveHomeAuthenticationTarget(props.target, props);
     const observesCertificate = !chosenAction || props.onPrimaryChange !== undefined;
     const observedCertificate = useHomeAuthenticationCertificate(props.target, props.certificate === undefined && observesCertificate
         && !props.chosenCertificateSource && !showKeyEntry && !passwordRequest && !problem && !browserWait
-        && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'));
+        && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'), props);
     const certificate = certificateChoice !== null
         ? { label: certificateChoice, browserAvailable: true }
         : props.certificate === undefined ? observedCertificate : props.certificate;

@@ -364,10 +364,7 @@ async function runExecutableHomeAuthentication(
     const request = options.request;
     if (request.authority.purpose !== 'home') return;
     const homeTarget = request.authority.target;
-    const resolveTarget = () => resolveHomeAuthenticationTarget(homeTarget, request.execution.kind === 'mtls'
-        && options.verifiedServerFeatures ? {
-            verified: options.verifiedServerFeatures, ...homeTransportFields(options.transport),
-        } : undefined);
+    const resolveTarget = () => resolveHomeAuthenticationTarget(homeTarget, request.execution.kind === 'mtls' ? options : undefined);
     const resolvedTarget = resolveTarget();
     if (!resolvedTarget || options.signal?.aborted) return;
     const isPersonalHome = isPersonalHomeAuthenticationTarget(request.authority.target);

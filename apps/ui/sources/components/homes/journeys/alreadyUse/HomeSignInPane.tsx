@@ -98,7 +98,7 @@ export function HomeSignInPane(props: Readonly<{
     });
     const homeCertificate = useHomeAuthenticationCertificate(target, chosen === null && model.actions.some(({ action }) => (
         action.kind === 'authenticate' && action.request.execution.kind === 'mtls'
-    )));
+    )), catalog);
     const homeCertificateProblem = useHomeEntryCertificateProblem(profile, catalog.certificateFailure, catalog.retry);
     const viewModel = projectWelcomeEntryViewModel(model, {
         options: {
