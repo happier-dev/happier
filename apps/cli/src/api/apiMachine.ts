@@ -631,6 +631,7 @@ export type ConnectedServicesProjectionNotification = Readonly<{
     source: AccountSettingsVersionHintSource | 'startup' | 'reconnect' | 'live';
     executionAuthority: ConnectedServiceExecutionAuthorityV1;
     signal: AbortSignal;
+    onDeferredFailure?: (error: unknown) => void;
     connectedServicesV2: unknown;
     connectedServiceCredentialRevisionsV1: unknown;
     connectedAccountGroupsV4: unknown;
@@ -5387,6 +5388,7 @@ export class ApiMachineClient {
         notification: Omit<
             ConnectedServicesProjectionNotification,
             | 'signal'
+            | 'onDeferredFailure'
             | 'connectedServicesV2'
             | 'connectedServiceCredentialRevisionsV1'
             | 'connectedAccountGroupsV4'
@@ -5405,6 +5407,17 @@ export class ApiMachineClient {
             await this.connectedServicesProjectionListener({
                 ...notification,
                 signal,
+                onDeferredFailure: (error) => {
+                    if (signal.aborted || this.projectionSchedulingClosed) return;
+                    logger.warn('[API MACHINE] Connected-services projection failed after admission; retry scheduled', {
+                        source: notification.source,
+                        message: error instanceof Error ? error.message : String(error),
+                    });
+                    // The Account cursor can already be past this page. Recover
+                    // the current projection from Home through the retry owner.
+                    if (this.pendingChangesSyncDemand) delete this.pendingChangesSyncDemand.recoveredTransportGeneration;
+                    this.startChangesSyncWithRetry({ reason: 'reconnect' });
+                },
                 connectedServicesV2: profile?.connectedServicesV2,
                 connectedServiceCredentialRevisionsV1: profile?.connectedServiceCredentialRevisionsV1,
                 connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,

@@ -42,6 +42,7 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
     create: () => RestartCompletionWaiter;
   }>;
   onSignaled?: () => void;
+  selectedProjectionBoundary?: () => void;
   beforeSignal?: AbortSignal;
   observeRunnerRetirement?: (tracked: TrackedSession, sessionId: string) => void | boolean | Promise<void | boolean>;
   captureRunnerRemainder?: (tracked: TrackedSession, sessionId: string) => Promise<OwnerRemainderCapture | undefined>;
@@ -435,6 +436,8 @@ export async function requestPlannedRunnerRestart(
   try {
     if (params.deferral.kind === 'none') {
       selectedExecution = await runSwitch();
+    } else if (params.selectedProjectionBoundary) {
+      selectedExecution = await runSwitch(params.deferral.signal, params.selectedProjectionBoundary);
     } else if (params.heldRunnerAdmission) {
       selectedExecution = await runSwitch(params.deferral.signal);
     } else {
@@ -487,7 +490,7 @@ export async function requestPlannedRunnerRestart(
     && (selected.foregroundBoundary ? await selected.foregroundBoundary
       : params.deferral.turnDeferralQueue.isTurnInFlight?.(params.sessionId))) {
     // A turn began between the boundary and the signal. The queue holds the request until that turn's boundary.
-    return await requestPlannedRunnerRestart(params);
+    if (!params.selectedProjectionBoundary) return await requestPlannedRunnerRestart(params);
   }
   if (signaled || !notSignaledReason) return { signaled };
   return { signaled, notSignaledReason };

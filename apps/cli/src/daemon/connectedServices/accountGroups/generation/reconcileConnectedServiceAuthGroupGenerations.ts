@@ -197,6 +197,8 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   projectsService?: (serviceId: ConnectedAccountServiceKey) => boolean;
   providerAdoptedTargets?: readonly ConnectedServiceProviderAdoptedGenerationTarget[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
+  holdCommittedGeneration?: (target: Pick<ConnectedServiceProjectedAuthGroup, 'serviceId' | 'groupId' | 'generation'>
+    & Readonly<{ profileId: string }>) => Promise<boolean>;
   listCurrentGroups: (serviceId: ConnectedAccountServiceKey) => Promise<readonly ConnectedServiceProjectedAuthGroup[]>;
   resolveCredentialRevision: (serviceId: ConnectedAccountServiceKey, profileId: string) => string | null;
   resolveCredentialPresence: (
@@ -295,6 +297,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     // or credential revision alone cannot require resuming it or hold its input.
     if ((terminalPoolAccountKnown || params.executionAuthority === 'runtime_recovery')
       && matchesMaterializedPoolGeneration(group, appliedBinding, terminalPoolAccountKnown ? 'account' : 'generation')) continue;
+    if (await params.holdCommittedGeneration?.(decisionCommittedTarget)) continue;
     const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
       decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(decisionCommittedTarget),
       provenance: 'reconciliation',

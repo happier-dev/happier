@@ -6626,6 +6626,7 @@ export async function startDaemonSessionControlRuntime(
       target: ConnectedServiceSwitchTarget;
       signal?: AbortSignal;
       acknowledgeTurnBoundary?: () => void;
+      selectedProjectionBoundary?: () => void;
       heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease;
       restartSignalDelayMs: number;
       beforeReplacementLaunch?: SpawnSessionOptions['beforeSessionRunnerLaunch'];
@@ -6649,6 +6650,7 @@ export async function startDaemonSessionControlRuntime(
     return await withSessionAccountContext(input.sessionId, async (accountContext) =>
       await requestPlannedRunnerRestart({
         reason: input.restartDiagnostic.reason ?? input.restartDiagnostic.trigger,
+        selectedProjectionBoundary: input.selectedProjectionBoundary,
         hasKnownRuntimeAuthRecovery: input.hasKnownRuntimeAuthRecovery,
         heldRunnerAdmission: input.heldRunnerAdmission,
         prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
@@ -6966,6 +6968,7 @@ export async function startDaemonSessionControlRuntime(
         }>) => Promise<boolean | SessionSpawnLaunchErrorV1>;
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
+        projectionBoundary?: ProjectionSwitchBoundary;
         dryRun?: boolean;
       }>,
       holdInput?: () => Promise<void>,
@@ -7080,6 +7083,8 @@ export async function startDaemonSessionControlRuntime(
               tracked,
               source: 'automatic',
               policy: 'defer_until_turn_boundary',
+              signal: builderInput.projectionBoundary?.signal,
+              selectedProjectionBoundary: builderInput.projectionBoundary?.acknowledge,
               target: normalizeSwitchTarget({
                 serviceId: restartInput.serviceId,
                 profileId: restartInput.activeProfileId,
@@ -7377,6 +7382,7 @@ export async function startDaemonSessionControlRuntime(
       allowRestart?: boolean;
       executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
       terminalPoolAccountChanged?: true;
+      projectionBoundary?: ProjectionSwitchBoundary;
       applyGeneration?: Parameters<
         typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator
       >[0]['applyGeneration'];
@@ -7517,6 +7523,7 @@ export async function startDaemonSessionControlRuntime(
               commitAccountSwitchEvents: false,
               allowRestart: input.allowRestart,
               terminalPoolAccountChanged: input.terminalPoolAccountChanged,
+              projectionBoundary: input.projectionBoundary,
               ...(input.executionAuthority
                 ? { executionAuthority: input.executionAuthority }
                 : {}),
@@ -7605,6 +7612,7 @@ export async function startDaemonSessionControlRuntime(
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
         terminalPoolAccountChanged?: true;
+        projectionBoundary?: ProjectionSwitchBoundary;
         prepareApplication?: Parameters<ConnectedServiceAuthGroupSwitchCoordinator['applyCommittedGeneration']>[0]['prepareApplication'];
       }>,
       holdInput?: () => Promise<void>,
@@ -7636,6 +7644,7 @@ export async function startDaemonSessionControlRuntime(
           reason: input.reason,
           allowRestart: input.allowRestart,
           terminalPoolAccountChanged: input.terminalPoolAccountChanged,
+          projectionBoundary: input.projectionBoundary,
           ...(input.executionAuthority
             ? { executionAuthority: input.executionAuthority }
             : {}),
@@ -12110,12 +12119,17 @@ export async function startDaemonSessionControlRuntime(
     }
     return { status: 'ready', admissionsBySessionId };
   };
+  type ProjectionSwitchBoundary = Readonly<{ signal: AbortSignal; acknowledge: () => void }>;
+  type HoldProjectedGeneration = NonNullable<Parameters<
+    typeof reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget
+  >[0]['holdCommittedGeneration']>;
   const createDurableGenerationConsumer = (
     generationAdmissions: Map<EnforcedProviderInputAdmission, boolean>,
     options?: Readonly<{
       accountContext?: RequesterSessionRuntimeContext | null;
       sessionId?: string;
       qualifiedPoolChanges?: ReadonlySet<ConnectedAccountServiceKey>;
+      projectionBoundary?: ProjectionSwitchBoundary;
     }>,
   ) => {
     const accountContext = options?.accountContext ?? null;
@@ -12676,6 +12690,7 @@ export async function startDaemonSessionControlRuntime(
               credentialRevision: target.credentialRevision,
               reason: generationApplyReason,
               terminalPoolAccountChanged,
+              projectionBoundary: options?.projectionBoundary,
               allowRestart: executionAuthority !== 'passive_projection',
               executionAuthority,
               prepareApplication: async (currentTarget) => {
@@ -12843,6 +12858,8 @@ export async function startDaemonSessionControlRuntime(
     qualifiedPoolChanges?: ReadonlySet<ConnectedAccountServiceKey>,
     signal?: AbortSignal,
     holdReattachedInput = false,
+    holdCommittedGeneration?: HoldProjectedGeneration,
+    selectedProjectionBoundary?: ProjectionSwitchBoundary,
   ): Promise<ConnectedServiceProjectionSnapshot | undefined> => {
     // Execution runs have no proven in-place generation-apply capability. Their exact run-key
     // pre-effect admission fence owns current-generation enforcement, so a retained parent
@@ -12991,7 +13008,9 @@ export async function startDaemonSessionControlRuntime(
             accountContext,
             sessionId,
             qualifiedPoolChanges,
+            projectionBoundary: selectedProjectionBoundary,
           }),
+          holdCommittedGeneration,
           listCurrentGroups: async (serviceId) => qualifiedGroups.get(serviceId)
             ?? projectionSnapshot.groups.filter(group => group.serviceId === serviceId),
           resolveCredentialRevision: (serviceId, profileId) => qualifiedCredentials.has(serviceId)
@@ -13059,6 +13078,8 @@ export async function startDaemonSessionControlRuntime(
       live?: boolean;
       catchUp?: boolean;
       reconcileDirectCredentialProjection?: boolean;
+      onDeferredFailure?: (error: unknown) => void;
+      projectionBoundary?: ProjectionSwitchBoundary;
     }> = {},
   ): Promise<void> => {
     const { sessionId } = target;
@@ -13085,12 +13106,67 @@ export async function startDaemonSessionControlRuntime(
           : undefined;
         const holdReattachedInput = options.catchUp &&
           trackedSessionOnProcess(params.trackedSessionsByKey, current.pid, sessionId)?.reattachedFromDiskMarker === true;
+        const reportDeferredFailure = options.onDeferredFailure;
+        const holdCommittedGeneration: HoldProjectedGeneration | undefined = reportDeferredFailure && (async (generation) => {
+          if (!connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)) return false;
+          const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, current.pid, sessionId);
+          if (await readsPoolForEveryRequest(tracked ?? null, generation.serviceId)) return false;
+
+          // Offer the change before the consumer saves tentative bindings. At
+          // the boundary the selected callback reconciles under the Session lock.
+          const joining = new AbortController();
+          let selected = false;
+          let immediate = false;
+          const settlement = connectedServiceTurnDeferralQueue.requestSwitch({
+            sessionId,
+            source: 'automatic',
+            policy: 'defer_until_turn_boundary',
+            target: normalizeSwitchTarget(generation),
+            requestIdentity: sessionId,
+            signal: AbortSignal.any([joining.signal, signal]),
+            runSwitch: Object.assign(
+              async (switchSignal?: AbortSignal, acknowledge?: () => void) => {
+                if (!switchSignal || !acknowledge) {
+                  immediate = true;
+                  return;
+                }
+                // A newer pool change can replace the selected callback. Read
+                // all current pools so that one held switch covers the Session.
+                await reconcileObservedSessionGenerations(current, switchSignal, {
+                  catchUp: true,
+                  live: true,
+                  projectionBoundary: { signal: switchSignal, acknowledge },
+                });
+              },
+              { onDeferred: () => { selected = true; } },
+            ),
+          });
+          if (immediate) {
+            await settlement;
+            return false;
+          }
+          // Another request already owns an identical or higher-priority
+          // selection. Withdraw this duplicate wait without cancelling its owner.
+          if (!selected) joining.abort();
+          const handleFailure = (error: unknown) => {
+            if (signal.aborted || shutdownCancellationDomains.daemonWorkSignal.aborted ||
+              (error instanceof ConnectedServiceSwitchDeferralConflictError &&
+                (error.code === 'switch_cancelled' || error.code === 'session_terminated' || error.code === 'daemon_shutdown'))) return;
+            if (selected) reportDeferredFailure(error);
+            else throw error;
+          };
+          if (selected) void settlement.catch(handleFailure);
+          else await settlement.catch(handleFailure);
+          return true;
+        });
         const projectionSnapshot = await reconcileRuntimeTargetGenerationForTarget(
           current, undefined, false, false,
           options.live || qualifiedPoolChanges?.size ? 'runtime_recovery' : 'passive_projection',
           qualifiedPoolChanges?.size ? qualifiedPoolChanges : undefined,
           signal,
           holdReattachedInput,
+          holdCommittedGeneration,
+          options.projectionBoundary,
         );
         return projectionSnapshot ? { target: current, projectionSnapshot } : undefined;
       },
@@ -19791,6 +19867,7 @@ export async function startDaemonSessionControlRuntime(
             if (!notification.quotaRefreshOnly && (live || catchUp)) {
               await reconcileObservedSessionGenerations(target, notification.signal, {
                 changedServiceIds, live, catchUp,
+                onDeferredFailure: notification.onDeferredFailure,
               });
               return;
             }

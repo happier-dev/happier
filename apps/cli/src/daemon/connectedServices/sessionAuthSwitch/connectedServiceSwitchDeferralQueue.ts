@@ -440,6 +440,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             admissionTail: Promise.resolve(),
         };
         pendingBySessionId.set(sessionId, selected);
+        if ('onDeferred' in input.runSwitch && typeof input.runSwitch.onDeferred === 'function') input.runSwitch.onDeferred();
         const result = joinPending(selected, input.signal, true);
         if (input.runnerHold) {
             void runWithRunnerHold(selected, input.runnerHold);
