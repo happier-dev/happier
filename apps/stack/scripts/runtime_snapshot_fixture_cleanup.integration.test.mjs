@@ -30,9 +30,9 @@ import { join } from 'node:path';
 import { createStartableRuntimeSnapshotFixture, runNode } from ${JSON.stringify(fixtureOwner)};
 test('fixture delegates shutdown to native teardown', async t => {
   const fixture = await createStartableRuntimeSnapshotFixture(t, {
-    stackName: 'fixture-cleanup-proof', listenerDiscoveryMode: 'delayed-group-proof',
+    stackName: 'fixture-cleanup-proof',
   });
-  const env = { ...fixture.env, ...fixture.listenerDiscoveryEnv };
+  const env = fixture.env;
   await writeFile(${JSON.stringify(reportPath)}, JSON.stringify({ root: fixture.root,
     serverPidCapturePath: fixture.serverPidCapturePath, pids: [] }));
   const started = await runNode([${JSON.stringify(join(stackRoot, 'bin', 'hstack.mjs'))},
