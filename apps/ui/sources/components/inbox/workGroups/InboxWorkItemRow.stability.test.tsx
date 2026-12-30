@@ -78,6 +78,38 @@ describe('Inbox Work row stability', () => {
         }
     });
 
+    it('offers Ask somebody… on a row only while it has open questions, for exactly those questions', async () => {
+        const { captureServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { InboxSessionRowMenu } = await import('./InboxSessionRowMenu');
+        const { InboxRowMenu } = await import('../InboxRowMenu');
+        const { Modal } = await import('@/modal');
+        const scope = { serverId: 'ask-home', accountId: 'ask-person' };
+        captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('ask-somebody');
+        let open = ['where', 'when'];
+        const screen = await renderScreen(<InboxSessionRowMenu session={createSessionFixture({ id: 'asking', serverId: scope.serverId })}
+            setReminder={async () => {}} readQuestions={() => open.map(id => ({ key: id, sessionTitle: 'Asking',
+                address: { serverId: scope.serverId, sessionId: 'asking' },
+                request: { kind: 'user_action', tool: 'AskUserQuestion', id, createdAt: 2, arguments: { questions: [{ question: id }] } } }))} />);
+        const menu = () => screen.findAllByType(InboxRowMenu)[0]!.props;
+        const offered = () => menu().items.some((item: { id: string }) => item.id === 'inbox.askSomebody');
+        try {
+            await act(async () => menu().onOpenChange(true));
+            expect(offered()).toBe(true);
+            await act(async () => menu().onSelect('inbox.askSomebody'));
+            expect(show.mock.calls[0]?.[0].props).toMatchObject({ scope, items: [
+                { occurrence: { requestId: 'where', sessionId: 'asking', accountId: scope.accountId } }, { occurrence: { requestId: 'when' } },
+            ] });
+            await act(async () => menu().onOpenChange(false));
+            open = [];
+            await act(async () => menu().onOpenChange(true));
+            expect(offered()).toBe(false);
+        } finally {
+            await screen.unmount();
+            show.mockRestore();
+        }
+    });
+
     it('presents an interrupted run without a hold as an Update through the shared Work mapping', async () => {
         const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'interrupted', state: 'interrupted' }), null);
         const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,

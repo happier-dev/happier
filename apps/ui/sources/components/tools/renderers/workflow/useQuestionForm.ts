@@ -1,9 +1,14 @@
 import * as React from 'react';
+import { pendingRequestOccurrenceFacts, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 
 import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
+import type { AdviceSuggestion } from '@/components/questions/askSomebody/askSomebodyTypes';
+import { forgetQuestionConsultationOccurrence, forgetReplacedQuestionConsultationOccurrences } from '@/components/questions/askSomebody/consultationState';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+
+import { toggleQuestionOption } from './questionAnswers';
 
 export type TellLeadDraft = Readonly<{
     leadSessionId?: string;
@@ -35,13 +40,27 @@ const presentationPriority: Record<QuestionPresentation, number> = { transcript:
 type QuestionFormPurpose = 'answer' | 'tellLead';
 type PresentedCopy = Readonly<{ identity: object; presentation: QuestionPresentation; purpose: QuestionFormPurpose }>;
 
-function createQuestionForm() {
+function createQuestionForm(onOutcome?: () => void) {
     let state = emptyForm;
+    const touched = new Set<number>();
     let retainers = 0;
     const editors: Partial<Record<QuestionFormPurpose, PresentedCopy>> = {};
     const copies = new Set<PresentedCopy>();
     const listeners = new Set<() => void>();
     const notify = () => { for (const listener of listeners) listener(); };
+    function update(produce: (current: QuestionFormState) => QuestionFormState) {
+        const next = produce(state);
+        if (next === state) return;
+        for (const field of ['selections', 'freeformAnswers', 'notes'] as const) {
+            if (next[field] === state[field]) continue;
+            for (const [index, value] of next[field]) if (state[field].get(index) !== value) touched.add(index);
+            for (const index of state[field].keys()) if (!next[field].has(index)) touched.add(index);
+        }
+        const settled = next.outcome && !state.outcome;
+        state = next;
+        if (settled) onOutcome?.();
+        notify();
+    }
     const selectEditor = (purpose: QuestionFormPurpose) => {
         let editor: PresentedCopy | undefined;
         for (const copy of copies) {
@@ -53,6 +72,7 @@ function createQuestionForm() {
         if (editor !== previous) notify();
     };
     return {
+        getState: () => state,
         hasReaders: () => copies.size > 0 || retainers > 0,
         retain(onEmpty: () => void) {
             retainers += 1;
@@ -61,9 +81,8 @@ function createQuestionForm() {
                 if (retainers === 0) onEmpty();
             };
         },
-        getState: () => state,
         getEditor: (purpose: QuestionFormPurpose) => editors[purpose],
-        isHeld: () => state.busy || (!state.outcome && (state.selections.size + state.freeformAnswers.size + state.notes.size > 0)),
+        isHeld: () => state.busy || (!state.outcome && touched.size > 0),
         holdsTellLeadDraft: () => state.tellLead?.text !== undefined
             || (state.tellLead?.opened === true && state.tellLead.status !== 'sent'),
         subscribe(listener: () => void) {
@@ -79,14 +98,17 @@ function createQuestionForm() {
                 if (copies.size === 0) onEmpty();
             };
         },
-        update(produce: (current: QuestionFormState) => QuestionFormState) {
-            const next = produce(state);
-            if (next === state) return;
-            state = next;
-            notify();
+        update,
+        tryApplyAdviceDraft(index: number, draft: AdviceSuggestion, options?: { replace?: boolean }): boolean {
+            if (state.busy || state.outcome || (touched.has(index) && !options?.replace)) return false;
+            update(current => draft.kind === 'choice'
+                ? toggleQuestionOption(current, index, draft.optionIndex, false)
+                : { ...current, freeformAnswers: new Map(current.freeformAnswers).set(index, draft.text) });
+            return true;
         },
         clear() {
             state = emptyForm;
+            touched.clear();
             delete editors.answer;
             delete editors.tellLead;
             copies.clear();
@@ -116,13 +138,26 @@ subscribeHomeCredentialMutations(event => {
 
 export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null }>;
 
-function acquireQuestionForm(scope: ServerAccountScope, sessionId: string, request: QuestionFormRequest) {
+type QuestionFormOrigin = string | Readonly<{ runId: string }>;
+
+function questionFormFamily(scope: ServerAccountScope, origin: QuestionFormOrigin, requestId: string): string {
+    return typeof origin === 'string' ? serverAccountScopedResourceKey(scope, origin, requestId)
+        : serverAccountScopedResourceKey(scope, 'run', origin.runId, requestId);
+}
+
+function questionFormOccurrence(scope: ServerAccountScope, origin: QuestionFormOrigin, request: QuestionFormRequest): PendingRequestOccurrence {
+    return { ...scope, ...(typeof origin === 'string' ? { sessionId: origin } : origin),
+        requestId: request.id, ...pendingRequestOccurrenceFacts(request) };
+}
+
+function acquireQuestionForm(scope: ServerAccountScope, origin: QuestionFormOrigin, request: QuestionFormRequest) {
     const { serverId } = scope;
-    const family = serverAccountScopedResourceKey(scope, sessionId, request.id);
+    const family = questionFormFamily(scope, origin, request.id);
     const key = questionFormVersion(request);
     const questionScope = questionScopes.get(family) ?? { serverId, forms: new Map<string, Form>() };
     questionScopes.set(family, questionScope);
-    const form = questionScope.forms.get(key) ?? createQuestionForm();
+    const form = questionScope.forms.get(key) ?? createQuestionForm(() =>
+        forgetQuestionConsultationOccurrence(scope, questionFormOccurrence(scope, origin, request)));
     questionScope.forms.set(key, form);
     function release() {
         if (form.hasReaders() || form.isHeld() || form.holdsTellLeadDraft()) return;
@@ -139,7 +174,7 @@ function questionFormVersion(request: QuestionFormRequest): string {
 export function retainQuestionForm(scope: ServerAccountScope, sessionId: string, request: QuestionFormRequest) {
     const { form, release } = acquireQuestionForm(scope, sessionId, request);
     return { getState: form.getState, subscribe: form.subscribe, update: form.update,
-        dispose: form.retain(release) };
+        tryApplyAdviceDraft: form.tryApplyAdviceDraft, dispose: form.retain(release) };
 }
 
 function tellLeadDispositionKey(family: string, key: string): string {
@@ -158,13 +193,15 @@ export function matchesQuestionFormRequest(current: QuestionFormRequest, expecte
 /** Device-local held text for the exact account, Session and outstanding question occurrence. */
 export function useQuestionForm(
     scope: ServerAccountScope | null,
-    sessionId: string | undefined,
+    origin: QuestionFormOrigin | undefined,
     request: QuestionFormRequest | undefined,
     eligible: boolean,
     presentation: QuestionPresentation,
     purpose: QuestionFormPurpose = 'answer',
 ) {
-    const family = scope && sessionId && request ? serverAccountScopedResourceKey(scope, sessionId, request.id) : null;
+    const sessionId = typeof origin === 'string' ? origin : undefined;
+    const runId = typeof origin === 'object' ? origin.runId : undefined;
+    const family = scope && origin && request ? questionFormFamily(scope, origin, request.id) : null;
     const key = request ? questionFormVersion(request) : null;
     const [localForm] = React.useState(createQuestionForm);
     const [copy] = React.useState(() => ({}));
@@ -176,15 +213,19 @@ export function useQuestionForm(
     const turnId = request?.turnId;
     const createdAt = request?.createdAt;
     React.useLayoutEffect(() => {
-        if (!family || !key || !serverId || !accountId || !sessionId || !requestId || !eligible || !presented) return;
-        const { form, forms, release } = acquireQuestionForm({ serverId, accountId }, sessionId,
-            { id: requestId, turnId, createdAt: createdAt ?? null });
+        if (!family || !key || !serverId || !accountId || !requestId || !eligible || !presented) return;
+        const origin = runId ? { runId } : sessionId;
+        if (!origin) return;
+        const scope = { serverId, accountId };
+        const request = { id: requestId, turnId, createdAt: createdAt ?? null };
+        const { form, forms, release } = acquireQuestionForm(scope, origin, request);
         let previous: Form | undefined;
         if (purpose === 'tellLead') {
             if (!form.getState().tellLead && getPersistenceStorage().getBoolean(tellLeadDispositionKey(family, key))) {
                 form.update(state => ({ ...state, tellLead: { status: 'closed' } }));
             }
         } else {
+            forgetReplacedQuestionConsultationOccurrences(scope, questionFormOccurrence(scope, origin, request));
             for (const older of forms.values()) {
                 if (older === form) break;
                 if (older.isHeld()) previous = older;
@@ -192,7 +233,7 @@ export function useQuestionForm(
         }
         setSharedForm({ family, key, form, previous });
         return form.present({ identity: copy, presentation, purpose }, release);
-    }, [accountId, copy, createdAt, eligible, family, key, presentation, presented, purpose, requestId, serverId, sessionId, turnId]);
+    }, [accountId, copy, createdAt, eligible, family, key, presentation, presented, purpose, requestId, runId, serverId, sessionId, turnId]);
 
     const currentShared = sharedForm?.family === family && sharedForm?.key === key ? sharedForm : undefined;
     const form = currentShared?.form ?? localForm;
@@ -205,6 +246,9 @@ export function useQuestionForm(
         state,
         previousDraft,
         update: form.update,
+        tryApplyAdviceDraft: (index: number, draft: AdviceSuggestion, options?: { replace?: boolean }) =>
+            purpose === 'answer' && presented && eligible && (!family || getEditor()?.identity === copy)
+                && form.tryApplyAdviceDraft(index, draft, options),
         tellLeadReady: purpose === 'tellLead' && presented && eligible && editor?.identity === copy,
         rememberTellLeadDisposition: () => {
             if (family && key) getPersistenceStorage().set(tellLeadDispositionKey(family, key), true);

@@ -8,6 +8,7 @@ import { ToolViewProps } from '../core/_registry';
 import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
+import { useTranscriptRowContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -20,7 +21,7 @@ import {
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { getAgentBehavior } from '@/agents/catalog/catalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
@@ -63,6 +64,8 @@ import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionS
 import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionSeed';
 import { readAnsweringClientCategory } from '@/sync/ops/sessions';
 import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, resolveAskUserQuestionRecommendation, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
+import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHelpLine';
+import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionHelp';
 import { QuestionFields } from './QuestionFields';
 import { TellLeadNote } from './TellLeadNote';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
@@ -295,7 +298,7 @@ function formatFooterHint(hint: AskUserQuestionFooterHint): string {
 }
 
 /** The one line above the questions: who is handling it, or the assumption a non-blocking ask acts on. */
-function AskUserQuestionLeadLine(props: Readonly<{ lead: AskUserQuestionLead }>) {
+function AskUserQuestionLeadLine(props: Readonly<{ lead: AskUserQuestionLead; canAnswer: boolean }>) {
     const { lead } = props;
     if (lead.kind === 'not_blocking') {
         return (
@@ -306,7 +309,7 @@ function AskUserQuestionLeadLine(props: Readonly<{ lead: AskUserQuestionLead }>)
     }
     const text = lead.away === 'offline' ? t('tools.askUserQuestion.handlerOffline', { name: lead.name })
         : lead.away === 'stopped' ? t('tools.askUserQuestion.handlerStopped', { name: lead.name })
-        : t('tools.askUserQuestion.handledBy', { name: lead.name });
+        : t(props.canAnswer ? 'askSomebody.help.lookingMayAnswer' : 'askSomebody.help.looking', { name: lead.name });
     return <Text testID="ask-user-question.lead" style={[styles.leadText, lead.away ? styles.leadAttention : null]}>{text}</Text>;
 }
 
@@ -478,6 +481,8 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: 'transparent',
         paddingHorizontal: theme.space.s4,
     },
+    dismissMark: { display: { xs: 'flex', md: 'none' } },
+    dismissWords: { display: { xs: 'none', md: 'flex' } },
     submitButtonDisabled: {
         opacity: 0.5,
     },
@@ -654,10 +659,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         && !hasActiveAskUserQuestionRequest;
     const waitsForMachine = executionRun === undefined && request !== undefined && requestWaitsForMachine(sourceInteraction, request);
     const eligible = isRunning && canApprovePermissions && hasActiveAskUserQuestionRequest && !waitsForMachine;
-    const { state: form, previousDraft, update: updateForm, canEdit, isEditor, otherPresentation } = useQuestionForm(
-        accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null,
-        sessionId, request ?? tellLeadRequest, eligible, presentation,
-    );
+    const questionScope = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
+    const runId = executionRun?.executionRunId;
+    const runRequestDate = tool.permission?.date ?? null;
+    const formRequest = React.useMemo(() => runId && toolCallId
+        ? { id: toolCallId, turnId: transcriptTurnId, createdAt: runRequestDate }
+        : request, [request, runId, runRequestDate, toolCallId, transcriptTurnId]);
+    const questionForm = useQuestionForm(questionScope, runId ? { runId } : sessionId, formRequest ?? tellLeadRequest, eligible, presentation);
+    const { state: form, previousDraft, update: updateForm, canEdit, isEditor, otherPresentation } = questionForm;
     // The form leaves this row for the composer or Work after it was laid out here: the row gives back its room.
     const mutateRowLayout = useTranscriptRowLayoutMutation();
     const drawnElsewhere = isRunning && otherPresentation !== undefined;
@@ -697,6 +706,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         && normalizedInput.happierDialog.mode === 'notice'
         && questions[0]?.options.length === 0,
     );
+    const transcriptContentDemanded = useTranscriptRowContentDemand();
+    const showsQuestionHelp = transcriptContentDemanded && eligible && canEdit && !attachedTerminalNotice && !submissionOutcome
+        && !waitingAnswer && !isDismissedQuestion(tool);
+    const occurrence = React.useMemo(() => {
+        if (!showsQuestionHelp || !questionScope || !formRequest) return null;
+        const asker = runId ? { runId } : sessionId ? { sessionId } : null;
+        return asker ? { ...questionScope, ...asker, requestId: formRequest.id, ...pendingRequestOccurrenceFacts(formRequest) } : null;
+    }, [formRequest, questionScope, runId, sessionId, showsQuestionHelp]);
+    const questionHelp = useQuestionHelp({
+        scope: occurrence ? questionScope : null, occurrence, questions, editor: questionForm, canAnswer: canInteract,
+    });
     const attachedTerminalSecondaryAction = declaredDialog?.terminalSecondaryAction;
     const canOpenAttachedTerminal = Boolean(
         source.navigate !== null && source.actions !== null && sessionId && isRunning && canApprovePermissions && attachedSessionTerminal.available,
@@ -909,22 +929,40 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
     const showActions = canInteract || isSubmitting || answerUnconfirmed;
     const dismissInBar = grouped && sendFooter.single && groupedQuestionId !== null;
+    const askSomebodyLabel = t('askSomebody.open');
     const dismissAction = React.useMemo(() => showActions ? (
-        <PermissionDecisionButton
-            testID="ask-user-question.dismiss"
-            hitReach={theme.space.s12 / 2}
-            accessibilityRole="button"
-            accessibilityLabel={t('tools.askUserQuestion.dismiss')}
-            accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
-            // Dismissing is the rare way out: words, beside the one button that answers.
-            style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
-            onPress={handleDismiss}
-            disabled={isSubmitting || answerUnconfirmed}
-            activeOpacity={0.7}
-        >
-            <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.dismiss')}</Text>
-        </PermissionDecisionButton>
-    ) : null, [showActions, theme, isSubmitting, answerUnconfirmed, handleDismiss]);
+        <>
+            <PermissionDecisionButton
+                testID="ask-user-question.dismiss"
+                hitReach={theme.space.s12 / 2}
+                accessibilityRole="button"
+                accessibilityLabel={t('tools.askUserQuestion.dismiss')}
+                accessibilityState={{ disabled: isSubmitting || answerUnconfirmed, busy: isSubmitting }}
+                // Dismissing is the rare way out: words, beside the one button that answers.
+                style={[styles.submitButton, styles.dismissButton, (isSubmitting || answerUnconfirmed) && styles.submitButtonDisabled]}
+                onPress={handleDismiss}
+                disabled={isSubmitting || answerUnconfirmed}
+                activeOpacity={0.7}
+            >
+                {/* A phone has no room for two sentences beside the answer button in every language. */}
+                {questionHelp.mayAsk ? <View style={styles.dismissMark}>
+                    <Icon name="x" size={ICON_SIZE.md} color={theme.colors.text.secondary} />
+                </View> : null}
+                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet, questionHelp.mayAsk ? styles.dismissWords : null]}>{t('tools.askUserQuestion.dismiss')}</Text>
+            </PermissionDecisionButton>
+            {questionHelp.mayAsk ? <PermissionDecisionButton
+                testID="ask-user-question.ask-somebody"
+                hitReach={theme.space.s12 / 2}
+                accessibilityRole="button"
+                accessibilityLabel={askSomebodyLabel}
+                style={[styles.submitButton, styles.dismissButton]}
+                onPress={questionHelp.open}
+                activeOpacity={0.7}
+            >
+                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{askSomebodyLabel}</Text>
+            </PermissionDecisionButton> : null}
+        </>
+    ) : null, [showActions, theme, isSubmitting, answerUnconfirmed, handleDismiss, askSomebodyLabel, questionHelp.mayAsk, questionHelp.open]);
 
     if (questions.length === 0) return null;
 
@@ -1222,7 +1260,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     </Text>
                 ) : null}
                 {computerAway ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="ask-user-question" /> : null}
-                {lead ? <AskUserQuestionLeadLine lead={lead} /> : null}
+                {lead ? <AskUserQuestionLeadLine lead={lead} canAnswer={canInteract} /> : null}
                 {recommendation?.kind === 'note' ? (
                     <Text testID="ask-user-question.recommendation" style={styles.leadText}>
                         <Text style={styles.leadEmphasis}>{t('tools.askUserQuestion.suggested')}</Text>
@@ -1254,6 +1292,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     onChange={editForm}
                     onSubmitKey={submitFromKeyboard}
                     primaryAnswerRef={primaryAnswerRef}
+                    renderAfterFields={index => {
+                        const help = questionHelp.help[index];
+                        return help ? <QuestionHelpLine help={help} questionIndex={index} {...questionHelp.actions} /> : null;
+                    }}
                 />
 
                 {answerUnconfirmed ? (

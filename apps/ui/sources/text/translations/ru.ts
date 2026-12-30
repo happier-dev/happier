@@ -37,6 +37,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ru';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ru';
 import { sideQuestion } from './features/sideQuestion.ru';
+import { askSomebody } from './features/askSomebody.ru';
 import { answerTogether } from './features/answerTogether.ru';
 import { taskDeletion } from './features/taskDeletion.ru';
 import { workflowSuites } from './features/workflowSuites.ru';
@@ -12891,7 +12892,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       secretGiven: 'Секрет передан.',
       answerHidden: 'Скрыто',
       notePlaceholder: 'Добавьте заметку (необязательно)',
-      handledBy: ({ name }: { name: string }) => `${name} занимается этим`,
       handlerOffline: ({ name }: { name: string }) => `${name} не в сети · ждёт вас`,
       handlerStopped: ({ name }: { name: string }) => `${name} остановлен · ждёт вас`,
       hintNextStep: 'Ответ будет учтён на следующем шаге',
@@ -23537,6 +23537,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...askSomebody,
    ...answerTogether,
    ...taskDeletion,
    ...workflowSuites,

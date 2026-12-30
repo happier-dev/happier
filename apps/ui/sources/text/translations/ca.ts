@@ -37,6 +37,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ca';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ca';
 import { sideQuestion } from './features/sideQuestion.ca';
+import { askSomebody } from './features/askSomebody.ca';
 import { answerTogether } from './features/answerTogether.ca';
 import { taskDeletion } from './features/taskDeletion.ca';
 import { workflowSuites } from './features/workflowSuites.ca';
@@ -12324,7 +12325,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             secretGiven: 'S’ha donat un secret.',
             answerHidden: 'Ocult',
             notePlaceholder: 'Afegeix una nota (opcional)',
-            handledBy: ({ name }: { name: string }) => `${name} se n’ocupa`,
             handlerOffline: ({ name }: { name: string }) => `${name} està fora de línia · t’espera`,
             handlerStopped: ({ name }: { name: string }) => `${name} està aturat · t’espera`,
             hintNextStep: 'Recollirà la teva resposta al pas següent',
@@ -22463,6 +22463,7 @@ La meva pregunta: `,
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...askSomebody,
    ...answerTogether,
    ...taskDeletion,
    ...workflowSuites,

@@ -151,7 +151,8 @@ export function createPersistentUiState<T>(
     const remove = (key: string, strict: boolean): void => {
         ensureWebObservation();
         const previous = strict ? readStrict(key) : read(key);
-        if (previous === undefined && !values.has(key)) return;
+        // A cached miss says nothing about what another webview stored since; a strict removal reaches the device.
+        if (!strict && previous === undefined && !values.has(key)) return;
         try {
             getPersistenceStorage().delete(prefix + key);
             loadedKeys.set(key, true);

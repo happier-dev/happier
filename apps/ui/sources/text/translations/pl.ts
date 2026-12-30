@@ -37,6 +37,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.pl';
 import { approvalProfileConnections } from './features/approvalProfileConnections.pl';
 import { sideQuestion } from './features/sideQuestion.pl';
+import { askSomebody } from './features/askSomebody.pl';
 import { answerTogether } from './features/answerTogether.pl';
 import { taskDeletion } from './features/taskDeletion.pl';
 import { workflowSuites } from './features/workflowSuites.pl';
@@ -12870,7 +12871,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       secretGiven: 'Podano sekret.',
       answerHidden: 'Ukryte',
       notePlaceholder: 'Dodaj notatkę (opcjonalnie)',
-      handledBy: ({ name }: { name: string }) => `Zajmuje się tym ${name}`,
       handlerOffline: ({ name }: { name: string }) => `${name} jest offline · czeka na ciebie`,
       handlerStopped: ({ name }: { name: string }) => `${name} jest zatrzymany · czeka na ciebie`,
       hintNextStep: 'Uwzględni twoją odpowiedź w następnym kroku',
@@ -23407,6 +23407,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...askSomebody,
    ...answerTogether,
    ...taskDeletion,
    ...workflowSuites,

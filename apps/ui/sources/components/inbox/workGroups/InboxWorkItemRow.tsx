@@ -43,6 +43,7 @@ import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHome
 import type { InboxItem } from '../inboxItems';
 
 import type { InboxItemFocus } from '../inboxItemFocus';
+import { readInboxEntryQuestions } from '../questions/inboxQuestions';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
 import { buildInboxSessionContextLine, buildInboxSessionReasonLine, readInboxSessionNeed } from './inboxSessionContextLine';
 import { buildInboxWorkflowReasonFacts, readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
@@ -254,7 +255,8 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
             const connected = getSessionStatus(candidate.session, nowMs, { presentationSource: source }).isConnected;
             const status = presentInboxSessionStatus(candidate.session, nowMs, source);
             const time = <InboxRelativeTime timestamp={readInboxSessionRowTime(entry)} />;
-            const menu = page ? <InboxSessionRowMenu session={candidate.session} presentationSource={source} settle={props.settle} setReminder={props.setReminder} /> : undefined;
+            const menu = page ? <InboxSessionRowMenu session={candidate.session} presentationSource={source} settle={props.settle} setReminder={props.setReminder}
+                readQuestions={serverId ? () => readInboxEntryQuestions(entry, { serverId, sessionId: candidate.sessionId }) : undefined} /> : undefined;
             if (requiresInboxPromptCard(entry)) {
                 return (
                     <InboxSessionAttentionGroupCard

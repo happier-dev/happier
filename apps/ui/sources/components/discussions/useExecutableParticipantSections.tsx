@@ -291,6 +291,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         // A Bot runs with its Team's setup.
         pick: readinessCause(candidate.readiness ?? (candidate.bot || !candidate.machineId ? null
           : readinessByMachineId.get(candidate.machineId))) === null,
+        ...(candidate.borrowed ? { borrowed: true } : {}),
         repair: candidate.repair,
         onHighlight: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),
         onPressIn: () => onReadinessSessionChange?.(candidate.selection.session.sessionId),

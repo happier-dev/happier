@@ -2,6 +2,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import * as React from 'react';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import type { ExecutableParticipantPickerOption } from '@/components/sessions/authoring/executableParticipantPicker';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import type { SessionAccessCandidateRowModel, SessionAccessGrantOperationModel } from '@/components/sessions/access/sessionAccessEditorTypes';
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -119,6 +120,7 @@ export function useDiscussionInviteCandidates(input: Readonly<{
         const row = rows?.[address.sessionId];
         return { address, label: labels[index] ?? null, titleReadable: titleReadability[index] === true,
             bot: row?.metadata?.bot?.kind === 'bot',
+            borrowed: isSessionAccessRecipient(row?.access ?? null, null),
             contextLabel: contexts[index] ?? null, agentId: agentIds[index] ?? null, machineId: machineIds[index] ?? null,
             lastActivityAt: row ? resolveSessionListRenderableMeaningfulActivityAt(row) : null,
             access: row?.access ?? null,

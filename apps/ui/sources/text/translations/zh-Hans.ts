@@ -37,6 +37,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.zh-Hans';
 import { approvalProfileConnections } from './features/approvalProfileConnections.zh-Hans';
 import { sideQuestion } from './features/sideQuestion.zh-Hans';
+import { askSomebody } from './features/askSomebody.zh-Hans';
 import { answerTogether } from './features/answerTogether.zh-Hans';
 import { taskDeletion } from './features/taskDeletion.zh-Hans';
 import { workflowSuites } from './features/workflowSuites.zh-Hans';
@@ -12697,7 +12698,6 @@ export const zhHans: TranslationStructure = {
       secretGiven: '已提供机密信息。',
       answerHidden: '已隐藏',
       notePlaceholder: '添加备注（可选）',
-      handledBy: ({ name }: { name: string }) => `${name} 正在处理`,
       handlerOffline: ({ name }: { name: string }) => `${name} 已离线 · 等待你回答`,
       handlerStopped: ({ name }: { name: string }) => `${name} 已停止 · 等待你回答`,
       hintNextStep: '它会在下一步采用你的回答',
@@ -23218,6 +23218,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...askSomebody,
    ...answerTogether,
    ...taskDeletion,
    ...workflowSuites,

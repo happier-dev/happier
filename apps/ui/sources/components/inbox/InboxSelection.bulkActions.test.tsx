@@ -16,7 +16,7 @@ import type { InboxItem } from './inboxItems';
 import { AnswerQuestionsAction } from './questions/AnswerQuestionsAction';
 import type { InboxQuestion } from './questions/inboxQuestions';
 
-it('answers the questions of one Home together and schedules Later through the admitted Session and notice writers', async () => {
+it('opens both question verbs for one Home and schedules Later through the admitted Session and notice writers', async () => {
     const scope = { serverId: 'selection-home', accountId: 'selection-person' };
     captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
     const makeRow = (id: string, kind: 'session' | 'notice' | 'approval', serverId = scope.serverId): InboxItem => ({
@@ -63,6 +63,12 @@ it('answers the questions of one Home together and schedules Later through the a
         await screen.pressByTestIdAsync('inbox.selection.answer');
         expect(latestModal().chrome?.testID).toBe('answer-together');
         expect(questionSet.readState().entries.map(row => row.member.request.id)).toEqual(['first', 'sibling']);
+        await screen.pressByTestIdAsync('inbox.selection.ask');
+        expect(latestModal().chrome?.testID).toBe('ask-somebody');
+        expect(latestModal().props).toMatchObject({ scope, items: [
+            { occurrence: { requestId: 'first', accountId: scope.accountId } },
+            { occurrence: { requestId: 'sibling', accountId: scope.accountId } },
+        ] });
         await screen.pressByTestIdAsync('inbox.selection.later');
         expect(latestModal().chrome?.testID).toBe('later-choices-modal');
         const { binding, onDone } = latestModal().props as {

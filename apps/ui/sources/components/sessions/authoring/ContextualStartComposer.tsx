@@ -223,7 +223,7 @@ const WHO_PREVIEW = { picks: 4, whole: 6 } as const;
  * What a kind's owner already knows about its choice: `pick: false` says it isn't ready, or that this start can't tell
  * it is one for the job. It then waits in Show all instead of standing among the folded picks.
  */
-export type WhoChoiceFacts = Readonly<{ pick?: boolean }>;
+export type WhoChoiceFacts = Readonly<{ pick?: boolean; /** Somebody else's: its owner reads along. */ borrowed?: boolean }>;
 const isReadyPick = (option: SelectionListOption & WhoChoiceFacts) => option.pick !== false;
 
 /** One row's kind in words, where the short list mixes kinds without their headings (lab T3-A). */

@@ -32,6 +32,7 @@ type QuestionFieldsProps = Readonly<{
   recorded?: boolean;
   /** The question leads its own page rather than a card. */
   prominent?: boolean;
+  renderAfterFields?(questionIndex: number): React.ReactNode;
   /** The answer this one replaces, struck through where it differs. */
   replaced?: QuestionDraft | null;
 }>;
@@ -141,6 +142,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 accessibilityState={{ disabled: !canInteract }}
               />
             ) : null}
+            {props.renderAfterFields?.(qIndex)}
           </View>
         );
       })}

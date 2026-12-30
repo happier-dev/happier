@@ -386,7 +386,10 @@ const styles = StyleSheet.create((theme) => ({
     singleAction: {
         flex: 1,
         minWidth: 0,
-        alignItems: 'flex-start',
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: theme.space.s12,
     },
     meter: {
         width: theme.space.s40,

@@ -83,6 +83,7 @@ import { machineResourceUiTranslations } from './machineResourceUiTranslations.s
 import { machineSharing } from './features/machineSharing.en';
 import { approvalProfileConnections } from './features/approvalProfileConnections.en';
 import { sideQuestion } from './features/sideQuestion.en';
+import { askSomebody } from './features/askSomebody.en';
 import { answerTogether } from './features/answerTogether.en';
 import { taskDeletion } from './features/taskDeletion.en';
 import { workflowSuites } from './features/workflowSuites.en';
@@ -13940,7 +13941,6 @@ const enTools = {
     secretGiven: 'A secret was given.',
     answerHidden: 'Hidden',
     notePlaceholder: 'Add a note (optional)',
-    handledBy: ({ name }: { name: string }) => `${name} is handling this`,
     handlerOffline: ({ name }: { name: string }) => `${name} is offline · waiting for you`,
     handlerStopped: ({ name }: { name: string }) => `${name} is stopped · waiting for you`,
     hintNextStep: 'It picks up your answer at its next step',
@@ -27937,6 +27937,7 @@ export const en: TranslationStructure = {
   ...machineSharing,
   ...approvalProfileConnections,
   ...sideQuestion,
+  ...askSomebody,
   ...answerTogether,
   ...taskDeletion,
   ...workflowSuites,
@@ -29075,7 +29076,7 @@ type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeS
 
 type EnglishNamespaces32 = TranslationOverlay<
   EnglishNamespaces31,
-  typeof sideQuestion & typeof answerTogether & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & typeof viewChecks & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
+  typeof sideQuestion & typeof askSomebody & typeof answerTogether & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & typeof viewChecks & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
 type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn>;

@@ -37,6 +37,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ja';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ja';
 import { sideQuestion } from './features/sideQuestion.ja';
+import { askSomebody } from './features/askSomebody.ja';
 import { answerTogether } from './features/answerTogether.ja';
 import { taskDeletion } from './features/taskDeletion.ja';
 import { workflowSuites } from './features/workflowSuites.ja';
@@ -13280,7 +13281,6 @@ localTailscale: {
       secretGiven: 'シークレットが入力されました。',
       answerHidden: '非表示',
       notePlaceholder: 'メモを追加（任意）',
-      handledBy: ({ name }: { name: string }) => `${name} が対応中`,
       handlerOffline: ({ name }: { name: string }) => `${name} はオフライン · あなたの回答待ち`,
       handlerStopped: ({ name }: { name: string }) => `${name} は停止中 · あなたの回答待ち`,
       hintNextStep: '次のステップで回答が反映されます',
@@ -23507,6 +23507,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...askSomebody,
    ...answerTogether,
    ...taskDeletion,
    ...workflowSuites,

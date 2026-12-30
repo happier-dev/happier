@@ -12,6 +12,7 @@ import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { showLaterChoices } from '@/components/reminders/laterMenu/showLaterChoices';
 import { writeLaterResult } from '@/components/reminders/laterMenu/useLaterMenu';
 import { answerQuestions } from './questions/AnswerQuestionsAction';
+import { askAboutQuestions } from './questions/askAboutQuestions';
 import type { InboxQuestion } from './questions/inboxQuestions';
 import type { InboxItemFocus } from './inboxItemFocus';
 import { findInboxItemForFocus } from './inboxItemNavigation';
@@ -97,6 +98,7 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
     };
     // A verb says for how many of the picked rows it does something, unless that is all of them.
     const labelFor = (label: string, fits: number) => fits === count ? label : t('answerTogether.someOf', { label, fits, total: count });
+    const askSomebody = () => askAboutQuestions(targets.questions.map(({ member }) => member));
     const later = async () => {
         const write = (remindAt: number | null, signal?: AbortSignal) => writeLaterResult(async () => {
             const results = await Promise.allSettled(targets.later.map(target => target.kind === 'notice'
@@ -117,7 +119,10 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
         dismiss={{ label: t('common.cancel'), onPress: store.exit }} actions={[
             ...(targets.questions.length > 0 ? [{ id: 'answer', testID: 'inbox.selection.answer', label: labelFor(t('answerTogether.together'), targets.counts.questions),
                 renderIcon: (color: string, size: number) => <Icon name="check-circle" size={size} color={color} />,
-                disabled: busy, emphasis: 'primary' as const, onPress: () => answerQuestions(targets.questions) }] : []),
+                disabled: busy, emphasis: 'primary' as const, onPress: () => answerQuestions(targets.questions) },
+            { id: 'ask', testID: 'inbox.selection.ask', label: labelFor(t('askSomebody.open'), targets.counts.questions),
+                renderIcon: (color: string, size: number) => <Icon name="users" size={size} color={color} />,
+                disabled: busy, onPress: askSomebody }] : []),
             ...(targets.later.length > 0 ? [{ id: 'later', testID: 'inbox.selection.later', label: labelFor(t('sessionsList.reminders.later'), targets.counts.later),
                 renderIcon: (color: string, size: number) => <Icon name="clock" size={size} color={color} />,
                 disabled: busy, onPress: later }] : []),

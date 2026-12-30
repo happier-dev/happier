@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 
 import { forgetCachedMachineDoctorSnapshots } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
+import { forgetStoredQuestionConsultations } from '@/components/questions/askSomebody/consultationState';
 
 import { storedKeyNamesAccount, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
@@ -32,6 +33,18 @@ function storedKeysOf(accounts: StoredAccounts): (key: string) => boolean {
  * The browser waits for the Account's IndexedDB projection to be removed before leaving.
  */
 export async function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>): Promise<void> {
+    const matches = storedKeysOf(accounts);
+    const outcomes = await Promise.allSettled([
+        removeStoredConsultations(matches),
+        forgetAccountLists(accounts, matches),
+    ]);
+    const failure = outcomes.find(result => result.status === 'rejected');
+    if (failure) throw new SavedListsRemovalError(failure.reason);
+}
+
+async function forgetAccountLists(
+    accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>, matches: (key: string) => boolean,
+): Promise<void> {
     if (Platform.OS === 'web') {
         const removed = await Promise.all(accounts.homeIds.map(async serverId => {
             const scope = { serverId, accountId: accounts.accountId };
@@ -42,9 +55,16 @@ export async function forgetStoredLists(accounts: Readonly<{ homeIds: readonly s
         if (removed.some(result => !result)) throw new SavedListsRemovalError();
         return;
     }
-    const matches = storedKeysOf(accounts);
     await forgetWarmCacheWhere(matches);
     await forgetStoredCovers(matches);
+}
+
+async function removeStoredConsultations(matches: (key: string) => boolean): Promise<void> {
+    forgetStoredQuestionConsultations(matches);
+}
+
+export function forgetStoredAccountConsultations(accounts: StoredAccounts): void {
+    forgetStoredQuestionConsultations(storedKeysOf(accounts));
 }
 
 export class SavedListsRemovalError extends Error {
@@ -70,11 +90,12 @@ export async function reportSavedListsRemovalFailure(): Promise<void> {
  */
 export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<void> {
     const matches = storedKeysOf(accounts);
-    // Right after a start the phone's cache opens only once its key is read.
-    await prepareWarmCacheEncryptionKey();
     const failures = await Promise.allSettled([
+        removeStoredConsultations(matches),
         forgetOtherStoredAccountData(matches),
         forgetStoredCovers(matches),
+        // Right after a start the phone's cache opens only once its key is read.
+        prepareWarmCacheEncryptionKey(),
     ]);
     const failure = failures.find(result => result.status === 'rejected');
     // A pending draft flush belongs to the old Account. Wait for it before removing its stored records.

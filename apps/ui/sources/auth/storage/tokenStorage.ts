@@ -229,10 +229,13 @@ function writeAndroidPreviewCredential(scope: ServerAccountScope | null, token: 
 export async function completeHomeCredentialReplacement(serverUrl: string, serverId: string | null, previousToken: string | undefined, nextToken: string): Promise<void> {
     const previous = homeAccountCredentialScope(serverId, previousToken);
     if (!previous || previous.accountId === homeAccountCredentialScope(serverId, nextToken)?.accountId) return;
-    if (Platform.OS === 'web') {
-        const { forgetStoredLists, reportSavedListsRemovalFailure, storedHomeIds } = await import('@/sync/domains/state/forgetStoredAccounts');
-        void forgetStoredLists({ homeIds: storedHomeIds(previous.serverId), accountId: previous.accountId })
-            .catch(reportSavedListsRemovalFailure);
+    const { forgetStoredAccountConsultations, forgetStoredLists, reportSavedListsRemovalFailure, storedHomeIds } =
+        await import('@/sync/domains/state/forgetStoredAccounts');
+    const stored = { homeIds: storedHomeIds(previous.serverId), accountId: previous.accountId };
+    if (Platform.OS === 'web') void forgetStoredLists(stored).catch(reportSavedListsRemovalFailure);
+    else {
+        try { forgetStoredAccountConsultations(stored); }
+        catch { void reportSavedListsRemovalFailure(); }
     }
     if (desktopHostKind() === 'tauri') {
         await completeDesktopAccountCredentialReplacement([previous], { kind: 'credentials_set', serverId: previous.serverId, serverUrl: normalizeUrl(serverUrl) });

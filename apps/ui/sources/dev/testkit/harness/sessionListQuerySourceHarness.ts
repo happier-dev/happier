@@ -7,7 +7,7 @@ import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/ses
 
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import {
-    createPlainSessionCurrentProjectionRecordFixture,
+    createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture,
     createSessionFixture,
     createSessionOwnerViewerFixture,
 } from '../fixtures/sessionFixtures';
@@ -89,6 +89,7 @@ export async function createSessionListQuerySourceHarness(options: Readonly<{ se
     installDisconnectedServerSocketBoundary(configureSocket);
     const queryRequests: QueryRequest[] = [];
     const rowIds = new Map<string, string[]>();
+    const borrowedIds = new Set<string>();
     const gates = new Map<string, Promise<void>>();
     const releases = new Map<string, () => void>();
     const failures = new Map<string, 'all' | 'nextPage'>();
@@ -120,6 +121,9 @@ export async function createSessionListQuerySourceHarness(options: Readonly<{ se
     const page = (sessionIds: readonly string[], nextCursor: string | null) => ({
         sessions: sessionIds.map(id => {
             const session = createSessionFixture({ id, active: true, activeAt: Date.now() });
+            if (borrowedIds.has(id)) return { ...createPlainSessionByIdResponseFixture(createSessionFixture({
+                id, encryptionMode: 'plain', active: true, activeAt: Date.now(), access: createSessionAccessFixture('edit'),
+            })).session, viewer: createSessionOwnerViewerFixture(session) };
             return { ...createPlainSessionCurrentProjectionRecordFixture({
                 id, active: session.active, activeAt: session.activeAt,
             }), viewer: createSessionOwnerViewerFixture(session) };
@@ -199,7 +203,11 @@ export async function createSessionListQuerySourceHarness(options: Readonly<{ se
             socket.connected = false;
             for (const listener of socket.listeners('disconnect')) listener('transport close');
         },
-        setRows(serverId: string, sessionIds: string[]) { rowIds.set(serverId, sessionIds); },
+        /** `borrowed` rows belong to somebody else, who let this Account write to them. */
+        setRows(serverId: string, sessionIds: string[], borrowed: readonly string[] = []) {
+            rowIds.set(serverId, sessionIds);
+            for (const id of borrowed) borrowedIds.add(id);
+        },
         holdQueries(serverId: string) {
             gates.set(serverId, new Promise(resolve => { releases.set(serverId, resolve); }));
         },
