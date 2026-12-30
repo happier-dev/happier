@@ -12,36 +12,6 @@ import {
 import type { TriageWorkspaceModeV1 } from './entrySessionWorkspace.js';
 
 /**
- * The ONE precedence rule two owners of placement produce (`PLAN.md` §0a A8).
- *
- * A Triage action declares what it needs on disk; a Launch Profile states where
- * its author prefers Sessions to run. Both are legitimate, and without a stated
- * order the same press resolves differently depending on which one a reader
- * happens to look at. The order is:
- *
- * ```
- * action workspaceMode requirement
- *   -> profile placement/checkout preference
- *     -> currently reachable repository candidates
- *       -> exactly one reachable match launches directly
- *         -> otherwise New Session prefill
- * ```
- *
- * **A profile preference never weakens an action's workspace requirement.** A
- * pull-request repair that requires the source-prepared review workspace cannot
- * be downgraded to a reused checkout because a profile says `reuse_workspace`,
- * and a reference-only action does not acquire a worktree because a profile
- * says `create_worktree`. The action states what the work needs; the profile
- * states a preference among the ways that requirement can be met, and a
- * requirement with exactly one way to be met leaves the preference nothing to
- * choose. That is the whole rule, and it lives here rather than at each caller.
- *
- * This module builds nothing and reads nothing. It composes the placement join
- * (`launchPlacement.ts`) with the profile's two preferences and returns one
- * decision; the join stays the sole owner of which project matches a repository.
- */
-
-/**
  * The profile's own placement preference, in the canonical vocabulary
  * `LaunchProfileV2` publishes (`packages/protocol/src/profiles/v2/schema.ts`).
  * It is a PREFERENCE, never a stored resolution.
@@ -64,8 +34,8 @@ export type TriageActionProfilePreferencesV1 = Readonly<{
  *
  * `preparedReviewWorkspace` and `none` are REQUIREMENTS the action's mode
  * states, not preferences: the profile is not consulted for them, because there
- * is exactly one way to satisfy each. Only `repository` leaves a real choice,
- * and that is the one case the profile decides.
+ * is exactly one way to satisfy each. For `repository`, report the choice the
+ * Session start resolver found. An absent choice is left to New Session.
  */
 export type TriageActionCheckoutResolutionV1 =
     /** `reference_only`: nothing is materialized, so there is no checkout to choose. */
@@ -75,7 +45,8 @@ export type TriageActionCheckoutResolutionV1 =
     | 'reuseWorkspace'
     | 'createWorktree'
     /** `repository` with a profile that asks: the reader picks at the surface. */
-    | 'ask';
+    | 'ask'
+    | undefined;
 
 const repositoryCheckoutByPreference = {
     create_worktree: 'createWorktree',
@@ -94,7 +65,7 @@ export function resolveTriageActionCheckoutV1(
     if (workspaceMode === 'reference_only') return 'none';
     if (workspaceMode === 'pull_request') return 'preparedReviewWorkspace';
     const checkout = readSessionStartCheckoutChoiceV1({ preset: profile?.checkout });
-    return checkout ? repositoryCheckoutByPreference[checkout.value] : 'reuseWorkspace';
+    return checkout && repositoryCheckoutByPreference[checkout.value];
 }
 
 export type TriageActionPlacementV1 =

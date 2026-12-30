@@ -1146,19 +1146,9 @@ export function createTriageEntrySessionStartController(
                 //    partial — opens the surface with what IS known seeded.
                 //    That degradation is the feature, not a failure path.
                 //
-                //    The profile's CHECKOUT preference is part of "complete".
-                //    A one-click launch reuses the resolved checkout (or the
-                //    source-prepared review checkout its start Action carries),
-                //    so it can only answer `reuseWorkspace`, `none` and
-                //    `preparedReviewWorkspace`; `createWorktree`
-                //    and `ask` are answers this wire cannot give — it carries no
-                //    worktree creation (`actions/entrySessionProtocol.ts`) and
-                //    `ask` asked for the screen. Launching anyway would do
-                //    something other than what the profile's author configured,
-                //    silently, which is the failure this whole vertical exists
-                //    to stop. Precedence is unchanged (§0a A8): the action's
-                //    mode still decides the requirement, and the profile only
-                //    chooses among the ways `repository` can be met.
+                //    A direct start needs a resolved reuse preference or an
+                //    exact action requirement. New Session handles an unset
+                //    preference, a new worktree or a request to ask.
                 const checkout = resolveTriageActionCheckoutV1(action.workspaceMode, preferences);
                 const executionPlacement = placement === null
                     ? null

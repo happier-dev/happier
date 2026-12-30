@@ -1677,7 +1677,8 @@ describe('configured action execution through the shared Session owner', () => {
             executeAction: async (id: string, input: JsonValue, options?: unknown) => {
                 calls.push({ id: triageBoundaryActionId(id), input });
                 if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [configured] };
-                if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile', preferredAgentTargetKey: targetKey }] };
+                if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
+                    preferredAgentTargetKey: targetKey, checkout: 'reuse_workspace' }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
                 if (triageBoundaryActionId(id) === 'entries/reobserve-v1') return { kind: 'observed', entryRef: selected.entryRef,
                     observation: { sourceInstanceId: selected.sourceInstanceId, observedAtMs: 1,
@@ -1953,8 +1954,10 @@ describe('configured action execution through the shared Session owner', () => {
                 context: async () => ({ targetedContributions: null }),
                 executeAction: async (id: string) => {
                     if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{
-                        ...action, actionId: 'fix', workspaceMode: 'repository',
+                        ...action, actionId: 'fix', workspaceMode: 'repository', profileId: 'fix-profile',
                     }] };
+                    if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'fix-profile', name: 'Fix profile',
+                        preferredAgentTargetKey: targetKey, checkout: 'reuse_workspace' }] };
                     if (id === 'projects.list') return { items: [{
                         projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
                         rootPath: '/workspaces/example', reachable: true, worktrees: [], forge: repository,
@@ -2154,24 +2157,31 @@ describe('configured action execution through the shared Session owner', () => {
         expect(effects).not.toContain('sessions/link-entry-v1');
         expect(effects).not.toContain('session.open');
     });
-    it('opens the prefilled New Session composer for an unresolved repository send instead of a folder settlement', async () => {
+    it.each([
+        { checkout: 'reuse_workspace', checkoutIntent: undefined },
+        { checkout: undefined, checkoutIntent: undefined },
+        { checkout: 'ask', checkoutIntent: 'ask' },
+    ] as const)('settles repository checkout for a configured send ($checkout)', async ({ checkout, checkoutIntent }) => {
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
         const selections: unknown[] = [];
         const seeds: unknown[] = [];
-        const effects: string[] = [];
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()],
+            send: [{ status: 'accepted', localId: 'repository-input' }] });
         const host = {
             version: () => ({ methods: ['selectActionInput', 'openNewSession'] }),
             selectActionInput: async (request: unknown) => { selections.push(request); return { kind: 'cancelled' }; },
             openNewSession: async (request: unknown) => { seeds.push(request); },
-            executeAction: async (id: string) => {
-                effects.push(triageBoundaryActionId(id));
+            executeAction: async (id: string, value: JsonValue) => {
                 if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', profileId: 'profile-a', workspaceMode: 'repository' }] };
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
-                    preferredAgentTargetKey: targetKey, checkout: 'ask' }] };
+                    preferredAgentTargetKey: targetKey, ...(checkout === undefined ? {} : { checkout }) }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
                 if (id === 'projects.list') return { items: [{ projectKey: { id: 'workspace-a' }, ...acceptedWorkspace.checkout,
                     reachable: true, worktrees: [], forge: repository }], truncated: false };
+                if (id === 'session.spawn_new' || id === 'session.message.send') {
+                    return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value));
+                }
                 throw new Error(`Unexpected Action ${id}`);
             },
         } as unknown as TestAccountActionContext['ui'];
@@ -2180,10 +2190,23 @@ describe('configured action execution through the shared Session owner', () => {
             evidence: [{ kind: 'releaseNotes', repository, selector: { kind: 'proposed', tagName: 'v1', targetCommitish: 'main' }, contextText: 'Selected release context' }],
             sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
         } }), { ui: host, serverId: 'outer-home', signal: new AbortController().signal } as unknown as TestAccountActionContext);
-        expect(result).toMatchObject({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
         expect(selections).toEqual([]);
-        expect(seeds).toEqual([expect.objectContaining({ prompt: expect.stringMatching(/release notes/i), profileId: 'profile-a', checkoutIntent: 'ask' })]);
-        expect(effects).not.toContain('session.spawn_new');
+        if (checkout === 'reuse_workspace') {
+            expect(result).toMatchObject({ v: 1, handoff: { kind: 'sendResult', session: { sessionId: 'session-a' } } });
+            expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({
+                directory: { kind: 'path', path: acceptedWorkspace.checkout.rootPath },
+            });
+            expect(seeds).toEqual([]);
+        } else {
+            expect(result).toMatchObject({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+            expect(seeds).toEqual([expect.objectContaining({ prompt: expect.stringMatching(/release notes/i), profileId: 'profile-a',
+                placement: { kind: 'exactTarget', serverId: acceptedWorkspace.checkout.serverId,
+                    machineId: acceptedWorkspace.checkout.machineId, directory: acceptedWorkspace.checkout.rootPath },
+            })]);
+            if (checkoutIntent === undefined) expect(seeds[0]).not.toHaveProperty('checkoutIntent');
+            else expect(seeds[0]).toHaveProperty('checkoutIntent', checkoutIntent);
+            expect(invoker.callsFor('session.spawn_new')).toEqual([]);
+        }
     });
     it.each(['ready', 'conflict', 'unavailable', 'wrongSession'] as const)('preserves the existing draft while composing selected evidence (%s)', async (availability) => {
         const transactions: Array<Parameters<TestAccountActionContext['ui']['applyComposer']>[1]> = [];

@@ -1201,7 +1201,7 @@ describe('the entry action controls on the mounted detail header', () => {
 
         expect(harness.startRequests).toEqual([]);
         expect(newSessionSeeds).toHaveLength(1);
-        expect(newSessionSeeds[0]).toMatchObject({ checkoutIntent: 'reuseWorkspace' });
+        expect(newSessionSeeds[0]).not.toHaveProperty('checkoutIntent');
         expect(newSessionSeeds[0]).not.toHaveProperty('placement');
     }, 60_000);
 
@@ -1951,9 +1951,9 @@ describe('the entry action controls on the mounted detail header', () => {
 
         expect(draftsOpened).toBe(0);
         expect(newSessionSeeds).toEqual([expect.objectContaining({
-            checkoutIntent: 'reuseWorkspace',
             placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-b', directory: '/checkouts/repository' },
         })]);
+        expect(newSessionSeeds[0]).not.toHaveProperty('checkoutIntent');
     });
 
     /**

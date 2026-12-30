@@ -456,9 +456,8 @@ export function resolveTriageBulkStartRouteV1(
     // it cannot invent the task. Entry attachments supply facts, not intent;
     // promptless Ask remains on the authoring destination.
     if (instruction === null || instruction.trim().length === 0) return 'refusedCompose';
-    return checkoutIntent === 'none' || checkoutIntent === 'reuseWorkspace' || checkoutIntent === 'preparedReviewWorkspace'
-        ? 'direct'
-        : 'refusedCheckout';
+    // Direct bulk starts collect a folder settlement before creating each Session.
+    return checkoutIntent === 'createWorktree' || checkoutIntent === 'ask' ? 'refusedCheckout' : 'direct';
 }
 
 type TriageBulkPlacementCandidateV1 = Extract<

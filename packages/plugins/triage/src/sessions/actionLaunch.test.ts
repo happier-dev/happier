@@ -56,9 +56,7 @@ describe('the one precedence between an action requirement and a profile prefere
         expect(resolveTriageActionCheckoutV1('repository', { checkout: 'create_worktree' }))
             .toBe('createWorktree');
         expect(resolveTriageActionCheckoutV1('repository', { checkout: 'ask' })).toBe('ask');
-        // An absent preference reuses the selected project's own checkout,
-        // which is exactly what `repository` has always materialized.
-        expect(resolveTriageActionCheckoutV1('repository')).toBe('reuseWorkspace');
+        expect(resolveTriageActionCheckoutV1('repository')).toBeUndefined();
     });
 });
 

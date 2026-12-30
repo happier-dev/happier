@@ -160,7 +160,7 @@ export async function requestTriageNewSessionAuthoringV1(
             ...(input.agentTarget === undefined ? {} : { agentTarget: input.agentTarget }),
             ...(input.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: input.teamModelFromSessionId }),
             ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
-            checkoutIntent: input.checkoutIntent,
+            ...(input.checkoutIntent === undefined ? {} : { checkoutIntent: input.checkoutIntent }),
             ...(directoryIntent === undefined ? {} : { directoryIntent }),
             ...(placement === null ? {} : { placement: {
                 kind: 'exactTarget',

@@ -148,7 +148,7 @@ export function triageNewSessionDraftSeedV1(
     const seed = {
         ...(agentId ? { agentId } : {}),
         ...(actionSeed?.profileId === undefined ? {} : { profileId: actionSeed.profileId }),
-        ...(actionSeed === undefined ? {} : { checkoutIntent: actionSeed.checkoutIntent }),
+        ...(actionSeed?.checkoutIntent === undefined ? {} : { checkoutIntent: actionSeed.checkoutIntent }),
         ...(directory ? { directory } : {}),
         ...(pinnedDirectory || resolved?.directoryIntent === undefined ? {} : { directoryIntent: resolved.directoryIntent }),
         ...(executionTarget === undefined ? {} : { executionTarget }),
