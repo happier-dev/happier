@@ -1209,6 +1209,10 @@ const SessionOwnerConnectedServicesV1Schema = lazyZodSchema(() => z.strictObject
   connectedServices: z.optional(ConnectedServiceBindingsV2IngressSchema),
   multiProviderPoolPinV1: z.optional(MultiProviderPoolPinV1Schema),
   connectedServicesUpdatedAt: z.optional(TimestampSchema),
+  deferredGuestConnectedAccountSelectionV1: z.optional(z.strictObject({
+    selectionUpdatedAt: TimestampSchema,
+    bindingsUpdatedAt: TimestampSchema,
+  })),
   connectedServiceMaterializationIdentityV1: z.optional(z.strictObject({
     v: z.literal(1),
     id: z.string().check(z.regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/)),
@@ -2263,6 +2267,7 @@ const CONNECTED_SERVICE_OWNER_KEYS = [
   'connectedServices',
   'multiProviderPoolPinV1',
   'connectedServicesUpdatedAt',
+  'deferredGuestConnectedAccountSelectionV1',
   'connectedServiceMaterializationIdentityV1',
   'providerAccountUsageRefsV1',
   'connectedServicePendingAuthGroupGenerationsV1',

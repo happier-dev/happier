@@ -119,6 +119,9 @@ import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/pr
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SessionInputDispatchAdmissionError } from './sessionInputDispatchAdmissionError';
 import type { ACPMessageData, ACPProvider, SessionEventMessage } from './sessionMessageTypes';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { commitConnectedServiceAccountSwitchSessionEvent } from '@/daemon/connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import {
     DEFAULT_MANAGED_CONNECTION_POLICY,
     readManagedConnectionFailureError,
@@ -2410,6 +2413,33 @@ export class ApiSessionClient extends EventEmitter {
                 for (const value of values) this.servedSecretReleases.push(registerSessionTranscriptSecret(value));
             }),
             readLiveWork: bindToHostedSessionScope(async () => await readHostedSessionScope()?.readLiveWork?.() ?? null),
+            runnerRestartAdmission: bindToHostedSessionScope(async (request, signal) => {
+                if (readRecordProperty(request, 'action') === 'report_connected_account_switch_failure') {
+                    const receipt = SessionConnectedServiceAuthSwitchReceiptSchema.safeParse({
+                        ok: false, errorCode: readRecordProperty(request, 'errorCode'),
+                    });
+                    if (!receipt.success || receipt.data.ok || this.closed || signal.aborted) {
+                        return { status: 'unavailable' };
+                    }
+                    await commitConnectedServiceAccountSwitchSessionEvent({
+                        sessionId: this.sessionId,
+                        event: { type: 'connected_service_account_switch_attempt', ok: false, action: 'restart_requested',
+                            reason: 'manual', attemptedContinuityMode: 'restart', outcome: 'failed',
+                            outcomeAction: 'none', errorCode: receipt.data.errorCode,
+                            guestSelectionRefusal: readRecordProperty(request, 'guestSelectionRefusal') },
+                        mutationCustody: { stageTranscriptEvent: async ({ eventId, data }) => {
+                            const publication = await this.enqueueAgentMessageCommitted('happier', {
+                                type: 'event', id: eventId, data: TranscriptRawAgentEventV1Schema.parse(data),
+                            }, { localId: eventId, provenance: { kind: 'non_dependent', source: 'external' } });
+                            if (!publication.persisted) throw new Error('Session switch failure could not be saved');
+                            return { persisted: true, delivered: publication.delivered };
+                        } },
+                    });
+                    return { status: 'reported' };
+                }
+                return await readHostedSessionScope()?.runnerRestartAdmission?.(request,
+                    AbortSignal.any([signal, this.socketAckAbortController.signal])) ?? { status: 'unavailable' };
+            }),
             ...(this.metadataAuthorityKind === 'owner' ? {
                 readContentContext: () => this.closed ? null : this.getStoredContentEncryptionContext(),
             } : {}),

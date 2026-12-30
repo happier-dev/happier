@@ -79,6 +79,10 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
     approvalProfileId: z.catch(createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.approvalProfileId), undefined),
     sideChatUiRouteV1: z.catch(createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.sideChatUiRouteV1), undefined),
     approvalReviewerEnabled: z.optional(z.boolean()),
+    deferredGuestConnectedAccountSelectionV1: z.catch(
+        createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.deferredGuestConnectedAccountSelectionV1),
+        undefined,
+    ),
     summary: z.optional(z.object({
         text: z.string(),
         updatedAt: z.number(),

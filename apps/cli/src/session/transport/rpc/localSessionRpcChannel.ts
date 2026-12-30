@@ -74,6 +74,7 @@ const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
 const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
 /** The daemon reads the live work a Session's own runner already reports to it, without any sign-in for that Session. */
 const LIVE_WORK_PATH = '/v1/session-rpc/live-work';
+const RUNNER_RESTART_ADMISSION_PATH = '/v1/session-rpc/runner-restart-admission';
 const CONTENT_CONTEXT_PATH = '/v1/session-rpc/content-context';
 const LocalSessionContentContextSchema = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('plain') }),
@@ -189,6 +190,7 @@ export type LocalSessionRpcTarget = Readonly<{
   publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<boolean>;
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
   readLiveWork?: () => Promise<SessionInputLiveWork | null>;
+  runnerRestartAdmission?: (request: unknown, signal: AbortSignal) => Promise<unknown>;
   readContentContext?: () => SessionStoredContentCryptoContext | null;
   /** Keeps why the daemon's following signal ends this Session; it starts nothing. */
   keepStopReason?: (reason: SessionLifecycleStateReason | null, stoppedByPerson: boolean) => void;
@@ -431,6 +433,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
     && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH
+    && request.url !== RUNNER_RESTART_ADMISSION_PATH
     && request.url !== CONTENT_CONTEXT_PATH && request.url !== STOP_REASON_PATH && request.url !== IDLE_SESSION_STOP_NOTICE_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
@@ -495,6 +498,31 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     reply(response, 200, { liveWork: await registered.target.readLiveWork().catch(() => null) });
+    return;
+  }
+  if (request.url === RUNNER_RESTART_ADMISSION_PATH) {
+    const { sessionId, request: admission } = readRecord(body);
+    const target = typeof sessionId === 'string' ? current.targets.get(sessionId)?.target : undefined;
+    if (!target?.runnerRestartAdmission) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    if (response.destroyed) return;
+    const connection = new AbortController();
+    const retire = () => connection.abort();
+    response.once('close', retire);
+    try {
+      const result = await target.runnerRestartAdmission(admission, connection.signal);
+      if (!response.destroyed) reply(response, 200, result);
+    } catch {
+      if (!response.destroyed) reply(response, 200, { status: 'unavailable' });
+    } finally {
+      response.removeListener('close', retire);
+    }
     return;
   }
   if (request.url === CONTENT_CONTEXT_PATH) {
@@ -973,6 +1001,20 @@ export async function readLocalSessionLiveWork(input: Readonly<{
   const response = await postJson(descriptor, LIVE_WORK_PATH, { sessionId: input.sessionId }, input.signal).catch(() => null);
   const parsed = SessionInputLiveWorkSchema.safeParse((response?.body as { liveWork?: unknown } | null | undefined)?.liveWork);
   return response?.status === 200 && parsed.success ? parsed.data : null;
+}
+
+/** Take or observe the existing restart hold through the exact runner's daemon-only channel. */
+export async function callLocalSessionRunnerRestartAdmission(input: Readonly<{
+  sessionId: string;
+  expectedHostPid: number;
+  request: unknown;
+  signal?: AbortSignal;
+}>): Promise<unknown> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.pid !== input.expectedHostPid) return { status: 'unavailable' };
+  const response = await postJson(descriptor, RUNNER_RESTART_ADMISSION_PATH,
+    { sessionId: input.sessionId, request: input.request }, input.signal);
+  return response.status === 200 ? response.body : { status: 'unavailable' };
 }
 
 /** Ask the adopted runner for its codec over the same Account's owner-only daemon channel. */

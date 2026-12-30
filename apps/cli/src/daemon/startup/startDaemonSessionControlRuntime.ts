@@ -3,7 +3,9 @@ import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/r
 import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMachineAccountKeys';
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { readPersonalConnectedAccountMachineRefusal } from '../connectedServices/connectedAccountMachinePlacement';
-import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED, type SessionConnectedServiceAuthSwitchErrorCode } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { callLocalSessionRunnerRestartAdmission } from '@/session/transport/rpc/localSessionRpcChannel';
+import type { SessionRunnerRestartAdmissionAttempt } from '../plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
 import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessionGrants/continueSessionGrantUsageLimitReset';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
@@ -929,7 +931,7 @@ import {
   createSessionConnectedServiceAccountAdoptionVerifier,
 } from '../connectedServices/sessionAuthSwitch/sessionConnectedServiceAccountAdoptionVerification';
 import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServices/connectedServiceChildEnvironment';
-import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SessionConnectedServiceAuthSwitchReceiptSchema, type SessionConnectedServiceAuthSwitchReceipt } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { createSessionConnectedServiceAuthOptionsReader } from '../connectedServices/sessionAuthSwitch/readSessionConnectedServiceAuthOptions';
 import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseConnectedServiceBindingSelections } from '../connectedServices/parseConnectedServicesBindings';
@@ -1685,6 +1687,7 @@ export async function startDaemonSessionControlRuntime(
     controlPort: number;
     controlToken: string;
     daemonWorkSignal: AbortSignal;
+    keepAcknowledgedConnectedAccountSwitches: () => Promise<void>;
     stopControlServer: () => Promise<void>;
     initializeReattachedSessions: () => Promise<void>;
     activateRuntimeAuthRecoveryAfterStatePublication: () => void;
@@ -6513,6 +6516,12 @@ export async function startDaemonSessionControlRuntime(
       return 'activity_observation_unavailable';
     }
   };
+  const trackSessionRunnerRestartAdmission = (tracked: TrackedSession, attempt: SessionRunnerRestartAdmissionAttempt) => {
+    tracked.plannedRestartAdmission = attempt;
+    attempt.signal.addEventListener('abort', () => {
+      if (tracked.plannedRestartAdmission === attempt) delete tracked.plannedRestartAdmission;
+    }, { once: true });
+  };
   const prepareSessionRunnerSignal = async (
     sessionId: string,
     expectedPid: number,
@@ -6530,12 +6539,7 @@ export async function startDaemonSessionControlRuntime(
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
           if (!tracked || (tracked.sessionRunnerPid ?? tracked.pid) !== expectedPid) return null;
           return await prepareSessionRunnerRestartAdmission({ expectedPid, signal, boundarySignal, acknowledgeForegroundWait,
-            onHold: attempt => {
-              tracked.plannedRestartAdmission = attempt;
-              attempt.signal.addEventListener('abort', () => {
-                if (tracked.plannedRestartAdmission === attempt) delete tracked.plannedRestartAdmission;
-              }, { once: true });
-            }, callRpc: async (request, requestSignal) =>
+            onHold: attempt => trackSessionRunnerRestartAdmission(tracked, attempt), callRpc: async (request, requestSignal) =>
             await withSessionAccountHome(accountContext, async () => {
               const input = { token: credentials.token, sessionId,
                 method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`, request, timeoutMs: null,
@@ -14600,8 +14604,13 @@ export async function startDaemonSessionControlRuntime(
     await sessionRunnerRespawnManager.awaitTerminalSettlement();
     // Runners can outlive the daemon. Releasing their invocations during shutdown
     // must preserve the running model binding for reattachment.
-    shutdownCancellationDomains.beginShutdown();
     const failures: unknown[] = [];
+    try {
+      await connectedServiceTurnDeferralQueue.keepAcknowledgedRunnerHeldSwitches();
+    } catch (error) {
+      failures.push(error);
+    }
+    shutdownCancellationDomains.beginShutdown();
     const phases: ReadonlyArray<readonly [string, () => Promise<void>]> = [
       ['runner_plugin_mcp', async () => { await runnerPluginMcp.dispose(); }],
       [
@@ -15089,7 +15098,7 @@ export async function startDaemonSessionControlRuntime(
   const isCurrentScopedRunner = (tracked: TrackedSession) =>
     !shutdownCancellationDomains.daemonWorkSignal.aborted && !isRuntimePublicationQuiescing()
     && tracked.stopRequestedAtMs === undefined && isCurrentTrackedSession(params.trackedSessionsByKey, tracked);
-  const endScopedRunnerAfterTurn = (sessionId: string, tracked: TrackedSession) => {
+  const endScopedRunnerAfterGrantChange = (sessionId: string, tracked: TrackedSession) => {
     if (pendingGrantEnds.has(tracked)) return;
     const signal = shutdownCancellationDomains.daemonWorkSignal;
     const isCurrent = () => isCurrentScopedRunner(tracked);
@@ -15137,6 +15146,57 @@ export async function startDaemonSessionControlRuntime(
       signal.removeEventListener('abort', wake);
       pendingGrantEnds.delete(tracked);
     });
+  };
+
+  const withScopedRunnerHeldAfterTurn = async (
+    sessionId: string, tracked: TrackedSession, attemptSignal: AbortSignal,
+    acknowledgeForegroundWait: () => void, apply: (signal: AbortSignal) => Promise<unknown>,
+  ): Promise<unknown> => {
+    const signal = AbortSignal.any([attemptSignal, shutdownCancellationDomains.daemonWorkSignal]);
+    const refusal = () => ({ ok: false, errorCode: signal.aborted ? 'switch_cancelled' : 'restart_failed' });
+    if (signal.aborted) return refusal();
+    if (!isCurrentScopedRunner(tracked)) return { ok: false, errorCode: 'session_not_found' };
+    if (tracked.plannedRestartAdmission?.signal.aborted === false) return refusal();
+    const expectedPid = tracked.sessionRunnerPid ?? tracked.pid;
+    const admission = await prepareSessionRunnerRestartAdmission({
+      expectedPid, signal, acknowledgeForegroundWait,
+      onHold: attempt => trackSessionRunnerRestartAdmission(tracked, attempt),
+      callRpc: (request, requestSignal) => callLocalSessionRunnerRestartAdmission({
+        sessionId, expectedHostPid: expectedPid, request, signal: requestSignal,
+      }),
+    }).catch(() => null);
+    if (!admission) return refusal();
+    try {
+      return await apply(admission.signal);
+    } finally {
+      await admission().catch(() => logger.warn('[DAEMON RUN] Could not release the scoped runner hold', { sessionId }));
+    }
+  };
+
+  const keepScopedRunnerAccountChoice = async (
+    sessionId: string, tracked: TrackedSession, unchanged: boolean, signal: AbortSignal | undefined,
+    persistChoice: () => Promise<SessionConnectedServiceAuthSwitchErrorCode | null>,
+  ): Promise<SessionConnectedServiceAuthSwitchReceipt> => {
+    let failure: SessionConnectedServiceAuthSwitchErrorCode | null = null;
+    const keep = async () => {
+      failure = signal?.aborted ? 'switch_cancelled'
+        : !isCurrentScopedRunner(tracked) ? 'session_not_found'
+        : await persistChoice();
+      return failure === null;
+    };
+    if (unchanged) {
+      return await keep() ? { ok: true, action: 'unchanged' }
+        : { ok: false, errorCode: failure ?? 'metadata_update_failed' };
+    }
+    const result = await stopSession(sessionId, {
+      keepsAutomaticRecovery: true,
+      expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+        processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
+      beforeSignalExactTrackedRunner: async (_tracked, continuesAdmittedStop) => continuesAdmittedStop || await keep(),
+    }).catch(() => null);
+    return result && isTerminalHostPhysicallyRetiredStopResult(result)
+      ? { ok: true, action: 'restart_requested' }
+      : { ok: false, errorCode: failure ?? (signal?.aborted ? 'switch_cancelled' : 'restart_failed') };
   };
 
   const switchScopedSessionConnectedAccount: NonNullable<MachineRpcHandlerDeps['switchScopedSessionConnectedAccount']>
@@ -15191,13 +15251,73 @@ export async function startDaemonSessionControlRuntime(
       return active && sameQualifiedConnectedAccountRef(active.account, grant.account)
         && active.content.credentialRevision === grant.content.credentialRevision;
     });
-    if (!isCurrentScopedRunner(tracked) || !await keepScopedSessionRespawnChoices(tracked.trackingKey, input.sessionId, {
-      connectedServices: input.bindings,
-    })) return { ok: false, errorCode: 'session_not_found' };
-
-    if (!unchanged) endScopedRunnerAfterTurn(input.sessionId, tracked);
-    return { ok: true, action: unchanged ? 'unchanged' : 'restart_requested', normalizedBindings: input.bindings,
-      continuityByServiceId: {}, warnings: [] };
+    // Stop and shutdown can reach the same admitted effect. They share its marker write.
+    let persistence: Promise<SessionConnectedServiceAuthSwitchErrorCode | null> | undefined;
+    const persistChoice = () => persistence ??= (async (): Promise<SessionConnectedServiceAuthSwitchErrorCode | null> => {
+      try {
+        return await keepScopedSessionRespawnChoices(tracked.trackingKey, input.sessionId, { connectedServices: input.bindings })
+          ? null : 'session_not_found';
+      } catch {
+        logger.warn('[DAEMON RUN] Could not keep the running Session account choice', { sessionId: input.sessionId });
+        return 'metadata_update_failed';
+      }
+    })();
+    if (unchanged && !connectedServiceTurnDeferralQueue.hasRunnerHeldSwitch(input.sessionId)) {
+      const result = await keepScopedRunnerAccountChoice(input.sessionId, tracked, true, signal, persistChoice);
+      return result.ok ? { ...result, normalizedBindings: input.bindings, continuityByServiceId: {}, warnings: [] } : result;
+    }
+    const selected = read.grants.connectedServices.entries().next().value;
+    if (!selected) return { ok: false, errorCode: 'connected_service_required' };
+    const [serviceId, grant] = selected;
+    const deferredGuestSelectionUpdatedAt = Date.now();
+    const receipt = { ok: true, action: 'restart_requested', deferredGuestSelectionUpdatedAt } as const;
+    try {
+      const result = SessionConnectedServiceAuthSwitchReceiptSchema.parse(await connectedServiceTurnDeferralQueue.requestSwitch({
+        sessionId: input.sessionId,
+        policy: 'defer_until_turn_boundary',
+        source: 'manual',
+        target: { serviceId, profileId: grant.account.accountId,
+          groupId: input.bindings.bindingsByServiceId[serviceId]?.source ?? 'connected',
+          generation: 0 },
+        requestIdentity: randomUUID(),
+        announceAccountSwitch: false,
+        signal,
+        runnerHold: {
+          receipt,
+          credentialRevision: grant.content.credentialRevision,
+          keepOnShutdown: async () => {
+            const errorCode = await persistChoice();
+            return errorCode ? { ok: false, errorCode } : receipt;
+          },
+          onSettledAfterAcknowledgement: async result => {
+            const parsed = SessionConnectedServiceAuthSwitchReceiptSchema.safeParse(result);
+            const outcome = parsed.success ? parsed.data : { ok: false, errorCode: 'restart_failed' } as const;
+            if (outcome.ok) return;
+            const { errorCode } = outcome;
+            const signal = shutdownCancellationDomains.daemonWorkSignal;
+            await callLocalSessionRunnerRestartAdmission({
+              sessionId: input.sessionId, expectedHostPid: tracked.sessionRunnerPid ?? tracked.pid, signal,
+              request: { action: 'report_connected_account_switch_failure', errorCode, guestSelectionRefusal: {
+                selectionUpdatedAt: deferredGuestSelectionUpdatedAt,
+                serviceId,
+                profileId: tracked.lentConnectedAccounts?.get(serviceId)?.account.accountId ?? null,
+              } },
+            }).then(response => {
+              if (!response || typeof response !== 'object' || !('status' in response) || response.status !== 'reported') {
+                logger.warn('[DAEMON RUN] Could not publish the scoped Session account switch failure', { sessionId: input.sessionId, errorCode });
+              }
+            }).catch(() => logger.warn('[DAEMON RUN] Could not publish the scoped Session account switch failure', { sessionId: input.sessionId, errorCode }));
+          },
+          run: ({ signal, acknowledge, apply }) => withScopedRunnerHeldAfterTurn(input.sessionId, tracked, signal, acknowledge, apply),
+        },
+        runSwitch: signal => keepScopedRunnerAccountChoice(input.sessionId, tracked, unchanged, signal, persistChoice),
+      }));
+      return result.ok ? { ...result, normalizedBindings: input.bindings, continuityByServiceId: {}, warnings: [] } : result;
+    } catch (error) {
+      if (!(error instanceof ConnectedServiceSwitchDeferralConflictError)) throw error;
+      return { ok: false, errorCode: error.code === 'session_terminated' ? 'session_not_found'
+        : error.code === 'daemon_shutdown' ? 'switch_cancelled' : error.code };
+    }
   };
 
   const checkScopedSessionGrant = async (
@@ -15236,7 +15356,7 @@ export async function startDaemonSessionControlRuntime(
       const current = read.grants.connectedServices.get(serviceId);
       return current && sameQualifiedConnectedAccountRef(current.account, grant.account)
         && current.content.credentialRevision !== grant.content.credentialRevision;
-    }))) endScopedRunnerAfterTurn(sessionId, tracked);
+    }))) endScopedRunnerAfterGrantChange(sessionId, tracked);
   };
 
   const onScopedSessionGrantPublished = (sessionId: string) => checkScopedSessionGrant(
@@ -19981,6 +20101,7 @@ export async function startDaemonSessionControlRuntime(
     controlPort,
     controlToken,
     daemonWorkSignal: shutdownCancellationDomains.daemonWorkSignal,
+    keepAcknowledgedConnectedAccountSwitches: connectedServiceTurnDeferralQueue.keepAcknowledgedRunnerHeldSwitches,
     stopControlServer: stopControlServerWithConnectedServiceDeferralCleanup,
     initializeReattachedSessions,
     activateRuntimeAuthRecoveryAfterStatePublication: () => {

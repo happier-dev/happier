@@ -54,6 +54,25 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     expect(first?.eventId).toBe(second?.eventId);
   });
 
+  it('retains the running guest account on each refused deferred selection', async () => {
+    const mutationCustody = createCustody();
+    const refusal = {
+      type: 'connected_service_account_switch_attempt', ok: false, action: 'restart_requested',
+      attemptedContinuityMode: 'restart', outcome: 'failed', errorCode: 'restart_failed',
+    };
+    for (const selectionUpdatedAt of [1, 2]) {
+      await commitConnectedServiceAccountSwitchSessionEvent({
+        mutationCustody, sessionId: 'guest-session', event: { ...refusal,
+          guestSelectionRefusal: { selectionUpdatedAt, serviceId: 'happier.agent.codex/openai-codex', profileId: 'retained' } },
+      });
+    }
+    const [first, second] = mutationCustody.stageTranscriptEvent.mock.calls.map(([event]) => event);
+    expect(first?.data).toMatchObject({ guestSelectionRefusal: {
+      selectionUpdatedAt: 1, serviceId: 'happier.agent.codex/openai-codex', profileId: 'retained',
+    } });
+    expect(second?.eventId).not.toBe(first?.eventId);
+  });
+
   it('commits one terminal resume notice per pool generation across switch and reconciliation reports', async () => {
     const custody = createCustody();
     const refusal = {

@@ -87,10 +87,10 @@ vi.mock('socket.io-client', () => ({
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
-import { registerSessionProviderInputAdmissionRpc, requestSessionProviderInputAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { createSessionRunnerRestartAdmission, prepareSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc, requestSessionProviderInputAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { callSessionRpc } from './sessionRpc';
-import { enableLocalSessionRpcCalls, handOverLocalSessionStopReason, readLocalSessionContentContext, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
+import { callLocalSessionRunnerRestartAdmission, enableLocalSessionRpcCalls, handOverLocalSessionStopReason, readLocalSessionContentContext, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
 import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -1088,6 +1088,56 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST);
       expect(relay.calls).toBe(1);
     } finally { await retire(); }
+  });
+
+  it('holds a scoped runner’s pending input until its daemon connection closes', async () => {
+    const { manager } = createHost();
+    const revalidation = Promise.withResolvers<void>();
+    const retired = Promise.withResolvers<void>();
+    const owner = createSessionRunnerRestartAdmission(() => manager, { readHoldCurrent: async () => {
+      revalidation.resolve();
+      return true;
+    } });
+    const target = await registerLocalSessionRpcTarget({
+      sessionId: SESSION,
+      credentialToken: OWNER,
+      rpcCalls: false,
+      handleRequest: request => manager.handleRequest(request),
+      cancelRequest: requestId => manager.cancelTransportRequest(requestId),
+      readTrustedCaller: async () => trusted.birth,
+      registerTranscriptSecrets: () => {},
+      runnerRestartAdmission: async (request, signal) => {
+        try {
+          return await owner(request, signal);
+        } finally {
+          if (signal.aborted) retired.resolve();
+        }
+      },
+    });
+    const daemon = new AbortController();
+    try {
+      const expectedHostPid = process.pid;
+      const callRpc: Parameters<typeof prepareSessionRunnerRestartAdmission>[0]['callRpc'] = (request, signal) =>
+        callLocalSessionRunnerRestartAdmission({ sessionId: SESSION, expectedHostPid, request, signal });
+      await expect(callLocalSessionRunnerRestartAdmission({ sessionId: SESSION, expectedHostPid: expectedHostPid + 1,
+        request: { expectedPid: expectedHostPid, requestId: 'stale-runner', action: 'restart_prepare' },
+      })).resolves.toEqual({ status: 'unavailable' });
+      const held = await prepareSessionRunnerRestartAdmission({ expectedPid: expectedHostPid, signal: daemon.signal, callRpc });
+      expect(held?.signal.aborted).toBe(false);
+      let taken = false;
+      const pending = manager.runSessionPendingInput(new AbortController().signal, async () => {
+        taken = true;
+        return 'queued message';
+      });
+      await revalidation.promise;
+      expect(taken).toBe(false);
+      daemon.abort();
+      await retired.promise;
+      await expect(pending).resolves.toBe('queued message');
+    } finally {
+      daemon.abort();
+      await target();
+    }
   });
 
   it('addresses Sessions by sessionId: one listener serves several hosted Sessions', async () => {

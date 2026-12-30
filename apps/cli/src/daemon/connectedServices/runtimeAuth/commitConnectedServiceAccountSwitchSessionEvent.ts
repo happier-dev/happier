@@ -1,3 +1,4 @@
+import { DeferredGuestConnectedAccountRefusalSchema, type DeferredGuestConnectedAccountRefusal } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
@@ -61,6 +62,7 @@ type ConnectedServiceRuntimeSwitchAttemptSessionEvent = Readonly<{
   sessionAdoptedGeneration?: number;
   partialState: 'metadata_may_reference_new_binding' | 'runtime_auth_applied' | 'runtime_auth_partially_applied' | null;
   verificationByServiceId?: Readonly<Record<string, ConnectedServiceRuntimeSwitchAttemptVerification>>;
+  guestSelectionRefusal?: DeferredGuestConnectedAccountRefusal;
 }>;
 
 type ConnectedServiceRuntimeStateSharingDegradedSessionEvent = Readonly<{
@@ -282,6 +284,7 @@ function parseRuntimeSwitchAttemptEvent(value: unknown): ConnectedServiceRuntime
       ? record.partialState
       : null;
   const verificationByServiceId = parseRuntimeSwitchAttemptVerificationByServiceId(record.verificationByServiceId);
+  const guestSelectionRefusal = DeferredGuestConnectedAccountRefusalSchema.safeParse(record.guestSelectionRefusal);
   const attemptedContinuityMode = parseAttemptedContinuityMode(record.attemptedContinuityMode);
   const outcome = parseSwitchAttemptOutcome(record.outcome);
   const outcomeAction = parseSwitchAttemptOutcomeAction(record.outcomeAction);
@@ -311,6 +314,7 @@ function parseRuntimeSwitchAttemptEvent(value: unknown): ConnectedServiceRuntime
     ...(sessionAdoptedGeneration === undefined ? {} : { sessionAdoptedGeneration }),
     partialState,
     ...(verificationByServiceId ? { verificationByServiceId } : {}),
+    ...(guestSelectionRefusal.success ? { guestSelectionRefusal: guestSelectionRefusal.data } : {}),
   };
 }
 
@@ -368,6 +372,7 @@ function buildSwitchAttemptEventId(attempt: ConnectedServiceRuntimeSwitchAttempt
     attempt.outcome ?? 'unknown',
     attempt.outcomeAction ?? 'unknown',
     attempt.errorCode ?? 'none',
+    ...(attempt.guestSelectionRefusal ? [String(attempt.guestSelectionRefusal.selectionUpdatedAt)] : []),
   ]);
 }
 
@@ -507,6 +512,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
         ...(attempt.sessionAdoptedGeneration === undefined ? {} : { sessionAdoptedGeneration: attempt.sessionAdoptedGeneration }),
         ...(attempt.partialState ? { partialState: attempt.partialState } : {}),
         ...(attempt.verificationByServiceId ? { verificationByServiceId: attempt.verificationByServiceId } : {}),
+        ...(attempt.guestSelectionRefusal ? { guestSelectionRefusal: attempt.guestSelectionRefusal } : {}),
       },
     });
     return;

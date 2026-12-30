@@ -1622,9 +1622,13 @@ export async function startDaemon(
     const spawnResultResolverByKey = new Map<SessionTrackingKey, (result: SpawnSessionResult) => void>();
     const spawnWebhookTimeoutByKey = new Map<SessionTrackingKey, NodeJS.Timeout>();
     let hasPendingRunnerRestarts = () => false;
+    let keepAcknowledgedConnectedAccountSwitches: (() => Promise<void>) | undefined;
     // Project services keep serving across a handover; what the successor cannot adopt retires.
     // The successor holds the Machine connection now, so this process first gives up reconnecting to it.
     const retireRuntimeForSelfRestartHandover = async () => {
+      await keepAcknowledgedConnectedAccountSwitches?.().catch((error: unknown) => {
+        logger.warn('[DAEMON RUN] Could not keep acknowledged account switches before daemon handover', { error });
+      });
       await apiMachineForSessions?.retireServerConnection();
       await apiMachineForSessions?.retireTerminalSessionsForHandover();
       await settleQualifiedConnectedAccountRenewals();
@@ -3158,6 +3162,7 @@ export async function startDaemon(
       controlPort,
       controlToken,
       daemonWorkSignal,
+      keepAcknowledgedConnectedAccountSwitches: keepRuntimeConnectedAccountSwitches,
       stopControlServer,
       initializeReattachedSessions,
       activateRuntimeAuthRecoveryAfterStatePublication,
@@ -3565,6 +3570,7 @@ export async function startDaemon(
       homeIdentity: resolveBoundHomeServerIdentityId, agentIsolation, adminAccess: machineAdminAccessRoutes, ownerRemainder,
     }));
     hasPendingRunnerRestarts = readPendingRunnerRestarts;
+    keepAcknowledgedConnectedAccountSwitches = keepRuntimeConnectedAccountSwitches;
     processLeftBehindPass = sessionControlLeftBehindPass;
     const [, ceilingCapability] = await Promise.all([
       processLeftBehindPass.firstPass(),

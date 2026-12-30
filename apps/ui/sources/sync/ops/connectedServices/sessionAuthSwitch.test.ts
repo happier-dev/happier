@@ -3,6 +3,10 @@ import { AccountSettingsPendingFlushFailedBeforeSpawnError } from '@/sync/engine
 import { registerAccountSettingsDaemonSpawnPreparation } from '@/sync/ops/accountSettingsDaemonSpawnPreparation';
 import { MetadataSchema, type Metadata } from '@happier-dev/session-core/state';
 import { SessionConnectedServiceAuthSwitchRoutingSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import {
+    createSessionOwnerMetadataV1,
+    projectSessionOwnerCompatibilityViewV1,
+} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const prepareFocusedSettings = vi.fn<() => Promise<{ accountSettingsVersionHint?: number }>>();
@@ -45,6 +49,39 @@ describe('guest-owned Session auth-switch settlement', () => {
                     [serviceId]: { source: 'connected', selection: 'profile', profileId },
                     [otherServiceId]: { source: 'connected', selection: 'profile', profileId: 'guest-other' },
                 } } });
+        }
+    });
+
+    it('orders a second guest choice on the App clock even when the shared computer is a day ahead', async () => {
+        const { settleGuestSessionConnectedServiceAuthSwitch } = await import('./sessionAuthSwitch');
+        const appTime = Date.UTC(2026, 11, 30);
+        const computerTime = appTime + 24 * 60 * 60 * 1000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(appTime);
+        try {
+            let metadata = MetadataSchema.parse({ path: '/guest-project', host: 'shared-computer' });
+            const writeOwnerMetadata = async (update: (metadata: Metadata) => Metadata) => {
+                const encoded = createSessionOwnerMetadataV1({ metadata: update(metadata) });
+                if (!encoded.ok) throw new Error(JSON.stringify(encoded));
+                metadata = MetadataSchema.parse(projectSessionOwnerCompatibilityViewV1({
+                    sharedMetadata: { v: 1 },
+                    ownerMetadata: JSON.parse(JSON.stringify(encoded.ownerMetadata)),
+                }));
+            };
+            await settleGuestSessionConnectedServiceAuthSwitch({
+                ok: true, result: { ...accepted, deferredGuestSelectionUpdatedAt: computerTime },
+            }, { bindings: routingFor('guest-b').bindings, writeOwnerMetadata });
+            expect(metadata).toMatchObject({
+                connectedServicesUpdatedAt: appTime,
+                deferredGuestConnectedAccountSelectionV1: { selectionUpdatedAt: computerTime, bindingsUpdatedAt: appTime },
+            });
+            await settleGuestSessionConnectedServiceAuthSwitch({ ok: true, result: accepted }, {
+                bindings: routingFor('guest-a').bindings, writeOwnerMetadata,
+            });
+            expect(metadata.connectedServicesUpdatedAt).toBe(appTime + 1);
+            expect(metadata.connectedServices).toEqual(routingFor('guest-a').bindings);
+            expect(metadata.deferredGuestConnectedAccountSelectionV1).toBeUndefined();
+        } finally {
+            clock.mockRestore();
         }
     });
 

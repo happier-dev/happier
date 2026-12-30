@@ -1,4 +1,5 @@
 import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
@@ -102,6 +103,7 @@ import {
     resolveSessionIntentionalRestartRecoveryEvidenceAtMs,
     resolveSessionIntentionalRestartState,
     type SessionIntentionalRestartSignal,
+    type SessionIntentionalRestartSourceEvent,
     type SessionIntentionalRestartState,
 } from './sessionIntentionalRestartSignal';
 import {
@@ -600,6 +602,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     pinnedPool?: Omit<PinnedPoolOptions, 'onChoose'>;
     sessionActive?: boolean;
     intentionalRestartSignals?: ReadonlyArray<SessionIntentionalRestartSignal>;
+    intentionalRestartSourceEvents?: ReadonlyArray<SessionIntentionalRestartSourceEvent>;
     applyBinding: (input: SwitchInput) => Promise<DaemonSessionConnectedServiceAuthSwitchResult>;
     readRoutingOptions: () => Promise<readonly SwitchRouting[]>;
 }>): SessionConnectedServicesAuthSwitchResult {
@@ -668,12 +671,37 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         })
     ), [accountProfile?.connectedAccountGroupsV4, labelsByKey, supportedConnectedServiceIds]);
 
-    const metadataBindingsByServiceId = React.useMemo<Readonly<Record<string, ConnectedServicesServiceBinding | undefined>>>(() => (
-        readSessionConnectedServiceBindings({
+    const metadataSelectionUpdatedAt = React.useMemo(() => {
+        if (!params.guestAccountPicker) return;
+        const metadata = readRecord(params.sessionMetadata);
+        const selection = SessionOwnerCompatibilityViewV1Schema.shape.deferredGuestConnectedAccountSelectionV1.safeParse(
+            metadata?.deferredGuestConnectedAccountSelectionV1,
+        );
+        if (selection.success && selection.data?.bindingsUpdatedAt === metadata?.connectedServicesUpdatedAt) {
+            return selection.data?.selectionUpdatedAt;
+        }
+    }, [params.guestAccountPicker, params.sessionMetadata]);
+    const guestSelectionRefusal = React.useMemo(() => {
+        if (!params.guestAccountPicker || typeof metadataSelectionUpdatedAt !== 'number') return;
+        const events = params.intentionalRestartSourceEvents ?? [];
+        for (let index = events.length - 1; index >= 0; index--) {
+            const event = events[index]?.event;
+            if (event?.type === 'connected-service-account-switch-attempt' && !event.ok
+                && event.guestSelectionRefusal?.selectionUpdatedAt === metadataSelectionUpdatedAt) {
+                return event.guestSelectionRefusal;
+            }
+        }
+    }, [metadataSelectionUpdatedAt, params.guestAccountPicker, params.intentionalRestartSourceEvents]);
+    const metadataBindingsByServiceId = React.useMemo<Readonly<Record<string, ConnectedServicesServiceBinding | undefined>>>(() => {
+        const bindings = readSessionConnectedServiceBindings({
             metadata: params.sessionMetadata,
             agentId: params.agentId ?? '',
-        })?.bindingsByServiceId ?? {}
-    ), [params.agentId, params.sessionMetadata]);
+        })?.bindingsByServiceId ?? {};
+        if (!guestSelectionRefusal) return bindings;
+        const { serviceId, profileId } = guestSelectionRefusal;
+        return { ...bindings, [serviceId]: profileId === null
+            ? { source: 'native' } : { source: 'connected', selection: 'profile', profileId } };
+    }, [guestSelectionRefusal, params.agentId, params.sessionMetadata]);
     const unavailableNativeSignInServiceIds = React.useMemo(() => resolveUnavailableNativeSignInServiceIds(
         params.guestAccountPicker ? undefined : params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId,
     ), [params.guestAccountPicker, params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId]);
@@ -691,16 +719,17 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 .map(row => route({ source: 'connected', selection: 'profile', profileId: row.profileId }))];
         });
     }, [params.guestAccountPicker, params.agentId, profileOptionsByServiceId, supportedConnectedServiceIds]);
-    const lastMetadataBindingsByServiceIdRef = React.useRef(metadataBindingsByServiceId);
+    const lastMetadataSelectionRef = React.useRef({ bindings: metadataBindingsByServiceId, refusal: guestSelectionRefusal });
     React.useEffect(() => {
-        if (areBindingsEqual(lastMetadataBindingsByServiceIdRef.current, metadataBindingsByServiceId)) return;
-        lastMetadataBindingsByServiceIdRef.current = metadataBindingsByServiceId;
+        const previous = lastMetadataSelectionRef.current;
+        if (previous.refusal === guestSelectionRefusal && areBindingsEqual(previous.bindings, metadataBindingsByServiceId)) return;
+        lastMetadataSelectionRef.current = { bindings: metadataBindingsByServiceId, refusal: guestSelectionRefusal };
         setOptimisticBindingsByServiceId((previousBindings) => (
             areBindingsEqual(previousBindings, metadataBindingsByServiceId)
                 ? previousBindings
                 : metadataBindingsByServiceId
         ));
-    }, [metadataBindingsByServiceId]);
+    }, [guestSelectionRefusal, metadataBindingsByServiceId]);
 
     const openConnectSheet = React.useCallback((serviceId: string, accountId?: string | null) => {
         const service = parseQualifiedPluginContributionKey(serviceId) ?? undefined;

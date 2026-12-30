@@ -5,10 +5,24 @@ import { z } from '../zodRuntimePolicy.js';
 import {
   ConnectedAccountServiceKeyIngressSchema,
   ConnectedServiceBindingsV2IngressSchema,
+  ConnectedServiceProfileIdSchema,
+  type ConnectedAccountServiceKeyIngress,
 } from './connectedServiceBindings.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema } from './connectedServiceUxDiagnostics.js';
 import { PendingLocalIdSchema } from '../sessions/pending/pendingLocalId.js';
+
+export type DeferredGuestConnectedAccountRefusal = Readonly<{
+  selectionUpdatedAt: number;
+  serviceId: ConnectedAccountServiceKeyIngress;
+  profileId: string | null;
+}>;
+
+export const DeferredGuestConnectedAccountRefusalSchema: z.ZodMiniType<DeferredGuestConnectedAccountRefusal> = lazyZodSchema(() => z.object({
+  selectionUpdatedAt: z.number().check(z.int(), z.nonnegative()),
+  serviceId: ConnectedAccountServiceKeyIngressSchema,
+  profileId: z.nullable(ConnectedServiceProfileIdSchema),
+}));
 
 export const SessionConnectedServiceAuthSwitchRpcParamsSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.trim(), z.minLength(1)),
@@ -106,6 +120,8 @@ export const SessionConnectedServiceAuthSwitchSuccessSchema = lazyZodSchema(() =
   action: z.enum(['unchanged', 'restart_requested', 'hot_applied', 'metadata_updated']),
   // Older receipts carry no continuation evidence. This field does not authorize a new send.
   continuationV1: z.optional(SwitchContinuationV1Schema),
+  // Both the busy receipt and its eventual refusal name the same owner metadata choice.
+  deferredGuestSelectionUpdatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 
 const SwitchServiceReceiptSchema = lazyZodSchema(() => z.object({

@@ -13,6 +13,7 @@ import {
   ConnectedAccountServiceKeyIngressSchema,
   readBuiltInLegacyConnectedAccountServiceKeyIngress,
 } from '../../connect/connectedServiceBindings.js';
+import { DeferredGuestConnectedAccountRefusalSchema } from '../../connect/sessionConnectedServiceAuthSwitch.js';
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import {
   SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
@@ -754,6 +755,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       partialState: z.optional(z.nullable(z
         .enum(['metadata_may_reference_new_binding', 'runtime_auth_applied', 'runtime_auth_partially_applied']))),
       verificationByServiceId: z.optional(ConnectedServiceSwitchAttemptVerificationByServiceIdV1Schema),
+      guestSelectionRefusal: z.optional(DeferredGuestConnectedAccountRefusalSchema),
     }),
   z.looseObject({
       type: z.literal('connected-service-runtime-auth-recovery'),

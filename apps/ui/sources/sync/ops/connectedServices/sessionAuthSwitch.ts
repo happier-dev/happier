@@ -41,17 +41,23 @@ export async function settleGuestSessionConnectedServiceAuthSwitch(result: Actio
     const receipt = readSessionConnectedServiceAuthSwitchActionResult(result);
     if (!receipt.ok) return receipt;
 
-    const updatedAt = Date.now();
     try {
         await input.writeOwnerMetadata(metadata => {
             const current = ConnectedServiceBindingsV2IngressSchema.safeParse(metadata.connectedServices);
+            const previousUpdatedAt = metadata.connectedServicesUpdatedAt;
+            const connectedServicesUpdatedAt = typeof previousUpdatedAt === 'number' && Number.isFinite(previousUpdatedAt)
+                ? Math.max(Date.now(), previousUpdatedAt + 1)
+                : Date.now();
             return {
                 ...metadata,
                 connectedServices: { v: 2, bindingsByServiceId: {
                     ...(current.success ? current.data.bindingsByServiceId : {}),
                     ...input.bindings.bindingsByServiceId,
                 } },
-                connectedServicesUpdatedAt: updatedAt,
+                connectedServicesUpdatedAt,
+                deferredGuestConnectedAccountSelectionV1: receipt.deferredGuestSelectionUpdatedAt === undefined
+                    ? undefined
+                    : { selectionUpdatedAt: receipt.deferredGuestSelectionUpdatedAt, bindingsUpdatedAt: connectedServicesUpdatedAt },
             };
         });
     } catch {

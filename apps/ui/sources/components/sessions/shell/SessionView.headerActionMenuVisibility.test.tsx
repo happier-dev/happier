@@ -26,7 +26,7 @@ import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/ope
 import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import 'fake-indexeddb/auto';
-import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -44,7 +44,7 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
-import type { SessionConnectedServicesAuthSwitchResult } from '@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch';
+import type { useSessionConnectedServicesAuthSwitch, SessionConnectedServicesAuthSwitchResult } from '@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch';
 
 
 
@@ -64,7 +64,7 @@ const attachedTerminalState = vi.hoisted(() => ({ available: false, open: vi.fn(
 const chatHeaderSpy = vi.hoisted(() => vi.fn());
 const agentInputSpy = vi.hoisted(() => vi.fn());
 const mountedComposer = vi.hoisted(() => ({ enabled: false }));
-const connectedServicesAuthSwitchSpy = vi.hoisted(() => vi.fn());
+const connectedServicesAuthSwitchSpy = vi.hoisted(() => vi.fn<(props: Parameters<typeof useSessionConnectedServicesAuthSwitch>[0]) => void>());
 const connectedServicesAuthSwitchResultSpy = vi.hoisted(() => vi.fn<(result: SessionConnectedServicesAuthSwitchResult) => void>());
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerBackSpy = vi.hoisted(() => vi.fn(() => {
@@ -643,6 +643,10 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
 }
 
 const CLOUD_REFRESH_CASE = 'refreshes an already observed Cloud transcript without reopening the Session';
+const GUEST_PROFILE_PICK_CASE = 'lends and saves the guest profile when the pick omits its selection kind';
+const GUEST_PROFILE_PICK_HOME = 'srv_guest-profile-pick-home';
+type HeaderHomeRequest = NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']>;
+let answerGuestProfilePick: HeaderHomeRequest | undefined;
 const cloudObservations: SocketRpcRequestPayload[] = [];
 const cloudSockets: Array<Parameters<typeof configureConnectedServerSocketBoundary>[0]> = [];
 let cloudSocketReady = false;
@@ -665,11 +669,13 @@ function configureCloudRefreshSocket(socket: Parameters<typeof configureConnecte
   };
 }
 
-function restoreHeaderTestAccount(configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']) {
-  return restoreServerAccountForTest({ configureSocket, accountId: 'header-account', serverUrl: 'https://server-1', request: async (url, init) => {
+function restoreHeaderTestAccount(configureSocket?: Parameters<typeof restoreServerAccountForTest>[0]['configureSocket'], serverIdentityId?: string) {
+  return restoreServerAccountForTest({ configureSocket, serverIdentityId, accountId: 'header-account',
+    serverUrl: serverIdentityId ? 'https://guest-profile-pick.test' : 'https://server-1', request: async (url, init) => {
     const path = new URL(String(url)).pathname;
-
-
+    const guestResponse = await answerGuestProfilePick?.(url, init);
+    if (guestResponse) return guestResponse;
+    if (serverIdentityId && path === '/v2/sessions/read-batch') return null;
     if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'header-account' }));
     if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
     if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -701,7 +707,10 @@ beforeEach(async ({ task }) => {
   cloudObservations.length = 0;
   cloudSockets.length = 0;
   cloudSocketReady = false;
-  account = await restoreHeaderTestAccount(task.name === CLOUD_REFRESH_CASE ? configureCloudRefreshSocket : undefined);
+  account = await restoreHeaderTestAccount(
+    task.name === CLOUD_REFRESH_CASE ? configureCloudRefreshSocket : undefined,
+    task.name === GUEST_PROFILE_PICK_CASE ? GUEST_PROFILE_PICK_HOME : undefined,
+  );
   await waitForHomeGovernance(() => {
     expect(canonicalStorage.getState().profile.id).toBe('header-account');
     expect(canonicalStorage.getState().isDataReady).toBe(true);
@@ -709,6 +718,7 @@ beforeEach(async ({ task }) => {
   (replacePersistentUiStateForTest(paneUiState, PersistedPaneScopesSchema.parse({})), canonicalStorage.getState().applyLocalSettings({ }, { persist: false }));
 });
 afterEach(async () => {
+  answerGuestProfilePick = undefined;
   await standardCleanup();
   const { scmStatusSync } = await import('@/scm/scmStatusSync');
   scmStatusSync.stop('s1', account.home.id);
@@ -1489,6 +1499,112 @@ describe('SessionView header action menu visibility', () => {
       sessionId: 's1',
       machineId: 'machine-origin',
     });
+  });
+
+  it(GUEST_PROFILE_PICK_CASE, async () => {
+    const { createHydratedPlainMachineFixture, createMachineFixture, createOwnMachineReadResponseFixture, createOwnMachineRowFixture, createPlainSharedMachineRowFixture } =
+      await import('@/dev/testkit/fixtures/machineFixtures');
+    const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+    const { SessionLentAccountsResponseV1Schema, SessionSecretGrantRequestV1Schema } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+    const { SESSION_USAGE_LIMIT_WAITS_PATH_V1 } = await import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } =
+      await import('@/sync/domains/plugins/availability/projection');
+    const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/codex/src/manifest');
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/compatibilityProjectionV1');
+    const machineId = 'guest-profile-machine';
+    const custodianAccountId = 'machine-custodian';
+    const { installationId, installationPublicKey, installationXWingPublicKey } = await createOwnMachineRowFixture({
+      machineId, accountId: custodianAccountId, homeId: GUEST_PROFILE_PICK_HOME, contentRoot: new Uint8Array(32).fill(21), fill: 13,
+    });
+    const machineRowPublicKey = Buffer.from(installationPublicKey, 'base64url').toString('base64');
+    const selection = SessionLentAccountsResponseV1Schema.parse({ lent: null, projectSelection: {
+      machineId, installationId, homeId: GUEST_PROFILE_PICK_HOME, custodianAccountId, workspaceRef: null, hasProject: false,
+      installation: { installationId, accessClass: 'restricted',
+        installationPublicKey: Buffer.from(machineRowPublicKey, 'base64').toString('base64url'), installationXWingPublicKey },
+    } });
+    const machine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
+      machine: createMachineFixture({ id: machineId, activeAt: Date.now(), installationId, installationPublicKey: machineRowPublicKey }) });
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const service = { pluginId: manifest.id, localId: 'openai-codex-access-token' };
+    const serviceKey = `${service.pluginId}/${service.localId}`;
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the guest Home Account');
+    const accountId = 'alternate';
+    const pick = { source: 'connected', profileId: accountId } as const;
+    const completePick = { ...pick, selection: 'profile' } as const;
+    sessionState.session = createSessionFixture({ id: 's1', serverId: account.home.id, active: true,
+      metadata: { path: '/repo', host: 'tester.local', flavor: 'codex', machineId } });
+    sessionMachineControlTargetState.target = { machineId, basePath: '/repo', confidence: 'reachable' };
+    canonicalStorage.getState().applyMachines([{
+      ...createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId,
+        machine: { activeAt: Date.now(), installationId, installationPublicKey: machineRowPublicKey } }),
+      isShared: true, access: machine.access,
+    }], false, { sourceServerId: account.home.id });
+    const metadata = createSessionMetadataHttpBoundary(() => ({ s1: sessionState.session }));
+    metadata.replaceSession('s1', createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: true, metadata: sessionState.session.metadata }));
+    const grantedAccounts: Array<{ kind: string; service: typeof service; accountId: string }> = [];
+    answerGuestProfilePick = async (input, init) => {
+      const { pathname, searchParams } = new URL(String(input));
+      if (pathname === SESSION_USAGE_LIMIT_WAITS_PATH_V1) return Response.json({ waits: [], nextCursor: null });
+      if (pathname === '/v1/sessions/s1/machine-secret-grants/lent' && searchParams.get('project') === '1') {
+        return Response.json(selection);
+      }
+      if (pathname === '/v4/connect/qualified/credential') return Response.json({ ref: { service, accountId },
+        authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
+        configurationRevision: null, metadata: { kind: 'token' }, content: { t: 'plain', v: { v: 1, values: { token: 'fixture' } } } });
+      if (pathname === '/v1/sessions/s1/machine-secret-grants' && init?.method === 'POST') {
+        const request = SessionSecretGrantRequestV1Schema.parse(JSON.parse(String(init.body)));
+        if (request.operation !== 'set' || !request.connectedAccountPick) throw new Error('Expected the guest to lend the picked account');
+        for (const { credential } of request.grants) {
+          if (credential.kind !== 'connectedService') throw new Error('Expected a connected-account grant');
+          grantedAccounts.push(credential);
+        }
+        return Response.json({ ok: true, grants: [] });
+      }
+      return metadata.handle(input, init) ?? createOwnMachineReadResponseFixture([machine], pathname, init);
+    };
+    const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const originalMachineRpc = machineRpc.machineRpcWithServerScope;
+    const switchAccount = vi.fn();
+    const machineRpcSpy = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(
+      params: Parameters<typeof originalMachineRpc<R, A>>[0],
+    ) => {
+      if (params.method !== RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH) return originalMachineRpc<R, A>(params);
+      params.onIssued?.();
+      switchAccount(params.payload);
+      return { ok: true, action: 'restart_requested', deferredGuestSelectionUpdatedAt: 27 } as R;
+    });
+    const restoreExecutor = await installRealActionExecutorModuleLoader();
+    onTestFinished(() => { restoreExecutor(); machineRpcSpy.mockRestore(); });
+    await renderSessionView(account.home.id);
+    await vi.waitFor(() => expect(connectedServicesAuthSwitchSpy.mock.calls.at(-1)?.[0].guestAccountPicker).toBe(true));
+    await ensureBundledPluginUiDeclarationsLoaded();
+    const archiveDigest = `sha256:${'a'.repeat(64)}` as const;
+    replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+      availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id, response: {
+        availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+        intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
+          offlineUiHosting: 'disabled', writableCollections: [], revision: 'fixture' },
+        release: { ref: { pluginId: manifest.id, version: manifest.version }, normalizedManifest: manifest,
+          archiveDigestSha256: archiveDigest, collectionContracts: [], uiSlots: [],
+          packageAssetArchive: { archiveDigestSha256: archiveDigest, resources: [] } },
+      } }],
+    } });
+    const picker = connectedServicesAuthSwitchSpy.mock.calls.at(-1)![0];
+    await act(async () => {
+      const result = await picker.applyBinding({ sessionId: 's1', machineId, routing: { agentId: 'codex', selectedServiceId: serviceKey,
+        bindings: { v: 2, bindingsByServiceId: { [serviceKey]: pick } } } });
+      expect(result).toEqual({ ok: true, action: 'restart_requested', deferredGuestSelectionUpdatedAt: 27 });
+    });
+    expect(grantedAccounts).toEqual([{ kind: 'connectedService', service, accountId }]);
+    expect(switchAccount).toHaveBeenCalledWith(expect.objectContaining({
+      bindings: { v: 2, bindingsByServiceId: { [serviceKey]: completePick } },
+    }));
+    const stored = metadata.handle(`${account.home.serverUrl}/v2/sessions/s1`);
+    expect(await stored?.json()).toMatchObject({ session: { ownerMetadata: { t: 'plain', v: {
+      connectedServices: { connectedServices: { v: 2, bindingsByServiceId: { [serviceKey]: completePick } } },
+    } } } });
   });
 
   it('sends personal and current Team account choices while the Session is answering', async () => {

@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -26,6 +27,7 @@ import { readKeptScopedSession, hashProcessCommand, readSessionMarker, removeSes
 import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationIdentity';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveWorkProducerV1 } from '../lifecycle/managedActivity';
+import { requestDaemonSelfRestart } from '../lifecycle/requestDaemonSelfRestart';
 import { buildTrackedSessionFromMarker } from '../sessions/trackedSessionFromMarker';
 import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
 import { readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
@@ -74,6 +76,45 @@ const working: SessionInputLiveWork = {
   input: 'active',
 };
 
+const heldRunnerFixture = `
+  import { RpcHandlerManager } from ${JSON.stringify(new URL('../../api/rpc/RpcHandlerManager.ts', import.meta.url).href)};
+  import { captureProcessBirthWitness } from ${JSON.stringify(new URL('../processIdentity.ts', import.meta.url).href)};
+  import { registerLocalSessionRpcTarget } from ${JSON.stringify(new URL('../../session/transport/rpc/localSessionRpcChannel.ts', import.meta.url).href)};
+  import { createSessionRunnerRestartAdmission } from ${JSON.stringify(new URL('../../agent/runtime/session/input/sessionProviderInputAdmissionRpc.ts', import.meta.url).href)};
+
+  const sessionId = process.argv[1];
+  const daemon = await captureProcessBirthWitness(process.ppid);
+  if (!daemon) throw new Error('Missing fixture daemon birth');
+  const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+  const finishInput = Promise.withResolvers();
+  const restartAdmission = createSessionRunnerRestartAdmission(() => rpc, {
+    // The stand-in Agent is answering a turn, so taking the RPC input has already finished.
+    observeForegroundInputBoundary: (signal, holdNextInput) => finishInput.promise.then(completed => {
+      if (!completed || signal.aborted) return false;
+      holdNextInput?.();
+      return true;
+    }),
+  });
+  process.once('disconnect', () => process.exit());
+  process.on('message', message => {
+    if (message === 'finish-input' || message === 'refuse-boundary') finishInput.resolve(message === 'finish-input');
+  });
+  let observed = false;
+  await registerLocalSessionRpcTarget({ sessionId, credentialToken: 'scoped-guest-runner', rpcCalls: false,
+    handleRequest: request => rpc.handleRequest(request), cancelRequest: id => rpc.cancelTransportRequest(id),
+    readTrustedCaller: async () => daemon, registerTranscriptSecrets: () => {},
+    runnerRestartAdmission: (request, signal) => {
+      if (request?.action === 'report_connected_account_switch_failure') {
+        process.send(request);
+        return { status: 'reported' };
+      }
+      if (!observed) { observed = true; process.send('restart-admission'); }
+      return restartAdmission(request, signal);
+    },
+  });
+  process.send('ready');
+`;
+
 /**
  * The installed daemon's own composition: the receiver options this runtime publishes,
  * its live-work producer fed by the runner's control push, and its ordinary Stop. Home
@@ -104,6 +145,11 @@ it.each([
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'for_a_restart' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick' },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', boundaryRefused: true },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', restartDuringPick: 'shutdown' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', restartDuringPick: 'handover' },
+  { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', missingRunnerAdmission: true },
+  { turn: 'idle', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', missingRunnerAdmission: true },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', missingWorkKey: true },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'stopped' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'refused_sign_in' },
@@ -120,8 +166,11 @@ it.each([
     { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake', stallsOnStop: true },
   ] as const : []),
 ] as const)(
-  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing work key $missingWorkKey, stalls on Stop $stallsOnStop, after end $afterEnd) without using their Account sign-in',
-  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingWorkKey, afterEnd }: Readonly<{
+  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing runner admission $missingRunnerAdmission, missing work key $missingWorkKey, boundary refused $boundaryRefused, stalls on Stop $stallsOnStop, after end $afterEnd, restart during pick $restartDuringPick) without using their Account sign-in',
+  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingRunnerAdmission, missingWorkKey, boundaryRefused, afterEnd, restartDuringPick }: Readonly<{
+    restartDuringPick?: 'shutdown' | 'handover';
+    missingRunnerAdmission?: boolean;
+    boundaryRefused?: boolean;
     missingWorkKey?: boolean;
     turn: 'idle' | 'running' | 'stopped'; encryptionMode: 'plain' | 'e2ee'; scoped?: boolean; restartedOn?: 'restricted' | 'full';
     afterEnd?: 'stopped' | 'refused_sign_in';
@@ -170,23 +219,25 @@ it.each([
         });
         let granted: Awaited<ReturnType<typeof sealMachineSessionSecretGrantV1>> | undefined;
         let selectedGrant: typeof granted;
-        const publishGrant = async (version: 1 | 2) => {
-          const picked = renewal === 'pick' && version === 2;
+        let lastGrant: typeof granted;
+        const publishGrant = async (version: 1 | 2 | 3) => {
+          const picked = renewal === 'pick' && version !== 1;
+          const profileId = version === 3 ? 'third' : 'backup';
           const sealed = await sealMachineSessionSecretGrantV1({
             issuer: { homeId: 'home-identity', accountId: 'guest' }, sessionCipher,
             subject: { v: 1, kind: 'session', sessionId, machineId: 'machine', installationId: installation.installationId,
-              credential: { ...selection[0]!.credential, accountId: picked ? 'backup' : 'work' } },
+              credential: { ...selection[0]!.credential, accountId: picked ? profileId : 'work' } },
             installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
             content: { kind: 'connectedService', authenticationModeId: 'api-key',
               credentialRevision: `csr_${String(version).repeat(22)}`, payload: { v: 1, values: { token: `vendor-${version}` } } },
             randomBytes,
           });
-          if (picked && workKey) {
-            selectedGrant = { ...sealed, scopedWorkProofs: createScopedWorkProofsV1(
-              sessionConnectedAccountPickProofRequestV1('home-identity', 'guest', sealed), [workKey],
-            ) };
-          } else if (picked) selectedGrant = sealed;
-          else granted = sealed;
+          const grant = picked && workKey ? { ...sealed, scopedWorkProofs: createScopedWorkProofsV1(
+            sessionConnectedAccountPickProofRequestV1('home-identity', 'guest', sealed), [workKey],
+          ) } : sealed;
+          if (version === 3) lastGrant = grant;
+          else if (picked) selectedGrant = grant;
+          else granted = grant;
         };
         let grantReads = 0;
         const nextMessageId = renewal === 'auth_failure' ? 'guest-sends-again' : 'before-the-stop';
@@ -201,7 +252,7 @@ it.each([
             expect(request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('home-signed-spawn');
             expect(body).toMatchObject({ operation: 'read', sessionId });
             grantReads++;
-            return { status: 200, data: { ok: true, grants: [granted, selectedGrant].filter(grant => grant !== undefined) } };
+            return { status: 200, data: { ok: true, grants: [granted, selectedGrant, lastGrant].filter(grant => grant !== undefined) } };
           }
           if (pathname !== `/v2/sessions/${sessionId}/pending/activation/fail`) throw new Error(`Unexpected Home write ${pathname}`);
           expect(body).toMatchObject({ requestId: resume.requestId, requestedAt: resume.requestedAt });
@@ -360,14 +411,22 @@ it.each([
               encryptionMode: saidMode,
             },
           });
+        const servesRestartAdmission = renewal === 'pick' && !afterEnd && !missingWorkKey && !missingRunnerAdmission;
         const child = spawn(
           process.execPath,
-          ['-e', stallsOnStop
+          servesRestartAdmission ? ['--conditions=happier-source', '--import',
+            new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href,
+            '--input-type=module', '-e', heldRunnerFixture, '--', sessionId] : ['-e', stallsOnStop
             ? "process.on('SIGTERM', () => process.send('graceful')); process.send('ready'); setInterval(() => {}, 1000)"
             : "process.send('ready'); setInterval(() => {}, 1000)"],
-          { stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-            env: withProcessOwnerEnvironment(process.env, { kind: 'session', sessionId }) },
+          { stdio: ['ignore', 'ignore', servesRestartAdmission ? 'pipe' : 'ignore', 'ipc'],
+            env: withProcessOwnerEnvironment({ ...process.env, ...(servesRestartAdmission ? {
+              TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)),
+              HAPPIER_ACTIVE_SERVER_ID: configuration.activeServerId,
+            } : {}) }, { kind: 'session', sessionId }) },
         );
+        let startupError = '';
+        child.stderr?.setEncoding('utf8').on('data', chunk => { startupError += chunk; });
         const exited = once(child, 'exit');
         let gracefulStopSeen = false;
         child.on('message', message => { if (message === 'graceful') gracefulStopSeen = true; });
@@ -394,7 +453,9 @@ it.each([
           expect(response.status).toBe(200);
         };
         try {
-          await once(child, 'message');
+          await Promise.race([once(child, 'message'), exited.then(([code, signal]) => {
+            throw new Error(`Session fixture runner exited before publishing (${code ?? signal})\n${startupError}`);
+          })]);
           const pid = child.pid!;
           const identity = await readProcessIdentityByPid(pid);
           if (!identity) throw new Error('Missing process fixture identity');
@@ -486,6 +547,8 @@ it.each([
           if (renewal) {
             const tokens: (string | undefined)[] = [];
             const checkedWaitingInput = Promise.withResolvers<void>();
+            const replacesWaitingPick = servesRestartAdmission && encryptionMode === 'plain' && !restartDuringPick;
+            const winningProfile = replacesWaitingPick ? 'third' : 'backup';
             recoverWaitingSessionStart = (session, startedFor) => reopenEndedScopedSession({ ...sessionHome,
               spawnSession: async options => {
                 expect(options.resume).toBe('same-vendor-conversation');
@@ -495,7 +558,7 @@ it.each([
                 const choices = renewal === 'pick'
                   ? readScopedConnectedAccountChoices(ConnectedServicesBindingsIngressSchema.parse(options.connectedServices), reopen.requester.automaticConnectedServices)
                   : { connectedSelection: selection };
-                expect(choices?.connectedSelection[0]?.credential.accountId).toBe(renewal === 'pick' ? 'backup' : 'work');
+                expect(choices?.connectedSelection[0]?.credential.accountId).toBe(renewal === 'pick' ? winningProfile : 'work');
                 if (!choices) throw new Error('The saved account choice is missing');
                 const read = await readScopedSessionGrants(sessionHome, session, reopen.requester, choices);
                 if (!read || !('grants' in read)) throw new Error('The renewed Session grant did not open');
@@ -600,9 +663,103 @@ it.each([
               expect(await runtime.switchScopedSessionConnectedAccount(pick, { ...admitted,
                 machineAdmission: { ...admitted.machineAdmission, actorAccountId: 'owner' },
               })).toEqual({ ok: false, errorCode: 'profile_action_required' });
+              if (missingRunnerAdmission) {
+                const before = (await readKeptScopedSession(sessionId))?.respawn.connectedServices;
+                expect(before).toMatchObject({ bindingsByServiceId: {
+                  [selection[0]!.serviceId]: { source: 'connected', profileId: 'work' },
+                  [teamService]: teamBinding,
+                } });
+                expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted))
+                  .toEqual({ ok: false, errorCode: 'restart_failed' });
+                expect((await readKeptScopedSession(sessionId))?.respawn.connectedServices).toEqual(before);
+                expect(child.exitCode === null && child.signalCode === null).toBe(true);
+                expect(started).toEqual([]);
+                return;
+              }
               const readsBeforePick = grantReads;
-              expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted)).toMatchObject({ ok: true, action: 'restart_requested' });
+              const admissionObserved = once(child, 'message').then(([message]) => message);
+              const caller = new AbortController();
+              const firstReceipt = vi.fn();
+              const switched = runtime.switchScopedSessionConnectedAccount(pick, { ...admitted, signal: caller.signal });
+              void switched.then(firstReceipt, firstReceipt);
+              expect(await Promise.race([admissionObserved, switched, exited])).toBe('restart-admission');
+              await vi.waitFor(() => expect(firstReceipt).toHaveBeenCalledWith(
+                expect.objectContaining({ ok: true, action: 'restart_requested' }),
+              ));
+              caller.abort();
               expect(grantReads - readsBeforePick).toBe(1);
+              expect((await readKeptScopedSession(sessionId))?.respawn.connectedServices).toMatchObject({ bindingsByServiceId: {
+                [selection[0]!.serviceId]: { source: 'connected', profileId: 'work' },
+                [teamService]: teamBinding,
+              } });
+              expect(child.exitCode === null && child.signalCode === null).toBe(true);
+              expect(started).toEqual([]);
+              if (restartDuringPick) {
+                if (restartDuringPick === 'handover') {
+                  const exitProcess = vi.fn();
+                  const restart = await requestDaemonSelfRestart({
+                    expectedCliVersion: '', timeoutMs: 1000, pollMs: 1, env: {},
+                    spawnDetachedDaemonStartSyncImpl: async () => ({}),
+                    readDaemonStateImpl: async () => ({ pid, httpPort: 1, startedAt: Date.now(), startedWithCliVersion: '' }),
+                    confirmReplacementStateImpl: async () => true,
+                    retireOwnedRuntimeBeforeExit: runtime.keepAcknowledgedConnectedAccountSwitches,
+                    exitProcess,
+                  });
+                  expect(restart).toEqual({ status: 'exited' });
+                  expect(exitProcess).toHaveBeenCalledWith(0);
+                } else {
+                  await runtime.stopControlServer();
+                }
+                expect(child.exitCode === null && child.signalCode === null).toBe(true);
+                // The new daemon starts from the retained Session once the old runner exits.
+                child.kill();
+                await exited;
+                hasNextMessage = true;
+                await recoverWaitingSessionStart(sessionId);
+                await checkedWaitingInput.promise;
+                expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: ['vendor-2'] });
+                return;
+              }
+              if (boundaryRefused) {
+                const receipt = await switched;
+                expect(receipt).toMatchObject({ ok: true, deferredGuestSelectionUpdatedAt: expect.any(Number) });
+                if (!receipt?.ok || receipt.deferredGuestSelectionUpdatedAt === undefined) throw new Error('Missing deferred receipt');
+                const reportReceived = vi.fn();
+                child.on('message', reportReceived);
+                child.send('refuse-boundary');
+                await vi.waitFor(() => expect(reportReceived).toHaveBeenCalledWith(
+                  {
+                    action: 'report_connected_account_switch_failure', errorCode: 'restart_failed',
+                    guestSelectionRefusal: {
+                      selectionUpdatedAt: receipt.deferredGuestSelectionUpdatedAt, serviceId: selection[0]!.serviceId, profileId: 'work',
+                    },
+                  }, undefined,
+                ), { timeout: 5000 });
+                expect((await readKeptScopedSession(sessionId))?.respawn.connectedServices).toMatchObject({
+                  bindingsByServiceId: {
+                    [selection[0]!.serviceId]: { source: 'connected', profileId: 'work' },
+                    [teamService]: teamBinding,
+                  },
+                });
+                expect(child.exitCode === null && child.signalCode === null).toBe(true);
+                return;
+              }
+              // The old work reaches its boundary with another input waiting to be picked up.
+              hasNextMessage = true;
+              await push(waitingInput);
+              if (replacesWaitingPick) {
+                await publishGrant(3);
+                expect(await runtime.switchScopedSessionConnectedAccount({ ...pick, bindings: { v: 2, bindingsByServiceId: {
+                  [selection[0]!.serviceId]: { source: 'connected', selection: 'profile', profileId: 'third' },
+                } } }, admitted)).toMatchObject({ ok: true, action: 'restart_requested' });
+                expect(child.exitCode === null && child.signalCode === null).toBe(true);
+              }
+              child.send('finish-input');
+              await exited;
+              expect((await readKeptScopedSession(sessionId))?.respawn.connectedServices).toMatchObject({ bindingsByServiceId: {
+                [selection[0]!.serviceId]: { source: 'connected', profileId: winningProfile },
+                [teamService]: teamBinding,
+              } });
               expect(tracked.lentConnectedAccounts!.get(selection[0]!.serviceId)?.content.payload.values.token).toBe('vendor-1');
             }
             if (renewal === 'auth_failure') {
@@ -641,7 +798,7 @@ it.each([
             }
             hasNextMessage = true;
             expect(grantReads).toBeGreaterThanOrEqual(2);
-            if (turn === 'running') {
+            if (turn === 'running' && renewal !== 'pick') {
               expect(child.exitCode === null && child.signalCode === null).toBe(true);
               expect(started).toEqual([]);
               await push(waitingInput);
@@ -650,17 +807,18 @@ it.each([
             if (stallsOnStop) expect({ gracefulStopSeen, exitSignal }).toEqual({ gracefulStopSeen: true, exitSignal: 'SIGKILL' });
             await checkedWaitingInput.promise;
             expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toBeUndefined();
-            expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: ['vendor-2'] });
+            expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: [renewal === 'pick' && encryptionMode === 'plain' ? 'vendor-3' : 'vendor-2'] });
             if (renewal === 'pick') {
               const kept = await readKeptScopedSession(sessionId);
               expect(kept?.respawn.connectedServices).toMatchObject({ bindingsByServiceId: {
-                [selection[0]!.serviceId]: { source: 'connected', profileId: 'backup' },
+                [selection[0]!.serviceId]: { source: 'connected', profileId: winningProfile },
                 [teamService]: teamBinding,
               } });
               if (!kept?.scopedSessionRequester) throw new Error('The Session start was not kept');
               // Home stops returning the withdrawn loan at the next acquisition.
               selectedGrant = undefined;
-              const selected = [{ ...selection[0]!, credential: { ...selection[0]!.credential, accountId: 'backup' } }];
+              lastGrant = undefined;
+              const selected = [{ ...selection[0]!, credential: { ...selection[0]!.credential, accountId: winningProfile } }];
               expect(await readScopedSessionGrants(sessionHome, sessionId, kept.scopedSessionRequester, { connectedSelection: selected }))
                 .toEqual({ connectedAccountMissing: true });
               const automatic = await readScopedSessionGrants(sessionHome, sessionId, kept.scopedSessionRequester, {
@@ -806,5 +964,6 @@ it.each([
       },
     );
   },
-  20_000,
+  // The held runner starts with the repository source loader in a fresh process.
+  60_000,
 );

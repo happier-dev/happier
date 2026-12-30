@@ -3123,6 +3123,8 @@ async function runHostedSessionRuntime(
   const runnerRestartAdmission = createSessionRunnerRestartAdmission(() => session.rpcHandlerManager, {
     observeForegroundInputBoundary: inputConsumer.observeForegroundInputBoundary,
   });
+  const hostedScope = readHostedSessionScope();
+  if (hostedScope) hostedScope.runnerRestartAdmission = runnerRestartAdmission;
   registerSessionProviderInputAdmissionRpc({
     consumer: inputConsumer,
     runnerRestartAdmission,

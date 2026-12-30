@@ -35,6 +35,18 @@ export type ConnectedServiceTurnLifecycleEvent =
     | 'assistant_message_end'
     | 'turn_cancelled';
 
+type RunnerHeldSwitch = Readonly<{
+    receipt: unknown;
+    credentialRevision: string;
+    keepOnShutdown: () => Promise<unknown>;
+    onSettledAfterAcknowledgement: (result: unknown) => Promise<void>;
+    run: (input: Readonly<{
+        signal: AbortSignal;
+        acknowledge: () => void;
+        apply: (signal: AbortSignal) => Promise<unknown>;
+    }>) => Promise<unknown>;
+}>;
+
 type ConnectedServiceSwitchRequest = Readonly<{
     sessionId: string;
     policy: ConnectedServiceSwitchDeferralPolicy;
@@ -43,6 +55,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     requestIdentity: string;
     signal?: AbortSignal;
     announceAccountSwitch?: false;
+    runnerHold?: RunnerHeldSwitch;
     runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
 }>;
 
@@ -64,6 +77,7 @@ type PendingSwitch = {
     source: ConnectedServiceSwitchSource;
     target: TurnDeferralTarget;
     noticeOccurrenceId: string | null;
+    runnerHold?: RunnerHeldSwitch;
     runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
     executionCancellation: AbortController;
     requests: DeferredRequest[];
@@ -176,6 +190,8 @@ export type ConnectedServiceSwitchDeferralQueue = Readonly<{
     isTurnInFlight: (sessionId: string) => boolean;
     getTurnLifecycleState: (sessionId: string) => ConnectedServiceSwitchTurnLifecycleState;
     cancelSession: (sessionId: string, reason: 'session_terminated' | 'session_restarting') => Promise<void>;
+    hasRunnerHeldSwitch: (sessionId: string) => boolean;
+    keepAcknowledgedRunnerHeldSwitches: () => Promise<void>;
     cancelAll: (reason: 'daemon_shutdown') => Promise<void>;
 }>;
 
@@ -309,10 +325,12 @@ export function createConnectedServiceSwitchDeferralQueue(
     };
 
     const joinPending = async (pending: PendingSwitch, signal: AbortSignal | undefined, matchesTarget: boolean): Promise<unknown> => {
+        if (pending.runnerHold && pending.selectedResult !== undefined) return pending.runnerHold.receipt;
         const { promise, request } = createDeferredPromise(signal, matchesTarget);
         pending.requests.push(request);
         const withdraw = () => {
-            if (pending.settled || pending.effectApplied) return;
+            if (pending.settled || pending.effectApplied
+                || (pending.runnerHold && pending.selectedResult !== undefined)) return;
             if (!pending.executing) {
                 pending.requests.splice(pending.requests.indexOf(request), 1);
                 request.reject(switchCancelled());
@@ -346,12 +364,24 @@ export function createConnectedServiceSwitchDeferralQueue(
         if (!sessionId) return;
         if (input.signal?.aborted) throw switchCancelled();
         const target = 'kind' in input.target ? input.target : normalizeTarget(input.target);
-        if (shouldRunImmediately(input)) {
-            return await input.runSwitch(input.signal);
-        }
-
         const pendingBySessionId = pendingFor(target);
         const pending = pendingBySessionId.get(sessionId);
+        if (!input.runnerHold && shouldRunImmediately(input)) {
+            return await input.runSwitch(input.signal);
+        }
+        if (pending?.runnerHold && input.runnerHold && !pending.settled && !pending.executionCancellation.signal.aborted) {
+            const sameSelection = pending.runnerHold.credentialRevision === input.runnerHold.credentialRevision
+                && isDeepStrictEqual(pending.target, target);
+            if (pending.executing && !sameSelection) throw switchCancelled();
+            // The same exact runner is still held. Only the selected effect changes.
+            if (!sameSelection) {
+                for (const waiter of pending.requests.splice(0)) waiter.reject(switchCancelled());
+                pending.target = target;
+                pending.runSwitch = input.runSwitch;
+                pending.runnerHold = input.runnerHold;
+            }
+            return await joinPending(pending, input.signal, true);
+        }
         if (pending && isDeepStrictEqual(pending.target, target)) {
             return await joinPending(pending, input.signal, true);
         }
@@ -374,6 +404,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             noticeOccurrenceId: 'kind' in target || input.announceAccountSwitch === false ? null : createHash('sha256')
                 .update(JSON.stringify([input.requestIdentity, target.serviceId, target.groupId, target.profileId, target.generation]))
                 .digest('hex'),
+            runnerHold: input.runnerHold,
             runSwitch: input.runSwitch,
             executionCancellation: new AbortController(),
             requests: [],
@@ -385,6 +416,9 @@ export function createConnectedServiceSwitchDeferralQueue(
         };
         pendingBySessionId.set(sessionId, selected);
         const result = joinPending(selected, input.signal, true);
+        if (input.runnerHold) {
+            void runWithRunnerHold(selected, input.runnerHold);
+        }
         if (pending) {
             admitPendingEvent(pending, {
                 type: 'connected_service_account_switch_deferral_superseded',
@@ -402,6 +436,35 @@ export function createConnectedServiceSwitchDeferralQueue(
             });
         }
         return await result;
+    };
+
+    const runWithRunnerHold = async (pending: PendingSwitch, hold: RunnerHeldSwitch): Promise<void> => {
+        try {
+            const result = await hold.run({
+                signal: pending.executionCancellation.signal,
+                acknowledge: () => {
+                    if (pending.settled || pending.executionCancellation.signal.aborted) return;
+                    // The selected callback is now owned by the daemon and can outlive every waiter.
+                    pending.selectedResult = pending.runnerHold?.receipt;
+                    for (const request of pending.requests.splice(0)) request.resolve(pending.selectedResult);
+                },
+                apply: async (signal) => {
+                    if (pending.settled || pending.executionCancellation.signal.aborted) throw switchCancelled();
+                    pending.executing = true;
+                    return await pending.runSwitch(signal);
+                },
+            });
+            if (pending.settled) return;
+            const acknowledged = pending.selectedResult !== undefined;
+            pending.selectedResult = result;
+            settlePending(pending, 'resolve');
+            if (acknowledged) await pending.runnerHold?.onSettledAfterAcknowledgement(result);
+        } catch (error) {
+            if (pending.settled) return;
+            const acknowledged = pending.selectedResult !== undefined;
+            settlePending(pending, 'reject', error);
+            if (acknowledged) await pending.runnerHold?.onSettledAfterAcknowledgement(error);
+        }
     };
 
     const recordTurnLifecycleEvent = (input: Readonly<{
@@ -429,7 +492,8 @@ export function createConnectedServiceSwitchDeferralQueue(
             return;
         }
         state.inFlight = false;
-        const account = pendingAccounts.get(sessionId);
+        const entry = pendingAccounts.get(sessionId);
+        const account = entry?.runnerHold ? undefined : entry;
         const model = pendingModels.get(sessionId);
         if ((!account && !model) || account?.executing || model?.executing) return;
 
@@ -492,9 +556,19 @@ export function createConnectedServiceSwitchDeferralQueue(
             return;
         }
         await Promise.all([
-            account && rejectPending(account, reason),
+            account && !(account.runnerHold && account.executing) && rejectPending(account, reason),
             model && rejectPending(model, reason),
         ]);
+    };
+
+    const keepAcknowledgedRunnerHeldSwitches = async (): Promise<void> => {
+        await Promise.all([...pendingAccounts.values()].map(async pending => {
+            const hold = pending.runnerHold;
+            if (!hold || pending.selectedResult === undefined) return;
+            // Take over settlement so the held attempt cannot publish a second outcome.
+            settlePending(pending, 'resolve');
+            await hold.onSettledAfterAcknowledgement(await hold.keepOnShutdown());
+        }));
     };
 
     const cancelAll = async (reason: 'daemon_shutdown'): Promise<void> => {
@@ -505,6 +579,7 @@ export function createConnectedServiceSwitchDeferralQueue(
 
     return {
         requestSwitch,
+        hasRunnerHeldSwitch: (sessionId: string) => pendingAccounts.get(sessionId)?.runnerHold !== undefined,
         recordTurnLifecycleEvent,
         recordForegroundStop: (sessionId) => { readTurnState(sessionId).lastEvent = 'foreground_stop_requested'; },
         clearForegroundStop: (sessionId) => {
@@ -515,6 +590,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         isTurnInFlight,
         getTurnLifecycleState,
         cancelSession,
+        keepAcknowledgedRunnerHeldSwitches,
         cancelAll,
     };
 }

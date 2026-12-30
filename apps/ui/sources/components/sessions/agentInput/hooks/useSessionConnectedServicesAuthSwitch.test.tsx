@@ -7,6 +7,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -1638,8 +1639,28 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
     });
 
-    it('checks the retained guest account when the runner reports a native model', async () => {
+    it.each([
+        { selected: 'happier', version: 0, refused: false, active: 'happier', label: 'Happier' },
+        { selected: 'other', version: 0, refused: true, active: 'happier', label: 'Happier' },
+        { selected: 'other', version: 1, refused: true, active: 'other', label: 'Other' },
+    ])('names and checks $active after reopening a guest Session (pick $version, refusal $refused)', async ({
+        selected, version, refused, active, label,
+    }) => {
+        const appTime = Date.UTC(2026, 11, 30);
+        const computerTime = appTime + 24 * 60 * 60 * 1000;
         seedCodexProfile();
+        profileState.current.connectedAccountsV4?.push(v4Account({
+            pluginId: 'happier.agent.codex', localId: 'openai-codex', accountId: 'other',
+            email: 'other@example.com', kind: 'oauth', displayName: 'Other',
+        }));
+        const events = !refused ? [] : [{
+            createdAtMs: 21,
+            event: TranscriptRawAgentEventV1Schema.parse({
+                type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested',
+                attemptedContinuityMode: 'restart', outcome: 'failed', errorCode: 'restart_failed',
+                guestSelectionRefusal: { selectionUpdatedAt: computerTime, serviceId: CODEX_SERVICE_KEY, profileId: 'happier' },
+            }),
+        }];
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
             applyBinding: setSessionConnectedServiceAuthBindingMock,
@@ -1652,9 +1673,17 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             machineId: 'machine-1',
             serverId: 'server-1',
             connectedAccounts: CODEX_CONNECTED_ACCOUNTS,
-            sessionMetadata: { connectedServices: { v: 2, bindingsByServiceId: {
-                [CODEX_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'happier' },
-            } } },
+            sessionMetadata: {
+                connectedServicesUpdatedAt: appTime + version,
+                ...(refused ? { deferredGuestConnectedAccountSelectionV1: {
+                    selectionUpdatedAt: computerTime, bindingsUpdatedAt: appTime,
+                } } : {}),
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [CODEX_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: selected },
+                } },
+            },
+            intentionalRestartSourceEvents: events,
+            intentionalRestartSignals: deriveSessionIntentionalRestartSignals({ events, runtimeIssue: null }),
             settings: { connectedServicesDefaultProfileByServiceId: {} },
             switchingDisabledReason: null,
             route: { phase: 'running', selection: null, appliedSelection: null,
@@ -1662,13 +1691,13 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         }));
         try {
             const chip = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
-            expect(chip?.label).toBe(t('connectedServices.authChip.runsThrough', { source: 'Codex · Happier' }));
+            expect(chip?.label).toBe(t('connectedServices.authChip.runsThrough', { source: `Codex · ${label}` }));
             const content = chip?.renderContent?.({ requestClose: vi.fn(), maxHeight: 320 });
             if (!React.isValidElement(content)) throw new Error('Expected the account picker');
             const picker = await renderScreen(<InjectedAuthProvider credentials={null}>{content}</InjectedAuthProvider>);
             try {
                 expect(picker.findByType(SelectionList).props.selectedOptionId)
-                    .toBe(createConnectedServiceOptionId(CODEX_SERVICE_KEY, 'happier'));
+                    .toBe(createConnectedServiceOptionId(CODEX_SERVICE_KEY, active));
             } finally { await picker.unmount(); }
         } finally { await hook.unmount(); }
     });

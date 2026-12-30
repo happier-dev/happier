@@ -6435,6 +6435,7 @@ export function useSessionComposerController({
             switchingDisabledReason: isReadOnly ? 'read_only' : null,
             sessionActive: session.active === true,
             intentionalRestartSignals,
+            intentionalRestartSourceEvents,
             applyBinding: applySessionConnectedServicesAuthBinding,
         });
         const connectedServicesRestartState = sessionConnectedServicesAuthSwitch.restartState;

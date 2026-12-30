@@ -29,6 +29,7 @@ import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings,
  *   instead of the process cwd (never `process.chdir`).
  */
 export type HostedSessionScope = {
+  runnerRestartAdmission?: (request: unknown, signal: AbortSignal) => Promise<unknown>;
   readonly environment: NodeJS.ProcessEnv;
   /** Parsed once at admission; independent of the host's Home/install identity. */
   runtimeConfiguration: SessionRuntimeConfiguration;
