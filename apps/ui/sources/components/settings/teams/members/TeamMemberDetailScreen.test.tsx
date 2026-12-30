@@ -147,6 +147,24 @@ afterEach(() => {
     standardCleanup();
 });
 
+describe('Leave from the Member detail', () => {
+    it.each([true, false])('uses the Team Leave capability on the current Account (%s)', async (leave) => {
+        const serverId = await addHome(teamSummaryFixture({ viewerRole: 'owner', capabilities: teamCapabilitiesFixture({ leave }) }));
+        harness.answer(serverId, MEMBER_GET_PATH, { body: teamMembershipFixture({ role: 'owner', capabilities: NO_MEMBER_CAPABILITIES }) });
+        harness.answer(serverId, '/v1/teams/members/leave', { body: { status: 'removed', membershipId: 'membership-1' } });
+
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-history');
+        const ids = collectRenderedTestIds(screen.tree.toJSON());
+        expect(ids.includes('team-member-leave')).toBe(leave);
+        if (!leave) return;
+
+        await screen.pressByTestIdAsync('team-member-leave');
+        await waitForHomeGovernance(() => expect(routerReplace).toHaveBeenCalledWith('/settings/teams'));
+        expect(harness.requestsFor('/v1/teams/members/leave')).toHaveLength(1);
+    });
+});
+
 describe('TeamMemberDetailScreen management source', () => {
     it.each([
         { who: 'someone else', accountId: 'account-grace' },

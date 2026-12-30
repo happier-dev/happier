@@ -345,7 +345,7 @@ export async function leaveTeam(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     onSucceeded?: () => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: (code: string, refusal?: ActionExecuteFailure) => void;
 }>): Promise<TeamMemberOutcome<TeamMemberRemoveResultV1>> {
     const publish = async () => {
         fireAndForget(Promise.all([
