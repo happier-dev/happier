@@ -1088,7 +1088,7 @@ describe('Artifact composed view reads', () => {
         const screen = await renderScreen(<OpenView id={row.id} />);
         const deleteQuestion = async () => {
             confirm.mockClear();
-            const action = screen.findByType(PageHeaderMenu).props.actions.find(item => item.id === 'delete');
+            const action = screen.findByType(PageHeaderMenu).props.actions.find((item: { id: string }) => item.id === 'delete');
             expect(action).toBeDefined();
             await act(async () => { await action!.onSelect(); });
             expect(confirm).toHaveBeenCalledTimes(1);
@@ -1547,12 +1547,12 @@ describe('Artifact composed view reads', () => {
         confirmation.mockClear();
         confirmation.mockResolvedValue(false);
         const askToDelete = async () => {
-            const action = screen.findByType(PageHeaderMenu).props.actions.find(item => item.id === 'delete');
+            const action = screen.findByType(PageHeaderMenu).props.actions.find((item: { id: string }) => item.id === 'delete');
             if (!action) throw new Error('Artifact detail did not offer Delete');
             await act(async () => { await action.onSelect(); });
         };
         try {
-            await vi.waitFor(() => expect(screen.findByType(PageHeaderMenu).props.actions.some(item => item.id === 'delete')).toBe(true));
+            await vi.waitFor(() => expect(screen.findByType(PageHeaderMenu).props.actions.some((item: { id: string }) => item.id === 'delete')).toBe(true));
             await askToDelete();
             expect(confirmation.mock.calls.at(-1)?.[1]).not.toContain('approvals.deletePublicLinkConsequence');
             // Publication changes the Home's projection without revising the saved Design body.
