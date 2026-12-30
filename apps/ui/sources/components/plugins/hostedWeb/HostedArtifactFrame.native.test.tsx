@@ -4,7 +4,8 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { CollectionToolbar } from '@happier-dev/plugin-ui';
-import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiHostPresentationScope, PluginUiProvider, PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
+import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,7 +17,6 @@ import '@/sync/ops/actions/defaultActionExecutor';
 // Compile the real lazy guest payload before assertions about native lifecycle settlement.
 import './guestBootstrap.generated';
 
-import { PluginUiProviderInternal } from '../../../../../../packages/plugin-ui/src/components/PluginUiProvider';
 import { createHostApiStub } from '../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport';
 import { createPricingWork } from '../../../../../../packages/plugins/design/src/testkit/pricingWork';
 import { designWorkCover } from '../../../../../../packages/plugins/design/src/ui/native/designCatalog';
@@ -169,11 +169,16 @@ describe('HostedArtifactFrame native adapter', () => {
         }
 
         const screen = await renderScreen(
-            <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}>
-                <PluginUiScrollActivityProvider tracker={tracker}>
-                    {artifactCovers.renderList({ active: true, children: <Card /> })}
-                </PluginUiScrollActivityProvider>
-            </PluginUiProviderInternal>,
+            <PluginUiProvider hostApi={hostApi} context={context}>
+                <PluginUiHostPresentationScope
+                    environment={projectHappierUiEnvironment(context)}
+                    presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}
+                >
+                    <PluginUiScrollActivityProvider tracker={tracker}>
+                        {artifactCovers.renderList({ active: true, children: <Card /> })}
+                    </PluginUiScrollActivityProvider>
+                </PluginUiHostPresentationScope>
+            </PluginUiProvider>,
         );
 
         expect(screen.findByTestId('design.home.cover.pricing')).toBeTruthy();
@@ -251,11 +256,16 @@ describe('HostedArtifactFrame native adapter', () => {
                 return <PhoneDesignHomeCover row={{ ...row, cover }} covers={covers} aspect={1.6} />;
             }
             const screen = await renderScreen(
-                <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}>
-                    <PluginUiScrollActivityProvider tracker={tracker}>
-                        {artifactCovers.renderList({ active: true, children: <Cards /> })}
-                    </PluginUiScrollActivityProvider>
-                </PluginUiProviderInternal>,
+                <PluginUiProvider hostApi={hostApi} context={context}>
+                    <PluginUiHostPresentationScope
+                        environment={projectHappierUiEnvironment(context)}
+                        presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}
+                    >
+                        <PluginUiScrollActivityProvider tracker={tracker}>
+                            {artifactCovers.renderList({ active: true, children: <Cards /> })}
+                        </PluginUiScrollActivityProvider>
+                    </PluginUiHostPresentationScope>
+                </PluginUiProvider>,
             );
             const layout = async () => act(async () => {
                 for (const slot of screen.tree.root.findAll(node => node.props.testID === 'native-artifact-cover-slot'
@@ -325,6 +335,7 @@ describe('HostedArtifactFrame native adapter', () => {
             getVisibleWindow: () => ({ top: 0, bottom: 800 }),
             measureSpan: async () => ({ top: 120, height: 100 }),
         };
+        const environment = projectHappierUiEnvironment(context);
         const makeHost = () => ({
             ...createMountedPluginUiPresentationHost({ displayName: 'Design' }, {
                 automations: { accountLifetime: lifetime, target: { kind: 'app' }, isCurrent: lifetime.isCurrent },
@@ -336,14 +347,16 @@ describe('HostedArtifactFrame native adapter', () => {
             const [presentationHost, setPresentationHost] = React.useState(makeHost);
             remake = () => setPresentationHost(makeHost());
             return (
-                <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={presentationHost}>
-                    <PluginUiScrollActivityProvider tracker={tracker}>
-                        {renderDesignHome({
-                            plugin: { id: 'happier.design', version: '0.0.0' },
-                            surface: context, hostApi, signal: new AbortController().signal, activity: { active: true },
-                        }) as React.ReactNode}
-                    </PluginUiScrollActivityProvider>
-                </PluginUiProviderInternal>
+                <PluginUiProvider hostApi={hostApi} context={context}>
+                    <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost}>
+                        <PluginUiScrollActivityProvider tracker={tracker}>
+                            {renderDesignHome({
+                                plugin: { id: 'happier.design', version: '0.0.0' },
+                                surface: context, hostApi, signal: new AbortController().signal, activity: { active: true },
+                            }) as React.ReactNode}
+                        </PluginUiScrollActivityProvider>
+                    </PluginUiHostPresentationScope>
+                </PluginUiProvider>
             );
         }
 
