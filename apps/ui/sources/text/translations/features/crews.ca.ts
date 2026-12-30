@@ -101,7 +101,7 @@ export const caCrews = {
     useAgainPreset: "Comença amb la mateixa configuració",
     useAgainPresetUnavailable: "No es va registrar com va començar aquesta sessió, així que no hi ha cap configuració per desar",
     useAgainWorkflow: "Desa com a flux de treball",
-    useAgainWorkflowHint: "Escriu una petició al teu quadre de missatge. L’agent el crea quan l’envies.",
+    useAgainWorkflowHint: "Tria què ha passat aquí i vols tornar a executar",
     staysBehind: "Es queda a la sessió",
     staysBehindConversation: "La conversa",
     staysBehindPlacement: "Ordinador i carpeta",

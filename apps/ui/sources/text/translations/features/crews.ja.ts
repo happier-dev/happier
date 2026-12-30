@@ -101,7 +101,7 @@ export const jaCrews = {
     useAgainPreset: "同じ構成で始める",
     useAgainPresetUnavailable: "このセッションの開始時の構成が記録されていないため、保存できるものがありません",
     useAgainWorkflow: "ワークフローとして保存",
-    useAgainWorkflowHint: "メッセージ欄に依頼文を入れます。送信するとエージェントが作成します。",
+    useAgainWorkflowHint: "ここで行ったことから、もう一度実行したいものを選びます",
     staysBehind: "セッションに残るもの",
     staysBehindConversation: "会話",
     staysBehindPlacement: "コンピューターとフォルダー",

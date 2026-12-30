@@ -101,7 +101,7 @@ export const zhHansCrews = {
     useAgainPreset: "用相同的设置开始",
     useAgainPresetUnavailable: "没有记录此会话是如何开始的，因此没有可保存的设置",
     useAgainWorkflow: "保存为工作流",
-    useAgainWorkflowHint: "在消息框中写入一条请求。发送后，智能体会创建它。",
+    useAgainWorkflowHint: "选择这里做过、你想再次运行的内容",
     staysBehind: "留在会话中",
     staysBehindConversation: "对话内容",
     staysBehindPlacement: "电脑和文件夹",

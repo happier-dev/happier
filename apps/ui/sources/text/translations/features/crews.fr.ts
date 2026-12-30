@@ -101,7 +101,7 @@ export const frCrews = {
     useAgainPreset: "Repartir avec la même configuration",
     useAgainPresetUnavailable: "Le démarrage de cette session n’a pas été enregistré : il n’y a pas de configuration à garder",
     useAgainWorkflow: "Enregistrer comme flux de travail",
-    useAgainWorkflowHint: "Écrit une demande dans ton champ de message. L’agent le crée une fois que tu l’envoies.",
+    useAgainWorkflowHint: "Choisissez ce qui s’est passé ici et que vous voulez relancer",
     staysBehind: "Reste dans la session",
     staysBehindConversation: "La conversation",
     staysBehindPlacement: "Ordinateur et dossier",

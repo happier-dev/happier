@@ -101,7 +101,7 @@ export const plCrews = {
     useAgainPreset: "Zacznij z tą samą konfiguracją",
     useAgainPresetUnavailable: "Nie zapisano, jak zaczęła się ta sesja, więc nie ma konfiguracji do zapisania",
     useAgainWorkflow: "Zapisz jako przepływ pracy",
-    useAgainWorkflowHint: "Wpisuje prośbę w polu wiadomości. Agent utworzy go, gdy ją wyślesz.",
+    useAgainWorkflowHint: "Wybierz to, co się tu wydarzyło, a chcesz uruchomić ponownie",
     staysBehind: "Zostaje w sesji",
     staysBehindConversation: "Rozmowa",
     staysBehindPlacement: "Komputer i folder",

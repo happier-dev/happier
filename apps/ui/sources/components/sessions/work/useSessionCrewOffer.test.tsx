@@ -161,7 +161,7 @@ describe('Use again in the Session menu', () => {
         openWork.mockReset();
         let latest: ReturnType<typeof useSessionUseAgain> | undefined;
         function Host() {
-            latest = useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, revealChat: () => {},
+            latest = useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, accountLifetime: null,
                 accountScope: { serverId, accountId: 'account' } });
             return null;
         }
@@ -265,7 +265,7 @@ describe('Use again in the Session menu', () => {
             return <>{rows.map(row => `[${String(row.title)}: ${String(row.subtitle)}]`).join('')}</>;
         };
         function Host({ session, loading }: Readonly<{ session: Session; loading: boolean }>) {
-            return <OpenMenu item={useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, revealChat: () => {}, loading,
+            return <OpenMenu item={useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, accountLifetime: null, loading,
                 accountScope: { serverId, accountId: 'account' } }).item} />;
         }
         const text = (screen: Awaited<ReturnType<typeof renderScreen>>) => JSON.stringify(screen.tree.toJSON());

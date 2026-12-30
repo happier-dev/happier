@@ -101,7 +101,7 @@ export const deCrews = {
     useAgainPreset: "Mit derselben Einrichtung beginnen",
     useAgainPresetUnavailable: "Der Start dieser Session wurde nicht aufgezeichnet, daher gibt es keine Einrichtung zum Speichern",
     useAgainWorkflow: "Als Workflow speichern",
-    useAgainWorkflowHint: "Schreibt eine Anfrage in dein Nachrichtenfeld. Der Agent baut ihn, sobald du sie sendest.",
+    useAgainWorkflowHint: "Wähle, was hier passiert ist und noch einmal laufen soll",
     staysBehind: "Bleibt bei der Session",
     staysBehindConversation: "Das Gespräch",
     staysBehindPlacement: "Computer und Ordner",

@@ -846,6 +846,17 @@ choices. Capture alone does not save, share or start work. Cancel and failed
 capture retain the review state so you can repair it. Existing Session
 **Make this repeatable** remains an editable, unsent authoring request.
 
+### Save what a session did as a workflow (unreleased 0.3 development)
+
+Open the session's **⋯** menu, choose **Use again**, then **Save as workflow**.
+Choose what you want to do again: the plan, its helper agents or, when it had
+neither, your own requests. Reading them needs the session's computer to be
+online. In the review, each piece is a step, something each run asks for, or
+left out. You can change what a step should do and what it uses. A step whose
+agent isn't known, and any key, account, folder or computer it used, is asked
+for at each run. **Open in editor** opens an unsaved workflow; nothing is saved
+or started before you choose **Save**. The conversation isn't copied.
+
 Plugin authors contribute these definitions through the existing Workflow
 contribution and use the same typed Actions for start, controls, capture and
 save. The [SDK and Action API](/extending/sdk#workflow-actions-development-source)

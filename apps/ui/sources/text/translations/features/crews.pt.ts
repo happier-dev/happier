@@ -101,7 +101,7 @@ export const ptCrews = {
     useAgainPreset: "Começar com a mesma configuração",
     useAgainPresetUnavailable: "O início desta sessão não foi registrado, então não há configuração para salvar",
     useAgainWorkflow: "Salvar como fluxo de trabalho",
-    useAgainWorkflowHint: "Escreve um pedido na sua caixa de mensagem. O agente cria o fluxo quando você envia.",
+    useAgainWorkflowHint: "Escolha o que aconteceu aqui e que você quer executar de novo",
     staysBehind: "Fica na sessão",
     staysBehindConversation: "A conversa",
     staysBehindPlacement: "Computador e pasta",

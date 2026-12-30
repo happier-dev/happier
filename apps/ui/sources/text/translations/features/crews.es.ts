@@ -101,7 +101,7 @@ export const esCrews = {
     useAgainPreset: "Empezar con la misma configuración",
     useAgainPresetUnavailable: "No se registró cómo empezó esta sesión, así que no hay configuración que guardar",
     useAgainWorkflow: "Guardar como flujo de trabajo",
-    useAgainWorkflowHint: "Escribe una petición en tu cuadro de mensaje. El agente lo crea cuando la envías.",
+    useAgainWorkflowHint: "Elige lo que pasó aquí y quieres volver a ejecutar",
     staysBehind: "Se queda en la sesión",
     staysBehindConversation: "La conversación",
     staysBehindPlacement: "Ordenador y carpeta",

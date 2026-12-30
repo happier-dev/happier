@@ -101,7 +101,7 @@ export const zhHantCrews = {
     useAgainPreset: "用相同的設定開始",
     useAgainPresetUnavailable: "沒有記錄此工作階段是如何開始的，因此沒有可儲存的設定",
     useAgainWorkflow: "儲存為工作流程",
-    useAgainWorkflowHint: "在訊息框中寫入一則請求。送出後，代理程式會建立它。",
+    useAgainWorkflowHint: "選擇這裡做過、你想再次執行的內容",
     staysBehind: "留在工作階段中",
     staysBehindConversation: "對話內容",
     staysBehindPlacement: "電腦和資料夾",

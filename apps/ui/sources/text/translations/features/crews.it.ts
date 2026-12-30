@@ -101,7 +101,7 @@ export const itCrews = {
     useAgainPreset: "Riparti con la stessa configurazione",
     useAgainPresetUnavailable: "L’avvio di questa sessione non è stato registrato, quindi non c’è una configurazione da salvare",
     useAgainWorkflow: "Salva come flusso di lavoro",
-    useAgainWorkflowHint: "Scrive una richiesta nel campo del messaggio. L’agente lo crea quando la invii.",
+    useAgainWorkflowHint: "Scegli cosa è successo qui e vuoi eseguire di nuovo",
     staysBehind: "Resta nella sessione",
     staysBehindConversation: "La conversazione",
     staysBehindPlacement: "Computer e cartella",

@@ -101,7 +101,7 @@ export const ruCrews = {
     useAgainPreset: "Начать с той же настройкой",
     useAgainPresetUnavailable: "Как начался этот сеанс, не записано, поэтому сохранять нечего",
     useAgainWorkflow: "Сохранить как рабочий процесс",
-    useAgainWorkflowHint: "Пишет запрос в поле сообщения. Агент создаст процесс, когда вы его отправите.",
+    useAgainWorkflowHint: "Выберите, что из сделанного здесь запускать снова",
     staysBehind: "Остаётся в сеансе",
     staysBehindConversation: "Разговор",
     staysBehindPlacement: "Компьютер и папка",

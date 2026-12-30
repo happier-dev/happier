@@ -105,7 +105,7 @@ export const enCrews = {
     useAgainPreset: 'Start with the same setup',
     useAgainPresetUnavailable: 'How this session started wasn’t recorded, so there’s no setup to save',
     useAgainWorkflow: 'Save as workflow',
-    useAgainWorkflowHint: 'Puts a request in your message box. The agent builds it once you send it.',
+    useAgainWorkflowHint: 'Choose what happened here that you want to run again',
     staysBehind: 'Stays with the session',
     staysBehindConversation: 'The conversation',
     staysBehindPlacement: 'Computer and folder',

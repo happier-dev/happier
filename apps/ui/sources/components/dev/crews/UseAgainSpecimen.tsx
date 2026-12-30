@@ -55,7 +55,7 @@ export function UseAgainSpecimen({ frame }: Readonly<{ frame: string }>) {
 function MenuFrame({ started }: Readonly<{ started: boolean }>) {
     const [open, setOpen] = React.useState(false);
     const [source] = React.useState(() => session(started));
-    const { item } = useSessionUseAgain({ sessionId: 'release', serverId: 'home', session: source, iconColor: 'gray', openWork: () => {}, revealChat: () => {},
+    const { item } = useSessionUseAgain({ sessionId: 'release', serverId: 'home', session: source, iconColor: 'gray', openWork: () => {}, accountLifetime: null,
         accountScope: { serverId: 'home', accountId: 'account' } });
     return <DropdownMenu open={open} onOpenChange={setOpen} onSelect={() => {}} items={item ? [item] : []}
         trigger={({ toggle }) => <RoundButton testID="use-again-open" size="small" title={t('common.more')} onPress={toggle} />} />;
