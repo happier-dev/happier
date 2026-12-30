@@ -27857,11 +27857,6 @@ export type ActionDtoShape_68740e13c69ee165 = [
         primaryModel?: ActionDtoShape_3b829f91c343b974;
     }
 ][0];
-export type ActionDtoShape_687641b5880c0040 = [
-    {
-        plan: ActionDtoShape_d9aafe6f2db33faf;
-    }
-][0];
 export type ActionDtoShape_687ccbfdad73618d = [
     {
         ports: number[];
@@ -57733,19 +57728,6 @@ export type ActionDtoShape_d9a7715655b0cdc7 = [
         kind: 'worktree';
     }
 ][0];
-export type ActionDtoShape_d9aafe6f2db33faf = [
-    {
-        source: ActionDtoShape_b91ab93814d7fec5;
-        sessionId: string;
-        tasks: ActionDtoShape_f3d79202f8dbb851[];
-        milestones?: ActionDtoShape_31b61164613c9f00;
-        compare?: true | undefined;
-        revision?: ActionDtoShape_0916f95e04be8862;
-        joins?: string | undefined;
-        title?: string | undefined;
-        copy?: true | undefined;
-    }
-][0];
 export type ActionDtoShape_d9acfd898ba86221 = [
     {
         kind: 'ambiguous';
@@ -60867,6 +60849,20 @@ export type ActionDtoShape_e69615137421a807 = [
         mcpServers?: number | undefined;
         agents?: number | undefined;
         other?: string[] | undefined;
+    }
+][0];
+export type ActionDtoShape_e69df02d25c2b43e = [
+    {
+        source: ActionDtoShape_b91ab93814d7fec5;
+        sessionId: string;
+        tasks: ActionDtoShape_f3d79202f8dbb851[];
+        milestones?: ActionDtoShape_31b61164613c9f00;
+        compare?: true | undefined;
+        revision?: ActionDtoShape_0916f95e04be8862;
+        joins?: string | undefined;
+        owner?: string | undefined;
+        title?: string | undefined;
+        copy?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_e69ebbf2a8d4cf13 = [
@@ -66192,6 +66188,11 @@ export type ActionDtoShape_fac22b18262bc434 = [
     {
         status: 'unavailable';
         reason: 'counter_reset' | 'denominator_changed' | 'entitlement_changed' | 'inconsistent_counters' | 'non_renewing_end' | 'not_loaded' | 'outside_window' | 'reset_changed' | 'stale' | 'unknown_utilization' | 'unknown_window' | 'zero_elapsed';
+    }
+][0];
+export type ActionDtoShape_facbbadceb321801 = [
+    {
+        plan: ActionDtoShape_e69df02d25c2b43e;
     }
 ][0];
 export type ActionDtoShape_fad073057e0b54bf = [
