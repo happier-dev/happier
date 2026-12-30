@@ -202,6 +202,10 @@ it('labels sparse hourly observations by their query grain', async () => {
 type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string | number | boolean } }[] };
 
 /** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
+/** A visible list's read of the window before, for each row's change. */
+const readsWindowBefore = ({ actionId, input }: { actionId: string; input: unknown }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1
+  && database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input).until < PRODUCT_ANALYTICS_NOW;
+
 function machineOverview(
   trend: ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>,
   options: { pageviews?: ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>; empty?: boolean } = {},
@@ -623,9 +627,10 @@ describe('ProductAnalyticsView', () => {
             endpoint={ENDPOINT} canEditFunnel />
         </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
       );
+      const windowReads = () => calls.filter(call => !readsWindowBefore(call));
       const screen = await renderScreen(tab());
       await vi.waitFor(() => {
-        expect(calls.map(call => call.actionId)).toHaveLength(4);
+        expect(windowReads()).toHaveLength(4);
         expect(screen.findByTestId('project-deployments.telemetry.product.pages.row.path')).toBeTruthy();
         expect(screen.findByTestId(`project-deployments.telemetry.product.retention.cohort.${DAY_START}`)).toBeTruthy();
       });
@@ -633,10 +638,13 @@ describe('ProductAnalyticsView', () => {
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)
         .map(call => call.input)).toEqual([{ serverId: 'server', environmentId: 'env',
         since: DAY_START - 30 * 86_400_000, until: PRODUCT_ANALYTICS_NOW, dayOffsets: [0, 1, 7, 30] }]);
-      const dimensions = () => calls
+      const dimensionsOf = (reads: typeof calls) => reads
         .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
         .map(call => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(call.input).dimension.kind);
+      const dimensions = () => dimensionsOf(windowReads());
       expect(dimensions()).toEqual([]);
+      // Each visible list reads the window before once.
+      expect(dimensionsOf(calls.filter(readsWindowBefore)).sort()).toEqual(['browser', 'event', 'path', 'referrer']);
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toEqual([{
         actionId: database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
         input: { serverId: 'server', environmentId: 'env', since: PRODUCT_ANALYTICS_NOW - 86_400_000,
@@ -657,7 +665,8 @@ describe('ProductAnalyticsView', () => {
       calls.length = 0;
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.segment:entry'));
       expect(dimensions()).toEqual(['entry']);
-      expect(calls).toHaveLength(1);
+      expect(windowReads()).toHaveLength(1);
+      expect(dimensionsOf(calls)).toEqual(['entry', 'entry']);
       expect(screen.findByTestId('project-deployments.telemetry.product.pages.row./landing')).toBeTruthy();
       await layOutTrend(screen, 'project-deployments.telemetry.product');
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.trend.tag.release-2'));
@@ -672,19 +681,19 @@ describe('ProductAnalyticsView', () => {
       calls.length = 0;
       await screen.update(tab(week));
       expect.soft(retentionReads()).toHaveLength(0);
-      expect.soft(calls).toHaveLength(3);
+      expect.soft(windowReads()).toHaveLength(3);
       expect(dimensions()).toEqual(['entry']);
 
       calls.length = 0;
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row./landing'));
-      expect(calls).toHaveLength(4);
+      expect(windowReads()).toHaveLength(4);
       expect(retentionReads().map(call => call.input)).toEqual([expect.objectContaining({
         filters: [{ kind: 'path', operator: 'is', value: '/landing' }],
       })]);
 
       calls.length = 0;
       await screen.update(tab(week, PRODUCT_ANALYTICS_NOW));
-      expect(calls).toHaveLength(4);
+      expect(windowReads()).toHaveLength(4);
       expect(retentionReads()).toHaveLength(1);
     } finally {
       now.mockRestore();
@@ -1066,6 +1075,7 @@ describe('ProductAnalyticsView', () => {
   });
 
   it('offers the current card values in Add filter before a row is clicked', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
     const { reads, calls } = productReads({
       readPath: async () => ({ rows: [{ key: '/pricing', events: 2, uniqueActors: 2 }], hasMore: false }),
     });
@@ -1085,11 +1095,12 @@ describe('ProductAnalyticsView', () => {
       await vi.waitFor(() => expect(screen.findByTestId(`${root}.devices.row.os`)).toBeTruthy());
       expect(fieldValues('os')).toContain('os');
       expect(fieldValues('browser')).toEqual([]);
-      expect(calls.slice(initialReadCount)).toEqual([
+      expect(calls.slice(initialReadCount).filter(call => !readsWindowBefore(call))).toEqual([
         { actionId: database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, input: expect.objectContaining({ dimension: { kind: 'os' } }) },
       ]);
     } finally {
       await screen.unmount();
+      now.mockRestore();
     }
   });
 
@@ -1117,7 +1128,7 @@ describe('ProductAnalyticsView', () => {
       const card = 'project-deployments.telemetry.product.pages';
       const drawer = `${card}.drawer`;
       const entryReads = () => calls
-        .filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
+        .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1 && !readsWindowBefore(call))
         .map(({ input }) => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input))
         .filter(({ dimension }) => dimension.kind === 'entry');
       try {

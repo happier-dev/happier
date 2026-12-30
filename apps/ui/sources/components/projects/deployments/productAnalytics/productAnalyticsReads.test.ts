@@ -184,11 +184,69 @@ describe('readProductAnalytics', () => {
       now, windowMs, filters: [], lastEventAt: null, collectorReadiness: null,
     });
     expect(data.kpis.filter(({ id }) => id === 'visits' || id === 'bounceRate')).toEqual([
-      { id: 'visits', value: 3, previous: 1, spark: [2, 1] },
-      { id: 'bounceRate', value: 1 / 3, previous: 1, spark: [0.5, 0] },
+      { id: 'visits', value: 3, previous: 1, spark: expect.any(Array) },
+      { id: 'bounceRate', value: 1 / 3, previous: 1, spark: expect.any(Array) },
     ]);
     expect(data).toMatchObject({ trendBucketMs: hour });
-    expect(data.trend.map(({ values, previous }) => [values.visits, previous.bounceRate])).toEqual([[2, 1], [1, null]]);
+    expect(data.trend).toHaveLength(24);
+    expect(data.trend.filter(({ values }) => values.visits).map(({ at, values, previous }) => [at, values.visits, previous.bounceRate]))
+      .toEqual([[first, 2, 1], [second, 1, null]]);
+  });
+
+  it('reads an hour nobody came as 0, and an hour before anyone was counted as a gap', async () => {
+    const hour = 3_600_000;
+    const now = Math.floor(NOW / hour) * hour + 1;
+    const windowMs = 24 * hour;
+    const start = Math.floor((now - windowMs) / hour) * hour;
+    const counts = (...hours: number[]) => ({ totalEvents: hours.length, uniqueActors: hours.length || null,
+      buckets: hours.map(at => ({ at, events: 1, uniqueActors: 1 })) });
+    const empty = { rows: [], hasMore: false };
+    const breakdowns = { device: empty, service: empty, path: empty, referrer: empty, event: empty, browser: empty };
+    let current = [start + 3 * hour, start + 6 * hour];
+    const visitors = async (previousHours: readonly number[]) => {
+      const { reads } = readsFor(() => ({ trend: counts(...current), pageviews: counts(...current),
+        previous: counts(...previousHours), previousPageviews: counts(...previousHours), breakdowns }));
+      const { data } = await readProductAnalytics(reads, { now, windowMs, filters: [], lastEventAt: null, collectorReadiness: null });
+      expect(data.kpis.find(({ id }) => id === 'visitors')?.spark).toEqual(data.trend.map(({ values }) => values.visitors));
+      return data.trend;
+    };
+    const started = await visitors([]);
+    expect(started[0]!.at).toBe(start);
+    expect(started.slice(0, 8).map(({ values }) => values.visitors)).toEqual([null, null, null, 1, 0, 0, 1, 0]);
+    expect(started.slice(0, 5).map(({ values }) => values.pageviews)).toEqual([null, null, null, 1, 0]);
+    expect(started.every(({ previous }) => previous.visitors === null)).toBe(true);
+    const running = await visitors([start + 2 * hour - windowMs]);
+    expect(running.slice(0, 5).map(({ values, previous }) => [values.visitors, previous.visitors]))
+      .toEqual([[0, null], [0, null], [0, 1], [1, 0], [0, 0]]);
+    expect(running.at(-1)).toMatchObject({ at: now - 1, values: { visitors: 0 } });
+    // The window opens inside this step, and its visit counts.
+    current = [start, start + 3 * hour];
+    const opening = await visitors([]);
+    expect(opening[0]!.at).toBe(start);
+    expect(opening.slice(0, 5).map(({ values }) => values.visitors)).toEqual([1, 0, 0, 1, 0]);
+  });
+
+  it('says each row\u2019s change against the window before, and none where that isn\u2019t known', async () => {
+    const query = { now: NOW, windowMs: 86_400_000, filters: [] };
+    const rows = (entries: Readonly<Record<string, number>>, hasMore = false) =>
+      ({ rows: Object.entries(entries).map(([key, uniqueActors]) => ({ key, events: uniqueActors, uniqueActors })), hasMore });
+    let failing = false;
+    const { reads, calls } = readsFor(({ input }) => {
+      const { since } = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input);
+      if (since === query.now - 2 * query.windowMs) {
+        if (failing) throw new Error('unavailable');
+        return rows({ '/lamps': 20, '/bulbs': 10 });
+      }
+      return rows({ '/bulbs': 15, '/lamps': 10, '/new': 1 });
+    });
+    const read = (comparesPrevious: boolean) => readProductBreakdown(reads, query, 'top', 20, new AbortController().signal, undefined, 0, comparesPrevious);
+    const changes = async (comparesPrevious: boolean) => (await read(comparesPrevious)).rows.map(({ key, change }) => [key, change]);
+    expect(await changes(true)).toEqual([['/bulbs', 0.5], ['/lamps', -0.5], ['/new', null]]);
+    calls.length = 0;
+    expect(await changes(false)).toEqual([['/bulbs', null], ['/lamps', null], ['/new', null]]);
+    expect(calls).toHaveLength(1);
+    failing = true;
+    expect(await changes(true)).toEqual([['/bulbs', null], ['/lamps', null], ['/new', null]]);
   });
 
   it('counts no visitors for a filter without hits, rather than asking for visitor ids', async () => {
@@ -260,10 +318,11 @@ describe('readProductAnalytics', () => {
       now: NOW, windowMs, filters: [], lastEventAt: null, collectorReadiness: null,
     });
     expect.soft(data.kpis.find(({ id }) => id === 'pageviews')?.previous).toBe(14);
-    expect.soft(data.trend.map(({ at, previous }) => [at, previous.visitors, previous.pageviews])).toEqual([
-      [since + 8 * hour, null, 0],
+    expect.soft(data.trend.slice(8, 12).map(({ at, previous }) => [at, previous.visitors, previous.pageviews])).toEqual([
+      [since + 8 * hour, null, null],
       [since + 9 * hour, 6, 6],
       [since + 10 * hour, 8, 8],
+      [since + 11 * hour, 0, 0],
     ]);
   });
 

@@ -289,10 +289,11 @@ export function ProductAnalyticsTab(
       : { kind: 'failed', code: retentionResult.failure.code };
   }, [retentionResult, retentionSelection]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
+  const comparesPrevious = Boolean(read?.data.kpis.some(({ id, previous }) => id === 'visitors' && previous !== null && previous > 0));
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean, offset?: number) =>
     read ? readProductBreakdown(reads, read.query, segment, read.visitors, signal,
-      retry || offset ? undefined : read.initialBreakdowns, offset) : null,
-  [reads, read]);
+      retry || offset ? undefined : read.initialBreakdowns, offset, comparesPrevious) : null,
+  [comparesPrevious, reads, read]);
   const releaseSelection = read?.query;
   const readReleaseChoices = React.useMemo(() => releaseSelection
     ? (offset: number, signal: AbortSignal) => readProductReleaseChoices(reads, releaseSelection, offset, signal)

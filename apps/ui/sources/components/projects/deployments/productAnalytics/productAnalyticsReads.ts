@@ -20,6 +20,7 @@ import type {
   ProductPropertySelection,
   ProductReadiness,
   ProductRetention,
+  ProductMetricValues,
   ProductTrendBucket,
 } from './productAnalyticsModel';
 import { getProductFunnelStepPath } from './productAnalyticsModel';
@@ -35,6 +36,8 @@ const PAGEVIEW = '$pageview';
 /** A speed measurement the script sends by itself; Growth shows it under Speed; nobody named it as an event. */
 const WEB_VITAL = '$web_vital';
 const ROWS = productAnalyticsBreakdownLimit - 1;
+/** The window before is ordered by its own counts, so today's rows are looked for in the longest list the store gives. */
+const PREVIOUS_ROWS = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1;
 type ProductImpactMetric = Extract<ProductDeployImpact, { kind: 'compared' }>['metrics'][number];
 const MINUTE = 60_000;
 const HOUR = 3_600_000;
@@ -76,8 +79,18 @@ export function productBucketMs(windowMs: number): number {
   return windowMs <= HOUR ? MINUTE : windowMs <= 7 * DAY ? HOUR : DAY;
 }
 
+/**
+ * A row's change against the window before. A key the longer list of that window doesn't hold had nobody, so it is new;
+ * where that list was cut short it isn't known, and either way no change is claimed.
+ */
+function changeOf(row: Breakdown['rows'][number], before: Breakdown | null): number | null {
+  const previous = before?.rows.find(({ key }) => key === row.key)?.uniqueActors ?? null;
+  return previous === null || row.uniqueActors === null ? null : (row.uniqueActors - previous) / previous;
+}
+
 function listOf(
   result: Breakdown,
+  before: Breakdown | null,
   visitors: number | null,
   isEventList: boolean,
   offset: number,
@@ -93,8 +106,7 @@ function listOf(
       share: isEventList ? null : rate,
       ...(isEventList || row.uniqueActors === null ? { occurrences: row.events } : {}),
       ...(isEventList ? { conversion: rate } : {}),
-      // This breakdown read covers one window.
-      change: null,
+      change: changeOf(row, before),
     };
   });
   return nextRow > 0 ? { rows, total: null, nextOffset: offset + nextRow } : { rows, total: rows.length };
@@ -198,6 +210,7 @@ export function productTrendInput(selection: ProductSelection, metric: 'visitors
   };
 }
 
+const UNCOUNTED: ProductMetricValues = Object.freeze({ visitors: null, visits: null, pageviews: null, bounceRate: null, conversionRate: null });
 const EMPTY_BREAKDOWN: ProductBreakdownList = Object.freeze({ rows: [], total: 0 });
 const BREAKDOWN_DIMENSION = {
   top: { kind: 'path' },
@@ -381,6 +394,8 @@ export async function readProductBreakdown(
   signal: AbortSignal,
   initialBreakdowns?: InitialBreakdowns,
   offset = 0,
+  /** Whether the window before counted anyone: only then is it read for each row's change. */
+  comparesPrevious = false,
 ): Promise<ProductBreakdownList> {
   if (segment === 'properties') {
     const result = await readProductPropertyKeys(reads, input, offset, signal);
@@ -401,11 +416,18 @@ export async function readProductBreakdown(
   if (initial === null) {
     throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
   }
-  const result = initial ?? await reads.analytics('breakdown', {
-    ...breakdownInput(input, dimension),
-    ...(offset > 0 ? { offset } : {}),
-  }, signal);
-  return listOf(result, visitors, segment === 'events', offset);
+  const since = input.now - input.windowMs;
+  const [result, before] = await Promise.all([
+    initial ?? reads.analytics('breakdown', {
+      ...breakdownInput(input, dimension),
+      ...(offset > 0 ? { offset } : {}),
+    }, signal),
+    // The numbers stand without their change when the window before can't be read.
+    comparesPrevious ? reads.analytics('breakdown', {
+      ...breakdownInput(input, dimension), since: since - input.windowMs, until: since, limit: PREVIOUS_ROWS,
+    }, signal).catch(() => null) : null,
+  ]);
+  return listOf(result, before, visitors, segment === 'events', offset);
 }
 
 /** One Product overview read on the admitted placement. */
@@ -431,25 +453,25 @@ export async function readProductAnalytics(
       id: 'visitors',
       value: visitors,
       previous: previous.uniqueActors,
-      spark: trend.buckets.map((bucket) => bucket.uniqueActors),
+      spark: [],
     },
     ...(visitMetrics ? [{
       id: 'visits' as const,
       value: visitMetrics.current.visits,
       previous: visitMetrics.previous.visits,
-      spark: visitMetrics.current.buckets.map(bucket => bucket.visits),
+      spark: [],
     }] : []),
     {
       id: 'pageviews',
       value: pageviews.totalEvents,
       previous: overview.previousPageviews?.totalEvents ?? null,
-      spark: pageviews.buckets.map((bucket) => bucket.events),
+      spark: [],
     },
     ...(visitMetrics ? [{
       id: 'bounceRate' as const,
       value: readTelemetryVisitBounceRateV1(visitMetrics.current),
       previous: readTelemetryVisitBounceRateV1(visitMetrics.previous),
-      spark: visitMetrics.current.buckets.map(readTelemetryVisitBounceRateV1),
+      spark: [],
     }] : []),
   ];
   const pageviewAt = new Map(
@@ -460,34 +482,42 @@ export async function readProductAnalytics(
   const visitsAt = new Map(visitMetrics?.current.buckets.map(bucket => [bucket.at, bucket]));
   const previousVisitsAt = new Map(visitMetrics?.previous.buckets.map(bucket => [bucket.at + input.windowMs, bucket]));
   const visitorsAt = new Map(trend.buckets.map(bucket => [bucket.at, bucket.uniqueActors]));
-  const bucketTimes = overview.previousPageviews
-    ? [...new Set([...visitorsAt.keys(), ...pageviewAt.keys(), ...previousAt.keys(), ...previousPageviewAt.keys()])]
-      .sort((left, right) => left - right)
-    : [...visitorsAt.keys()];
-  const buckets: ProductTrendBucket[] = bucketTimes.map(at => ({
+  const { bucketMs } = query;
+  // Stored buckets are only those somebody came in. The rest of the window counted too, from the first one on: nobody
+  // came then. Before it nothing shows that anyone was being counted, so it stays a gap, never a zero.
+  const firstPrevious = Math.min(...previousAt.keys(), ...previousPageviewAt.keys(), ...previousVisitsAt.keys());
+  const firstCurrent = Math.min(...visitorsAt.keys(), ...pageviewAt.keys(), ...visitsAt.keys());
+  const firstCounted = Number.isFinite(firstPrevious) ? -Infinity : firstCurrent;
+  const phase = Number.isFinite(firstCurrent) ? firstCurrent : firstPrevious;
+  // The window can open inside a stored step: that step is its first one.
+  const start = phase - Math.ceil((phase - query.since) / bucketMs) * bucketMs;
+  const bucketTimes = Number.isFinite(phase)
+    ? Array.from({ length: Math.max(0, Math.ceil((query.until - start) / bucketMs)) }, (_, index) => start + index * bucketMs)
+    : [];
+  const buckets: ProductTrendBucket[] = bucketTimes.map(at => at < firstCounted ? { at, values: UNCOUNTED, previous: UNCOUNTED } : {
     at,
     values: {
-      visitors: visitorsAt.get(at) ?? null,
+      visitors: visitorsAt.has(at) ? visitorsAt.get(at) ?? null : 0,
       visits: visitMetrics ? visitsAt.get(at)?.visits ?? 0 : null,
       pageviews: pageviewAt.get(at) ?? 0,
       bounceRate: readTelemetryVisitBounceRateV1(visitsAt.get(at)),
       conversionRate: null,
     },
-    previous: {
-      visitors: previousAt.get(at) ?? null,
+    previous: at < firstPrevious ? UNCOUNTED : {
+      visitors: previousAt.has(at) ? previousAt.get(at) ?? null : 0,
       visits: visitMetrics ? previousVisitsAt.get(at)?.visits ?? 0 : null,
       pageviews: overview.previousPageviews ? previousPageviewAt.get(at) ?? 0 : null,
       bounceRate: readTelemetryVisitBounceRateV1(previousVisitsAt.get(at)),
       conversionRate: null,
     },
-  }));
+  });
   const deviceTotal = device.rows.reduce((sum, row) => sum + (row.uniqueActors ?? 0), 0);
   const data: Omit<ProductAnalyticsData, 'funnel' | 'offlineSince'> = {
     readiness: await readiness(reads, input, trend.totalEvents),
     totalEvents: trend.totalEvents,
     lastEventAt: input.lastEventAt,
     actorsAvailable: visitors !== null,
-    kpis,
+    kpis: kpis.map(kpi => ({ ...kpi, spark: buckets.map(({ values }) => values[kpi.id]) })),
     trendBucketMs: query.bucketMs,
     trend: buckets,
     markers: [],
