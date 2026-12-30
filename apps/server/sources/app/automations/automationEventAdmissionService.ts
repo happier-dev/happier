@@ -19,7 +19,8 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import { type AutomationSourceSelectorIdV1 } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationSourceSelectorIdV1Schema, type AutomationSourceSelectorIdV1 } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { HOME_MONITOR_EVENT_REFS_V1, isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { buildHomeMonitorIncidentPayloadV1, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { Prisma } from "@prisma/client";
@@ -46,6 +47,7 @@ import {
     resolveCurrentAutomationEventContributionTx,
     acceptsAutomationEventDurablePushWebhookContributionV1,
     AutomationEventCurrentnessError,
+    type AutomationEventCallerMaterializationV1,
     type AutomationEventCallerV1,
     type CurrentAutomationEventContributionV1,
 } from "./automationEventCurrentness";
@@ -753,7 +755,7 @@ function validatedWebhookTargetMatchesCaller(
         PluginWebhookInvocationReferenceValidationResultV1,
         Readonly<{ kind: "ready" }>
     >["target"],
-    caller: AutomationEventAdmissionCallerV1,
+    caller: AutomationEventCallerMaterializationV1,
 ): boolean {
     return target.materialization.pluginId === caller.pluginId
         && target.materialization.machineId === caller.machineId
@@ -1611,8 +1613,9 @@ export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFind
             definitions: AutomationEventAdmitHttpInputV1["definitions"][number][];
         }>();
         for (const trigger of triggers) {
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.safeParse(trigger.sourceSelectorId);
             if (!trigger.watcherMachineId || !trigger.watcherMachineInstallationId || !trigger.watcherMaterializationId
-                || !trigger.sourceSelectorId) continue;
+                || !sourceSelectorId.success) continue;
             const key = trigger.watcherMaterializationId;
             let group = groups.get(key);
             if (!group) {
@@ -1621,8 +1624,9 @@ export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFind
                 groups.set(key, group);
             }
             group.definitions.push({ automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
-                triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId });
+                triggerRevision: trigger.revision, sourceSelectorId: sourceSelectorId.data });
         }
+        const payload = PluginJsonValueV2Schema.parse({ subject, observation: finding.observation });
         for (const { caller, definitions } of groups.values()) {
             if (!active()) return { kind: "closed" as const };
             try {
@@ -1633,7 +1637,7 @@ export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFind
                     } },
                     input: { eventRef, definitions, occurrenceId: databaseFindingEventOccurrenceId(finding.observation),
                         occurredAt: finding.observation.observedWindow.toMs, observationReceivedAt: finding.observationReceivedAt,
-                        observedDelta: finding.observedDelta, payload: { subject, observation: finding.observation },
+                        payload,
                         subjectContexts: [{ role: "operand", subject }] },
                 });
             } catch (error) {

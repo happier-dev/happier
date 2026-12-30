@@ -359,7 +359,7 @@ function registerServiceDatabaseFindingPublication(userId: string, socket: Socke
         connection.abort();
         reports.clear();
     });
-    async function handle(raw: unknown): Promise<ServiceDatabaseFindingPublicationResult | { kind: 'opened'; id: string }> {
+    const handle = async (raw: unknown): Promise<ServiceDatabaseFindingPublicationResult | { kind: 'opened'; id: string }> => {
         if (!await isCurrent() || connection.signal.aborted) return { kind: 'closed' };
         if (!raw || typeof raw !== 'object' || !('kind' in raw)) return { kind: 'rejected' };
         if (raw.kind === 'open') {
@@ -398,10 +398,10 @@ function registerServiceDatabaseFindingPublication(userId: string, socket: Socke
         const result = await lease.report(parsed.data);
         if (result.kind === 'closed') reports.delete(raw.id);
         return result;
-    }
+    };
     socket.on(SERVICE_DATABASE_FINDING_SOCKET_EVENT, (raw: unknown, ack: unknown) => {
         if (typeof ack !== 'function') return;
-        void handle(raw).then(ack, () => ack());
+        void handle(raw).then(result => ack(result), () => ack());
     });
 }
 

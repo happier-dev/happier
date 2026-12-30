@@ -3,6 +3,11 @@ import type { CapturedDatabaseFindingV1, OpenServiceDatabaseFindingPublication,
 
 type PublicationReply = ServiceDatabaseFindingPublicationResult | Readonly<{ kind: 'opened'; id: string }>;
 
+export interface ServiceDatabaseFindingReporter {
+    (finding: CapturedDatabaseFindingV1): Promise<ServiceDatabaseFindingPublicationResult>;
+    signal: AbortSignal;
+}
+
 export async function bindServiceDatabaseFindingPublication({
     request, send, serviceSignal, isConnected, subscribe,
 }: Readonly<{
@@ -11,7 +16,7 @@ export async function bindServiceDatabaseFindingPublication({
     serviceSignal: AbortSignal;
     isConnected(): boolean;
     subscribe(connect: () => void, disconnect: () => void): () => void;
-}>) {
+}>): Promise<ServiceDatabaseFindingReporter | undefined> {
     if (serviceSignal.aborted) return;
     let proof: OpenServiceDatabaseFindingPublication | undefined = request;
     let id: string | undefined;

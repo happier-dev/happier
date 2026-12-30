@@ -22,6 +22,9 @@ export type AutomationEventCallerV1 = Readonly<{
     sourceCustody: PluginSourceCustodyV1;
 }>;
 
+export type AutomationEventCallerMaterializationV1 = Pick<AutomationEventCallerV1,
+    "pluginId" | "machineId" | "machineInstallationId" | "materializationId">;
+
 export class AutomationEventCurrentnessError extends Error {
     readonly code: "caller_materialization_not_current" | "event_contribution_not_current";
 
@@ -107,7 +110,7 @@ export async function readCurrentAutomationEventDurablePushEndpointTargetTxV1(pa
     tx: Tx;
     accountId: string;
     webhookEndpointId: string;
-    caller: AutomationEventCallerV1;
+    caller: AutomationEventCallerMaterializationV1;
     callerVersion: string;
     purpose?: "delivery" | "observation";
 }>) {

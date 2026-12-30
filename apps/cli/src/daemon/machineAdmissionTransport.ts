@@ -40,7 +40,9 @@ export function getDaemonMachineAdmissionTransport(serverId: string): CliActionM
   return currentTransport?.serverId === serverId ? currentTransport.transport : null;
 }
 
-export function getDaemonServiceDatabaseFindingPublisher(homeIdentityId: string) {
+export function getDaemonServiceDatabaseFindingPublisher(
+  homeIdentityId: string,
+): DaemonMachineAdmissionBinding['openServiceDatabaseFinding'] {
   return currentTransport?.resolveServiceFindingHomeIdentity?.() === homeIdentityId
     ? currentTransport.openServiceDatabaseFinding
     : undefined;
