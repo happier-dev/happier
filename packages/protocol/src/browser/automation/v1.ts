@@ -240,7 +240,7 @@ export function readBrowserPrintablePressKey(payload: Readonly<Record<string, un
     ? key : undefined;
 }
 
-export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
+const BrowserAutomationActionRequestFieldsSchema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     automationRequestId: IdSchema.check(z.describe(
       'Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.')),
@@ -253,57 +253,73 @@ export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.stri
     payload: z._default(z.optional(z.record(z.string(), z.unknown())), {}),
     dialogResponse: z.optional(BrowserAutomationJavaScriptDialogResponseV1Schema),
     timeoutMs: z.optional(PositiveTimeoutMsSchema),
-  }).check(z.superRefine((request, context) => {
-    if (request.timeoutMs === undefined && request.requestedBy !== 'user' && request.actionKind !== 'check') {
-      context.addIssue({ code: 'custom', path: ['timeoutMs'], message: 'Automation requires a caller deadline.' });
-    }
-    const payloadSchema = request.actionKind === 'check' ? BrowserCheckPayloadV1Schema
-      : browserAutomationInteractionPayloadSchema(request.actionKind, request.payload);
-    if (payloadSchema) {
-      const parsed = payloadSchema.safeParse(request.payload);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          context.addIssue({ code: 'custom', path: ['payload', ...issue.path], message: issue.message });
-        }
-      }
-    }
-    if (request.actionKind === 'waitFor' && request.payload.condition !== undefined) {
-      if (!browserWaitConditionSchema.safeParse(request.payload.condition).success) {
-        context.addIssue({ code: 'custom', path: ['payload', 'condition'], message: 'Invalid Browser wait condition.' });
-      }
-    }
-    if (request.dialogResponse && !isBrowserAutomationMutatingActionKind(request.actionKind)) {
-      context.addIssue({ code: 'custom', path: ['dialogResponse'], message: 'Dialog responses require a mutating Browser Action' });
-    }
-    if (request.actionKind !== 'evaluate') return;
+  }));
 
-    const payload = request.payload;
-    const evalRequest = payload.diagnosticsEvalRequest;
-    const parsedEvalRequest = BrowserDiagnosticsEvalRequestV1Schema.safeParse(evalRequest);
-    if (!parsedEvalRequest.success) {
-      context.addIssue({
-        code: "custom",
-        path: ['payload', 'diagnosticsEvalRequest'],
-        message: 'Browser automation eval actions must carry a BRW-10 diagnostics eval request.',
-      });
-      return;
+function checkBrowserAutomationActionRequest(
+  request: z.infer<typeof BrowserAutomationActionRequestFieldsSchema>, context: z.core.$RefinementCtx,
+): void {
+  if (request.timeoutMs === undefined && request.requestedBy !== 'user' && request.actionKind !== 'check') {
+    context.addIssue({ code: 'custom', path: ['timeoutMs'], message: 'Automation requires a caller deadline.' });
+  }
+  const payloadSchema = request.actionKind === 'check' ? BrowserCheckPayloadV1Schema
+    : browserAutomationInteractionPayloadSchema(request.actionKind, request.payload);
+  if (payloadSchema) {
+    const parsed = payloadSchema.safeParse(request.payload);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        context.addIssue({ code: 'custom', path: ['payload', ...issue.path], message: issue.message });
+      }
     }
-    if (parsedEvalRequest.data.viewId !== request.viewId) {
-      context.addIssue({
-        code: "custom",
-        path: ['payload', 'diagnosticsEvalRequest', 'viewId'],
-        message: 'Diagnostics eval request viewId must match the automation request viewId.',
-      });
+  }
+  if (request.actionKind === 'waitFor' && request.payload.condition !== undefined) {
+    if (!browserWaitConditionSchema.safeParse(request.payload.condition).success) {
+      context.addIssue({ code: 'custom', path: ['payload', 'condition'], message: 'Invalid Browser wait condition.' });
     }
-    if (parsedEvalRequest.data.navigationGeneration !== request.navigationGeneration) {
-      context.addIssue({
-        code: "custom",
-        path: ['payload', 'diagnosticsEvalRequest', 'navigationGeneration'],
-        message: 'Diagnostics eval request navigationGeneration must match the automation request generation.',
-      });
-    }
-  })));
+  }
+  if (request.dialogResponse && !isBrowserAutomationMutatingActionKind(request.actionKind)) {
+    context.addIssue({ code: 'custom', path: ['dialogResponse'], message: 'Dialog responses require a mutating Browser Action' });
+  }
+  if (request.actionKind !== 'evaluate') return;
+
+  const payload = request.payload;
+  const evalRequest = payload.diagnosticsEvalRequest;
+  const parsedEvalRequest = BrowserDiagnosticsEvalRequestV1Schema.safeParse(evalRequest);
+  if (!parsedEvalRequest.success) {
+    context.addIssue({
+      code: "custom",
+      path: ['payload', 'diagnosticsEvalRequest'],
+      message: 'Browser automation eval actions must carry a BRW-10 diagnostics eval request.',
+    });
+    return;
+  }
+  if (parsedEvalRequest.data.viewId !== request.viewId) {
+    context.addIssue({
+      code: "custom",
+      path: ['payload', 'diagnosticsEvalRequest', 'viewId'],
+      message: 'Diagnostics eval request viewId must match the automation request viewId.',
+    });
+  }
+  if (parsedEvalRequest.data.navigationGeneration !== request.navigationGeneration) {
+    context.addIssue({
+      code: "custom",
+      path: ['payload', 'diagnosticsEvalRequest', 'navigationGeneration'],
+      message: 'Diagnostics eval request navigationGeneration must match the automation request generation.',
+    });
+  }
+}
+
+export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() =>
+  BrowserAutomationActionRequestFieldsSchema.check(z.superRefine(checkBrowserAutomationActionRequest)));
 export type BrowserAutomationActionRequestV1 = z.infer<typeof BrowserAutomationActionRequestV1Schema>;
+
+/** The same request for one kind. An intersection with a loose shape would let a misplaced field through unsaid. */
+export function createBrowserAutomationActionInputSchema<const TActionKind extends BrowserAutomationActionKindV1>(actionKind: TActionKind) {
+  return lazyZodSchema(() => z.strictObject({
+    ...BrowserAutomationActionRequestFieldsSchema.shape,
+    actionKind: z.literal(actionKind),
+    ...(actionKind === 'check' ? { payload: BrowserCheckPayloadV1Schema } : {}),
+  }).check(z.superRefine(checkBrowserAutomationActionRequest)));
+}
 
 export const BrowserReviewedClickPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   reviewedClick: z.strictObject({

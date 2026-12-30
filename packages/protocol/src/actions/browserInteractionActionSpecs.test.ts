@@ -9,6 +9,7 @@ import {
 import { getActionSpec, isActionSpecSurfacedOn } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { projectActionInputIssues } from './executor/actionInputValidation.js';
 import { isBrowserRuntimeActionId } from './executor/browser.js';
 
 const request = {
@@ -37,6 +38,15 @@ describe('browser interaction Action contracts', () => {
     }
     expect(resolveActionApprovalRouting({ actionId: 'browser.view.setViewport', spec,
       context: { surface: 'ui', authority: 'present_user' } }).required).toBe(false);
+  });
+  it('says which field is misplaced when a step puts its target beside the payload', () => {
+    const { inputSchema } = getActionSpec('browser.automation.select');
+    const step = { ...request, actionKind: 'select' };
+    expect(projectActionInputIssues(inputSchema.safeParse({ ...step, selector: '#status', value: 'paid' }).error!))
+      .toMatchObject([{ code: 'unrecognized_keys', message: 'Unrecognized input fields: selector, value' }]);
+    const payload = { selector: '#status', value: 'paid' };
+    expect(inputSchema.safeParse({ ...step, payload })).toMatchObject({ success: true, data: { payload } });
+    expect(inputSchema.safeParse({ ...step, actionKind: 'tap', payload }).success).toBe(false);
   });
   it('exposes the existing daemon view list through the agent Action family', () => {
     const actionId = 'browser.view.list';

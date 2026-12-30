@@ -17,8 +17,7 @@ import type { RuntimeActionIdV1 } from '../actionIds.js';
 import type { ActionInputFieldHint } from '../actionInputHints.js';
 import { SecretFillSettlementV1Schema } from '../../computer/v1.js';
 import {
-  BrowserAutomationActionRequestV1Schema,
-  BrowserCheckPayloadV1Schema,
+  createBrowserAutomationActionInputSchema,
   BrowserAutomationSecretFillRequestV1Schema,
   BrowserAutomationActionResultV1Schema as BrowserAutomationEngineActionResultV1Schema,
   BrowserAutomationCancelActiveInputV1Schema,
@@ -26,7 +25,6 @@ import {
   BrowserAutomationInterruptedResultV1Schema,
   BrowserAutomationTimelineV1Schema,
 } from '../../browser/automation/v1.js';
-import type { BrowserAutomationActionKindV1 } from '../../browser/automation/v1.js';
 import {
   BrowserCloseViewCommandV1Schema,
   BrowserCommandDispatchResultV1Schema,
@@ -137,15 +135,6 @@ const BrowserProfileSelectInputSchema = lazyZodSchema(() => z.extend(BrowserOpen
 const BrowserProfileSelectResultSchema = lazyZodSchema(() => z.union([
   BrowserCommandDispatchResultV1Schema, BrowserProfileUnavailableSchema,
 ]));
-
-function createBrowserAutomationActionInputSchema<
-  const TActionKind extends BrowserAutomationActionKindV1,
->(actionKind: TActionKind) {
-  return lazyZodSchema(() => z.intersection(
-    BrowserAutomationActionRequestV1Schema,
-    z.looseObject({ actionKind: z.literal(actionKind), ...(actionKind === 'check' ? { payload: BrowserCheckPayloadV1Schema } : {}) }),
-  ));
-}
 
 const RuntimeBrowserViewInputSchema = lazyZodSchema(() => z.looseObject({
     browserSessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -363,6 +352,7 @@ export const BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE: Readonly<Partial<Record<Runt
   'browser.context.attachToComposer': 'source="activePage" captures and attaches the exact mounted page, qualified by browserSessionId, viewId and navigationGeneration.',
   'browser.automation.semanticSnapshot': 'Read the page before acting on it. Use the context in elements to distinguish fields or buttons with the same name. Prefer the returned selector in payload.locator. A returned role locator can include a row or section label and resolves that identity again when used. A read-only position cannot target an action. If hidden copies make a reference ambiguous, write the role and name yourself when only one match is visible. Two visible matches are refused. Read again after a refusal or when the page changes. Ask which control the person means if its identity is unclear.',
   'browser.automation.setValue': 'Fill one field per call: payload is {locator, value}. For a list to choose from, use browser.automation.select.',
+  'browser.automation.select': 'Choose one option per call: payload is {locator, value}, where value is the option’s value.',
   'browser.automation.click': `To send a form, fill its fields first, then put the send button and one filled field in payload.reviewedClick. For any other button or link, use browser.automation.tap. ${BROWSER_POINTED_TARGET_GUIDANCE}`,
   'browser.automation.tap': BROWSER_POINTED_TARGET_GUIDANCE,
 });
@@ -570,10 +560,7 @@ const workflowBrowserDefaultFields = [
 export function readWorkflowBrowserDefaultFieldsV1(actionId: string, authored: object) {
   if (!Object.hasOwn(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)) return [];
   const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
-  const definition = schema._zod.def;
-  const shape = definition.type === 'intersection' && definition.left === BrowserAutomationActionRequestV1Schema
-    ? BrowserAutomationActionRequestV1Schema.shape
-    : 'shape' in schema ? schema.shape : undefined;
+  const shape = 'shape' in schema ? schema.shape : undefined;
   if (!shape || !Object.hasOwn(shape, 'browserSessionId')) return [];
   return workflowBrowserDefaultFields.filter(field => Object.hasOwn(shape, field) && !Object.hasOwn(authored, field));
 }

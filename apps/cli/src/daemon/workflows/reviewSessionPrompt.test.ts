@@ -53,6 +53,11 @@ it.each([['with a sign-in', { signIn: { profileId: 'work' } }], ['without one', 
     expect(getActionSpec(`browser.automation.${actionKind}`).inputSchema.safeParse({ ...step as object, actionKind,
       ...(actionKind === 'navigate' ? { payload: { url } } : {}) }), actionKind).toMatchObject({ success: true });
   }
+  const act: { payload: Record<string, unknown> } = JSON.parse(prompt.match(/never beside it: (\{.*\}) for tap/)![1]!);
+  for (const [actionKind, payload] of [['tap', act.payload], ['select', { ...act.payload, value: 'paid' }]] as const) {
+    const spec = getActionSpec(`browser.automation.${actionKind}`);
+    expect(spec.inputSchema.safeParse({ ...step as object, actionKind, payload }), actionKind).toMatchObject({ success: true });
+  }
   for (const [, id, json] of calls) {
     const input: unknown = JSON.parse(json!);
     expect(getActionSpec(id as 'browser.view.open').inputSchema.safeParse(input), id).toMatchObject({ success: true });
