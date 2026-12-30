@@ -1,5 +1,4 @@
-import { z } from 'zod/mini';
-
+import { z } from '../zodRuntimePolicy.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from '../todos/todoLabelColoursV1.js';
 
 /** Public KV namespaces whose content follows the persisted Account mode. */
