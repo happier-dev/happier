@@ -63,6 +63,7 @@ import { useBoardWidgets } from '@/components/boards/model/useBoardContent';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { useWidgetFrameTitle } from '@/components/widgets/frame/widgetFrameTitle';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -200,6 +201,31 @@ it('settles the frame title from the installed body read without a second defini
         expect(title).toBe(t('sessionBoard.item.pluginUnavailable.title'));
         expect(definitionReads()).toBe(0);
     } finally { await screen.unmount(); await connection.dispose(); }
+});
+
+it('calls a saved view\u2019s widget by the view\u2019s own name until the person names the copy', async () => {
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://view-widget-title.test', accountId: 'viewer', request: createHomeHubArtifactHttpBoundary('viewer').request });
+    const surface = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID };
+    const projection = widgetProjectionOf([{ ...surface, target: 'app', homeDefault: 'shown' }], { [surface.pluginId]: widgetInstalledPackage(surface.pluginId, 'Data Views') });
+    const runtime = { pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current' as const, interactionEnabled: true,
+        machineId: null, serverId: getActiveServerAccountScope()!.serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
+        clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {} };
+    await act(async () => { storage.getState().addArtifact({ id: 'orders-view', header: { title: 'Orders per hour' }, title: 'Orders per hour', headerVersion: 1, seq: 1,
+        createdAt: 1, updatedAt: 1, isDecrypted: true } as Parameters<ReturnType<typeof storage.getState>['addArtifact']>[0]); });
+    const instance: WidgetInstanceV1 = { v: 1, id: 'orders-card', definition: { kind: 'installed', surface },
+        bindings: { artifactId: { kind: 'value', value: 'orders-view' } } };
+    const wrapper = ({ children }: React.PropsWithChildren) => <AppShellPluginUiProjectionValueProvider value={runtime}>{children}</AppShellPluginUiProjectionValueProvider>;
+    const hook = await renderHook((props: { instance: WidgetInstanceV1 }) => useWidgetFrameTitle(props.instance, { title: 'Data View' }), { initialProps: { instance }, wrapper });
+    try {
+        expect(hook.getCurrent()).toMatchObject({ title: 'Orders per hour', name: 'Orders per hour' });
+        await hook.rerender({ instance: { ...instance, displayName: 'My orders' } });
+        expect(hook.getCurrent()).toMatchObject({ title: 'My orders', name: 'My orders' });
+        // A view this reader can\u2019t open keeps the widget\u2019s own name.
+        await act(async () => { storage.getState().addArtifact({ id: 'closed-view', header: null, title: null, headerVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1, isDecrypted: true } as Parameters<ReturnType<typeof storage.getState>['addArtifact']>[0]); });
+        await hook.rerender({ instance: { ...instance, bindings: { artifactId: { kind: 'value', value: 'closed-view' } } } });
+        expect(hook.getCurrent()).toMatchObject({ title: 'Data View', name: 'Data View' });
+    } finally { await hook.unmount(); await connection.dispose(); }
 });
 
 it('says Not set up for a requested widget whose plugin is absent from the current installation inventory', async () => {

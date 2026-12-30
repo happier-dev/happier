@@ -1,10 +1,12 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
 const UNITS = { hour: '時間', day: '日', week: '週', reading: '回' } as const;
+const ONE = { hour: '1時間', day: '1日', week: '1週間', reading: '1回' } as const;
+const TIMES = (count: number) => count === 0 ? 'なし' : `${count}回`;
 
 export const viewChecks = createViewCheckTranslations({
     open: '知らせてほしいとき…',
-    sentence: ({ name, side, limit }) => `${name}が${limit}${side}ら知らせて`,
+    sentence: ({ name, side, limit, row }) => `${name}が${row ? `${row}で` : ''}${limit}${side}ら知らせて`,
     above: 'を上回った',
     below: 'を下回った',
     side: '上回る・下回る',
@@ -14,15 +16,20 @@ export const viewChecks = createViewCheckTranslations({
     howLong: '続く長さ',
     atOnce: 'すぐに',
     inARow: ({ count, unit }) => `${count}${UNITS[unit]}連続`,
-    times: ({ count }) => count === 0 ? 'なし' : `${count}回`,
+    rowWords: ({ count, unit }) => `${count}${UNITS[unit]}連続`,
+    times: ({ count }) => TIMES(count),
+    toldTimes: ({ count }) => count === 0 ? 'お知らせはありませんでした' : `${TIMES(count)}お知らせしていました`,
+    missingBetween: ({ dates }) => `途中で${dates}の値がありません。数には入れず、数え直しもしません。`,
     more: '詳細',
-    less: '閉じる',
-    secondLimit: '2つ目のしきい値',
-    secondLimitLine: 'ここまで達すると、すでに知らせた後でもすぐに知らせます',
+    again: '再通知',
+    againValue: ({ worse }) => `いったん元に戻ってから${worse ? '、または明らかに悪化したとき' : ''}`,
+    againTold: '元に戻ったときもお知らせします。',
+    alsoWorse: '明らかに悪化したときも',
+    limitSide: ({ side }) => side === 'above' ? 'この値を上回ったら' : 'この値を下回ったら',
+    worseLine: ({ side, limit, row, unit }) => `${limit}を${side === 'above' ? '上' : '下'}回ると${row ? `、${row}を待たずに` : ''}すぐにお知らせします。良い状態が${ONE[unit]}あれば、元に戻ったとみなします。`,
     secondLimitCloser: '2つ目のしきい値は1つ目より離れた値にしてください',
     atLeast: '最低件数',
     atLeastLine: 'ビューの集計件数がこれより少ない数値は判定しません',
-    noSecondLimit: 'なし',
     noLeast: '件数を問わない',
     startsNow: 'まだ数値がありません。次の数値から始まります。',
     tooFew: 'まだ数値が少なく、何回お知らせしていたかを示せません。',
@@ -33,7 +40,11 @@ export const viewChecks = createViewCheckTranslations({
     asExample: '例',
     messageTitle: 'タイトル',
     defaultTitle: ({ name, side, limit }) => `${name}が${limit}を${side === 'above' ? '上回りました' : '下回りました'}`,
-    message: ({ value, limit }) => `現在${value}です。しきい値：${limit}`,
+    messageText: 'メッセージ',
+    message: ({ value, words }) => `現在${value}です。${words}`,
+    messageWords: ({ side, limit }) => `${limit}を${side === 'above' ? '上回ったら' : '下回ったら'}知りたいと設定していました。`,
+    noAi: 'AIは使いません。',
+    settings: '設定',
     value: '数値',
     looks: '確認する時刻',
     computerLooks: ({ computer }) => `${computer}が、起動している間に確認します`,

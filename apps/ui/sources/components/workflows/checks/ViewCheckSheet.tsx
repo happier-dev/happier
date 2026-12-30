@@ -8,7 +8,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
-import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -20,7 +19,7 @@ import { resolveWorkflowProblemPresentation } from '@/components/workflows/prese
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { ScheduledQueryEstimateRows } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
 import { buildTriggerDefinition } from '@/components/workflows/triggers/sessionTriggerForm';
-import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
+import { SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
 import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -39,12 +38,13 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CheckCareFields } from './CheckCareFields';
-import { CheckLimitChart, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
+import { CheckLimitChart, CheckMessageCurve, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
+import { CheckSettings } from './CheckSettings';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
-import { AT_ONCE, buildCheckMessage, buildViewCheckWrite, defaultCheckSchedule, readCheckTellings, readViewChecks, renderCheckMessage, suggestCheckLimit,
-    type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+import { AT_ONCE, buildCheckMessage, buildViewCheckWrite, defaultCheckSchedule, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckUnit, readViewChecks, renderCheckMessage,
+    suggestCheckLimit, suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 type ViewCheckSheetProps = Readonly<{
     artifactId: string;
@@ -139,8 +139,19 @@ function CheckBellGlyph() {
 
 function defaultTexts(name: string, side: CheckSide, limit: number | null) {
     const shown = limit === null ? '…' : formatCheckNumber(limit);
-    return { title: limit === null ? name : t('viewChecks.defaultTitle', { name, side, limit: shown }),
-        message: buildCheckMessage(value => t('viewChecks.message', { value, limit: shown }), t('viewChecks.value')) };
+    return { title: limit === null ? name : t('viewChecks.defaultTitle', { name, side, limit: shown }), words: t('viewChecks.messageWords', { side, limit: shown }).replace('….', '…') };
+}
+
+/** The number leads the message; the words after it are the person's to change. */
+const messageOf = (words: string) => buildCheckMessage(value => t('viewChecks.message', { value, words }), t('viewChecks.value'));
+
+/** Only what somebody wrote: words that just repeat the rule follow it. A message of another shape stays as it is until it is replaced. */
+function readOwnTexts(name: string, { side, limit, title, message }: ViewCheckValue) {
+    const usual = defaultTexts(name, side, limit);
+    const { text } = message.document;
+    const lead = messageOf('').document.text;
+    const words = text.startsWith(lead) ? text.slice(lead.length) : null;
+    return { title: title === usual.title ? null : title, words: words === usual.words ? null : words, kept: words === null ? message : null };
 }
 
 type CheckWindowProps = Pick<ViewCheckSheetProps, 'name'> & CustomModalInjectedProps & Readonly<{
@@ -167,20 +178,13 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
     const suggested = React.useMemo(() => periods ? suggestCheckLimit(periods, side) : null, [periods, side]);
     const limit = chosenLimit === undefined ? suggested : chosenLimit;
     const texts = React.useMemo(() => defaultTexts(name, side, limit), [name, side, limit]);
-    // Words that only repeat the rule follow it; words somebody wrote stay.
-    const [own, setOwn] = React.useState(() => {
-        if (!stored) return { title: null, message: null };
-        const usual = defaultTexts(name, stored.side, stored.limit);
-        return { title: stored.title === usual.title ? null : stored.title,
-            message: stored.message.document.text === usual.message.document.text ? null : stored.message };
-    });
+    const [own, setOwn] = React.useState<ReturnType<typeof readOwnTexts>>(() => stored ? readOwnTexts(name, stored) : { title: null, words: null, kept: null });
     const [sendTo, setSendTo] = React.useState(stored?.sendTo ?? []);
     const [care, setCare] = React.useState(stored?.care ?? AT_ONCE);
     const [chosenWhen, setWhen] = React.useState(stored?.when ?? null);
     const source = read.source;
     const defaultWhen = React.useMemo(() => defaultCheckSchedule(source?.granularity ?? 'day'), [source?.granularity]);
     const when = chosenWhen ?? defaultWhen;
-    const [whenOpen, setWhenOpen] = React.useState(false);
     const [enabled, setEnabled] = React.useState(record ? isCheckOn(record.set) : true);
     const [status, setStatus] = React.useState<string | null>(null);
     const [pending, setPending] = React.useState<'save' | 'stop' | 'undo' | null>(null);
@@ -194,9 +198,12 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId);
 
     const value = React.useMemo<ViewCheckValue>(() => ({ side, limit, title: own.title?.trim() ? own.title : texts.title,
-        message: own.message ?? texts.message, sendTo, when, care }), [side, limit, own, texts, sendTo, when, care]);
+        message: own.kept ?? messageOf(own.words?.trim() ? own.words : texts.words), sendTo, when, care }), [side, limit, own, texts, sendTo, when, care]);
     const built = React.useMemo(() => source ? buildViewCheckWrite(source, value, machineId) : null, [source, value, machineId]);
-    const told = React.useMemo(() => read.kind === 'ready' && limit !== null ? readCheckTellings(read.preview, side, limit, care) : [], [read, side, limit, care]);
+    const days = React.useMemo(() => read.kind === 'ready' && limit !== null ? readCheckDays(read.preview, side, limit, care) : NO_CHECK_DAYS, [read, side, limit, care]);
+    const { told } = days;
+    const unit = readCheckUnit(source?.granularity ?? 'day');
+    const row = care.readings > 1 ? t('viewChecks.rowWords', { count: care.readings, unit }) : null;
     const daily = source === null || source.granularity === 'day' || source.granularity === 'week'
         || (typeof source.granularity === 'number' && source.granularity >= 86_400_000);
     const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : built && !built.ready ? t(MISSING[built.missing]) : null;
@@ -204,6 +211,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
     const onSideChange = React.useMemo(() => change(setSide), [change]);
     const onCareChange = React.useMemo(() => change(setCare), [change]);
     const onLimitChange = React.useMemo(() => change((next: number | null) => setLimit(next)), [change]);
+    const onSecondLimitChange = React.useMemo(() => change((secondLimit: number) => setCare(current => ({ ...current, secondLimit }))), [change]);
 
     const act = React.useCallback(async (kind: 'save' | 'stop' | 'undo', run: () => Promise<unknown>, fallback: string) => {
         setPending(kind);
@@ -268,7 +276,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
         // Reading the numbers isn't something the person must fix, and a second limit says at its field what is wrong.
         const line = status ?? (read.kind === 'loading' || (built && !built.ready && built.missing === 'second_limit') ? null : missing);
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', subtitle: null,
-            title: <CheckSentence testID="view-check" name={name} side={side} limit={limit} onSideChange={onSideChange} onLimitChange={onLimitChange} />,
+            title: <CheckSentence testID="view-check" name={name} side={side} limit={limit} row={row} onSideChange={onSideChange} onLimitChange={onLimitChange} />,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }} status={line} statusTestID="view-check.status"
                 lead={line ? undefined : record ? <TextLinkButton testID="view-check.stop" size="meta" label={t('viewChecks.stop')} onPress={() => { void stop(); }} />
                     : <View style={styles.where}>
@@ -278,18 +286,18 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
                 <RoundButton testID="view-check.submit" title={t(record ? 'common.save' : 'viewChecks.start')} disabled={!built?.ready || pending !== null}
                     accessibilityHint={missing ?? undefined} loading={pending === 'save'} onPress={save} />
             </ModalCardFooterActions> });
-    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, missing, side, limit, onSideChange, onLimitChange, record, stop, where,
+    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, missing, side, limit, row, onSideChange, onLimitChange, record, stop, where,
         save, styles, theme]);
 
     if (stopped) return null;
     const example = told.at(-1) ?? (limit === null ? undefined : periods?.at(-1));
     const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
-    const looksAt = trigger ? formatTriggerSummary(trigger) : null;
     return <CorePluginUiPresentationScope><ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             <View style={styles.part}>
-                <CheckNumbers read={read} retry={retry} phone={phone} name={name} side={side} limit={limit} told={told} daily={daily} onLimitChange={onLimitChange}>
-                    {read.kind === 'ready' && source ? <CheckCareFields preview={read.preview} granularity={source.granularity} side={side} limit={limit} care={care} phone={phone} onChange={onCareChange} /> : null}
+                <CheckNumbers read={read} retry={retry} phone={phone} name={name} side={side} limit={limit} care={care} days={days} daily={daily}
+                    onLimitChange={onLimitChange} onSecondLimitChange={onSecondLimitChange}>
+                    {read.kind === 'ready' && source ? <CheckCareFields preview={read.preview} unit={unit} side={side} limit={limit} care={care} phone={phone} onChange={onCareChange} /> : null}
                 </CheckNumbers>
             </View>
             {read.kind === 'no_numbers' ? null : <>
@@ -297,33 +305,33 @@ export function CheckForm(props: CheckWindowProps & Readonly<{ read: CheckPrevie
                     <Text variant="heading" accessibilityRole="header" aria-level={2}>{t('viewChecks.then')}</Text>
                     <View style={phone ? styles.stack : styles.beside}>
                         {limit === null ? null : <CheckMessagePreview title={value.title} text={renderCheckMessage(value.message, example ? formatCheckNumber(example.value) : '…')}
-                            label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(example.period.from, daily, 'since') }) : t('viewChecks.asExample')} />}
+                            label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(example.period.from, daily, 'since') }) : t('viewChecks.asExample')}
+                            curve={read.kind === 'ready' && example ? <CheckMessageCurve testID="view-check.message.curve" name={name} preview={read.preview} limit={limit} at={example.period.from} /> : null} />}
                         <View style={styles.fields}><FieldCardRowsContext.Provider value>
                             <FieldValueItem testID="view-check.title" fieldTestID="view-check.title.field" title={t('viewChecks.messageTitle')} accessoryLayout="stacked"
                                 value={own.title ?? ''} committedValue={own.title ?? ''} allowEmpty placeholder={texts.title}
                                 onDraftChange={title => setOwn(current => ({ ...current, title: title || null }))}
                                 onCommit={title => setOwn(current => ({ ...current, title: title || null }))} />
+                            <FieldValueItem testID="view-check.words" fieldTestID="view-check.words.field" title={t('viewChecks.messageText')} accessoryLayout="stacked"
+                                value={own.words ?? ''} committedValue={own.words ?? ''} allowEmpty placeholder={own.kept ? renderCheckMessage(own.kept, '…') : texts.words}
+                                onDraftChange={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))}
+                                onCommit={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))} />
                             <SendToSelect testID="view-check.to" stackField selected={sendTo} machineId={machineId} onChange={next => setSendTo([...next])}
                                 options={channelOptions}
                                 failure={channels.result?.kind === 'failed'
                                     ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
+                            <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
                         </FieldCardRowsContext.Provider></View>
                     </View>
                 </View>
                 <View>
-                    <ItemGroup header="none" surface="none">
-                        <Item testID="view-check.when" title={t('viewChecks.looks')} detail={looksAt ?? undefined}
-                            subtitle={machineId ? t('viewChecks.computerLooks', { computer: machineName ?? t('viewChecks.thisComputer') }) : undefined}
-                            accessibilityExpanded={whenOpen} onPress={() => setWhenOpen(open => !open)} />
-                        {record ? <Item testID="view-check.on" title={t(enabled ? 'viewChecks.on' : 'viewChecks.paused')} showChevron={false}
-                            rightElement={<Switch testID="view-check.on.switch" value={enabled} onValueChange={setEnabled} />} /> : null}
-                    </ItemGroup>
-                    {whenOpen ? <FieldCardRowsContext.Provider value>
-                        <View style={styles.stack}>
-                            <ScheduleRows testID="view-check.schedule" when={when} recurringOnly onChange={next => { if (next.kind === 'schedule') setWhen(next); }} />
-                        </View>
-                    </FieldCardRowsContext.Provider> : null}
-                    {built?.ready ? <ScheduledQueryEstimateRows testIDPrefix="view-check" definition={built.write.target.definition} machineId={machineId} accountLifetime={lifetime} /> : null}
+                    <CheckSettings when={when} onWhenChange={setWhen} care={care} onCareChange={onCareChange} side={side} limit={limit} unit={unit}
+                        looks={joinHappierFacts(trigger ? formatTriggerSummary(trigger) : null,
+                            machineId ? t('viewChecks.computerLooks', { computer: machineName ?? t('viewChecks.thisComputer') }) : null)}
+                        counted={periods?.some(period => period.sampleCount !== undefined) === true}
+                        secondStart={limit === null ? null : suggestSecondLimit(periods ?? [], side, limit)}
+                        enabled={record ? enabled : null} onEnabledChange={setEnabled}
+                        cost={built?.ready ? <ScheduledQueryEstimateRows testIDPrefix="view-check" definition={built.write.target.definition} machineId={machineId} accountLifetime={lifetime} /> : null} />
                 </View>
                 {record ? <TextLinkButton testID="view-check.another" size="meta" label={t('viewChecks.newCheck')} onPress={props.onNew} /> : null}
             </>}
@@ -339,14 +347,17 @@ function CheckNumbers(props: Readonly<{
     name: string;
     side: CheckSide;
     limit: number | null;
-    told: readonly CheckPeriod[];
+    care: CheckCare;
+    days: CheckDays;
     daily: boolean;
     onLimitChange: (limit: number) => void;
+    onSecondLimitChange: (limit: number) => void;
     children?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { read, limit, told, daily } = props;
+    const { read, limit, care, days, daily } = props;
+    const { told } = days;
     const room = { minHeight: (props.phone ? CHECK_PLOT_HEIGHT_PHONE_PX : CHECK_PLOT_HEIGHT_PX) + 28 };
     if (read.kind === 'no_numbers') return <SurfaceStateCard testID="view-check.no-numbers" kind="empty" size="line" title={t('viewChecks.noNumbers')} />;
     if (read.kind === 'failed') return <View style={[styles.state, room]}>
@@ -359,32 +370,36 @@ function CheckNumbers(props: Readonly<{
     const { series: { periods }, previewRange } = read.preview;
     const known = periods.filter(({ period }) => period.to > previewRange.from);
     if (known.length === 0) return <Text testID="view-check.starts-now" variant="reading">{t('viewChecks.startsNow')}</Text>;
+    const gaps = readCheckGaps(read.preview, days, care);
+    const missing = formatCheckDays(gaps, daily);
     return <>
-        <CheckLimitChart testID="view-check" name={props.name} preview={read.preview} side={props.side} limit={limit} told={told} daily={daily}
-            phone={props.phone} onLimitChange={props.onLimitChange} />
+        <CheckLimitChart testID="view-check" name={props.name} preview={read.preview} side={props.side} limit={limit} secondLimit={care.secondLimit} days={days} daily={daily}
+            phone={props.phone} onLimitChange={props.onLimitChange} onSecondLimitChange={props.onSecondLimitChange} />
         {props.children}
-        <View style={styles.would}>
+        <Text testID="view-check.would" variant="reading" accessibilityLiveRegion="polite">
             {told.length > 0 ? <View style={[styles.wouldRing, { borderColor: theme.colors.state.warning.textForeground }]} /> : null}
-            <Text testID="view-check.would" variant="reading" accessibilityLiveRegion="polite" style={styles.wouldText}>
-                {limit === null ? t('viewChecks.needsLimit') : known.length < FEWEST_TELLING_PERIODS ? t('viewChecks.tooFew')
-                    : t('viewChecks.would', { count: told.length, since: formatCheckPeriod(known[0]!.period.from, daily, 'since'), dates: formatCheckDays(told, daily) })}
-            </Text>
-        </View>
+            {limit === null ? t('viewChecks.needsLimit') : known.length < FEWEST_TELLING_PERIODS ? t('viewChecks.tooFew')
+                : t('viewChecks.would', { count: told.length, since: formatCheckPeriod(known[0]!.period.from, daily, 'since'), dates: formatCheckDays(told.map(({ period }) => period), daily) })}
+            {missing === null ? null : ` ${t('viewChecks.missingBetween', { count: gaps.length, dates: missing })}`}
+        </Text>
     </>;
 }
 
-/** The notice as the Inbox and a phone show it: its title and its words, for a day it would have been sent. */
-function CheckMessagePreview(props: Readonly<{ title: string; text: string; label: string }>) {
+/** The notice for a day it would have been sent: its title, its words and the line that led there. */
+function CheckMessagePreview(props: Readonly<{ title: string; text: string; label: string; curve: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     return <View testID="view-check.message" style={styles.preview}>
         <Text variant="meta" style={styles.quiet}>{props.label}</Text>
         <View style={styles.notice}>
-            <View style={styles.noticeMark}><Icon name="bell" size={14} color={theme.colors.surface.base} /></View>
-            <View style={styles.noticeWords}>
-                <Text variant="body" emphasis="semiBold">{props.title}</Text>
-                <Text variant="meta" style={styles.quiet}>{props.text}</Text>
+            <View style={styles.noticeHead}>
+                <View style={styles.noticeMark}><Icon name="bell" size={14} color={theme.colors.surface.base} /></View>
+                <View style={styles.noticeWords}>
+                    <Text variant="body" emphasis="semiBold">{props.title}</Text>
+                    <Text variant="meta" style={styles.quiet}>{props.text}</Text>
+                </View>
             </View>
+            {props.curve}
         </View>
     </View>;
 }
@@ -393,16 +408,15 @@ const stylesheet = StyleSheet.create(theme => ({
     body: { gap: theme.space.s24 },
     part: { gap: theme.space.s12 },
     state: { justifyContent: 'center' },
-    would: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
-    wouldRing: { width: 11, height: 11, borderRadius: 6, borderWidth: 2, marginTop: 5 },
-    wouldText: { flex: 1, minWidth: 0 },
+    wouldRing: { width: 11, height: 11, borderRadius: 6, borderWidth: 2, marginRight: theme.space.s8 },
     beside: { flexDirection: 'row', gap: theme.space.s16 },
     stack: { gap: theme.space.s16 },
     fields: { flex: 1, minWidth: 0, gap: theme.space.s12 },
     preview: { flex: 1, minWidth: 0, gap: theme.space.s8 },
-    notice: { flexDirection: 'row', gap: theme.space.s10, padding: theme.space.s12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base },
+    notice: { gap: theme.space.s12, padding: theme.space.s12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default,
+        backgroundColor: theme.colors.surface.base, boxShadow: theme.colors.shadowLevels[3].boxShadow },
     noticeMark: { width: 24, height: 24, borderRadius: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.text.primary },
+    noticeHead: { flexDirection: 'row', gap: theme.space.s10 },
     noticeWords: { flex: 1, minWidth: 0, gap: theme.space.s2 },
     quiet: { color: theme.colors.text.secondary },
     where: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexShrink: 1, minWidth: 0 },

@@ -3,7 +3,7 @@ import { getConjunctionListFormat } from '@/utils/text/joinList';
 
 import type { CheckPeriod } from './viewCheck';
 
-const DATE = { tick: { day: 'numeric', month: 'short' }, day: { weekday: 'long', day: 'numeric', month: 'long' },
+const DATE = { tick: { day: 'numeric', month: 'short' }, dayTick: { day: 'numeric', month: 'short' }, day: { weekday: 'long', day: 'numeric', month: 'long' },
     since: { day: 'numeric', month: 'long' } } as const;
 
 export function formatCheckNumber(value: number): string {
@@ -13,13 +13,13 @@ export function formatCheckNumber(value: number): string {
 /** A day or week is the calendar day it was counted for, whatever the reader's zone; an hour is the reader's own hour. */
 export function formatCheckPeriod(at: number, daily: boolean, kind: keyof typeof DATE): string {
     return formatWithCachedDateTimeFormatter(at, undefined, daily ? { ...DATE[kind], timeZone: 'UTC' }
-        : { ...DATE[kind], ...(kind === 'since' ? {} : { hour: 'numeric', minute: '2-digit' }) });
+        : { ...DATE[kind], ...(kind === 'since' || kind === 'dayTick' ? {} : { hour: 'numeric', minute: '2-digit' }) });
 }
 
 /** "Saturday 28 February and Thursday 5 March", in the reader's language; null once there are too many to read. */
-export function formatCheckDays(told: readonly CheckPeriod[], daily: boolean): string | null {
-    if (told.length === 0 || told.length > 3) return null;
-    const days = told.map(({ period }) => formatCheckPeriod(period.from, daily, 'day'));
+export function formatCheckDays(periods: readonly CheckPeriod['period'][], daily: boolean): string | null {
+    if (periods.length === 0 || periods.length > 3) return null;
+    const days = periods.map(({ from }) => formatCheckPeriod(from, daily, 'day'));
     return getConjunctionListFormat().format(days);
 }
 

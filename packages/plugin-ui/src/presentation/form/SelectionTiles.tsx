@@ -271,6 +271,8 @@ type HappierChoiceTilesBaseProps<T extends string, I extends string> = HappierSe
    * (a listing's pictures in a narrow pane stay large).
    */
   minimumTileWidth?: number;
+  /** Card variant. `words`: one row whose tiles are as wide as their words and share what is left, for a few short answers on a phone. */
+  tileWidths?: 'equal' | 'words';
   /**
    * Card variant: how many lines a description may take before it ellipsizes (default 4). The tile
    * is always announced with its whole description.
@@ -1058,6 +1060,7 @@ const CARD_GAP_PX = 10;
 const CARD_GAP_TIGHT_PX = 8;
 /** A card line not measured yet (the page window's estimate only): a regular and a compact card's minimum height. */
 const CARD_LINE_ESTIMATE_PX = { regular: 92, compact: 48 } as const;
+const WORDS_TILE_FRAME: ViewStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0 };
 const FILL_TILE_FRAME: ViewStyle = { width: '100%', maxWidth: '100%', minWidth: 0 };
 
 /** A card's outline and its mark settle on the colour step of the motion scale; nothing in the card moves. */
@@ -1200,12 +1203,14 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   }, [compact, fallbackViewportWidth, gap, minimumColumns, props.options.length, requestedTileWidth, width]);
 
   const minimumTileWidth = requestedTileWidth;
+  const byWords = props.tileWidths === 'words';
   const fittedColumns = useMemo(() => {
+    if (byWords) return Math.max(1, props.options.length);
     let next = Math.min(columns, Math.max(1, props.maximumColumns ?? columns));
     if (!minimumTileWidth || width <= 0) return next;
     while (next > 1 && (width - gap * (next - 1)) / next < minimumTileWidth) next -= 1;
     return next;
-  }, [columns, gap, minimumTileWidth, props.maximumColumns, width]);
+  }, [byWords, columns, gap, minimumTileWidth, props.maximumColumns, props.options.length, width]);
   const tileWidth = useMemo(() => {
     if (width <= 0) return undefined;
     const totalGap = gap * (fittedColumns - 1);
@@ -1249,7 +1254,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const footer = props.renderOptionFooter?.({ option, selected, disabled });
         // Full rows follow the container even while the most recent layout measurement is stale.
         const fillsRow = fittedColumns <= 1 || (option.span === 'row' && !sheet);
-        const ownWidthStyle = fillsRow ? FILL_TILE_FRAME : tileWidth ? { width: tileWidth } : fallbackTileWidthStyle;
+        const ownWidthStyle = fillsRow ? FILL_TILE_FRAME : byWords ? WORDS_TILE_FRAME : tileWidth ? { width: tileWidth } : fallbackTileWidthStyle;
         const tileTestID = option.testID ?? (props.testIdPrefix ? `${props.testIdPrefix}:${option.id}` : undefined);
         // A trailing footer shares the tile's line with the choice, which takes the room the footer leaves.
         const trailing = props.footerPlacement === 'trailing' && !trailingBelow && !sheet && footer != null && footer !== false;
@@ -1366,9 +1371,10 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 narrowPicture ? styles.tilePressableNarrowPicture : null,
                 sheet ? styles.sheetCellPressable : null,
                 valueTiles ? styles.valueTile : null,
+                byWords ? styles.wordsTile : null,
                 // The frame above owns the column's share before measurement; the press target fills it
                 // (a second percentage here would take a share of the share).
-                trailing ? styles.tilePressableTrailing : fillsRow || !tileWidth ? FILL_TILE_FRAME : { width: tileWidth },
+                trailing ? styles.tilePressableTrailing : byWords && !fillsRow ? null : fillsRow || !tileWidth ? FILL_TILE_FRAME : { width: tileWidth },
                 { opacity: pressOpacity(disabled, pressed) },
               ]}
             >
@@ -1444,7 +1450,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
           </CardTileFrame>
         );
   };
-  const gridStyle: ViewStyle[] = [styles.grid, { flexDirection: 'row', flexWrap: 'wrap', gap }];
+  const gridStyle: ViewStyle[] = [styles.grid, { flexDirection: 'row', flexWrap: byWords ? 'nowrap' : 'wrap', gap }];
   const onGridLayout = (event: { nativeEvent: { layout: { width: number } } }) => setWidth(event.nativeEvent.layout.width);
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   if (props.scroll === 'page' && pageTracker !== null) {
@@ -1767,6 +1773,8 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       paddingBottom: 6,
       justifyContent: 'center',
     },
+    // Answers that share one phone row give their words the room.
+    wordsTile: { paddingHorizontal: 10 },
     // A short value and, inside the same height, the word that qualifies it ("Suggested").
     valueTile: {
       height: VALUE_TILE_HEIGHT_PX,

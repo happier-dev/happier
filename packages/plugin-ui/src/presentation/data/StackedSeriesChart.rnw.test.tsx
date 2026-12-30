@@ -1219,6 +1219,16 @@ describe('neutral series dataset', () => {
       expect(chosen).toEqual(['one']);
     } finally { mount.unmount(); }
   });
+  it('lets the scale lead and keeps room after the last value for what a host draws there', () => {
+    const widths: number[] = [];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Orders" series={series} width={200} viewportHeight={100}
+      variant="area" size="full" scaleSide="leading" scaleGutter={30} plotEndRoom={50} scaleTicks={[{ value: 0, label: 'none' }]} testID="orders"
+      renderPlotOverlay={(plot) => { widths.push(plot.width); return <View testID="host-line" />; }} />);
+    try {
+      expect(widths.at(-1)).toBe(120);
+      expect(find(mount.container, 'host-line')).toBeTruthy();
+    } finally { mount.unmount(); }
+  });
   it('offers every exact series value in the shared table alternative', () => {
     const labelled = series.map((entry) => ({ ...entry, points: entry.points.map((point) => point.id === 'mon' ? { ...point, x: 2.3456789, label: 'Noon' } : point) }));
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Orders" series={labelled}

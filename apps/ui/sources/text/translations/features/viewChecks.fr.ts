@@ -1,10 +1,13 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
 const UNITS = { hour: 'heures', day: 'jours', week: 'semaines', reading: 'valeurs' } as const;
+const COUNT: Readonly<Record<number, string>> = { 2: 'deux', 3: 'trois', 4: 'quatre', 5: 'cinq', 6: 'six', 7: 'sept', 8: 'huit', 9: 'neuf', 10: 'dix' };
+const ONE = { hour: 'Une bonne heure', day: 'Un bon jour', week: 'Une bonne semaine', reading: 'Une bonne valeur' } as const;
+const TIMES = (count: number) => count === 0 ? 'jamais' : count === 1 ? 'une fois' : `${count} fois`;
 
 export const viewChecks = createViewCheckTranslations({
     open: 'Me prévenir quand…',
-    sentence: ({ name, side, limit }) => `Préviens-moi quand ${name} est ${side} ${limit}`,
+    sentence: ({ name, side, limit, row }) => `Préviens-moi quand ${name} est ${side} ${limit}${row ? `, ${row}` : ''}`,
     above: 'au-dessus de',
     below: 'en dessous de',
     side: 'Au-dessus ou en dessous',
@@ -14,15 +17,20 @@ export const viewChecks = createViewCheckTranslations({
     howLong: 'Pendant combien de temps',
     atOnce: 'Tout de suite',
     inARow: ({ count, unit }) => `${count} ${UNITS[unit]} de suite`,
-    times: ({ count }) => count === 0 ? 'jamais' : count === 1 ? 'une fois' : `${count} fois`,
+    rowWords: ({ count, unit }) => `${COUNT[count] ?? count} ${UNITS[unit]} de suite`,
+    times: ({ count }) => TIMES(count),
+    toldTimes: ({ count }) => count === 0 ? 'Il ne t’aurait pas prévenu' : `Il t’aurait prévenu ${TIMES(count)}`,
+    missingBetween: ({ dates, count }) => count === 1 ? `Il manque le ${dates} entre-temps. Il ne compte pas, et rien ne recommence à zéro.` : `Il manque le ${dates} entre-temps. Ils ne comptent pas, et rien ne recommence à zéro.`,
     more: 'Plus',
-    less: 'Moins',
-    secondLimit: 'Deuxième limite',
-    secondLimitLine: 'Te prévient tout de suite quand elle est atteinte, même s’il t’a déjà prévenu',
+    again: 'De nouveau',
+    againValue: ({ worse }) => `Seulement une fois que tout est redevenu bon${worse ? ', ou si c’est nettement pire' : ''}`,
+    againTold: 'Il te prévient aussi quand c’est de nouveau bon.',
+    alsoWorse: 'Aussi quand c’est nettement pire',
+    limitSide: ({ side }) => side === 'above' ? 'Au-dessus de' : 'En dessous de',
+    worseLine: ({ side, limit, row, unit }) => `${side === 'above' ? 'Au-dessus' : 'En dessous'} de ${limit}, il te prévient tout de suite${row ? `, sans attendre ${row}` : ''}. ${ONE[unit]} suffit pour que ce soit de nouveau bon.`,
     secondLimitCloser: 'La deuxième limite doit être plus loin que la première',
     atLeast: 'Seulement à partir de',
     atLeastLine: 'Ce que la vue doit avoir compté. Un nombre qui repose sur moins est ignoré',
-    noSecondLimit: 'Aucune',
     noLeast: 'Peu importe',
     startsNow: 'Il n’y a pas encore de chiffres. Ça commence avec le prochain.',
     tooFew: 'Il y a encore trop peu de chiffres pour montrer combien de fois il t’aurait prévenu.',
@@ -33,7 +41,11 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Par exemple',
     messageTitle: 'Titre',
     defaultTitle: ({ name, side, limit }) => `${name} est ${side === 'above' ? 'au-dessus de' : 'en dessous de'} ${limit}`,
-    message: ({ value, limit }) => `On est à ${value}. Limite : ${limit}.`,
+    messageText: 'Message',
+    message: ({ value, words }) => `On est à ${value}. ${words}`,
+    messageWords: ({ side, limit }) => `Tu voulais le savoir ${side === 'above' ? 'au-dessus de' : 'en dessous de'} ${limit}.`,
+    noAi: 'Cela n’utilise pas d’IA.',
+    settings: 'Paramètres',
     value: 'le chiffre',
     looks: 'Regarde',
     computerLooks: ({ computer }) => `${computer} regarde, tant qu’il est allumé`,

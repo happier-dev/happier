@@ -111,8 +111,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef,
         editInputs: readOnly ? undefined : inputs.editInputs,
         snapshotSlot: props.snapshotSlot, testID: props.testID });
-    const title = resolveWidgetInstanceTitle(instance, candidate);
-    const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
+    const { title: frameTitle, name: title, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
     const rename = useWidgetFrameRename({
         title,
         // An empty name gives the copy back its widget's name.

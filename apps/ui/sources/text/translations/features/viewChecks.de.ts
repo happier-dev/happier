@@ -1,10 +1,13 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
 const UNITS = { hour: 'Stunden', day: 'Tage', week: 'Wochen', reading: 'Werte' } as const;
+const COUNT: Readonly<Record<number, string>> = { 2: 'zwei', 3: 'drei', 4: 'vier', 5: 'fünf', 6: 'sechs', 7: 'sieben', 8: 'acht', 9: 'neun', 10: 'zehn' };
+const ONE = { hour: 'Eine gute Stunde', day: 'Ein guter Tag', week: 'Eine gute Woche', reading: 'Ein guter Wert' } as const;
+const TIMES = (count: number) => count === 0 ? 'nie' : count === 1 ? 'einmal' : count === 2 ? 'zweimal' : `${count}-mal`;
 
 export const viewChecks = createViewCheckTranslations({
     open: 'Sag mir, wenn…',
-    sentence: ({ name, side, limit }) => `Sag mir, wenn ${name} ${side} ${limit} liegt`,
+    sentence: ({ name, side, limit, row }) => `Sag mir, wenn ${name} ${side} ${limit} liegt${row ? `, ${row}` : ''}`,
     above: 'über',
     below: 'unter',
     side: 'Über oder unter',
@@ -14,15 +17,20 @@ export const viewChecks = createViewCheckTranslations({
     howLong: 'Wie lange',
     atOnce: 'Sofort',
     inARow: ({ count, unit }) => `${count} ${UNITS[unit]} hintereinander`,
-    times: ({ count }) => count === 0 ? 'nie' : count === 1 ? 'einmal' : count === 2 ? 'zweimal' : `${count}-mal`,
+    rowWords: ({ count, unit }) => `${COUNT[count] ?? count} ${UNITS[unit]} hintereinander`,
+    times: ({ count }) => TIMES(count),
+    toldTimes: ({ count }) => count === 0 ? 'Es hätte sich nicht gemeldet' : `Es hätte sich ${TIMES(count)} gemeldet`,
+    missingBetween: ({ dates, count }) => count === 1 ? `Dazwischen fehlt ${dates}. Das zählt nicht und fängt auch nicht neu an.` : `Dazwischen fehlen ${dates}. Sie zählen nicht, und es fängt auch nicht neu an.`,
     more: 'Mehr',
-    less: 'Weniger',
-    secondLimit: 'Zweite Grenze',
-    secondLimitLine: 'Meldet sich sofort, wenn es so weit kommt, auch nach der ersten Nachricht',
+    again: 'Noch einmal',
+    againValue: ({ worse }) => `Erst, wenn es wieder gut war${worse ? ', oder wenn es deutlich schlechter wird' : ''}`,
+    againTold: 'Es sagt dir auch, wenn es wieder gut ist.',
+    alsoWorse: 'Auch, wenn es deutlich schlechter wird',
+    limitSide: ({ side }) => side === 'above' ? 'Über' : 'Unter',
+    worseLine: ({ side, limit, row, unit }) => `${side === 'above' ? 'Über' : 'Unter'} ${limit} meldet es sich sofort${row ? `, ohne ${row} abzuwarten` : ''}. ${ONE[unit]} reicht, damit es wieder gut ist.`,
     secondLimitCloser: 'Die zweite Grenze muss weiter weg liegen als die erste',
     atLeast: 'Nur ab',
     atLeastLine: 'So viel muss die Ansicht gezählt haben. Ein Wert mit weniger dahinter wird übersprungen',
-    noSecondLimit: 'Keine',
     noLeast: 'Jede Anzahl',
     startsNow: 'Es gibt noch keine Zahlen. Es beginnt mit der nächsten.',
     tooFew: 'Es gibt noch zu wenige Zahlen, um zu zeigen, wie oft es sich gemeldet hätte.',
@@ -33,7 +41,11 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Zum Beispiel',
     messageTitle: 'Titel',
     defaultTitle: ({ name, side, limit }) => `${name} liegt ${side === 'above' ? 'über' : 'unter'} ${limit}`,
-    message: ({ value, limit }) => `Jetzt ${value}. Grenze: ${limit}.`,
+    messageText: 'Nachricht',
+    message: ({ value, words }) => `Jetzt ${value}. ${words}`,
+    messageWords: ({ side, limit }) => `Du wolltest es ${side === 'above' ? 'über' : 'unter'} ${limit} wissen.`,
+    noAi: 'Das nutzt keine KI.',
+    settings: 'Einstellungen',
     value: 'die Zahl',
     looks: 'Schaut nach',
     computerLooks: ({ computer }) => `${computer} schaut nach, solange er an ist`,

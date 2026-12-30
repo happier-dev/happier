@@ -23,6 +23,11 @@ import { TRIGGER_INTERVAL_UNIT_MS } from '../triggers/triggerSchedule';
  * pauses and keeps its history where every other one does. This module only writes and reads that one shape.
  */
 export type CheckSide = 'above' | 'below';
+/** What a reading is called: "2 days in a row". A length of its own has no name. */
+export type CheckUnit = 'hour' | 'day' | 'week' | 'reading';
+export function readCheckUnit(granularity: ViewCheckSource['granularity']): CheckUnit {
+    return granularity === 'hour' || granularity === 'day' || granularity === 'week' ? granularity : 'reading';
+}
 export type CheckSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
 export type ViewCheckSource = Readonly<{
     viewRef: AnalyticsViewSeriesInputV1['viewRef'];
@@ -189,12 +194,45 @@ export type CheckPreview = Readonly<{
     previewRange: Readonly<{ from: number; to: number }>;
 }>;
 
-/** The periods it would have told you about, as the rule's own owner reads them. */
-export function readCheckTellings({ series, previewRange }: CheckPreview, side: CheckSide, limit: number, care = AT_ONCE): readonly CheckPeriod[] {
+export type CheckDays = Readonly<{
+    /** The periods it would have told you about. */
+    told: readonly CheckPeriod[];
+    /** Past the limit, but not often enough in a row yet. */
+    waiting: readonly CheckPeriod[];
+    /** Too little was counted behind these to judge them. */
+    uncounted: readonly CheckPeriod[];
+}>;
+export const NO_CHECK_DAYS: CheckDays = { told: [], waiting: [], uncounted: [] };
+
+/** What the rule makes of each period, as the rule's own owner reads them. */
+export function readCheckDays({ series, previewRange }: CheckPreview, side: CheckSide, limit: number, care = AT_ONCE): CheckDays {
     // A second limit still being put right can't be saved, so it tells nothing here either.
     const usable = care.secondLimit === null || isSecondLimitFurther(side, limit, care.secondLimit) ? care : { ...care, secondLimit: null };
-    return readWorkflowMetricAlertSeries({ series, previewRange, prior: null, now: previewRange.to, condition: buildViewCheckCondition(side, limit, usable) })
-        .flatMap(({ period, value, decision }) => decision.kind === 'deliver' ? [{ period, value }] : []);
+    const days = { told: [] as CheckPeriod[], waiting: [] as CheckPeriod[], uncounted: [] as CheckPeriod[] };
+    for (const { period, value, evaluation, decision } of readWorkflowMetricAlertSeries({ series, previewRange, prior: null, now: previewRange.to,
+        condition: buildViewCheckCondition(side, limit, usable) })) {
+        if (decision.kind === 'deliver') days.told.push({ period, value });
+        else if (evaluation.kind === 'insufficient_samples') days.uncounted.push({ period, value });
+        else if (evaluation.kind === 'anomaly' && decision.kind === 'cooldown' && decision.state.signal !== 'active') days.waiting.push({ period, value });
+    }
+    return days;
+}
+
+/** The periods without a number, or with too little behind it, between the ones that together told. */
+export function readCheckGaps({ series }: CheckPreview, days: CheckDays, care: CheckCare): readonly CheckPeriod['period'][] {
+    const last = days.told.at(-1);
+    if (!last || care.readings < 2) return [];
+    const uncounted = new Set(days.uncounted.map(({ period }) => period.from));
+    const all = [...series.periods.map(({ period }) => ({ period, counts: !uncounted.has(period.from) })),
+        ...(series.missingPeriods ?? []).map(period => ({ period, counts: false }))]
+        .filter(({ period }) => period.from <= last.period.from).sort((a, b) => b.period.from - a.period.from);
+    const gaps: CheckPeriod['period'][] = [];
+    let counted = 0;
+    for (const { period, counts } of all) {
+        if (counts && ++counted === care.readings) break;
+        if (!counts) gaps.unshift(period);
+    }
+    return gaps;
 }
 
 /** A round number just past the ordinary range: a starting point to pull, never saved unseen. */
@@ -204,6 +242,14 @@ export function suggestCheckLimit(periods: readonly CheckPeriod[], side: CheckSi
     const edge = sorted[side === 'below' ? Math.floor(sorted.length * 0.1) : Math.ceil(sorted.length * 0.9) - 1]!;
     const step = checkLimitStep(sorted[0]!, sorted.at(-1)!);
     return roundToStep(side === 'below' ? Math.ceil(edge / step) * step : Math.floor(edge / step) * step, step);
+}
+
+/** Where a second limit starts: a fifth of the chart further out than the first, for the person to pull. */
+export function suggestSecondLimit(periods: readonly CheckPeriod[], side: CheckSide, limit: number): number {
+    const { min, max } = checkDomain(periods, limit);
+    const step = checkLimitStep(min, max);
+    const further = roundToStep(side === 'below' ? limit - step * 10 : limit + step * 10, step);
+    return side === 'below' && limit > min ? Math.max(min, further) : further;
 }
 
 /** One step of pulling or of an arrow key: about a fiftieth of what the chart shows, in 1, 2 or 5. */
@@ -222,12 +268,12 @@ export function roundToStep(value: number, step: number): number {
  * The values the chart shows. It starts at zero unless every number stands far above it, where a zero would flatten
  * the very change a limit is about.
  */
-export function checkDomain(periods: readonly CheckPeriod[], limit: number | null): Readonly<{ min: number; max: number; ticks: readonly number[] }> {
-    const values = [...periods.map(({ value }) => value), ...(limit === null ? [] : [limit])];
+export function checkDomain(periods: readonly CheckPeriod[], ...limits: readonly (number | null)[]): Readonly<{ min: number; max: number; ticks: readonly number[] }> {
+    const values = [...periods.map(({ value }) => value), ...limits.filter(limit => limit !== null)];
     const low = values.length ? Math.min(...values) : 0;
     const high = values.length ? Math.max(...values) : 1;
-    const from = low >= 0 && low <= high / 2 ? 0 : low;
-    const to = high <= 0 && high >= low / 2 ? 0 : high;
+    const from = low >= 0 && low <= high * 2 / 3 ? 0 : low;
+    const to = high <= 0 && high >= low * 2 / 3 ? 0 : high;
     // About four steps of 1, 2 or 5, with the line's peak kept clear of the top.
     const step = checkLimitStep(from, from + (to - from || Math.abs(to) || 1) * 12.5);
     const min = Math.floor(from / step) * step;

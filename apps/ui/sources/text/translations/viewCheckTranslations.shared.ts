@@ -1,11 +1,12 @@
 type Named = Readonly<{ name: string }>;
+type CheckUnit = 'hour' | 'day' | 'week' | 'reading';
 type Limit = Readonly<{ side: 'above' | 'below'; limit: string }>;
 
 /** "Tell me when…": one check of a number, from its bell to its message. */
 export type ViewCheckCopy = Readonly<{
     open: string;
-    /** The window's title. `side` and `limit` are controls inside it, so each language places them itself. */
-    sentence: (params: Readonly<{ name: string; side: string; limit: string }>) => string;
+    /** The window's title. `side` and `limit` are controls inside it, so each language places them itself; `row` is `rowWords`. */
+    sentence: (params: Readonly<{ name: string; side: string; limit: string; row: string | null }>) => string;
     above: string;
     below: string;
     side: string;
@@ -16,18 +17,27 @@ export type ViewCheckCopy = Readonly<{
     howLong: string;
     atOnce: string;
     /** `count` readings one after another, each of them a day, a week or an hour. */
-    inARow: (params: Readonly<{ count: number; unit: 'hour' | 'day' | 'week' | 'reading' }>) => string;
+    inARow: (params: Readonly<{ count: number; unit: CheckUnit }>) => string;
+    /** The same inside a sentence, with the number as a word where the language writes small ones out. */
+    rowWords: (params: Readonly<{ count: number; unit: CheckUnit }>) => string;
     /** How often an answer would have told you. */
     times: (params: Readonly<{ count: number }>) => string;
+    toldTimes: (params: Readonly<{ count: number }>) => string;
+    /** Days nobody has a number for, between the ones that counted. */
+    missingBetween: (params: Readonly<{ dates: string; count: number }>) => string;
     more: string;
-    less: string;
-    secondLimit: string;
-    secondLimitLine: string;
+    /** When it may tell once more after it has told. */
+    again: string;
+    againValue: (params: Readonly<{ worse: boolean }>) => string;
+    againTold: string;
+    alsoWorse: string;
+    /** The label of the second limit's own field. */
+    limitSide: (params: Pick<Limit, 'side'>) => string;
+    worseLine: (params: Limit & Readonly<{ row: string | null; unit: CheckUnit }>) => string;
     secondLimitCloser: string;
     /** The least the View has to have counted behind a number before it is judged. */
     atLeast: string;
     atLeastLine: string;
-    noSecondLimit: string;
     noLeast: string;
     startsNow: string;
     tooFew: string;
@@ -39,8 +49,13 @@ export type ViewCheckCopy = Readonly<{
     asExample: string;
     messageTitle: string;
     defaultTitle: (params: Named & Limit) => string;
-    /** Under a title that already says the side; short enough for one line of a phone. `value` is the number the check read. */
-    message: (params: Readonly<{ value: string; limit: string }>) => string;
+    messageText: string;
+    /** Under a title that already says the side; short enough for one line of a phone. `value` is the number the check read; `words` stand last. */
+    message: (params: Readonly<{ value: string; words: string }>) => string;
+    /** The words after the number while nobody wrote their own. */
+    messageWords: (params: Limit) => string;
+    noAi: string;
+    settings: string;
     /** What the number is called where it is a token in a text. */
     value: string;
     looks: string;

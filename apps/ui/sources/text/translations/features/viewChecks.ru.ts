@@ -1,10 +1,15 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
 const UNITS = { hour: 'ч.', day: 'дн.', week: 'нед.', reading: 'знач.' } as const;
+const COUNT: Readonly<Record<number, string>> = { 2: 'два', 3: 'три', 4: 'четыре', 5: 'пять', 6: 'шесть', 7: 'семь', 8: 'восемь', 9: 'девять', 10: 'десять' };
+const FEW = { hour: 'часа', day: 'дня', week: 'недели', reading: 'значения' } as const;
+const MANY = { hour: 'часов', day: 'дней', week: 'недель', reading: 'значений' } as const;
+const ONE = { hour: 'одного хорошего часа', day: 'одного хорошего дня', week: 'одной хорошей недели', reading: 'одного хорошего значения' } as const;
+const TIMES = (count: number) => count === 0 ? 'ни разу' : `${count} ${count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14) ? 'раза' : 'раз'}`;
 
 export const viewChecks = createViewCheckTranslations({
     open: 'Сообщить, когда…',
-    sentence: ({ name, side, limit }) => `Скажи, когда ${name} будет ${side} ${limit}`,
+    sentence: ({ name, side, limit, row }) => `Скажи, когда ${name} будет ${side} ${limit}${row ? `, ${row}` : ''}`,
     above: 'выше',
     below: 'ниже',
     side: 'Выше или ниже',
@@ -14,15 +19,20 @@ export const viewChecks = createViewCheckTranslations({
     howLong: 'Как долго',
     atOnce: 'Сразу',
     inARow: ({ count, unit }) => `${count} ${UNITS[unit]} подряд`,
-    times: ({ count }) => count === 0 ? 'ни разу' : `${count} ${count % 10 >= 2 && count % 10 <= 4 && !(count % 100 >= 12 && count % 100 <= 14) ? 'раза' : 'раз'}`,
+    rowWords: ({ count, unit }) => `${count === 2 && unit === 'week' ? 'две' : COUNT[count] ?? count} ${(count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? FEW : MANY)[unit]} подряд`,
+    times: ({ count }) => TIMES(count),
+    toldTimes: ({ count }) => count === 0 ? 'Сообщений не было бы' : `Сообщение пришло бы ${TIMES(count)}`,
+    missingBetween: ({ dates }) => `Между ними нет данных: ${dates}. Это не считается и не начинает счёт заново.`,
     more: 'Ещё',
-    less: 'Меньше',
-    secondLimit: 'Второй предел',
-    secondLimitLine: 'Сообщит сразу, когда число дойдёт сюда, даже если уже сообщало',
+    again: 'Повторно',
+    againValue: ({ worse }) => `Только после того, как снова стало хорошо${worse ? ', или если станет заметно хуже' : ''}`,
+    againTold: 'Сообщит и тогда, когда снова станет хорошо.',
+    alsoWorse: 'И если станет заметно хуже',
+    limitSide: ({ side }) => side === 'above' ? 'Выше' : 'Ниже',
+    worseLine: ({ side, limit, row, unit }) => `${side === 'above' ? 'Выше' : 'Ниже'} ${limit} сообщит сразу${row ? `, даже если это ещё не ${row}` : ''}. Достаточно ${ONE[unit]}, чтобы снова стало хорошо.`,
     secondLimitCloser: 'Второй предел должен быть дальше первого',
     atLeast: 'Только если не меньше',
     atLeastLine: 'Сколько должно быть учтено в представлении. Число, за которым стоит меньше, пропускается',
-    noSecondLimit: 'Нет',
     noLeast: 'Сколько угодно',
     startsNow: 'Чисел пока нет. Проверка начнётся со следующего.',
     tooFew: 'Чисел пока слишком мало, чтобы показать, как часто приходили бы сообщения.',
@@ -33,7 +43,11 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'Например',
     messageTitle: 'Заголовок',
     defaultTitle: ({ name, side, limit }) => `${name} ${side === 'above' ? 'выше' : 'ниже'} ${limit}`,
-    message: ({ value, limit }) => `Сейчас ${value}. Предел: ${limit}.`,
+    messageText: 'Сообщение',
+    message: ({ value, words }) => `Сейчас ${value}. ${words}`,
+    messageWords: ({ side, limit }) => `Вы хотели знать, если ${side === 'above' ? 'выше' : 'ниже'} ${limit}.`,
+    noAi: 'ИИ не используется.',
+    settings: 'Настройки',
     value: 'число',
     looks: 'Смотрит',
     computerLooks: ({ computer }) => `Смотрит ${computer}, пока включён`,

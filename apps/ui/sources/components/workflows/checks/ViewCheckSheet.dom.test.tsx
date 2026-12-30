@@ -117,7 +117,11 @@ it('sets a check from the numbers it shows, and opens that same check again', as
     await app.type('view-check.limit-field', '50');
     expect(app.find('view-check.would')?.textContent).toContain('It would have told you twice');
     expect(app.find('view-check.message')?.textContent).toContain('Orders is below 50');
-    expect(app.find('view-check.message')?.textContent).toContain('It’s 41. Limit: 50.');
+    expect(app.find('view-check.message')?.textContent).toContain('It’s 41. You wanted to know below 50.');
+    // What a look costs is asked where it says when it looks.
+    expect(app.find('view-check-trigger-query-estimate')).toBeNull();
+    await app.press('view-check.when');
+    await app.until(() => app.find('view-check-trigger-query-estimate'));
     await app.press('view-check.submit');
     await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
     expect(automations.creates[0]).toMatchObject({ enabled: true, assignments: [expect.objectContaining({ machineId: MACHINE })] });
@@ -147,6 +151,7 @@ async function pauseSavedCheck(orders: Awaited<ReturnType<typeof restoreOrders>>
     orders.answerSet(id);
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.would'));
+    await app.press('view-check.when');
     await app.press('view-check.on.switch');
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
@@ -174,10 +179,29 @@ it('switches a paused check on again with Save', async () => {
     const id = await pauseSavedCheck(orders, app);
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.would'));
+    // Closed, the row that says when it looks also says that it doesn’t.
+    expect(app.find('view-check.when')?.textContent).toContain('Paused');
+    await app.press('view-check.when');
     await app.press('view-check.on.switch');
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 2 && !app.find('view-check.submit'));
     expect(automations.rows.get(id)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });
+});
+
+it('sends the words somebody wrote after the number, and shows them again', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    await app.type('view-check.words.field', 'Ask Mia.');
+    expect(app.find('view-check.message')?.textContent).toContain('It’s 47. Ask Mia.');
+    await app.press('view-check.submit');
+    await app.until(() => automations.rows.size === 1 && !app.find('view-check.submit'));
+    orders.answerSet([...automations.rows.keys()][0]!);
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.words.field'));
+    expect((app.find('view-check.words.field') as HTMLInputElement).value).toBe('Ask Mia.');
 });
 
 it('waits as long as the person chose, and asks for a least count only where the View counts', async () => {
@@ -189,12 +213,44 @@ it('waits as long as the person chose, and asks for a least count only where the
     expect(app.find('view-check.readings:1')?.textContent).toContain('twice');
     await app.press('view-check.readings:2');
     expect(app.find('view-check.would')?.textContent).toContain('It would have told you once');
-    await app.press('view-check.more');
-    expect(app.find('view-check.second.field')).not.toBeNull();
-    expect(app.find('view-check.at-least.field')).toBeNull();
+    expect(app.find('view-check.at-least')).toBeNull();
+    // A second limit starts further out than the first, so it can be saved as it stands.
+    await app.press('view-check.again');
+    await app.press('view-check.worse.switch');
+    expect(Number((app.find('view-check.second.field') as HTMLInputElement).value)).toBeLessThan(50);
     await app.press('view-check.submit');
     await app.until(() => automations.creates.length === 1);
     expect(JSON.stringify(automations.creates[0])).toContain('"consecutiveReadings":2');
+    expect(JSON.stringify(automations.creates[0])).toContain('"severeThreshold":');
+});
+
+it('says the wait in its sentence, and rings a day that is past the limit but not enough yet', async () => {
+    // The chart draws once it knows its room, which jsdom has none of.
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) { queueMicrotask(() => this.notify([{ target, contentRect: { width: 480, height: 200 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver)); }
+        unobserve() {}
+        disconnect() {}
+    });
+    try {
+        await restoreOrders([60, 62, 61, 64, 63, 47, 62, 65, 61, 60, 63, 62, 41, 40, 61, 62, 63, 64]);
+        const app = await openApp();
+        await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+        await app.until(() => app.find('view-check.would'));
+        await app.type('view-check.limit-field', '50');
+        const rings = (kind: string) => document.querySelectorAll(`[data-testid^="view-check.${kind}-"]`).length;
+        await app.until(() => rings('told') === 2);
+        const words = () => app.text().replaceAll('\u00a0', ' ');
+        expect(rings('waiting')).toBe(0);
+        // The notice shows the day it would have told about, on its own small line.
+        await app.until(() => app.find('view-check.message.curve.point'));
+        expect(words()).not.toContain('two days in a row');
+        await app.press('view-check.readings:2');
+        expect(words()).toContain(', two days in a row');
+        // The single day below and the first of the two are waiting; the second of the two tells.
+        await app.until(() => rings('told') === 1 && rings('waiting') === 2);
+    } finally { vi.unstubAllGlobals(); measured.mockRestore(); }
 });
 
 it('offers the least count for a View that counts what is behind its number', async () => {
@@ -202,7 +258,7 @@ it('offers the least count for a View that counts what is behind its number', as
     const app = await openApp();
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.would'));
-    await app.press('view-check.more');
+    await app.press('view-check.at-least');
     expect(app.find('view-check.at-least.field')).not.toBeNull();
 });
 

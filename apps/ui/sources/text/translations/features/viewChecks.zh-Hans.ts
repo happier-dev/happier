@@ -1,10 +1,13 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
 const UNITS = { hour: '小时', day: '天', week: '周', reading: '次' } as const;
+const COUNT: Readonly<Record<number, string>> = { 2: '两', 3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九', 10: '十' };
+const ONE = { hour: '一小时', day: '一天', week: '一周', reading: '一次' } as const;
+const TIMES = (count: number) => count === 0 ? '从未' : `${count} 次`;
 
 export const viewChecks = createViewCheckTranslations({
     open: '何时告诉我…',
-    sentence: ({ name, side, limit }) => `当${name}${side}${limit}时告诉我`,
+    sentence: ({ name, side, limit, row }) => `当${name}${row ?? ''}${side}${limit}时告诉我`,
     above: '高于',
     below: '低于',
     side: '高于或低于',
@@ -14,15 +17,20 @@ export const viewChecks = createViewCheckTranslations({
     howLong: '持续多久',
     atOnce: '立即',
     inARow: ({ count, unit }) => `连续 ${count} ${UNITS[unit]}`,
-    times: ({ count }) => count === 0 ? '从未' : `${count} 次`,
+    rowWords: ({ count, unit }) => `连续${COUNT[count] ?? ` ${count} `}${UNITS[unit]}`,
+    times: ({ count }) => TIMES(count),
+    toldTimes: ({ count }) => count === 0 ? '它不会通知你' : `它会通知你 ${TIMES(count)}`,
+    missingBetween: ({ dates }) => `其间缺少${dates}。它不计入，也不会重新开始。`,
     more: '更多',
-    less: '收起',
-    secondLimit: '第二个界限',
-    secondLimitLine: '到达这里时会立即通知你，即使之前已经通知过',
+    again: '再次通知',
+    againValue: ({ worse }) => `恢复正常之后才会${worse ? '，或明显变差时' : ''}`,
+    againTold: '恢复正常时也会告诉你。',
+    alsoWorse: '明显变差时也通知',
+    limitSide: ({ side }) => side === 'above' ? '高于' : '低于',
+    worseLine: ({ side, limit, row, unit }) => `${side === 'above' ? '高于' : '低于'} ${limit} 会立即告诉你${row ? `，无需等到${row}` : ''}。只要有${ONE[unit]}正常，就算恢复。`,
     secondLimitCloser: '第二个界限必须比第一个更远',
     atLeast: '仅当至少有',
     atLeastLine: '视图至少要统计到这么多。依据更少的数字会被跳过',
-    noSecondLimit: '无',
     noLeast: '数量不限',
     startsNow: '还没有数字。从下一个数字开始。',
     tooFew: '数字还太少，无法显示它会通知你多少次。',
@@ -33,7 +41,11 @@ export const viewChecks = createViewCheckTranslations({
     asExample: '例如',
     messageTitle: '标题',
     defaultTitle: ({ name, side, limit }) => `${name}${side === 'above' ? '高于' : '低于'} ${limit}`,
-    message: ({ value, limit }) => `现在是 ${value}。界限：${limit}。`,
+    messageText: '消息',
+    message: ({ value, words }) => `现在是 ${value}。${words}`,
+    messageWords: ({ side, limit }) => `你想在${side === 'above' ? '高于' : '低于'} ${limit} 时知道。`,
+    noAi: '这不使用 AI。',
+    settings: '设置',
     value: '数字',
     looks: '查看时间',
     computerLooks: ({ computer }) => `由 ${computer} 在开机时查看`,

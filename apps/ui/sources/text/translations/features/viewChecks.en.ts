@@ -1,10 +1,13 @@
 import { createViewCheckTranslations } from '../viewCheckTranslations.shared';
 
 const UNITS = { hour: 'hours', day: 'days', week: 'weeks', reading: 'readings' } as const;
+const COUNT: Readonly<Record<number, string>> = { 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight', 9: 'nine', 10: 'ten' };
+const ONE = { hour: 'hour', day: 'day', week: 'week', reading: 'reading' } as const;
+const TIMES = (count: number) => count === 0 ? 'never' : count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`;
 
 export const viewChecks = createViewCheckTranslations({
     open: 'Tell me when…',
-    sentence: ({ name, side, limit }) => `Tell me when ${name} is ${side} ${limit}`,
+    sentence: ({ name, side, limit, row }) => `Tell me when ${name} is ${side} ${limit}${row ? `, ${row}` : ''}`,
     above: 'above',
     below: 'below',
     side: 'Above or below',
@@ -14,15 +17,20 @@ export const viewChecks = createViewCheckTranslations({
     howLong: 'For how long',
     atOnce: 'At once',
     inARow: ({ count, unit }) => `${count} ${UNITS[unit]} in a row`,
-    times: ({ count }) => count === 0 ? 'never' : count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`,
+    rowWords: ({ count, unit }) => `${COUNT[count] ?? count} ${UNITS[unit]} in a row`,
+    times: ({ count }) => TIMES(count),
+    toldTimes: ({ count }) => count === 0 ? 'It wouldn’t have told you' : `It would have told you ${TIMES(count)}`,
+    missingBetween: ({ dates, count }) => count === 1 ? `${dates} is missing in between. It doesn’t count, and it doesn’t start again.` : `${dates} are missing in between. They don’t count, and it doesn’t start again.`,
     more: 'More',
-    less: 'Less',
-    secondLimit: 'Second limit',
-    secondLimitLine: 'Tells you right away when it gets this far, even if it told you before',
+    again: 'Again',
+    againValue: ({ worse }) => `Not until it was good again${worse ? ', or when clearly worse' : ''}`,
+    againTold: 'It also tells you when it’s good again.',
+    alsoWorse: 'Also when it gets clearly worse',
+    limitSide: ({ side }) => side === 'above' ? 'Above' : 'Below',
+    worseLine: ({ side, limit, row, unit }) => `${side === 'above' ? 'Above' : 'Below'} ${limit} tells you at once${row ? `, without waiting for ${row}` : ''}. One good ${ONE[unit]} is enough for good again.`,
     secondLimitCloser: 'The second limit has to be further away than the first',
     atLeast: 'Only with at least',
     atLeastLine: 'How much the view must have counted. A number with less behind it is skipped',
-    noSecondLimit: 'None',
     noLeast: 'Any count',
     startsNow: 'There are no numbers yet. It starts with the next one.',
     tooFew: 'There are too few numbers yet to show how often it would have told you.',
@@ -33,9 +41,13 @@ export const viewChecks = createViewCheckTranslations({
     asExample: 'For example',
     messageTitle: 'Title',
     defaultTitle: ({ name, side, limit }) => `${name} is ${side === 'above' ? 'above' : 'below'} ${limit}`,
-    message: ({ value, limit }) => `It’s ${value}. Limit: ${limit}.`,
+    messageText: 'Message',
+    message: ({ value, words }) => `It’s ${value}. ${words}`,
+    messageWords: ({ side, limit }) => `You wanted to know ${side === 'above' ? 'above' : 'below'} ${limit}.`,
+    noAi: 'This uses no AI.',
+    settings: 'Settings',
     value: 'the number',
-    looks: 'When it looks',
+    looks: 'Looks',
     computerLooks: ({ computer }) => `${computer} looks, while it is on`,
     thisComputer: 'Your computer',
     on: 'Checking',

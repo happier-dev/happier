@@ -114,6 +114,8 @@ type SelectionTilesBaseProps<T extends string> = {
     maximumColumns?: number;
     /** Cards and visual `fill` tiles: the narrowest tile before the grid drops a column. */
     minimumTileWidth?: number;
+    /** Card variant. `words`: one row whose tiles are as wide as their words and share what is left (a few short answers on a phone). */
+    tileWidths?: 'equal' | 'words';
     /** Card variant: description lines before it ellipsizes (default 4); the tile announces all of it. */
     subtitleLines?: number;
     /** Card variant: `sheet` draws the options as cells of the section sheet they sit on, not as separate tiles. */

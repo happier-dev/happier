@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { AT_ONCE, buildCheckMessage, buildViewCheckWrite, checkLimitStep, defaultCheckSchedule, readCheckTellings, readViewChecks,
+import { AT_ONCE, buildCheckMessage, buildViewCheckWrite, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewChecks,
     renderCheckMessage, roundToStep, suggestCheckLimit, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
@@ -49,15 +49,15 @@ describe('a check of a saved Data View', () => {
     });
 
     it('tells once per breach, and again only after a normal day', () => {
-        const told = readCheckTellings(readings([60, 48, 47, 46, 62, 49, 70]), 'below', 50);
+        const told = readCheckDays(readings([60, 48, 47, 46, 62, 49, 70]), 'below', 50).told;
         expect(told.map(entry => entry.value)).toEqual([48, 49]);
-        expect(readCheckTellings(readings([60, 50, 60]), 'below', 50)).toEqual([]);
+        expect(readCheckDays(readings([60, 50, 60]), 'below', 50).told).toEqual([]);
     });
 
     it('waits for days in a row, passes over days with too small a count, and tells right away at the second limit', () => {
         const values = [60, 48, 60, 48, 47, 39, 38, 62];
         const told = (care: Partial<typeof AT_ONCE>, counts?: readonly number[]) =>
-            readCheckTellings(readings(values, counts), 'below', 50, { ...AT_ONCE, ...care }).map(entry => entry.value);
+            readCheckDays(readings(values, counts), 'below', 50, { ...AT_ONCE, ...care }).told.map(entry => entry.value);
         expect(told({})).toEqual([48, 48]);
         expect(told({ readings: 2 })).toEqual([47]);
         expect(told({ readings: 3, secondLimit: 40 })).toEqual([39]);
@@ -66,6 +66,18 @@ describe('a check of a saved Data View', () => {
         expect(told({ readings: 2, secondLimit: 60 })).toEqual([47]);
         // The first dip and the 47 have too few behind them: neither counts, and neither starts the count again.
         expect(told({ readings: 2, atLeast: 10 }, [90, 3, 90, 90, 3, 90, 90, 90])).toEqual([39]);
+    });
+
+    it('knows the days that wait, and the ones nobody could count between those that told', () => {
+        const preview = readings([60, 48, 60, 48, 47, 39, 38, 62], [90, 90, 90, 90, 3, 90, 90, 90]);
+        const care = { ...AT_ONCE, readings: 2, atLeast: 10 };
+        const days = readCheckDays(preview, 'below', 50, care);
+        expect(days.told.map(entry => entry.value)).toEqual([39]);
+        // The 38 after it is the same breach, not a new wait.
+        expect(days.waiting.map(entry => entry.value)).toEqual([48, 48]);
+        expect(days.uncounted.map(entry => entry.value)).toEqual([47]);
+        expect(readCheckGaps(preview, days, care)).toEqual([{ from: start + 4 * day, to: start + 5 * day }]);
+        expect(readCheckGaps(preview, readCheckDays(preview, 'below', 50), AT_ONCE)).toEqual([]);
     });
 
     it('keeps how long it waits, the least count and the second limit through a Save', () => {

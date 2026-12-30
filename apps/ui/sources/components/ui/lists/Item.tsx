@@ -2318,7 +2318,9 @@ function ItemRow(props: ItemProps & Readonly<{
 
             </View>
             {/* Right Section */}
-            <View style={[styles.rightSection, disabledPartFade, stackContentAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, stackedLabelEdgeStyle] : pageRowStyles?.accessoryBleed,
+            <View style={[styles.rightSection, disabledPartFade, stackContentAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, stackedLabelEdgeStyle]
+                // A wrapped value on its own can grow past the title, and then keeps the row's padding around it.
+                : wrapDetail && rightElement == null && !alignsToFirstLine ? null : pageRowStyles?.accessoryBleed,
                 // An adaptive control that measured inline already fits beside the label's column (the
                 // narrow-row and half-row rules decided that), so the box is not held to half the
                 // content width as well: that second cap clipped a 240px field in a ~490px dialog row
