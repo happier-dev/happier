@@ -3076,7 +3076,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           {...(input.hostApi && !input.frozenPreview ? {
             currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
               ...(proposing ? { proposalGuidance } : {}),
-              ...(actionResults && editable() && canWrite() && !restoredCheckoutDraft() ? proposing && artifact
+              ...(actionResults && editable() && canWrite() && !restoredCheckoutDraft() && (!repo || work === committed) ? proposing && artifact
                 ? continuation ? { proposalTarget: continuation.target, proposalParent: continuation.ref }
                   : { proposalBasis: { ref: artifact.ref, baseRevision: artifact.revision },
                     ...(typeof input.startRefinement === 'object' ? { proposalParent: input.startRefinement.parentMessageRef } : {}) }
@@ -3358,10 +3358,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  // A scene read omits unbound media. Keep the known hashes for an Undo that binds them again.
-  function matchesRepoSceneBasis(basis: DesignRepoSaveBasis, scene: DesignRepoSaveBasis) {
+  function matchesRepoSharedBasis(basis: DesignRepoSaveBasis, scene: DesignRepoSaveBasis) {
     return scene.manifestHash === basis.manifestHash
-      && pluginJsonValuesEqual(scene.systemFiles ?? null, basis.systemFiles ?? null)
+      && pluginJsonValuesEqual(scene.systemFiles ?? null, basis.systemFiles ?? null);
+  }
+
+  function matchesRepoSceneBasis(basis: DesignRepoSaveBasis, scene: DesignRepoSaveBasis) {
+    return matchesRepoSharedBasis(basis, scene)
       && Object.entries(scene.files).every(([file, hash]) => basis.files[file] === hash);
   }
 
@@ -3429,9 +3432,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string, accepted?: DesignRepoSaveBasis) {
     if (!repo) return;
-    const { basis: observed } = repo;
-    const basis = accepted ?? (current.repoSaveBasis.manifestHash === observed.manifestHash
-      ? { ...current.repoSaveBasis, files: { ...observed.files, ...current.repoSaveBasis.files } } : current.repoSaveBasis);
+    // A scene read omits unbound media. Keep known hashes for Undo, with the read taking precedence.
+    const known = accepted ?? repo.basis;
+    const basis = current.repoSaveBasis.manifestHash === known.manifestHash
+      ? { ...current.repoSaveBasis, files: { ...known.files, ...current.repoSaveBasis.files } } : current.repoSaveBasis;
     const discardingDraft = Boolean(repo.failure) && work !== committed;
     // A draft on Undo is local content. On Redo the step holds the superseded checkout instead.
     layerHistory.invalidate((entry, direction) => 'checkoutRefresh' in entry
@@ -4089,6 +4093,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         || (!observed.derived && findAgentHistoryEntry(frameId, frameRevision)))) return false;
     if (repo) {
       const nextBasis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
+      const receipt = !draft ? DesignRepoSaveResultSchema.shape.workspaceFileWrite.safeParse(result.workspaceFileWrite).data : undefined;
+      if (receipt && repo.revision === receipt.hash && committed?.frames[frameId]?.frameRevision === frameRevision) return false;
       const needsRepoMedia = draft?.operations.some(edit => edit.op === 'set_asset'
         && edit.assetId !== draft.asset?.assetId && !media?.assets.has(edit.assetId));
       const next = draft && !needsRepoMedia ? foldLayerWrite(frameId, draft, draft.expectedFrameRevision + 1) : undefined;
@@ -4107,17 +4113,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         acceptRepoSave(nextBasis, result.workspaceFileWrite);
       } else if (!draft && pluginJsonValuesEqual(repo.basis, nextBasis)) {
         // Returning to the panel can open the same checkout before its first save receipt arrives.
-        const receipt = DesignRepoSaveResultSchema.shape.workspaceFileWrite.safeParse(result.workspaceFileWrite).data;
-        if (!receipt || repo.revision === receipt.hash || committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
+        if (!receipt || committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
         repo.revision = receipt.hash;
       } else {
         const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
         if (!root || input.signal.aborted) return false;
+        // Sibling files may have advanced while this saved frame and its shared inputs stayed the same.
         const matches = current.work.frames[frameId]?.frameRevision === frameRevision
-          && matchesRepoSceneBasis(nextBasis, current.repoSaveBasis);
+          && matchesRepoSharedBasis(nextBasis, current.repoSaveBasis);
         installRepoWork(current, matches ? frameId : undefined, matches ? nextBasis : undefined);
         if (!matches) return false;
-        acceptRepoSave(nextBasis, result.workspaceFileWrite);
+        acceptRepoSave(repo.basis, result.workspaceFileWrite);
       }
     } else if (draft && result.rebased === false) {
       const nextRevision = readRevision(result);

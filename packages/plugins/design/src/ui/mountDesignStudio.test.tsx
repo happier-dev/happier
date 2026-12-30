@@ -1180,7 +1180,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 
 it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling of a draft under a new full lock',
   'save text under a new style lock', 'save a draft after an ordinary unlock', 'type twice while saving the restored draft', 'delete after Undo', 'undo and redo after Refresh on touch',
-  'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
+  'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'a late agent receipt after another frame changes', 'a pending frame edit in the agent context', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
   'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
@@ -1329,10 +1329,12 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     firstSaveReceipt.resolve();
   });
   const checkoutNoticeFirst = recovery === 'a mounted agent edit observed before its receipt';
+  const lateAgentReceipt = recovery === 'a late agent receipt after another frame changes';
+  const pendingEditContext = recovery === 'a pending frame edit in the agent context';
   const mountedEdit = recovery === 'a mounted agent edit after Refresh';
   type MountedAction = Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
   let receiveMountedAction: MountedAction | undefined;
-  const openStudio = () => mountStudio({ width: touchHistory ? 390 : 1440, ...(mountedEdit || checkoutNoticeFirst || recovery === 'save the draft' ? {
+  const openStudio = () => mountStudio({ width: touchHistory ? 390 : 1440, ...(mountedEdit || checkoutNoticeFirst || lateAgentReceipt || pendingEditContext || recovery === 'save the draft' ? {
     watchCurrentUiAction: async listener => {
       receiveMountedAction = listener;
       return { dispose() { receiveMountedAction = undefined; } };
@@ -1479,7 +1481,24 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     expect(await readFile(framePath, 'utf8')).toContain('In the checkout');
     return;
   }
-  if (checkoutNoticeFirst) {
+  if (pendingEditContext) {
+    const editCommand = () => studio.publishCurrentUiContext.mock.calls.at(-1)?.[0]?.commands
+      ?.find(item => item.command.kind === 'executeAction' && item.command.action === DESIGN_ACTION_IDS.edit);
+    const opened = await readCheckout();
+    expect(editCommand()?.command).toMatchObject({ input: { frameId: FRAME,
+      expectedFrameRevision: opened.work.frames[FRAME]!.frameRevision, repoSaveBasis: opened.repoSaveBasis } });
+    await setRepoHeadline(studio.root, 'Waiting for the checkout receipt');
+    await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    const durable = await readCheckout();
+    expect(durable.repoSaveBasis).not.toEqual(opened.repoSaveBasis);
+    expect(repoHeadline(studio.root).textContent).toBe('Waiting for the checkout receipt');
+    expect.soft(editCommand(), 'The optimistic frame must not be offered as a saved edit target.').toBeUndefined();
+    await act(async () => firstSaveReceipt.resolve());
+    expect(editCommand()?.command).toMatchObject({ input: { frameId: FRAME,
+      expectedFrameRevision: durable.work.frames[FRAME]!.frameRevision, repoSaveBasis: durable.repoSaveBasis } });
+    return;
+  }
+  if (checkoutNoticeFirst || lateAgentReceipt) {
     holdReceipt = false;
     const opened = await readCheckout();
     const frame = opened.work.frames[FRAME]!;
@@ -1491,13 +1510,33 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     };
     const result = await account.invokeAction(DESIGN_ACTION_IDS.edit, input, { surface: 'agent', accountScope });
     expect(result).toMatchObject({ frameRevision: expect.any(Number) });
+    const peerText = 'Saved on the independent frame';
+    if (lateAgentReceipt) {
+      const peerBasis = await readCheckout();
+      const other = peerBasis.work.frames[otherFrame]!;
+      const otherHeadline = other.layerTree.nodes.headline;
+      if (otherHeadline?.kind !== 'element') throw new Error('Expected the independent checkout frame.');
+      await account.invokeAction(DESIGN_ACTION_IDS.edit, {
+        ref: REPO, frameId: otherFrame, expectedFrameRevision: other.frameRevision, repoSaveBasis: peerBasis.repoSaveBasis,
+        mutationId: 'independent-frame-headline',
+        operations: [{ op: 'set_text', nodeId: otherHeadline.children[0]!, text: peerText }],
+      }, { surface: 'ui', accountScope: { ...accountScope, accountId: 'peer' } });
+    }
     await studio.comeBack();
     await vi.waitFor(() => expect(repoHeadline(studio.root).textContent).toBe('Agent headline'));
     const reads = studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read).length;
     const deliver = () => receiveMountedAction!({ action: DESIGN_ACTION_IDS.edit, input, result });
     await act(async () => deliver());
     await act(async () => deliver());
-    expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read)).toHaveLength(reads);
+    if (lateAgentReceipt) {
+      await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
+      const latest = await readCheckout();
+      const offer = studio.publishCurrentUiContext.mock.calls.at(-1)?.[0]?.agentEdit;
+      expect.soft(offer?.input).toMatchObject({ frameId: FRAME,
+        expectedFrameRevision: latest.work.frames[FRAME]!.frameRevision, repoSaveBasis: latest.repoSaveBasis });
+    } else {
+      expect(studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.read)).toHaveLength(reads);
+    }
     expect(button(studio.root, 'Undo').disabled).toBe(false);
     const replay = async (direction: 'Undo' | 'Redo') => {
       const completed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
@@ -1511,9 +1550,11 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     };
     await replay('Undo');
     expect(await readFile(framePath, 'utf8')).toContain('From Git');
+    if (lateAgentReceipt) expect(await readFile(otherPath, 'utf8')).toContain(peerText);
     expect(button(studio.root, 'Undo').disabled).toBe(true);
     await replay('Redo');
     expect(await readFile(framePath, 'utf8')).toContain('Agent headline');
+    if (lateAgentReceipt) expect(await readFile(otherPath, 'utf8')).toContain(peerText);
     return;
   }
   if (peerPhoto) {
