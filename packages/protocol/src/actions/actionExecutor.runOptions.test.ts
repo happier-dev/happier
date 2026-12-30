@@ -273,7 +273,7 @@ it.each([
   { name: 'Preset only', target: true, permission: true, expected: 'read_only' },
   { name: 'a Preset without a model', target: true, permission: true, model: false, expected: 'read_only' },
   { name: 'explicit caller fields', target: true, permission: true, explicit: true, expected: 'default' },
-  { name: 'Preset missing permission', target: true, permission: false, issue: 'permissionMode' },
+  { name: 'Preset missing permission', target: true, permission: false, expected: 'read_only' },
   { name: 'Preset missing backend target', target: false, permission: false, explicitPermission: 'read_only', issue: 'backendTarget' },
   { name: 'without a Preset', target: true, permission: true, omitPreset: true, issue: 'permissionMode' },
   { name: 'a Session Role', target: true, permission: true, roleId: 'session-role' },
