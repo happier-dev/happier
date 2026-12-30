@@ -10,7 +10,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, billingPlanChangeSourceV1, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1, type BillingPlanChangeInputV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatBackupVaultSubscription, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { CoveredGauge } from '@/components/plans/CoveredGauge';
 import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
@@ -60,7 +60,7 @@ import { fetchAccountPlanCheckoutPrice, fetchAccountPlanSwitchEstimate, fetchAcc
 import { isClipboardWriteCopied, writeClipboardStringSafeResult, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
-import { getAccountPlanEntry, refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { getAccountPlanEntry, readCurrentAccountPlan, refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
@@ -811,21 +811,29 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     onManageBackupVault={vaultManagesPolar ? () => void manage('polar') : undefined}
                     onBackupVault={(offerId) => {
                         const scope = captureActiveServerAccountScopeLifetime();
-                        const offer = offers?.backupVault?.find(item => item.offerId === offerId);
-                        if (!scope?.isCurrent() || !offer) return;
+                        if (!scope?.isCurrent()) return;
                         const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
                         setInlineError(null);
                         void actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context).then(async (checkout) => {
                             if (!scope.isCurrent() || checkout.ok) return;
                             if (checkout.errorCode === 'polar_subscription_active') {
+                                const plan = await readCurrentAccountPlan();
+                                if (!scope.isCurrent()) return;
+                                const subscription = plan?.backupVaultSubscription;
+                                const offer = plan?.offers?.backupVault?.find(item => item.offerId === offerId);
+                                if (!subscription || !offer) {
+                                    setInlineError(t('planSurface.checkFailed'));
+                                    return;
+                                }
+                                const current = t('planSurface.nowColumn', { plan: formatBackupVaultSubscription(subscription) });
                                 const amount = formatMinorAmount(offer.amountMinor, offer.currency);
                                 const confirmed = await Modal.confirm(
                                     t('planSurface.addOnVaultTitle'),
-                                    `${formatStorageBytes(offer.storageBytes)} · ${amount} ${t('planSurface.perMonthShort')}\n${t('planSurface.vaultChangeNote')}`,
+                                    `${current}\n${formatStorageBytes(offer.storageBytes)} · ${amount} ${t('planSurface.perMonthShort')}\n${t('planSurface.vaultChangeNote')}`,
                                 );
                                 if (!confirmed || !scope.isCurrent()) return;
                                 // The note above says that a subscription set to end renews again.
-                                const vaultSubscriptionId = data.backupVaultSubscription?.subscriptionId;
+                                const vaultSubscriptionId = subscription.subscriptionId;
                                 const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
                                     offerId, renewalShown: true, ...(vaultSubscriptionId && { vaultSubscriptionId }),
                                 }, context);

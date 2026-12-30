@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { formatMinorAmount, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { formatBackupVaultSubscription, formatMinorAmount, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -64,9 +64,6 @@ export function PlanAddOns(props: Readonly<{
         ? t('planSurface.vaultRenewedNotice')
         : replacement ? t('planSurface.vaultRenewalNotice', { date: formatPlanDate(Date.parse(replacement.previousDeletedAt)) }) : null;
     const subscription = props.backupVaultSubscription;
-    const vaultPeriod = subscription?.endsAt != null && subscription.renews !== undefined
-        ? t(subscription.renews ? 'planSurface.planRenewsOn' : 'planSurface.planEndsLine', { date: formatPlanDate(subscription.endsAt) })
-        : null;
     const rows: AddOnRow[] = [
         ...(props.showSupporter ? [{
             id: 'supporter',
@@ -83,7 +80,7 @@ export function PlanAddOns(props: Readonly<{
         ...(web ? [{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
             subtitle: subscription
-                ? [formatStorageBytes(subscription.storageBytes), vaultPeriod, vaultNotice].filter(Boolean).join(' · ')
+                ? [formatBackupVaultSubscription(subscription), vaultNotice].filter(Boolean).join(' · ')
                 : vaultNotice ?? t('planSurface.addOnVaultBody'),
             wrapSubtitle: vaultNotice !== null,
             onPress: null,

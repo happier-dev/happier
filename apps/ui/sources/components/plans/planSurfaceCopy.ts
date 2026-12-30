@@ -403,6 +403,15 @@ export function formatStorageBytes(bytes: number, locale?: string): string {
     return formatAppDataBytes(bytes, { kind: 'storage', ...(locale ? { locale } : {}) });
 }
 
+/** The same current Vault facts on the Plans row and in size-change confirmation. */
+export function formatBackupVaultSubscription(subscription: NonNullable<AccountPlanResponseV1['backupVaultSubscription']>): string {
+    const size = formatStorageBytes(subscription.storageBytes);
+    if (subscription.endsAt == null || subscription.renews === undefined) return size;
+    const period = t(subscription.renews ? 'planSurface.planRenewsOn' : 'planSurface.planEndsLine',
+        { date: formatPlanDate(subscription.endsAt) });
+    return `${size} · ${period}`;
+}
+
 /** "60 days", "1 year", or "No limit" for an unlimited period. */
 export function formatRetentionPeriod(days: number | null): string {
     if (days === null) return t('planSurface.noLimit');

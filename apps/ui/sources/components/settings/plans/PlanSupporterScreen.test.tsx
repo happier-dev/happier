@@ -37,7 +37,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
-import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
+import { formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
 import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
@@ -818,6 +818,58 @@ describe('PlanSupporterScreen', () => {
                     ...(replacesSubscription ? [{ offerId, renewalShown: true, vaultSubscriptionId: 'sub_vault_replacement' }] : []),
                 ]);
         } finally {
+            await screen.unmount();
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('reviews the current Vault when another device subscribes after Plans opens', async () => {
+        const accountId = 'stale-vault-plan';
+        const offerId = 'backup_vault:vault_500gb';
+        const subscription = { subscriptionId: 'sub_vault_from_second_device', storageBytes: 100_000_000_000,
+            endsAt: Date.UTC(2027, 0, 15), renews: false };
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const free = freeOnCloud([]);
+        const withoutVault: AccountPlanResponseV1 = { ...free, offers: { ...free.offers!, billingReference: 'account',
+            backupVault: [{ offerId, storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd', region: 'eu-central-003' }] } };
+        let plan = withoutVault;
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: plan }) });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { body: { status: 'changed' } });
+
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        const confirmation = createDeferred<boolean>();
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`plan-add-on-${offerId}`)).toBeTruthy());
+            expect(screen.findByTestId('plan-manage-vault')).toBeNull();
+
+            plan = { ...withoutVault, backupVaultSubscription: subscription };
+            modal.confirm!.mockClear();
+            modal.confirm!.mockImplementationOnce(() => confirmation.promise);
+            await screen.pressByTestIdAsync(`plan-add-on-${offerId}`);
+            await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledOnce());
+            const review = modal.confirm!.mock.lastCall?.[1];
+            expect.soft(review).toContain(formatStorageBytes(subscription.storageBytes));
+            expect.soft(review).toContain(t('planSurface.planEndsLine', { date: formatPlanDate(subscription.endsAt) }));
+            expect.soft(screen.findByTestId('plan-manage-vault')).toBeTruthy();
+            expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1)).toHaveLength(0);
+
+            await act(async () => confirmation.resolve(true));
+            await vi.waitFor(() => expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input)).toEqual([
+                { offerId, renewalShown: true, vaultSubscriptionId: subscription.subscriptionId },
+            ]));
+        } finally {
+            confirmation.resolve(false);
             await screen.unmount();
             binding.dispose();
             await homes.reset();
