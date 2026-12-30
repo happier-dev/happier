@@ -1193,6 +1193,8 @@ export const ManagedControllerSubmitOutputV1Schema = lazyZodSchema(() => z.stric
 /** Only the admitted controller captures this source-owned metadata before native spend. */
 export const ManagedControllerSubmitInputV1Schema = lazyZodSchema(() => z.strictObject({ ...current(),
   credentials: mini.optional(RetainedManagedCredentialSelectionsV1Schema),
+  // Only a signed controller can say its sealed Preset starts a guest it will enroll.
+  controllerGuestEnrollment: z.optional(z.literal(true)),
   presetContent: z.optional(ManagedControllerPresetContentV1Schema),
   replacesPresetContentDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
 }).check(z.refine(input => input.replacesPresetContentDigest === undefined || input.presetContent !== undefined)));

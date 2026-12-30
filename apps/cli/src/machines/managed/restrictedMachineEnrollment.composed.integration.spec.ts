@@ -60,6 +60,12 @@ import { enableAuthentication } from '../../../../server/sources/app/api/utils/e
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { readMachineIdsMadeForOneRunInTx } from '../../../../server/sources/app/machines/machineAccess';
 import { issueRestrictedControllerMachineEnrollmentInTx, issueRestrictedPlainMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '../../../../server/sources/app/machines/managed/restrictedControllerEnrollment';
+import { ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { reportManagedAcquire, submitManagedAcquire } from '../../../../server/sources/app/machines/managed/managedMutations';
+import { ManagedMachineError } from '../../../../server/sources/app/machines/managed/managedRows';
+import { ManagedMachineControllerError } from './acquire';
+import { getActivePrismaRuntime } from '../../../../server/sources/storage/prisma';
 import { registerPluginAvailabilityRoutes } from '../../../../server/sources/app/plugins/availability/routes';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
@@ -147,9 +153,8 @@ async function create(world: Setup, encryption: StoredCredentials['encryption'] 
   const readContext = () => inTx(async tx => await readRestrictedControllerEnrollmentInTx(tx,
     await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } }), requestId, origin));
   let registration: ManagedBootstrapRegistrationV1 | undefined;
-  const context = await readContext();
   runOn(controller);
-  const transport = await createReconcileAuthorityHarness({ custodianAccountId: accountId, installationKeys: guest.facts, enrollmentContext: context,
+  const transport = await createReconcileAuthorityHarness({ custodianAccountId: accountId, installationKeys: guest.facts, readEnrollmentContext: readContext,
     issue: async body => {
       const { restrictedEnrollment } = ManagedRestrictedEnrollmentActionV1Schema.parse(body);
       if (restrictedEnrollment.kind !== 'issue-machine' && restrictedEnrollment.kind !== 'issue-machine-plain') {
@@ -363,10 +368,81 @@ describe('creating a Restricted computer on an encrypted Account', () => {
     expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).admittedInput).toEqual({});
   });
 
+  it.each([
+    { pairing: 'missing', access: 'restricted', mode: 'e2ee', expectedCreates: 0, olderController: false },
+    { pairing: 'stale', access: 'restricted', mode: 'e2ee', expectedCreates: 0, olderController: false },
+    { pairing: 'current', access: 'restricted', mode: 'e2ee', expectedCreates: 1, olderController: false },
+    { pairing: 'missing', access: 'full', mode: 'e2ee', expectedCreates: 1, olderController: false },
+    { pairing: 'missing', access: 'restricted', mode: 'plain', expectedCreates: 1, olderController: false },
+    { pairing: 'missing', access: 'restricted', mode: 'e2ee', expectedCreates: 1, olderController: true },
+    { pairing: 'untrusted', access: 'restricted', mode: 'e2ee', expectedCreates: 0, olderController: false },
+    { pairing: 'lost-answer', access: 'restricted', mode: 'e2ee', expectedCreates: 0, olderController: false },
+  ] as const)('starts a new $access computer on a $mode Account with $pairing controller pairing ($expectedCreates native creates, older controller $olderController)',
+  async ({ pairing, access, mode, expectedCreates, olderController }) => {
+    const world = await setup(mode);
+    if (access === 'full') {
+      await db.account.update({ where: { id: world.accountId }, data: { cloudMachineDefaultAccess: 'full' } });
+    }
+    const storedPairing = pairing === 'missing' ? getActivePrismaRuntime().DbNull
+      : pairing === 'stale' ? await world.pairedAs(new Uint8Array(32).fill(18)) : world.pairing;
+    await db.machine.update({ where: { id: 'controller-1' }, data: { installationBinding: storedPairing,
+      ...(pairing === 'untrusted' ? { accessClass: 'restricted' as const } : {}),
+    } });
+    await db.managedMachine.update({ where: { id: managedId }, data: { allocation: 'unsubmitted' } });
+    runOn(world.controller);
+    let providerCreates = 0;
+    const transport = await createReconcileAuthorityHarness({
+      custodianAccountId: world.accountId, onAcquire: () => { providerCreates++; },
+    });
+    onTestFinished(() => transport.dispose());
+    const { resource: _resource, ...available } = transport.baseMachine;
+    const machine = { ...available, allocation: 'unsubmitted' as const };
+    const client: ReturnType<typeof transport.createClient> = {
+      ...transport.createClient(),
+      submit: async (_machine, _presetContent, _digest, controllerGuestEnrollment) => {
+        try {
+          const { submitted } = await submitManagedAcquire(ManagedControllerSubmitInputV1Schema.parse({
+            ...enrollment, ...(!olderController && controllerGuestEnrollment ? { controllerGuestEnrollment } : {}),
+          }));
+          if (pairing === 'lost-answer') throw new ManagedMachineControllerError('managed_controller_request_failed');
+          return { submitted, machine: { ...machine, allocation: 'may-exist' as const } };
+        } catch (error) {
+          if (error instanceof ManagedMachineError) throw new ManagedMachineControllerError(error.code, 409);
+          throw error;
+        }
+      },
+      row: async (path, body) => {
+        if (path !== 'report') return machine;
+        if (body === null || typeof body !== 'object' || !('result' in body)) throw new Error('Missing native result');
+        const result = AcquireResultV1Schema.parse(body.result);
+        const { machine: reported } = await reportManagedAcquire(ManagedControllerReportV1Schema.parse({
+          ...enrollment, result: projectManagedOpaquePresetAcquireResultV1(result),
+          presetContent: { t: 'plain', v: { v: 1, name: 'Test', nativeResult: result } },
+        }));
+        return { ...machine, allocation: reported.allocation };
+      },
+    };
+    const input = { ...transport.createInput(), credentials: { token: transport.custodianToken,
+      encryption: mode === 'plain' ? null : { type: 'dataKey' as const, publicKey: new Uint8Array(32),
+        machineKey: new Uint8Array(32), contentRoot: world.contentRoot } } };
+    const failure = await reconcileManagedMachine({ input, client, machine, action: MANAGED_ACQUIRE_ACTION_ID_V1,
+      options: { requestId, context: { surface: 'ui', authority: 'present_user',
+        externalActionExecutionAuthorization: transport.authorization, operationOwnerUpdate: { update: () => {} } } } })
+      .then(() => null, (error: unknown) => error);
+    expect(providerCreates).toBe(expectedCreates);
+    if (expectedCreates === 0) {
+      const code = pairing === 'lost-answer' ? 'managed_controller_request_failed'
+        : pairing === 'untrusted' ? 'no_trusted_machine_online' : 'controller_pairing_required';
+      expect(failure).toMatchObject({ code });
+      expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).allocation)
+        .toBe(pairing === 'lost-answer' ? 'may-exist' : 'confirmed-absent');
+    }
+  });
+
   it('a Restricted computer cannot create another one', async () => {
     const world = await setup();
     await db.machine.update({ where: { id: 'controller-1' }, data: { accessClass: 'restricted' } });
-    await expect(create(world)).rejects.toMatchObject({ code: 'no_trusted_machine_online' });
+    await expect(create(world)).resolves.toMatchObject({ registration: undefined, failure: { code: 'no_trusted_machine_online' } });
   });
 });
 

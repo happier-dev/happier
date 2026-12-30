@@ -1799,6 +1799,46 @@ function retainTeamMemberReviewedSnapshot(carrier: Awaited<ReturnType<typeof cre
 }
 
 describe('opaque managed preset admission', () => {
+    it('sends guest enrollment inside the signed submit of a sealed Preset and preserves Home’s typed refusal', async () => {
+        const homeId = 'srv_opaque_guest_submit';
+        const serverUrl = 'https://home.example';
+        const requestId = 'guest-create';
+        const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'managed-guest',
+            launch: machine.launch, allocation: 'unsubmitted', custodianAccountId: 'owner', personal: true });
+        const credentials = { token: carrier.token, encryption: { type: 'dataKey' as const,
+            machineKey: carrier.custodianKey, publicKey: carrier.custodianPublicKey } };
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(carrier.custodianPublicKey), updatedAt: 1 } });
+        const hydrator = createManagedPresetHydrator({ credentials, serverUrl });
+        const opened = await hydrator.open(carrier.admission.machine, carrier.admission.presetContent);
+        const native = nativeFixture({ credentialPurposes: [] });
+        const keys = tweetnacl.sign.keyPair();
+        const wire = originAuthorization(homeId, requestId);
+        const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = wire.binding;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...wire,
+            binding: { ...binding, accountEncryptionMode: 'e2ee' } });
+        const path = '/v1/machines/managed/controller/submit';
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+            expect(new URL(String(url)).pathname).toBe(path);
+            const signature = options?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+            if (typeof signature !== 'string') throw new Error('Missing signed controller submit');
+            expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                effectActionId: 'machines.managed.acquire', target: authorization.binding.target,
+                installationId: controller.installationId, requestId, method: 'POST', path, body,
+                publicKey: keys.publicKey, signature })).toBe(true);
+            const submit = ManagedControllerSubmitInputV1Schema.parse(body);
+            if (submit.controllerGuestEnrollment) return { status: 409, data: { code: 'controller_pairing_required' } };
+            return { status: 200, data: { submitted: true, machine: { ...carrier.admission.machine, allocation: 'may-exist' } } };
+        });
+        const client = createManagedMachineControllerClient({ ...accountInputs, homeId, serverUrl, token: carrier.token,
+            controller, credentials, runtimeRegistry: native.runtimeRegistry, externalActionMachineRequestPrivateKey: keys.secretKey }, {
+            requestId, context: { surface: 'cli', authority: 'present_user', externalActionExecutionAuthorization: authorization,
+                externalActionTarget: authorization.binding.target },
+        }, 'machines.managed.acquire', hydrator);
+        await expect(client.submit(opened, undefined, undefined, true)).rejects.toMatchObject({ code: 'controller_pairing_required', status: 409 });
+        await expect(client.submit(opened)).resolves.toMatchObject({ submitted: true, machine: { allocation: 'may-exist' } });
+    });
+
     it('binds opaque Workflow native custody to the reviewed child invocation while retaining the Run creation key', async () => {
         const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
         const { createWorkflowRunStorageTestkit } = await import('@/daemon/workflows/workflowRunStorage.testkit');

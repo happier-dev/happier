@@ -642,6 +642,14 @@ export async function reconcileManagedAcquisitionIdentity(params: ManagedMachine
         home: params.client, provisioner: native.contribution.definition }, machine, native.invoke);
 }
 
+function usesControllerGuestEnrollment(params: ManagedMachineReconciliationInput, machine: ManagedMachineFullV1,
+    provisioner: MachineProvisionerContributionV1): boolean {
+    return (provisioner.billing.location === 'cloud' || machine.enrollmentIdentity?.kind === 'guestProcess')
+        && params.options.context?.externalActionExecutionAuthorization?.binding.accountId === machine.custodianAccountId
+        && readManagedMachineRequesterEnrollmentAccountIdV1(machine) === undefined
+        && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+}
+
 export async function reconcileManagedMachine(params: ManagedMachineReconciliationInput): Promise<JsonValue | null> {
     params.client.assertConnection(params.machine);
     const retainedProvisioner = resolveRetainedMachineProvisioner(
@@ -674,7 +682,13 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
     }
     let native: ReturnType<typeof createManagedNativeInvocation>;
     const machine = await reconcileManagedMachineShared({ machine: params.machine, action: params.action,
-        requestId: params.options.requestId, signal: params.options.signal, home: params.client,
+        requestId: params.options.requestId, signal: params.options.signal,
+        home: { ...params.client, submit: async (machine, presetContent) => {
+            const controllerGuestEnrollment = params.input.credentials && !params.bootstrapRegistration
+                && !params.options.workflowEnrollmentCredentials
+                && usesControllerGuestEnrollment(params, machine, native.contribution.definition);
+            return await params.client.submit(machine, presetContent, undefined, controllerGuestEnrollment ? true : undefined);
+        } },
         ...(params.options.scheduledCreation ? { reportCreationRefusal: params.client.reportScheduledCreationRefusal } : {}),
         ...(params.signInAgain ? { signInAgain: true as const } : {}),
         acquisitionMode: params.machine.acquisitionMode ?? params.options.acquisitionMode,
@@ -897,10 +911,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
     try {
         const authorization = params.options.context?.externalActionExecutionAuthorization;
         const daemonAcquiredGuest = correlation.resource.origin === 'created'
-            && (contribution.definition.billing.location === 'cloud' || machine.enrollmentIdentity?.kind === 'guestProcess')
-            && authorization?.binding.accountId === machine.custodianAccountId
-            && readManagedMachineRequesterEnrollmentAccountIdV1(machine) === undefined
-            && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+            && usesControllerGuestEnrollment(params, machine, contribution.definition);
         const credentials = params.options.workflowEnrollmentCredentials ?? (daemonAcquiredGuest ? params.input.credentials : undefined);
         if (credentials && !bootstrapRegistration && !machine.enrolledMachineId) {
             const path = '/v1/machines/managed/controller/enrollment-context';

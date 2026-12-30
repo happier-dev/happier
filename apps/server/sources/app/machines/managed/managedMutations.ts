@@ -38,6 +38,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { NEVER_REPORTED_MACHINE, readQueuedUnassignedHostedRunIds } from './hostedPresetController';
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
 import { admitManagedWakeOriginInTx, bindPresetAcquiredMachineToAutomationRunInTx } from './managedWake';
+import { readRestrictedControllerEnrollmentInTx } from './restrictedControllerEnrollment';
 import { retireScheduledEnrollmentInTx } from './managedScheduledEnrollment';
 import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { canTakeManagedWakeInTx } from './managedWakeTakeover';
@@ -1314,15 +1315,38 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
     } : undefined);
 }
 
+function refusedManagedAcquireUpdate(row: StoredManagedMachine, code: string, requestAuthority: 'creation' | 'intent' = 'creation') {
+    const absent = { allocation: 'confirmed-absent' as const, cleanup: getActivePrismaRuntime().DbNull };
+    if (isStoredOpaquePresetMachine(row)) {
+        const { presetContentOverride: _override, ...admission } = readManagedAdmissionState(row.admittedInput);
+        return { ...absent, admittedInput: withoutHostedTeardownCopyDataKey(admission) };
+    }
+    if (requestAuthority === 'intent') return absent;
+    return { ...absent, admittedInput: { ...readManagedAdmissionState(row.admittedInput),
+        refusedStart: { errorCode: code, intentRevision: row.intentRevision } } };
+}
+
 /** Only the successful unsubmitted -> may-exist transition permits native acquisition. */
 export async function submitManagedAcquire(canonical: ManagedControllerSubmitInputV1, privateProvision?: PrivateProvisionBrokerOccurrenceV1) {
-    return await inManagedMachinePublicationTx(canonical, async (tx) => {
+    const outcome = await inManagedMachinePublicationTx(canonical, async (tx) => {
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority: 'creation' });
         const launch = canonical.presetContent === undefined ? undefined : replaceOpaquePresetContent(row, canonical.presetContent);
         const replacing = canonical.replacesPresetContentDigest !== undefined;
         if (replacing && (row.allocation !== 'may-exist' || launch === undefined
             || digestManagedControllerPresetContentV1(readManagedOpaquePresetContent(row).content) !== canonical.replacesPresetContentDigest)) {
             return { machine: projectManagedMachine(row), submitted: false };
+        }
+        // An older controller cannot classify a sealed Preset at submit. Its enrollment still uses the same Home check.
+        let refusal: ManagedMachineError | undefined;
+        if (row.allocation === 'unsubmitted' && canonical.controller
+            && readManagedEnrollmentAccountId(row) === row.custodianAccountId
+            && (!isStoredOpaquePresetMachine(row) || canonical.controllerGuestEnrollment)) {
+            try {
+                await readRestrictedControllerEnrollmentInTx(tx, row, canonical.requestId, canonical.controller, 'first-create');
+            } catch (error) {
+                if (!(error instanceof ManagedMachineError)) throw error;
+                refusal = error;
+            }
         }
         const { presetContentOverride: _override, ...admittedInput } = readManagedAdmissionState(row.admittedInput);
         // Admission already owns the exact account selections in row.launch.
@@ -1332,15 +1356,19 @@ export async function submitManagedAcquire(canonical: ManagedControllerSubmitInp
             allocation: replacing ? 'may-exist' : 'unsubmitted',
             // The controller can replace only the exact submission whose native effect was refused before allocation.
             ...(replacing ? { launch: { equals: readManagedJsonEqualityOperand(row.launch) } } : {}),
-        }, data: {
+            ...(refusal ? { admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } } : {}),
+        }, data: refusal ? refusedManagedAcquireUpdate(row, refusal.code) : {
             allocation: "may-exist",
             ...(launch === undefined ? {} : { launch, admittedInput }),
             ...(privateProvision ? { admittedInput: { ...admittedInput, privateProvisionBroker: privateProvision } } : {}),
         } });
         const current = changed.count ? await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }) : row;
         if (changed.count) await invalidateManagedMachineInTx(tx, current);
-        return { machine: projectManagedMachine(current), submitted: changed.count === 1 };
+        return refusal ?? { machine: projectManagedMachine(current), submitted: changed.count === 1 };
     });
+    // Commit the definite refusal before returning its original cause to the controller.
+    if (outcome instanceof ManagedMachineError) throw outcome;
+    return outcome;
 }
 
 /** Bound identity is saved before bootstrap, including an exact late cleanup identity. */
@@ -1452,11 +1480,10 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 creationState: row.creationState, allocation: row.allocation, launch: { equals: readManagedJsonEqualityOperand(row.launch) },
                 admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data: {
                 launch: replacementLaunch,
-                admittedInput: result.kind === "rejected" ? withoutHostedTeardownCopyDataKey(nextAdmission) : nextAdmission,
                 resource: getActivePrismaRuntime().DbNull,
                 nativeOperationRef: getActivePrismaRuntime().DbNull,
                 recovery: getActivePrismaRuntime().DbNull,
-                ...(result.kind === "rejected" ? { allocation: "confirmed-absent", cleanup: getActivePrismaRuntime().DbNull } : {}),
+                ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, result.code) : { admittedInput: nextAdmission }),
                 ...(canonical.observation ? { observation: canonical.observation } : {}),
             } });
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
@@ -1534,12 +1561,10 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             ...(refused ? { admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } } : {}),
         }, data: {
             ...factsUpdate,
-            ...(refused ? { admittedInput: { ...readManagedAdmissionState(row.admittedInput),
-                refusedStart: { errorCode: result.code, intentRevision: row.intentRevision } } } : {}),
             // The found handle answers an earlier unknown result.
             ...(result.kind === "pending" ? { nativeOperationRef: result.nativeOperationRef, recovery: getActivePrismaRuntime().DbNull } : {}),
             ...(result.kind === "unknown" ? { recovery: result.recovery } : {}),
-            ...(result.kind === "rejected" ? { allocation: "confirmed-absent", cleanup: getActivePrismaRuntime().DbNull } : {}),
+            ...(result.kind === "rejected" ? refusedManagedAcquireUpdate(row, result.code, requestAuthority) : {}),
             ...(canonical.observation ? { observation: canonical.observation } : {}),
         } });
         if (changed.count !== 1) throw new ManagedMachineError("intent_changed");

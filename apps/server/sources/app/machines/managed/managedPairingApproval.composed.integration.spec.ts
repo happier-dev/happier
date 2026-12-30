@@ -103,9 +103,12 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
 
     const sealMachineKey = (recipientPublicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
         dataKey: tweetnacl.randomBytes(32), recipientPublicKey, randomBytes: tweetnacl.randomBytes }));
+    type PairingController = Readonly<{ accountId: string; machineId: string; installationId: string; publicKey: Uint8Array }>;
+
     async function fixture(cloud = false, rootAuthKind: 'terminal' | 'account' = 'terminal', guestProcess = false, encrypted = false,
         starter?: 'app' | 'machine-account', cloudDefaultAccess: 'full' | 'restricted' = 'restricted',
-        controllerSignIn: 'terminal' | 'key-challenge' = 'terminal') {
+        controllerSignIn: 'terminal' | 'key-challenge' = 'terminal',
+        prepareController?: (controller: PairingController) => Promise<void>) {
         const content = encrypted ? tweetnacl.box.keyPair() : null;
         const contentBinding = content ? createSignedAccountContentBinding(content.publicKey) : null;
         const account = await db.account.create({ data: { encryptionMode: encrypted ? 'e2ee' : 'plain', ...contentBinding,
@@ -127,6 +130,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) }) } });
         const controller = { machineId: host.id, installationId: host.installationId! };
+        await prepareController?.({ ...controller, accountId: account.id, publicKey: keys.publicKey });
         const launch = defineProtocolObject({ image: defineProtocolString({ minLength: 1 }) }, { policy: "closed" });
         const native = defineProtocolObject({ id: defineProtocolString({ minLength: 1 }) }, { policy: "closed" });
         const roles = defineMachineProvisionerSchemas({ launch, resource: native });
@@ -746,7 +750,34 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
 
     it.each(['already Restricted', 'changed to Restricted after Start'] as const)('honors the current cloud access preference after the App Start (%s)', async preference => {
         const changed = preference === 'changed to Restricted after Start';
-        const f = await fixture(true, 'account', true, true, 'app', changed ? 'full' : 'restricted');
+        const seed = changed ? 18 : 17;
+        const pairController = async ({ publicKey, ...controller }: PairingController, mlDsa65Pk: string) => {
+            const xwing = await createXWingDraft11Recipient(randomBytes(32));
+            const approver = await signMachineInstallationBindingV1({
+                payload: { v: 1, homeId, ...controller,
+                    installationEd25519Pk: Buffer.from(publicKey).toString('base64url'),
+                    installationXWingPk: Buffer.from(xwing.publicKey).toString('base64url') },
+                // The rotated Account fixture uses seed + 12 for its replacement recovery key.
+                recoverySecret: new Uint8Array(32).fill(seed + 12), accountMlDsa65Pk: mlDsa65Pk, randomBytes,
+            });
+            if (!approver) throw new Error('Expected the rotated Account to pair its controller');
+            await db.machine.update({ where: { id: controller.machineId }, data: {
+                installationBinding: approver, installationXWingPublicKey: xwing.publicKey,
+            } });
+            return approver;
+        };
+        const setup: { early?: Awaited<ReturnType<typeof createRotatedE2eeAccount>> & {
+            approver: Awaited<ReturnType<typeof pairController>>;
+        } } = {};
+        const f = await fixture(true, 'account', true, true, 'app', changed ? 'full' : 'restricted', 'terminal',
+            changed ? undefined : async controller => {
+                const rotated = await createRotatedE2eeAccount({ existingAccountId: controller.accountId, seed });
+                const { pqSigningPublicKey } = await db.account.findUniqueOrThrow({
+                    where: { id: controller.accountId }, select: { pqSigningPublicKey: true },
+                });
+                if (!pqSigningPublicKey) throw new Error('Expected the current Account signing key');
+                setup.early = { ...rotated, approver: await pairController(controller, Buffer.from(pqSigningPublicKey).toString('base64url')) };
+            });
         if (changed) await db.account.update({ where: { id: f.account.id }, data: { cloudMachineDefaultAccess: 'restricted' } });
 
         const guest = await f.guest();
@@ -757,23 +788,15 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
 
         const accountId = f.account.id;
         const { managedId } = f.correlation;
-        const seed = changed ? 18 : 17;
-        const { rotatedRoot, currentRecipient } = await createRotatedE2eeAccount({ existingAccountId: accountId, seed });
+        const { rotatedRoot, currentRecipient } = setup.early ?? await createRotatedE2eeAccount({ existingAccountId: accountId, seed });
         const context = await f.signed(path, { ...f.correlation, restrictedEnrollment: { kind: 'prepare' } });
         expect(context.statusCode, context.body).toBe(200);
         const prepared = ManagedRestrictedEnrollmentContextV1Schema.parse(context.json());
         if (prepared.kind !== 'machine') throw new Error(`Expected Restricted machine enrollment, received ${prepared.kind}`);
         const { mlDsa65Pk } = prepared.accountBinding.binding;
-        const controllerInstallationXWing = await createXWingDraft11Recipient(randomBytes(32));
-        const approver = await signMachineInstallationBindingV1({
-            payload: { v: 1, homeId, accountId, ...f.correlation.controller,
-                installationEd25519Pk: Buffer.from(f.installationKeys.publicKey).toString('base64url'),
-                installationXWingPk: Buffer.from(controllerInstallationXWing.publicKey).toString('base64url') },
-            // The rotated Account fixture uses seed + 12 for its replacement recovery key.
-            recoverySecret: new Uint8Array(32).fill(seed + 12), accountMlDsa65Pk: mlDsa65Pk, randomBytes,
-        });
-        if (!approver) throw new Error('Expected the rotated Account to pair its controller');
-        await db.machine.update({ where: { id: f.host.id }, data: { installationBinding: approver } });
+        const approver = setup.early?.approver ?? await pairController({
+            accountId, ...f.correlation.controller, publicKey: f.installationKeys.publicKey,
+        }, mlDsa65Pk);
 
         const installationId = randomUUID();
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });

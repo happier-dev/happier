@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema, type ManagedRestrictedEnrollmentContextV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { MachineInstallationBindingV1, MachineInstallationBindingV2, MachineInstallationBindingV3, MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
@@ -10,7 +10,7 @@ import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx, revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
-import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readCurrentAccountPqBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, readManagedBrokerRental, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
 import { isHomeProvidedMachine, isStoredOpaquePresetMachine } from './managedMachineProjection';
@@ -63,9 +63,16 @@ export async function readManagedEnrollmentAccessInTx(tx: Tx, origin: StoredMana
             || admission?.controllerFullEnrollment === true) };
 }
 
+type ControllerInstallation = Readonly<{ machineId: string; installationId: string }>;
+type EnrollmentContext = z.infer<typeof ManagedRestrictedEnrollmentContextV1Schema>;
+
 /** This private lookup follows the already authenticated and validated controller enrollment origin. */
+export function readRestrictedControllerEnrollmentInTx(tx: Tx, row: StoredManagedMachine, requestId: string,
+    controller: ControllerInstallation): Promise<EnrollmentContext>;
+export function readRestrictedControllerEnrollmentInTx(tx: Tx, row: StoredManagedMachine, requestId: string,
+    controller: ControllerInstallation, phase: 'first-create'): Promise<EnrollmentContext | undefined>;
 export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: StoredManagedMachine, requestId: string,
-    controller: Readonly<{ machineId: string; installationId: string }>) {
+    controller: ControllerInstallation, phase?: 'first-create'): Promise<EnrollmentContext | undefined> {
     if (row.admittedActionRequestId !== requestId || readManagedEnrollmentAccountId(row) !== row.custodianAccountId
         || (row.controllerMachineId !== null && (row.controllerMachineId !== controller.machineId
             || row.controllerInstallationId !== controller.installationId))) {
@@ -75,20 +82,31 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
     const current = await readArmedWorkflowStartForRunInTx(tx, {
         accountId, runId: requestId, placedTarget: row,
     });
+    // Runs bring their own delegation to enrollment. First create only needs the present controller's pairing.
+    if (phase === 'first-create' && current.status !== 'no_run') return undefined;
     if (current.status === 'automation_rearm_required') throw new ManagedMachineError(current.status);
 
     const access = await readManagedEnrollmentAccessInTx(tx, row);
-    if (access.accessClass === 'full') return { kind: 'full' as const };
-    const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
+    if (access.accessClass === 'full') return { kind: 'full' };
     if (current.status === 'no_run') {
+        const { encryptionMode } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } });
+        if (phase === 'first-create' && encryptionMode === 'plain') return undefined;
         if (!await hasFullControllerInTx(tx, accountId, controller.machineId, controller.installationId)) {
             throw new ManagedMachineError('no_trusted_machine_online');
         }
-        const { encryptionMode } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } });
-        if (encryptionMode === 'plain') return { kind: 'machine-plain' as const };
+        if (encryptionMode === 'plain') return { kind: 'machine-plain' };
+        if (phase === 'first-create') {
+            const recipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId], { ...controller, accountId })).get(accountId);
+            if (recipient?.installation?.v !== 1 || recipient.installation.homeId !== row.homeId) {
+                throw new ManagedMachineError('controller_pairing_required');
+            }
+            return { kind: 'machine', accountBinding: recipient.signedXWingRecipient };
+        }
+        const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
         if (!accountBinding) throw new ManagedMachineError('controller_pairing_required');
-        return { kind: 'machine' as const, accountBinding: accountBinding.proof };
+        return { kind: 'machine', accountBinding: accountBinding.proof };
     }
+    const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
     if (current.status !== 'available' || !accountBinding) throw new ManagedMachineError('automation_rearm_required');
     return { kind: 'restricted' as const, grant: current.grant,
         accountBinding: accountBinding.proof, frozenInputs: current.frozenInputs };

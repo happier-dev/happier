@@ -28,6 +28,8 @@ import type { ManagedMachineControllerClient } from './acquire';
 type HarnessOptions = Readonly<{
     custodianAccountId?: string;
     enrollmentContext?: unknown;
+    readEnrollmentContext?: () => Promise<unknown>;
+    onAcquire?: () => void;
     installationKeys?: unknown;
     issue?: (body: unknown) => Promise<unknown>;
     requesterAccountId?: string;
@@ -74,7 +76,9 @@ export async function createReconcileAuthorityHarness(options: HarnessOptions = 
     };
     let authenticated = false;
     let running = false;
-    const nativeResults: Record<string, unknown> = {};
+    const nativeResults: Record<string, unknown> = options.onAcquire
+        ? { acquire: { kind: 'rejected', code: 'provider_unavailable' } }
+        : {};
     const execGuestCommand = (command: string): string => {
         if (command.includes('installation-public-key')) return JSON.stringify(options.installationKeys) + '\n';
         if (command.includes('command -v loginctl')) return 'linger_not_applicable\n';
@@ -161,6 +165,7 @@ export async function createReconcileAuthorityHarness(options: HarnessOptions = 
         supportedIntents: ['start', 'stop', 'delete'],
         nativeRoleResults: nativeResults,
         onNativeRole: async (role, body) => {
+            if (role === 'acquire') options.onAcquire?.();
             if (role !== 'exec') return;
             const argv = isRecord(body) && Array.isArray(body.argv) ? body.argv : [];
             const command = typeof argv[2] === 'string' ? argv[2] : '';
@@ -346,7 +351,7 @@ export async function createReconcileAuthorityHarness(options: HarnessOptions = 
                     return schema.parse(await options.issue(body));
                 }
                 expect(body).toHaveProperty('restrictedEnrollment', { kind: 'prepare' });
-                return schema.parse(options.enrollmentContext ?? { kind: 'full' });
+                return schema.parse(await options.readEnrollmentContext?.() ?? options.enrollmentContext ?? { kind: 'full' });
             }
             if (onReportPost) return schema.parse(onReportPost(path));
             throw new Error(`Unexpected controller post: ${path}`);

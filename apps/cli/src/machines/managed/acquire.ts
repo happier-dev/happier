@@ -725,10 +725,12 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
     }
     // Opaque rows are structural at Home; every claimed effect continues from the locally opened row.
     async function submitIdentity(machine: ManagedMachineFullV1, kind: 'acquire' | 'rebuild' | 'intent',
-        presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1, replacesPresetContentDigest?: string) {
+        presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1,
+        replacesPresetContentDigest?: string, controllerGuestEnrollment?: true) {
         const provider = resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch);
         const path = kind === 'acquire' ? 'submit' : 'submit-intent';
         const send = () => post(`/v1/machines/managed/controller/${path}`, { ...correlation(machine),
+            ...(controllerGuestEnrollment && hydrator.isOpaque(machine) ? { controllerGuestEnrollment } : {}),
             ...(presetContent === undefined ? {} : { presetContent }),
             ...(replacesPresetContentDigest === undefined ? {} : { replacesPresetContentDigest }) }, ManagedControllerSubmitOutputV1Schema);
         const response = kind === 'intent' && machine.desired === 'delete' ? await submitDelete(send) : await send();
@@ -812,7 +814,9 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
         },
         setHomeOperationRetry(lifetime?: HomeOperationRetry) { homeRetry = lifetime; },
         async submit(machine: ManagedMachineFullV1, presetContent?: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedControllerPresetContentV1,
-            replacesPresetContentDigest?: string) { return await submitIdentity(machine, 'acquire', presetContent, replacesPresetContentDigest); },
+            replacesPresetContentDigest?: string, controllerGuestEnrollment?: true) {
+            return await submitIdentity(machine, 'acquire', presetContent, replacesPresetContentDigest, controllerGuestEnrollment);
+        },
         async submitIntent(machine: ManagedMachineFullV1) { return await submitIdentity(machine, machine.desired === 'rebuild' ? 'rebuild' : 'intent'); },
         /** Capture the admitted paid handle immediately before its safe native reconciliation. */
         async preparePendingAcquireBoundReport(machine: ManagedMachineFullV1) {

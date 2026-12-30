@@ -21052,6 +21052,14 @@ The existing GET/PUT contract continues to store the current Account choice.
 That choice affects eligible newly enrolled cloud Machines. Existing Machine
 access classes and Team grants are unchanged.
 
+For an opaque Preset in unreleased 0.3, the signed controller submit can carry
+`controllerGuestEnrollment` to request the Home's pairing check before the
+native create. Older controllers omit it and still pass the pairing check
+before enrollment token issuance. Earlier strict development Homes need the matching
+reader for submissions carrying the new fact. This managed-controller route
+has no supported 0.2 reader. The pairing and stored allocation formats are
+unchanged.
+
 ## Migration history
 
 Migration source has a stricter authoring boundary than ordinary internal code:
