@@ -144,7 +144,7 @@ function MachineChecksAndResponses(props: Readonly<{
     title: string;
     line: string;
     online: boolean | null;
-    /** How the Home's watch goes; null while the Machine looks after itself, or an older Home doesn't say. */
+    /** How the Home's watch goes; null while the Machine looks after itself, or the Home hasn't answered yet. */
     caretaking: MachineCaretakingRead | null;
     /** The Home that looks after the Machine; null while the Machine looks after itself. */
     homeName: string | null;

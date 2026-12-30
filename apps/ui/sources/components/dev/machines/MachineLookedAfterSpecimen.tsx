@@ -29,7 +29,6 @@ const STATES: Readonly<Record<string, LookedAfterState>> = {
     down: { online: false, read: now => said(now, 12_000, 3 * MINUTE, true) },
     'down-long': { online: false, read: now => said(now, 157 * MINUTE, 160 * MINUTE, true) },
     'down-not-told': { online: false, read: now => said(now, 12_000, 3 * MINUTE, false) },
-    'older-home': { online: true, read: () => null },
 };
 export const MACHINE_LOOKED_AFTER_STATES = Object.keys(STATES);
 
