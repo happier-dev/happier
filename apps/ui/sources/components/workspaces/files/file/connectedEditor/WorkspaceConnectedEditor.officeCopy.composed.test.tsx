@@ -180,3 +180,24 @@ it('leaves the copy unmade and the draft unopened while approval is needed', asy
     expect(push).not.toHaveBeenCalled();
     expect(machineRpc).not.toHaveBeenCalled();
 }, 30_000);
+
+it('keeps the Share window, busy, until the share window that follows has read the copy', async () => {
+    const { screen, scope, artifactStore } = await openFolderPage();
+    await screen.pressByTestIdAsync('office-computer-choice-cancel');
+    const { Modal } = await import('@/modal');
+    const { SaveFileAsArtifactDialog } = await import('../SaveFileAsArtifactDialog');
+    const nextWindow = createDeferred<void>();
+    const onOpenArtifact = vi.fn(() => nextWindow.promise);
+    await act(async () => { Modal.show({ component: SaveFileAsArtifactDialog, props: { share: true, sourceFacts: '', onOpenArtifact,
+        source: { scope, sourceSessionId: null, sourceWorkspace: { machineId: 'shop', rootPath: '/shop' }, filePath,
+            expectedSha256: opened.sha256, mime, openedEdition: opened } } }); });
+    const dialog = 'save-as-artifact-dialog', next = 'save-as-artifact-save';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(next)?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync(next);
+    await waitForHomeGovernance(() => expect(onOpenArtifact).toHaveBeenCalledWith(artifactStore.list()[0]?.id));
+    await act(async () => {});
+    expect(screen.findByTestId(dialog)).not.toBeNull();
+    expect(screen.findByTestId(next)?.props.disabled).toBe(true);
+    await act(async () => { nextWindow.resolve(); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId(dialog)).toBeNull());
+}, 30_000);

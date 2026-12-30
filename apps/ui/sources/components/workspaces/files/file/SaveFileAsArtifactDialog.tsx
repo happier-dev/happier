@@ -24,7 +24,7 @@ export type SaveFileAsArtifactDialogProps = CustomModalInjectedProps & Readonly<
     /** Where the copy comes from, in one quiet line ("docs › specs · 1.8 MB · from MacBook Pro"). */
     sourceFacts: string;
     /** Opens the created Artifact. */
-    onOpenArtifact?: (artifactId: string) => void;
+    onOpenArtifact?: (artifactId: string) => void | Promise<void>;
     onOpenLatest?: () => void;
     /** The copy is kept to be shared: the window says so, and the share window that follows asks who gets it. */
     share?: boolean;
@@ -57,12 +57,17 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
     // Once the copy exists it can be opened, even when sharing it with the Team then failed or waits for approval.
     const savedId = model.receipt?.artifactId ?? null;
     const close = () => { model.dismiss(); props.onClose(); };
+    const [sharing, setSharing] = React.useState(false);
+    const openKept = async (artifactId: string) => {
+        if (!props.onOpenArtifact) return;
+        if (!props.share) { props.onClose(); void props.onOpenArtifact(artifactId); return; }
+        // The share window reads the kept copy first. This one stays, busy, until that one stands.
+        setSharing(true);
+        try { await props.onOpenArtifact(artifactId); } finally { props.onClose(); }
+    };
     const submit = async () => {
         const artifactId = await model.submit();
-        if (artifactId && props.onOpenArtifact) {
-            props.onClose();
-            props.onOpenArtifact(artifactId);
-        }
+        if (artifactId) await openKept(artifactId);
     };
     // Who can see it: the source's Team when it has one. While that is read the choice keeps its place with
     // Only you; when it can't be read the copy stays private and the line says why (never a guessed Team).
@@ -90,11 +95,11 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
                 <View style={styles.footer}>
                     {statusLine ? <Text testID="save-as-artifact-status" style={[styles.status, status.kind === 'failed' ? { color: theme.colors.state.danger.textForeground } : null]}>{statusLine}</Text> : null}
                     <RoundButton testID="save-as-artifact-cancel" display="inverted" title={t('common.cancel')} onPress={close} />
-                    {savedId && props.onOpenArtifact ? (
+                    {savedId && props.onOpenArtifact && !sharing ? (
                         // The copy exists: Open it; when only sharing failed, sharing again is the one primary.
                         <RoundButton testID="save-as-artifact-open" title={t('files.pane.page.artifactOpen')}
                             display={shareFailed ? 'inverted' : undefined}
-                            onPress={() => { props.onClose(); props.onOpenArtifact?.(savedId); }} />
+                            onPress={() => { void openKept(savedId); }} />
                     ) : null}
                     {model.sourceChanged ? (props.onOpenLatest ? (
                         <RoundButton testID="save-as-artifact-open-latest" title={t('files.pane.page.artifactOpenLatest')}
@@ -102,9 +107,9 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
                     ) : null) : shareFailed ? (
                         <RoundButton testID="save-as-artifact-retry-share" title={t('common.retry')}
                             disabled={!model.canSubmit} loading={model.busy} onPress={() => { void submit(); }} />
-                    ) : savedId && props.onOpenArtifact ? null : (
+                    ) : savedId && props.onOpenArtifact && !sharing ? null : (
                         <RoundButton testID="save-as-artifact-save" title={t(props.share ? 'common.continue' : 'files.pane.page.artifactSave')}
-                            disabled={!model.canSubmit} loading={model.busy} onPress={() => { void submit(); }} />
+                            disabled={!model.canSubmit || sharing} loading={model.busy || sharing} onPress={() => { void submit(); }} />
                     )}
                 </View>
             )}

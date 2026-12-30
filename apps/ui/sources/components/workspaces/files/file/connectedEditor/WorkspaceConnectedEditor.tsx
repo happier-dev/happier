@@ -11,6 +11,7 @@ import {
     readMountedWorkspaceFileViewerLaunch,
     type PluginSurfaceOpenableContentBinding,
 } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import { PluginSurfaceCompanionContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { resolvePluginSurfaceTarget, usePluginSurfaceProjectContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import type { WorkspaceFileOpenableContentViewerHost } from '@/components/workspaces/files/details/WorkspaceFileDetailsView';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -127,7 +128,9 @@ export function WorkspaceConnectedEditor(props: Readonly<{
         : <OfficeComputerAwayLine computer={reachability.machineName} />;
     const ordinary = (notice: React.ReactNode) => render.frame(
         <>{chrome.header(reviews, savedAt)}{awayLine}{notice}</>,
-        waits ? <OfficeComputerAwayState reachability={reachability} /> : render.viewer(undefined, String(viewerEpoch), true),
+        waits ? <OfficeComputerAwayState reachability={reachability} />
+            // The line above says it for the file; the viewer doesn't say it again.
+            : <PluginSurfaceCompanionContext.Provider value={awayLine !== null}>{render.viewer(undefined, String(viewerEpoch), true)}</PluginSurfaceCompanionContext.Provider>,
     );
     const recoveryNotice = recover.error && <ConnectedEditorNewsLine news={{ kind: 'notSaved' }}
         onTryAgain={() => {}} onDownload={chrome.download} />;

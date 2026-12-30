@@ -153,6 +153,7 @@ export function SurfaceFreshnessLine(props: Readonly<{
                     const testID = action.testID ?? (props.testID ? `${props.testID}-action${index === 0 ? '' : `-${index}`}` : undefined);
                     return action.look === 'button' ? (
                     <RoundButton key={testID ?? action.label} testID={testID} size="small" display="secondary" title={action.label}
+                        style={{ backgroundColor: theme.colors.surface.base }}
                         disabled={action.disabled} loading={action.busy} onPress={action.onPress} />
                     ) : (
                     <HappierPressable

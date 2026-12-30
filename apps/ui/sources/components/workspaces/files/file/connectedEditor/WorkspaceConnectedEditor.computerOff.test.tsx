@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { View } from 'react-native';
 
+import { PluginSurfaceCompanionContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import type { OpenedWorkspaceFileEdition, PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -33,7 +34,7 @@ async function mount(opened: OpenedWorkspaceFileEdition | null) {
     const mounts = vi.fn();
     function Viewer() {
         React.useEffect(() => { mounts(); }, []);
-        return <View testID="viewer" />;
+        return <View testID="viewer" accessibilityLabel={React.useContext(PluginSurfaceCompanionContext) ? 'quiet' : 'speaks for itself'} />;
     }
     const binding: PluginSurfaceOpenableContentBinding = {
         ref: { kind: 'workspaceFile', handle: 'workspace_file' },
@@ -55,9 +56,11 @@ it('keeps the same open viewer while its computer is off and when it comes back'
         await act(async () => { await presence(false); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('office-computer-off')).toBeTruthy());
         expect(screen.findByTestId('office-choose-computer')).toBeNull();
+        // The page's one line is enough: the viewer below adds no second one.
+        expect(screen.findByTestId('viewer')?.props.accessibilityLabel).toBe('quiet');
         await act(async () => { await presence(true); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('office-computer-off')).toBeNull());
-        expect(screen.findByTestId('viewer')).toBeTruthy();
+        expect(screen.findByTestId('viewer')?.props.accessibilityLabel).toBe('speaks for itself');
         expect(mounts).toHaveBeenCalledTimes(1);
     } finally {
         await screen.unmount();
