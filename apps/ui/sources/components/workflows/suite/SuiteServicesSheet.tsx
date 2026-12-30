@@ -28,44 +28,51 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { RecordingFileField, showSuiteAnswersSheet, useSuiteRecording, useSuiteService, writeSuiteService } from './SuiteAnswersSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
-import { describeServiceRun } from './suiteStartingStatePresentation';
+import { describeLaunch, launchNeeds, showSuiteServiceLaunchSheet, useSuiteLaunchChoices, type SuiteLaunchChoices, type SuiteLaunchMode } from './SuiteServiceLaunchSheet';
+import { anyLaunchRefusal, describeServiceRun } from './suiteStartingStatePresentation';
 import type { SuiteAnswerRecording } from './useSuiteAnswerRecording';
 
-const MODES = ['passThrough', 'answers', 'block'] as const satisfies readonly BrowserRequestServiceV1['mode'][];
+const MODES = ['passThrough', 'test', 'answers', 'caught', 'block'] as const satisfies readonly (BrowserRequestServiceV1['mode'] | SuiteLaunchMode)[];
+type Mode = (typeof MODES)[number];
 const MODE_MENU_PX = 346;
-const modeWords = (mode: BrowserRequestServiceV1['mode']) => mode === 'passThrough' ? { title: t('workflowSuites.start.live'), subtitle: t('workflowSuites.start.liveNote') }
+const modeWords = (mode: Mode) => mode === 'passThrough' ? { title: t('workflowSuites.start.live'), subtitle: t('workflowSuites.start.liveNote') }
     : mode === 'answers' ? { title: t('workflowSuites.start.faked'), subtitle: t('workflowSuites.start.fakedNote') }
-        : { title: t('workflowSuites.start.blocked'), subtitle: t('workflowSuites.start.blockedNote') };
+        : mode === 'test' ? { title: t('workflowSuites.start.test'), subtitle: t('workflowSuites.start.testNote') }
+            : mode === 'caught' ? { title: t('workflowSuites.start.caught'), subtitle: t('workflowSuites.start.caughtNote') }
+                : { title: t('workflowSuites.start.blocked'), subtitle: t('workflowSuites.start.blockedNote') };
 
 /** The host a person knows the service by; an unusual scheme stays in sight. */
 const shownAddress = (origins: readonly string[]) => origins.map(origin => origin.replace(/^https:\/\//u, '')).join(', ');
 
 const readWhole = (recording: SuiteAnswerRecording) => recording;
 
-function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; editable: boolean; first: boolean }>): React.ReactElement | null {
+function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; editable: boolean; first: boolean; choices: SuiteLaunchChoices }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const phone = useDeviceType() === 'phone';
     const service = useSuiteService(props.draftStore, props.serviceId);
     const suiteName = useWorkflowEditorSelector(props.draftStore, readSuiteName);
     const recording = useWorkflowEditorSelector(props.recording, readWhole);
+    const refused = useWorkflowEditorSelector(props.draftStore, anyLaunchRefusal);
     const saved = useSuiteRecording(props.sources, service, recording.savedBy);
     if (service === null) return null;
     const testID = `${props.testID}-service:${service.id}`;
+    const chosen: Mode = service.launch?.mode ?? service.mode;
     const withoutAnswers = service.mode === 'answers' && !service.recordingFile && !service.answers?.length;
     const active = recording.active?.serviceId === service.id ? recording.active : null;
     const unsaved = recording.unsaved?.serviceId === service.id && service.mode === 'answers' ? recording.unsaved.reason : null;
     const records = withoutAnswers && props.editable ? recording.record : null;
-    const said = saved.error ?? (records ? t('workflowSuites.start.notRecorded') : describeServiceRun(service, saved.recording));
+    const said = saved.error ?? (records ? t('workflowSuites.start.notRecorded') : service.launch ? describeLaunch(service.launch, props.choices) : describeServiceRun(service, saved.recording));
     const choose = (id: string) => {
         if (id === 'remove') return writeSuiteService(props, service.id, null);
         const mode = MODES.find(known => known === id);
         if (!mode) return;
-        const { unanswered: _previous, ...rest } = service;
+        if (mode === 'test' || mode === 'caught') return showSuiteServiceLaunchSheet({ ...props, testID: `${testID}-${mode}` }, service, mode);
+        const { unanswered: _previous, launch: _launch, ...rest } = service;
         // The answers stay with the service, so choosing it back brings them back.
-        writeSuiteService(props, service.id, mode === 'answers' ? { ...service, mode } : { ...rest, mode });
+        writeSuiteService(props, service.id, mode === 'answers' && !service.launch ? { ...service, mode } : { ...rest, mode });
     };
-    const words = modeWords(service.mode).title;
+    const words = modeWords(chosen).title;
     return (
         <View testID={testID} style={[styles.row, phone ? styles.rowPhone : null, props.first ? null : styles.ruled]}>
             <View style={styles.what}>
@@ -97,9 +104,13 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
             </View>
             {!props.editable ? <Text variant="body" style={styles.mode}>{words}</Text> : (
                 <View style={phone ? styles.modePhone : styles.mode}>
-                    <DropdownMenu testID={`${testID}-mode-menu`} open={open} onOpenChange={setOpen} selectedId={service.mode} separateCategories matchTriggerWidth={false} minWidth={MODE_MENU_PX} maxWidthCap={MODE_MENU_PX} popoverAnchorAlign="end"
+                    <DropdownMenu testID={`${testID}-mode-menu`} open={open} onOpenChange={setOpen} selectedId={chosen} separateCategories matchTriggerWidth={false} minWidth={MODE_MENU_PX} maxWidthCap={MODE_MENU_PX} popoverAnchorAlign="end"
                         popoverPhonePresentation="sheet" popoverAccessibilityLabel={service.name}
-                        items={[...MODES.map(mode => ({ id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode', checked: mode === service.mode })),
+                        items={[...MODES.map(mode => {
+                            // What can't work for this service stays in the list, with what it needs.
+                            const needs = mode === 'test' || mode === 'caught' ? refused ?? launchNeeds(props, service, mode, props.choices) : null;
+                            return { id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode', checked: mode === chosen, ...(needs === null ? {} : { subtitle: needs, disabled: mode !== chosen }) };
+                        }),
                             { id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'remove' }]}
                         onSelect={choose}
                         trigger={({ toggle }) => (
@@ -165,6 +176,7 @@ function ServicesSheet(props: ServicesSheetProps): React.ReactElement {
     const { onClose, testID } = props;
     const idsJson = useWorkflowEditorSelector(props.draftStore, readServiceIds);
     const ids = React.useMemo(() => JSON.parse(idsJson) as readonly string[], [idsJson]);
+    const choices = useSuiteLaunchChoices(props.sources);
     const [adding, setAdding] = React.useState(false);
     const target: SuiteSheetTarget = { draftStore: props.draftStore, onChange: props.onChange, sources: props.sources, recording: props.recording, testID };
     const footer = React.useMemo(() => (
@@ -176,7 +188,7 @@ function ServicesSheet(props: ServicesSheetProps): React.ReactElement {
                 <SurfaceStateCard testID={`${testID}-empty`} kind="empty" size="line" title={t('workflowSuites.start.noOutside')} reason={t('workflowSuites.start.noOutsideNote')} />
             )}
             <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
-                {ids.map((id, index) => <ServiceRow key={id} {...target} serviceId={id} editable={props.editable} first={index === 0} />)}
+                {ids.map((id, index) => <ServiceRow key={id} {...target} serviceId={id} editable={props.editable} first={index === 0} choices={choices} />)}
                 {!props.editable ? null : adding ? <NewService {...target} onDone={() => setAdding(false)} />
                     : <ItemAddRow testID={`${testID}-add`} title={t('workflowSuites.start.newService')} onPress={() => setAdding(true)} />}
             </ItemGroup>

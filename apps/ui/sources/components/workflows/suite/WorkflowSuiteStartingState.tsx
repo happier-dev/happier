@@ -21,7 +21,7 @@ import { showSuiteServicesSheet } from './SuiteServicesSheet';
 import type { SuiteSheetTarget } from './SuiteSheet';
 import { SuiteStartingStateLine, SuiteStartingStateValue } from './SuiteStartingStateLine';
 import { SuiteAddMenu, SuiteDataMenu, SuiteSignInMenu, useSuiteSignIns } from './SuiteStartingStateMenus';
-import { describeServices, describeTestData, momentLabel, branchRefusal, readSuiteOffers } from './suiteStartingStatePresentation';
+import { asksForApp, describeServices, describeTestData, momentLabel, branchRefusal, readSuiteOffers } from './suiteStartingStatePresentation';
 import type { SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteStartingStateSources } from './useSuiteStartingStateSources';
 import { useSuiteAnswerRecording, type SuiteAnswerRecording, type SuiteAnswerRuns } from './useSuiteAnswerRecording';
@@ -51,7 +51,7 @@ export type WorkflowSuiteStartingStateProps = Readonly<{
 
 /** What every run of a suite starts from, in its own live reads of the place it runs in. */
 export function WorkflowSuiteStartingState(props: WorkflowSuiteStartingStateProps): React.ReactElement {
-    const databases = useWorkflowEditorSelector(props.draftStore, draft => branchRefusal(draft).kind === 'updated');
+    const databases = useWorkflowEditorSelector(props.draftStore, draft => { const branch = branchRefusal(draft); return branch.kind === 'updated' || asksForApp(branch); });
     const sources = useSuiteStartingStateSources(props.place ?? null, props.accountLifetime, databases && props.editable);
     const testStepCounts = useSuiteTestStepCounts(props.draftStore, props.accountLifetime);
     const answerRuns = useSuiteAnswerRuns(props.suiteId ?? null, props.place ?? null, props.accountLifetime);

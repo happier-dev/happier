@@ -49,6 +49,20 @@ const DATABASE = { environmentId: literal('qa'), targetLinkId: literal('ledger-d
 const BRANCH_SETUP = setup(action('create-db', 'happier.deploy.neon/actions/branches-create', DATABASE), script('seed', 'db:seed', result('create-db', 'environmentBindings')), app(result('create-db', 'environmentBindings')));
 const BRANCH_END = [action('remove-db', 'happier.deploy.neon/actions/branches-delete', { ...DATABASE, correlation: result('setup', 'create-db', 'correlation'), branchId: result('setup', 'create-db', 'branchId') })];
 const LOST_FILE = '.happier/recordings/lost.har';
+const MAILBOX = `project-service:${'a'.repeat(64)}`;
+const DB = `project-service:${'b'.repeat(64)}`;
+const STRIPE = { id: 'stripe', name: 'Stripe', origins: ['https://api.stripe.com'] };
+const EMAIL = { id: 'email', name: 'Email', origins: ['https://api.postmarkapp.com'] };
+/** The services of the lab's sheet; what the app is given for two of them stands in the step that starts it. */
+const outsideOf = (given: boolean) => action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
+    { ...STRIPE, mode: 'passThrough' }, { ...EMAIL, mode: given ? 'block' : 'passThrough' },
+    { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers', recordingFile: '.happier/recordings/checkout.har' },
+    { id: 'sentry', name: 'Sentry', origins: ['https://ingest.sentry.io'], mode: 'block' },
+    { id: 'rates', name: 'Exchange rates', origins: ['https://api.frankfurter.app'], mode: 'passThrough' },
+] }) });
+const givenApp: WorkflowBlock = action('shop-web', 'localServices.launcher.start', { machineId: literal('mac'), workspace, targetId: literal('project-service:shop'),
+    outsideServiceVariables: literal({ stripe: 'STRIPE_SECRET_KEY', email: 'SMTP_URL' }), testSecrets: literal({ v: 1, bindings: { STRIPE_SECRET_KEY: { ref: 'stripe-test' } } }),
+    testInbox: literal({ serviceId: MAILBOX, variable: 'SMTP_URL' }) }, 'shop-web');
 type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; end?: readonly WorkflowBlock[]; answers?: SuiteAnswerRun }>;
 const tests = TESTS.map((name, index) => test(`t${index}`, name));
 /** Google Maps waits for its answers; `state` and `recording` say how far the Run that records them is. */
@@ -75,6 +89,10 @@ const SCENES = {
     oneTest: { blocks: [setup(app()), tests[0]!,
         { kind: 'group', id: 'own', body: [{ ...setup(script('fill', 'basket:fill'), script('coupon', 'coupons:add')), id: 'own-setup' }, test('own-test', 'Checkout with a saved card, a coupon and a second delivery address')], always: [script('empty', 'basket:clear')] },
         { kind: 'group', id: 'refund', body: [test('refund-test', 'Refund')], always: [script('undo', 'refunds:clear')] }, ...tests.slice(1)], end: [script('stop', 'services:stop')] },
+    given: { blocks: [setup(script('seed', 'db:reset'), givenApp, outsideOf(true), browser('accountant')), ...tests] },
+    givenYet: { blocks: [setup(script('seed', 'db:reset'), app(), outsideOf(false), browser('accountant')), ...tests] },
+    givenAsk: { blocks: [setup(script('seed', 'db:reset'), action('worker', 'localServices.launcher.start', { machineId: literal('mac'), workspace, targetId: literal('project-service:worker') }, 'shop-worker'), app(), outsideOf(false), browser('accountant')), ...tests] },
+    givenNoApp: { blocks: [setup(outsideOf(false), browser('accountant')), ...tests] },
     record: recording('queued', undefined),
     recordOn: recording('running', { status: 'recording', count: 4 }),
     recordStopped: unsaved('cancelled', 'browser_har_run_did_not_pass'),
@@ -103,6 +121,9 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
         { id: 'web', name: 'shop-web', command: 'pnpm dev', input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } },
         { id: 'mail', name: 'mailpit', command: 'docker compose up mailpit', input: { machineId: literal('mac'), workspace, targetId: literal('project-service:mail') } },
     ],
+    readProjectVariables: async () => ({ secrets: ['STRIPE_SECRET_KEY', 'MAPS_KEY'], config: ['SMTP_URL', 'SITE_URL'] }),
+    readSavedSecrets: async () => [{ name: 'STRIPE_TEST_KEY', secret: { ref: 'stripe-test' } }, { name: 'Maps trial key', secret: { ref: 'maps-trial' } }],
+    readProjectServices: async () => [{ id: MAILBOX, name: 'Mailpit', command: 'docker compose up mailpit' }, { id: DB, name: 'postgres', command: 'docker compose up postgres' }],
     readServiceReadyUrl: async id => id === 'project-service:shop' ? 'http://localhost:5173/' : null,
     readSignIns: async () => [{ profileId: 'accountant', name: 'ledger-dev, accountant' }, { profileId: 'viewer', name: 'Viewer without rights' }],
     importSignIns: async ({ target, profile }) => {

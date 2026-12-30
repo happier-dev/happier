@@ -1,4 +1,5 @@
 import type { BrowserRequestServiceV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { LOCAL_SERVICE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -6,7 +7,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
     readSuiteCommand, readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, SUITE_BRANCH_PLATFORM, trySetSuiteTestData,
-    type SuiteMoment, type SuiteTestData, type SuiteTestDataWriteResult,
+    trySetSuiteOutsideServices, type SuiteMoment, type SuiteOutsideService, type SuiteOutsideServices, type SuiteOutsideServicesWriteResult, type SuiteTestData, type SuiteTestDataWriteResult,
 } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -32,8 +33,9 @@ export function describeTestData(data: SuiteTestData): SuiteValue | null {
     }
 }
 
-function describeService(service: BrowserRequestServiceV1): string {
+function describeService(service: SuiteOutsideService): string {
     const name = { name: service.name };
+    if (service.launch) return t(service.launch.mode === 'test' ? 'workflowSuites.start.isTest' : 'workflowSuites.start.isCaught', name);
     switch (service.mode) {
         case 'passThrough': return t('workflowSuites.start.isLive', name);
         case 'answers': return t('workflowSuites.start.isFaked', name);
@@ -42,8 +44,9 @@ function describeService(service: BrowserRequestServiceV1): string {
 }
 
 /** The page's one line about them: what a run answers for them, else what it holds back, else what it reaches. */
-export function describeServices(services: readonly BrowserRequestServiceV1[], recording: Readonly<{ serviceId: string | null }> | null = null): string {
-    const named = (['answers', 'block', 'passThrough'] as const).map(mode => services.filter(service => service.mode === mode)).find(some => some.length > 0);
+export function describeServices(services: SuiteOutsideServices, recording: Readonly<{ serviceId: string | null }> | null = null): string {
+    const stands = (service: SuiteOutsideService) => service.launch || service.mode === 'answers' ? 'answered' : service.mode;
+    const named = (['answered', 'block', 'passThrough'] as const).map(kind => services.filter(service => stands(service) === kind)).find(some => some.length > 0);
     const line = (named ?? []).map(service => service.id === recording?.serviceId ? t('workflowSuites.start.whileRecording', { what: describeService(service) }) : describeService(service)).join(' · ');
     // Another device's recording is known before its service is.
     return recording !== null && !named?.some(service => service.id === recording.serviceId) ? t('workflowSuites.start.whileRecording', { what: line }) : line;
@@ -104,7 +107,25 @@ const PROBE_BRANCH: SuiteTestData = { kind: 'branch', link: { environmentId: 'pr
 
 /** Why the suite can't take a data choice, as a sentence that says what to do; null when it can. */
 export const dataRefusal = (result: SuiteTestDataWriteResult): string | null =>
-    result.kind === 'updated' ? null : t(`workflowSuites.start.dataUnavailable.${result.reason}`);
+    result.kind === 'updated' ? null : result.reason === 'ambiguous_app_launch' ? t('workflowSuites.start.whichApp') : t(`workflowSuites.start.dataUnavailable.${result.reason}`);
+
+/** The suite could do it, once the person has said which of its services is the app. */
+export const asksForApp = (result: Readonly<{ kind: 'updated' }> | Readonly<{ kind: 'unavailable'; reason: string }>): boolean =>
+    result.kind === 'unavailable' && result.reason === 'ambiguous_app_launch';
+
+/** The services a suite starts before its tests, in their order. */
+export const readEarlyServiceSteps = (draft: WorkflowEditorDraft) => readSuiteStartingState(draft).moments
+    .flatMap(({ block, moment }) => moment === 'beforeAll' && block.kind === 'action' && block.actionId === LOCAL_SERVICE_START_ACTION_ID_V1 ? [block] : []);
+
+/** Why the suite can't give its app what a service needs, as a sentence that says what to do; null when it can. */
+export const launchRefusal = (result: SuiteOutsideServicesWriteResult): string | null =>
+    result.kind === 'updated' ? null : result.reason === 'ambiguous_app_launch' ? t('workflowSuites.start.whichApp') : t(`workflowSuites.start.launchUnavailable.${result.reason}`);
+
+/** Why no service of this suite can have a test key or a project service in its place, whichever it would be. */
+export function anyLaunchRefusal(draft: WorkflowEditorDraft): string | null {
+    const result = trySetSuiteOutsideServices(draft, [{ ...PROBE_SERVICE, launch: { mode: 'test', variable: 'PROBE', secret: { ref: 'probe' } } }]);
+    return asksForApp(result) ? null : launchRefusal(result);
+}
 
 /** Why this suite can't have a database of its own for each run, whichever database it would be. */
 export const branchRefusal = (draft: WorkflowEditorDraft) => trySetSuiteTestData(draft, PROBE_BRANCH);

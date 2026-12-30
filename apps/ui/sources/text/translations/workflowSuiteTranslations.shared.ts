@@ -141,7 +141,7 @@ export type WorkflowSuiteCopy = Readonly<{
         heldByBranch: string;
         branchLead: string; database: string; chooseDatabase: string; noDatabase: string; noDatabaseNote: string;
         /** Why this suite can't take the data choice, with what to do about it. */
-        dataUnavailable: Readonly<Record<'missing_app_launch' | 'ambiguous_app_launch' | 'app_environment_already_bound' | 'missing_project_workspace' | 'unsupported_data_layout', string>>;
+        dataUnavailable: Readonly<Record<'missing_app_launch' | 'app_environment_already_bound' | 'missing_project_workspace' | 'unsupported_data_layout', string>>;
         fill: string; fillScript: string; fillScriptNote: string; fillCopy: string; fillCopyNote: string; fillCopyPrivacy: string;
         noScript: string; deletedAfter: string; useBranch: string;
         agentTitle: string; agentLead: string; agentExample: string; agentFoot: string; agentStart: string; agentFailed: string;
@@ -167,6 +167,23 @@ export type WorkflowSuiteCopy = Readonly<{
         recordingOn: (params: Readonly<{ name: string }>) => string; recordingCount: (params: Readonly<{ name: string }> & Count) => string; whileRecording: (params: Readonly<{ what: string }>) => string;
         /** Why a recording left nothing behind; a run that passed is said to have passed. */
         unsavedStopped: string; unsavedNotPassed: string; unsavedNoAnswers: (params: Readonly<{ name: string }>) => string; unsavedChanged: string; unsavedLost: string; unsavedOther: string;
+        /** The app gets a test key of the service, or a mail server of the project, when a run starts it. */
+        test: string; testNote: string; caught: string; caughtNote: string;
+        /** One plain sentence in the service's own row. The Saved Secret's name ends the first. */
+        testLine: (params: Readonly<{ name: string }>) => string; testLineOnly: string; testLineGone: string;
+        caughtLine: (params: Readonly<{ service: string }>) => string; caughtLineOnly: string; caughtLineGone: string;
+        /** In the page's line: "Stripe test mode". */
+        isTest: (params: Readonly<{ name: string }>) => string; isCaught: (params: Readonly<{ name: string }>) => string;
+        /** Why the service can't have one of the two, under its name in the menu. */
+        needsKey: (params: Readonly<{ name: string }>) => string; needsSecret: (params: Readonly<{ name: string }>) => string; needsInbox: (params: Readonly<{ name: string }>) => string;
+        needsMailVariable: string; caughtTaken: string;
+        launchUnavailable: Readonly<Record<'missing_app_launch' | 'app_environment_already_bound' | 'unsupported_browser_rules' | 'invalid_service_binding', string>>;
+        /** The sheet that asks for the key or the project service, and for the variable the app reads it from. */
+        testModeTitle: (params: Readonly<{ name: string }>) => string; testModeLead: string; testModeFoot: string; useTestMode: string;
+        caughtTitle: (params: Readonly<{ name: string }>) => string; caughtLead: string; caughtFoot: string; catchLocally: string;
+        /** Where the suite starts several services and none is known to be the app: the question, answered with a step's name. */
+        whichApp: string;
+        testKey: string; chooseSecret: string; variable: string; chooseVariable: string; inbox: string; chooseInbox: string;
     }>;
 }>;
 

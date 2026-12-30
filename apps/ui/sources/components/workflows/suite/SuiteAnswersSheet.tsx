@@ -17,7 +17,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
-import { readSuiteStartingState, setSuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { readSuiteStartingState, setSuiteOutsideServices, type SuiteOutsideService } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -31,12 +31,12 @@ import type { SuiteAnswerRecording } from './useSuiteAnswerRecording';
 import { useSuiteRead } from './useSuiteRead';
 
 /** Reads and writes one service of the suite; writing keeps every other service as it stands. */
-export function useSuiteService(draftStore: WorkflowEditorDraftStore, serviceId: string): BrowserRequestServiceV1 | null {
+export function useSuiteService(draftStore: WorkflowEditorDraftStore, serviceId: string): SuiteOutsideService | null {
     const json = useWorkflowEditorSelector(draftStore, draft => JSON.stringify(readSuiteStartingState(draft).services.find(service => service.id === serviceId) ?? null));
-    return React.useMemo(() => JSON.parse(json) as BrowserRequestServiceV1 | null, [json]);
+    return React.useMemo(() => JSON.parse(json) as SuiteOutsideService | null, [json]);
 }
 
-export function writeSuiteService({ draftStore, onChange }: Pick<SuiteSheetTarget, 'draftStore' | 'onChange'>, serviceId: string, next: BrowserRequestServiceV1 | null): void {
+export function writeSuiteService({ draftStore, onChange }: Pick<SuiteSheetTarget, 'draftStore' | 'onChange'>, serviceId: string, next: SuiteOutsideService | null): void {
     const draft = draftStore.get();
     onChange(setSuiteOutsideServices(draft, readSuiteStartingState(draft).services.flatMap(service => service.id !== serviceId ? [service] : next ? [next] : [])));
 }

@@ -10,6 +10,7 @@ export type SuitePlace = Readonly<{ serverId: string; machineId: string; directo
 export type SuiteScriptChoice = Readonly<{ name: string; command: string | null; source: string | null }>;
 /** `input` starts exactly this service, as its owner's launch request says it. */
 export type SuiteServiceChoice = Readonly<{ id: string; name: string; command: string | null; input: WorkflowActionLeafV1['input'] }>;
+export type SuiteSecretChoice = Readonly<{ name: string; secret: SavedSecretReferenceV1 }>;
 export type SuiteSignInChoice = Readonly<{ profileId: string; name: string }>;
 export type SuiteDatabaseChoice = Readonly<{ environmentId: string; targetLinkId: string; name: string; platform: string }>;
 export type SuiteDatabaseParentPage = Readonly<{
@@ -29,8 +30,12 @@ export type SuiteStartingStateSources = Readonly<{
     /** The project's folder as the person knows it: "~/code/ledger". */
     directory: string | null;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
-    readProjectVariables?: SuiteRead<Readonly<{ secrets: readonly string[]; config: readonly string[] }>>;
-    readSavedSecrets?: SuiteRead<readonly Readonly<{ name: string; secret: SavedSecretReferenceV1 }>[]>;
+    /** The variables the project says its app reads, by name. */
+    readProjectVariables: SuiteRead<Readonly<{ secrets: readonly string[]; config: readonly string[] }>>;
+    /** The person's Saved Secrets a run may use, by name; never what is in one. */
+    readSavedSecrets: SuiteRead<readonly SuiteSecretChoice[]>;
+    /** Every service the project declares, one that runs already included. */
+    readProjectServices: SuiteRead<readonly Omit<SuiteServiceChoice, 'input'>[]>;
     readScripts: SuiteRead<readonly SuiteScriptChoice[]>;
     readServices: SuiteRead<readonly SuiteServiceChoice[]>;
     readServiceReadyUrl: (targetId: string, signal: AbortSignal) => Promise<string | null>;

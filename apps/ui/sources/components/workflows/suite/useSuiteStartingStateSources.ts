@@ -1,6 +1,7 @@
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces';
@@ -183,7 +184,7 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                     const catalog = await readSavedSecretCatalogLabelsInContext(account, signal);
                     if (!catalog.ok) throw unavailable(homeDomainFailureCode(catalog.failure));
                     return catalog.resources.flatMap(entry => 'ref' in entry && entry.capabilities.use && entry.materialStatus === 'ready'
-                        ? [{ name: entry.name ?? t('secrets.catalog.unavailableName'), secret: { ref: entry.ref } }]
+                        ? [{ name: entry.name ?? t('secrets.catalog.unavailableName'), secret: { ref: entry.ref, ...(entry.source === 'shared_resource' && entry.revision !== null ? { revision: entry.revision } : {}) } }]
                         : []);
                 } finally { account.dispose(); }
             },
@@ -201,6 +202,9 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                 input: Object.fromEntries(Object.entries(buildLocalServiceLauncherStartRequest({ target, machineId }))
                     .map(([name, value]) => [name, { kind: 'literal', value }])) as WorkflowActionLeafV1['input'],
             })),
+            // One that runs already can't be started, but it is there to take what the app sends.
+            readProjectServices: async () => (await readServiceTargets()).filter(target => isProjectServiceDeclarationTargetIdV1(target.id))
+                .map(target => ({ id: target.id, name: target.title, command: target.commandPreview ?? null })),
             readServiceReadyUrl: async targetId => {
                 const target = (await readServiceTargets()).find(candidate => candidate.id === targetId);
                 return target?.readiness === 'ready' ? target.endpointUrl ?? null : null;

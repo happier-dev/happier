@@ -30,7 +30,7 @@ const { ListPresentationProvider } = await import('@/components/ui/lists/listPre
 const { SuiteStartingStateSection } = await import('./WorkflowSuiteStartingState');
 const { createWorkflowEditorReadable, useWorkflowEditorSelector } = await import('../editor/workflowEditorDraftStore');
 const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
-const { readSuiteStartingState } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
+const { readSuiteStartingState, trySetSuiteOutsideServices } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
 const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
 type Draft = ReturnType<typeof createWorkflowEditorDraft>;
 type Sources = NonNullable<React.ComponentProps<typeof SuiteStartingStateSection>['sources']>;
@@ -45,6 +45,7 @@ const browser: WorkflowBlock = { kind: 'action', id: 'open', name: 'Open the sho
     target: literal({ kind: 'externalUrl', targetId: 'shop', url: 'http://localhost:5173/' }), engineOverride: literal('managed'),
 } };
 const MAPS: BrowserRequestServiceV1 = { id: 'maps', name: 'Maps', origins: ['https://maps.example'], mode: 'answers', recordingFile: '.happier/recordings/maps.har' };
+const INBOX = `project-service:${'a'.repeat(64)}`;
 const outside = (services: readonly BrowserRequestServiceV1[]): WorkflowBlock => ({ kind: 'action', id: 'outside', actionId: 'browser.requestRules.set',
     input: { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: services.map(service => ({ ...service })) } as Extract<Binding, { kind: 'literal' }>['value']) } });
 const suite = (...blocks: WorkflowBlock[]): Draft => ({ ...createWorkflowEditorDraft({ draftId: 'nightly', name: 'Nightly', blocks }), purpose: 'suite' });
@@ -54,6 +55,9 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
     context: { workspace }, directory: '~/work/shop', machineId: 'mac', machineName: 'MacBook Pro', accountLifetime: undefined,
     readScripts: async () => [{ name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'uploads:clear', command: null, source: null }],
     readServices: async () => [],
+    readProjectVariables: async () => ({ secrets: ['PAY_KEY', 'RATES_KEY'], config: ['SMTP_URL'] }),
+    readSavedSecrets: async () => [{ name: 'Pay sandbox', secret: { ref: 'pay-sandbox' } }, { name: 'Rates trial', secret: { ref: 'rates-trial' } }],
+    readProjectServices: async () => [{ id: INBOX, name: 'mailpit', command: 'docker compose up mailpit' }],
     readServiceReadyUrl: async () => null,
     readSignIns: async () => [{ profileId: 'accountant', name: 'Accountant' }, { profileId: 'viewer', name: 'Viewer' }],
     importSignIns: async ({ profile }) => ({ kind: 'selected', profileId: profile.profileId }),
@@ -773,4 +777,178 @@ it('keeps the way to name a file for a suite no run can record for', async () =>
     await press('start-services');
     await shown(`${ROW}-file`);
     expect(find(`${ROW}-record`)).toBeNull();
+});
+
+const PAY: BrowserRequestServiceV1 = { id: 'pay', name: 'Pay', origins: ['https://pay.example'], mode: 'passThrough' };
+const MAIL: BrowserRequestServiceV1 = { id: 'mail', name: 'Mail', origins: ['https://mail.example'], mode: 'passThrough' };
+const APP: WorkflowBlock = { kind: 'action', id: 'app', name: 'shop-web', actionId: 'localServices.launcher.start', input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } };
+const row = (id: string) => `start-services-sheet-service:${id}`;
+const says = (id: string, text: string) => vi.waitFor(async () => { await act(async () => {}); expect(find(id)?.textContent).toContain(text); });
+const appInput = (draft: Draft) => { const found = readSuiteStartingState(draft).moments.find(step => step.block.id === 'app')?.block; return found?.kind === 'action' ? found.input : {}; };
+
+it('gives the app a test key by the name of its Saved Secret, keeps it after a reopen, changes it and takes it back', async () => {
+    const store = await open(suite(setup(APP, outside([PAY]), browser), test));
+    await press('start-services');
+    await press(`${row('pay')}-mode`);
+    await choose('test');
+    expect((await shown(`${row('pay')}-test-use`)).getAttribute('aria-disabled')).toBe('true');
+    await press(`${row('pay')}-test-given.trigger`);
+    await choose('pay-sandbox');
+    await press(`${row('pay')}-test-variable.trigger`);
+    await choose('PAY_KEY');
+    await press(`${row('pay')}-test-use`);
+    await gone(`${row('pay')}-test`);
+    await says(row('pay'), 'Sandbox key from Saved Secrets, Pay sandbox');
+    await says('start-services', 'Pay test mode');
+    const reopened = await reopen(store.get());
+    expect(readSuiteStartingState(reopened).services).toEqual([{ ...PAY, launch: { mode: 'test', variable: 'PAY_KEY', secret: { ref: 'pay-sandbox' } } }]);
+
+    // Choosing it once more is how the person changes which key it is.
+    await press(`${row('pay')}-mode`);
+    await choose('test');
+    await says(`${row('pay')}-test-given`, 'Pay sandbox');
+    await press(`${row('pay')}-test-given.trigger`);
+    await choose('rates-trial');
+    await press(`${row('pay')}-test-use`);
+    await says(row('pay'), 'Rates trial');
+    await press(`${row('pay')}-mode`);
+    await choose('passThrough');
+    await says(row('pay'), 'Real requests, as in the app');
+    expect(appInput(await reopen(store.get()))).toEqual(APP.kind === 'action' ? APP.input : null);
+});
+
+it('catches the mail of one service with a service of the project that already runs', async () => {
+    const store = await open(suite(setup(APP, outside([PAY, MAIL]), browser), test));
+    await press('start-services');
+    await press(`${row('mail')}-mode`);
+    await choose('caught');
+    await says(`${row('mail')}-caught-given`, 'mailpit');
+    await says(`${row('mail')}-caught-variable`, 'SMTP_URL');
+    expect((await shown(`${row('mail')}-caught`)).textContent).not.toMatch(/port|1025/iu);
+    await press(`${row('mail')}-caught-use`);
+    await says(row('mail'), 'mailpit, a project service, catches every email. Nothing is sent');
+    await says('start-services', 'Mail caught');
+    expect(readSuiteStartingState(await reopen(store.get())).services).toEqual([PAY, { ...MAIL, mode: 'block', launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: INBOX } }]);
+    await press(`${row('pay')}-mode`);
+    const other = await option('caught');
+    expect(other.textContent).toContain('Another service is already caught locally');
+    await act(async () => other.click());
+    expect(find(`${row('pay')}-caught`)).toBeNull();
+});
+
+it.each<[string, readonly WorkflowBlock[], Partial<Sources>, string, string]>([
+    ['no app to give it to', [], {}, 'Add the service that starts your app first', 'Add the service that starts your app first'],
+    ['settings from another step', [{ ...APP, input: { ...(APP.kind === 'action' ? APP.input : {}), testSecrets: literal({ v: 1, bindings: { OTHER: { ref: 'other' } } }) } } as WorkflowBlock], {}, 'already gets its settings from another step', 'already gets its settings from another step'],
+    ['nothing in the project', [APP], { readProjectVariables: async () => ({ secrets: [], config: [] }), readProjectServices: async () => [] }, 'Needs a secret variable for Pay', 'Needs a project service that stands in for Pay'],
+    ['no key and no mail variable', [APP], { readProjectVariables: async () => ({ secrets: ['PAY_KEY'], config: [] }), readSavedSecrets: async () => [] }, 'Needs a test key for Pay in Saved Secrets', 'Needs a variable for the mail server'],
+])('says in the menu what test mode and catching still need: %s', async (_name, blocks, over, forTest, forCaught) => {
+    const draft = suite(setup(...blocks, outside([PAY]), browser), test);
+    const store = await open(draft, { sources: sources(over) });
+    await press('start-services');
+    await press(`${row('pay')}-mode`);
+    await says('dropdown-option-test', forTest);
+    await says('dropdown-option-caught', forCaught);
+    await choose('test');
+    expect(find(`${row('pay')}-test`)).toBeNull();
+    expect(store.get()).toBe(draft);
+});
+
+const given = () => trySetSuiteOutsideServices(suite(setup(APP, outside([PAY, MAIL]), browser), test), [
+    { ...PAY, launch: { mode: 'test', variable: 'PAY_KEY', secret: { ref: 'pay-sandbox' } } },
+    { ...MAIL, mode: 'block', launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: INBOX } }]).draft;
+
+it('says when the key or the mail service a suite was given is no longer there', async () => {
+    await open(given(), { sources: sources({ readSavedSecrets: async () => [], readProjectServices: async () => [] }) });
+    await press('start-services');
+    await says(row('pay'), 'Its test key isn’t in your Saved Secrets');
+    await says(row('mail'), 'isn’t in this project');
+});
+
+it('names to a person who cannot edit the services that test mode and catching stand for', async () => {
+    await open(given(), { editable: false });
+    await says('start-services', 'Pay test mode · Mail caught');
+});
+
+it('asks again for names it could not read, and never takes a choice before they are there', async () => {
+    let reachable = false;
+    await open(suite(setup(APP, outside([PAY]), browser), test), { sources: sources({ readSavedSecrets: async () => {
+        if (!reachable) throw new Error('offline');
+        return [{ name: 'Pay sandbox', secret: { ref: 'pay-sandbox' } }];
+    } }) });
+    await press('start-services');
+    await press(`${row('pay')}-mode`);
+    await choose('test');
+    const failed = await shown(`${row('pay')}-test-failed`);
+    expect(find(`${row('pay')}-test-use`)?.getAttribute('aria-disabled')).toBe('true');
+    reachable = true;
+    await act(async () => { failed.querySelector<HTMLElement>('[role="button"], button')!.click(); });
+    await says(`${row('pay')}-test-given`, 'Pay sandbox');
+});
+
+const starts = (id: string, targetId = `project-service:${id}`): WorkflowBlock => ({ ...APP, id, name: id, input: { ...(APP.kind === 'action' ? APP.input : {}), targetId: literal(targetId) } } as WorkflowBlock);
+const KEEP = 'Start it before the app, or keep it running';
+
+it('asks once which of the services a suite starts is the app, chooses none beforehand and remembers the answer', async () => {
+    const store = await open(suite(setup(starts('worker'), APP, outside([PAY]), browser), test));
+    await press('start-services');
+    await press(`${row('pay')}-mode`);
+    await choose('test');
+    await press(`${row('pay')}-test-given.trigger`);
+    await choose('pay-sandbox');
+    await press(`${row('pay')}-test-variable.trigger`);
+    await choose('PAY_KEY');
+    expect((await shown(`${row('pay')}-test-app-step`)).textContent).toContain('Which one is the app?');
+    expect(find(`${row('pay')}-test-app-step`)?.textContent).not.toMatch(/worker|shop-web/u);
+    expect(find(`${row('pay')}-test-use`)?.getAttribute('aria-disabled')).toBe('true');
+    await press(`${row('pay')}-test-app-step.trigger`);
+    expect((await option('worker')).textContent).toBe('worker');
+    await choose('app');
+    await press(`${row('pay')}-test-use`);
+    await says(row('pay'), 'Pay sandbox');
+    expect(appInput(await reopen(store.get()))).toHaveProperty('testSecrets');
+
+    await press(`${row('pay')}-mode`);
+    await choose('test');
+    await says(`${row('pay')}-test-given`, 'Pay sandbox');
+    expect(find(`${row('pay')}-test-app-step`)).toBeNull();
+});
+
+it('takes the mail service the suite starts before the app, without asking or warning', async () => {
+    const store = await open(suite(setup(starts('mailpit', INBOX), APP, outside([MAIL]), browser), test));
+    await press('start-services');
+    await press(`${row('mail')}-mode`);
+    await choose('caught');
+    await says(`${row('mail')}-caught-given`, 'mailpit');
+    expect(find(`${row('mail')}-caught-app-step`)).toBeNull();
+    expect(document.body.textContent).not.toContain(KEEP);
+    await press(`${row('mail')}-caught-use`);
+    await says(row('mail'), 'mailpit, a project service');
+    expect(appInput(await reopen(store.get()))).toHaveProperty('testInbox');
+});
+
+it.each([['the suite does not start', [APP]], ['the suite starts after the app', [APP, starts('mailpit', INBOX)]]])('says to start or keep the mail service %s', async (_name, blocks) => {
+    await open(suite(setup(...blocks, outside([MAIL]), browser), test));
+    await press('start-services');
+    await press(`${row('mail')}-mode`);
+    await choose('caught');
+    await says(`${row('mail')}-caught-given`, 'mailpit');
+    expect(document.body.textContent).toContain(KEEP);
+});
+
+it('asks which service gets the new database, among those that start before the tests', async () => {
+    const store = await open(suite(setup(starts('worker'), APP, browser), test), { sources: sources({ readDatabases: async () => [{ environmentId: 'qa', targetLinkId: 'ledger', name: 'ledger-db', platform: 'Neon' }],
+        readDatabaseParents: async () => ({ linkedParentId: 'main', branches: [{ branchId: 'main', name: 'main' }], nextCursor: null }) }) });
+    await press('start-add');
+    await choose('data');
+    await choose('branch');
+    expect((await shown('start-branch-app-step')).textContent).toContain('Which one is the app?');
+    expect(find('start-branch-use')?.getAttribute('aria-disabled')).toBe('true');
+    await press('start-branch-app-step.trigger');
+    await choose('app');
+    await press('start-branch-use');
+    await gone('start-branch');
+    const saved = await reopen(store.get());
+    expect(readSuiteStartingState(saved).data).toMatchObject({ kind: 'branch', link: { targetLinkId: 'ledger' } });
+    expect(appInput(saved)).toHaveProperty('environmentBindings');
+    expect(readSuiteStartingState(saved).moments.find(step => step.block.id === 'worker')?.block).toEqual(starts('worker'));
 });

@@ -5,6 +5,9 @@ import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DeploymentDataPreviewParentV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretReferenceV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -42,6 +45,7 @@ const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/
 const { t } = await import('@/text');
 const { SUITE_BRANCH_PLUGIN_ID } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
 
+const MAILBOX = `project-service:${'a'.repeat(64)}`;
 const PLACE = { machineId: 'machine-a', directory: '/repo' };
 let homeId: string;
 let serverId: string;
@@ -110,6 +114,9 @@ it('offers the services the computer can start in that folder', async () => {
             machineId: PLACE.machineId, title: 'Ready web', confidence: 'high', state: 'available', actions: ['manage'],
             readiness: 'ready', endpointUrl: 'http://127.0.0.1:5173',
         }, {
+            id: MAILBOX, source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'mailbox' },
+            machineId: PLACE.machineId, title: 'mailpit', confidence: 'high', state: 'available', serviceState: 'running', actions: ['manage'],
+        }, {
             id: 'managed:waiting', source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'waiting' },
             machineId: PLACE.machineId, title: 'Waiting web', confidence: 'high', state: 'available', actions: ['manage'],
             readiness: 'not_ready', endpointUrl: 'http://127.0.0.1:5174',
@@ -121,6 +128,8 @@ it('offers the services the computer can start in that folder', async () => {
     expect(requests).toEqual([expect.objectContaining({ workspaceRoot: PLACE.directory })]);
     expect(services).toEqual([expect.objectContaining({ id: 'project-service:shop', name: 'shop-web', command: 'pnpm dev',
         input: expect.objectContaining({ targetId: { kind: 'literal', value: 'project-service:shop' }, machineId: { kind: 'literal', value: PLACE.machineId } }) })]);
+    // A mailbox that runs already can't be started, but the suite can still name it.
+    expect(await sources.readProjectServices(signal())).toEqual([{ id: MAILBOX, name: 'mailpit', command: null }]);
     expect(await sources.readServiceReadyUrl('managed:ready', signal())).toBe('http://127.0.0.1:5173');
     expect(await sources.readServiceReadyUrl('managed:waiting', signal())).toBeNull();
     expect(await sources.readServiceReadyUrl('managed:absent', signal())).toBeNull();
@@ -302,4 +311,17 @@ it('offers the databases of the saved Environments under the names people gave t
         homes.answer(homeId, `${path}/${environment.id}`, { status: 403, body: { ok: false, error: 'deployment_access_denied' } });
         await expect(sources.readDatabases(signal())).rejects.toMatchObject({ code: 'deployment_access_denied' });
     } finally { account.dispose(); }
+});
+
+it('names the Saved Secrets a run may use, each with the reference a suite can save', async () => {
+    const entry = (over: Readonly<Record<string, unknown>>) => ({ source: 'personal', relationship: 'owner', kind: 'apiKey', encryptionMode: 'plain', revision: 7, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true }, ...over });
+    homes.answer(homeId, 'GET /v1/account/saved-secrets/resources', { body: SharedSavedSecretListOutputV1Schema.parse({ resources: [
+        entry({ ref: 'own-key', name: 'Pay sandbox' }),
+        entry({ ref: formatSharedSavedSecretRefV1('00000000-0000-4000-8000-000000000009'), name: 'Team sandbox', source: 'shared_resource' }),
+        entry({ ref: 'not-mine-to-use', name: 'Locked', capabilities: { use: false, rename: false, rotate: false, manageAccess: false, delete: false } }),
+    ] }) });
+    const secrets = await (await openSources()).readSavedSecrets(signal());
+    expect(secrets.map(({ name }) => name)).toEqual(['Pay sandbox', 'Team sandbox']);
+    for (const { secret } of secrets) expect(SavedSecretReferenceV1Schema.safeParse(secret).success).toBe(true);
 });

@@ -12,16 +12,17 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { readSuiteStartingState, trySetSuiteTestData, type SuiteTestData } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
+import { SuiteAppStepField } from './SuiteAppStepField';
 import { showSuiteServiceSheet, SuiteNoPlace } from './SuitePickSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
-import { branchRefusal, dataRefusal } from './suiteStartingStatePresentation';
+import { asksForApp, branchRefusal, dataRefusal, readEarlyServiceSteps } from './suiteStartingStatePresentation';
 import type { SuiteDatabaseChoice } from './suiteStartingStateSources';
 import { useSuiteBranchParents } from './useSuiteBranchParents';
 import { useSuiteRead } from './useSuiteRead';
 
 const NO_SCRIPT = '';
-/** From here on the list of branches is searched rather than read. */
-const LONG_LIST = 8;
+/** From here on a list to choose from is searched rather than read. */
+export const LONG_LIST = 8;
 const databaseKey = (database: Pick<SuiteDatabaseChoice, 'environmentId' | 'targetLinkId'>) => `${database.environmentId}|${database.targetLinkId}`;
 
 /** A database of its own for every run: which one it is branched from, and what fills it. */
@@ -36,7 +37,10 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
     const [script, setScript] = React.useState<string>(saved?.scripts[0] ?? NO_SCRIPT);
     const [failure, setFailure] = React.useState<string | null>(null);
     const [refused] = React.useState(() => branchRefusal(draftStore.get()));
-    const refusal = dataRefusal(refused);
+    // Of several services only the person knows which one is the app.
+    const [appSteps] = React.useState(() => asksForApp(refused) ? readEarlyServiceSteps(draftStore.get()).map(step => step.id) : null);
+    const [appStepId, setAppStepId] = React.useState<string | null>(null);
+    const refusal = appSteps === null ? dataRefusal(refused) : null;
     const databases = useSuiteRead(refusal === null ? sources?.readDatabases ?? null : null);
     const scripts = useSuiteRead(sources?.readScripts ?? null);
     const usable = databases.value;
@@ -51,7 +55,7 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
     const subtitle = t('workflowSuites.start.branchLead');
     const apply = () => {
         if (!database) return;
-        const next = trySetSuiteTestData(draftStore.get(), branchOf(database), sources?.context);
+        const next = trySetSuiteTestData(draftStore.get(), branchOf(database), { ...sources?.context, ...(appStepId === null ? {} : { appStepId }) });
         setFailure(dataRefusal(next));
         if (next.kind !== 'updated') return;
         onChange(next.draft);
@@ -59,7 +63,7 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
     };
     const footer = refusal !== null ? undefined : (
         <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${testID}-cancel` }} status={failure} note={t('workflowSuites.start.deletedAfter')}>
-            <RoundButton testID={`${testID}-use`} title={t('workflowSuites.start.useBranch')} disabled={!database || parents.gone} onPress={apply} />
+            <RoundButton testID={`${testID}-use`} title={t('workflowSuites.start.useBranch')} disabled={!database || parents.gone || (appSteps !== null && appStepId === null)} onPress={apply} />
         </ModalCardFooterActions>
     );
     const addApp = () => { onClose(); showSuiteServiceSheet({ draftStore, onChange, sources, testID: `${testID}-app` }, 'beforeAll'); };
@@ -94,6 +98,7 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
                                             onSelect={id => setParentId(id === parents.linkedId ? undefined : id)}
                                             items={parents.branches.map(branch => ({ id: branch.branchId, title: branch.name }))} />
                                     )}
+                                    {appSteps === null ? null : <SuiteAppStepField testID={`${testID}-app-step`} draftStore={draftStore} stepIds={appSteps} selectedId={appStepId} onSelect={setAppStepId} />}
                                     <HappierField label={t('workflowSuites.start.fill')} theme={fieldTheme}>
                                         <HappierRadioChoiceList<'schema' | 'data'> presentation="rows" theme={fieldTheme} value={copy} onChange={setCopy} testIDPrefix={`${testID}-fill`}
                                             accessibilityLabel={t('workflowSuites.start.fill')} options={[
