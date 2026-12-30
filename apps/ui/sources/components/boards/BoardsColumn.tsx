@@ -17,6 +17,7 @@ import { describeBoardSummaryCounts, describeBoardSummaryLine, hasWorkBoardConte
 import { useBoardLiveSummary } from './model/useBoardContent';
 import { useDispatchWorkBoardIntent, useWorkBoardReadState, useWorkBoardSaveState, useWorkBoardSummaries, useWorkBoards } from './model/useWorkBoards';
 import { resolveCollectionSaveFailure } from './model/boardSaveFailure';
+import { workBoardIntentBoardId } from './model/workBoardSaveQueue';
 import { BoardSaveFailureLine } from './BoardSaveFailureLine';
 import { BoardReadState } from './BoardReadState';
 
@@ -47,16 +48,22 @@ const LiveBoardRow = React.memo(function LiveBoardRow(props: Readonly<{ board: W
     );
 });
 
+/** Opens a Board from the collection; a collection that is the page itself stays behind it. */
+function useOpenBoard(retainList: boolean): (boardId: string) => void {
+    const router = useRouter();
+    const push = retainList ? router.pushRetainingCurrent : router.push;
+    return React.useCallback((boardId: string) => push(createBoardRoute(boardId) as never), [push]);
+}
+
 const BoardRow = React.memo(function BoardRow(props: Readonly<{
     summary: WorkBoardArtifactSummaryV1;
     board: WorkBoardV1 | null;
     selected: boolean;
     retainList: boolean;
 }>) {
-    const router = useRouter();
     const { board, summary } = props;
-    const openBoard = props.retainList ? router.pushRetainingCurrent : router.push;
-    const onPress = React.useCallback(() => openBoard(createBoardRoute(summary.id) as never), [summary.id, openBoard]);
+    const openBoard = useOpenBoard(props.retainList);
+    const onPress = React.useCallback(() => openBoard(summary.id), [summary.id, openBoard]);
     const commands = useCurrentUiContextLocalCommands([{ key: 'open', title: summary.name, invoke: onPress }], { contextKey: summary.id, unbound: 'local' });
     const open = React.useCallback(() => { void commands.invoke('open'); }, [commands.invoke]);
     if (board && hasWorkBoardContent(board)) return <LiveBoardRow board={board} selected={props.selected} onPress={open} />;
@@ -126,6 +133,9 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
     // A refused save for a board that is not open (a delete the person was sent back from) is said here;
     // the open board says its own.
     const failure = resolveCollectionSaveFailure(useWorkBoardSaveState(), openId);
+    const openBoard = useOpenBoard(props.surface === 'page');
+    const failedBoardId = failure ? workBoardIntentBoardId(failure.intent) : null;
+    const failedBoardName = failure?.intent.kind === 'create' ? failure.intent.board.name : boards.find((board) => board.id === failedBoardId)?.name;
     const create = React.useMemo(() => ({ label: t('boards.newBoard'), testID: 'boards-column:new', onPress: createBoard }), [createBoard]);
     const search = React.useMemo(
         () => ({ value: query, onChangeText: setQuery, placeholder: t('common.search'), testID: 'boards-column:search', collapsible: true as const }),
@@ -136,7 +146,10 @@ export const BoardsColumn = React.memo(function BoardsColumn(props: Readonly<{
         <View testID="boards-column" style={styles.column}>
             {failure ? (
                 <View style={styles.failure}>
-                    <BoardSaveFailureLine testID="boards-column:save-failed" failure={failure} />
+                    <BoardSaveFailureLine testID="boards-column:save-failed" failure={failure} openBoard={failedBoardId ? {
+                        label: failedBoardName ? t('session.detailsPanel.openTabA11y', { title: failedBoardName }) : t('common.open'),
+                        onPress: () => openBoard(failedBoardId),
+                    } : undefined} />
                 </View>
             ) : null}
             <CollectionList
