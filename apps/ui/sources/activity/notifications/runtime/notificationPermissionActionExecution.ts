@@ -3,10 +3,9 @@ import { buildSessionUserActionAnswerMap, SessionQuestionRequestCreatedAtSchema 
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { parseNotificationTap, type ParsedNotificationTap } from '../notificationRouting';
 import { resolveNotificationSavedHome } from '../resolveNotificationSavedHome';
-import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isNotificationExecutionAction, markNotificationResponseHandled,
     type NotificationPermissionActionOptions, type NotificationPermissionActionContext, type NotificationPermissionExecutionOutcome } from './notificationPermissionActions';
 
@@ -74,7 +73,9 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
                     const target = { scope: binding.scope, networkMode: 'background-task' as const,
                         signal: context.signal, onIssued, ...(retainNativeAnswer ? { retainNativeAnswer } : {}) };
                     return question
-                        ? sessionRespondToUserAction(sessionId, { ...occurrence, approved: true, answers: answers! }, target)
+                        ? sessionRespondToUserAction(sessionId, { ...occurrence, approved: true, answers: answers! }, {
+                            ...target, workEventLifetime: captureServerCredentialAccountScopeLifetime(binding),
+                        })
                         : sessionRespondToPermissionWithServerAccountScope(sessionId, { ...occurrence,
                             approved: decision === 'allow', decision: decision === 'allow' ? 'approved' : 'denied' }, target);
                 };
@@ -84,8 +85,6 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
                     await deliver();
                 }
             })(), aborted]);
-            if (question) fireAndForget(import('@/sync/ops/sessions/sessionWorkEvents').then(({ recordHelperWorkEvent }) =>
-                recordHelperWorkEvent({ kind: 'answered', sessionId, serverId: binding.scope.serverId, requestId })), { tag: 'notificationAnswer.workEvent' });
             if (!issued) return { status: 'not_sent' };
             return { status: 'confirmed', settlement: { ...binding.scope, sessionId, turnId, requestId,
                 ...(stamp.data === undefined ? {} : { requestCreatedAt: stamp.data }),

@@ -17,7 +17,6 @@ import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntime
 import { readMountedInboxSnapshot } from '@/sync/ops/actions/mountedWorkReadAction';
 import { resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
-import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { formatVoiceQuestionForReview } from '@/voice/context/contextFormatters';
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 
@@ -210,12 +209,6 @@ export async function reviewVoiceQuestions({
                 }, context.turnOrigin, undefined, { ledger, personTurnSeq: turn });
             if (!result.ok || ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return result;
             (readRetainedSessionAnswer(result.result) ? waiting : sent).add(question.key);
-            recordHelperWorkEvent({
-                kind: 'answered',
-                sessionId: question.member.address.sessionId,
-                serverId: question.member.address.serverId,
-                requestId: question.member.request.id,
-            });
         } finally {
             review.settling = undefined;
         }

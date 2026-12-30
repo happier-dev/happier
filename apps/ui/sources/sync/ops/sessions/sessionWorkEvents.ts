@@ -67,11 +67,11 @@ export function recordSessionWorkEvent(input: SessionWorkEventInput & Readonly<{
  * lead, and never an error for the press before it.
  */
 export function recordHelperWorkEvent(input: Pick<SessionWorkEventInput, 'kind' | 'requestId'> & Readonly<{
-    sessionId: string; serverId?: string | null;
-}>): void {
+    sessionId: string;
+}> & (Readonly<{ lifetime: ServerAccountScopeLifetime }> | Readonly<{ serverId?: string | null }>)): void {
     fireAndForget((async () => {
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime || (input.serverId && !selectActiveServerAccountScopeForServer(lifetime.scope, input.serverId))) return;
+        const lifetime = 'lifetime' in input ? input.lifetime : captureActiveServerAccountScopeLifetime();
+        if (!lifetime || ('serverId' in input && input.serverId && !selectActiveServerAccountScopeForServer(lifetime.scope, input.serverId))) return;
         const { accountId, serverId } = lifetime.scope;
         const state = storage.getState();
         const read = (id: string) => {

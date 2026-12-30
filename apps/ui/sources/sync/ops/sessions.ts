@@ -97,6 +97,7 @@ import {
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { supportsSessionForkRequestId } from '@/utils/system/versionUtils';
 import { machineResolveSpawnSessionByNonceUntilSettled } from './machines';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from './actions/actionAccountContext';
@@ -1250,7 +1251,9 @@ export async function sessionAllowWithAnswers(
 export async function sessionRespondToUserAction(
     sessionId: string,
     params: SessionUserActionAnswerRpcParamsV1,
-    options?: SessionAnswerDeliveryOptions & Readonly<{ scope?: ServerAccountScope; networkMode?: 'background-task' }>,
+    options?: SessionAnswerDeliveryOptions & Readonly<{
+        scope?: ServerAccountScope; networkMode?: 'background-task'; workEventLifetime?: ServerAccountScopeLifetime;
+    }>,
 ): Promise<unknown> {
     const serverId = options?.serverId ?? (options?.scope ? undefined : resolvePreferredServerIdForSessionId(sessionId));
     if (!options?.scope) {
@@ -1283,6 +1286,12 @@ export async function sessionRespondToUserAction(
             ...request, ...(serverId !== undefined ? { serverId } : {}),
         });
     assertSessionInteractionResponseApplied(result);
+    const lifetime = options?.workEventLifetime;
+    if (lifetime && !('disposition' in params)) {
+        const kind = params.approved ? 'answered' : 'dismissed';
+        fireAndForget(import('./sessions/sessionWorkEvents').then(({ recordHelperWorkEvent }) =>
+            recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id })), { tag: 'sessionUserAction.workEvent' });
+    }
     const retained = readRetainedSessionAnswer(result);
     if (retained && !('disposition' in request.payload && request.payload.disposition === 'pass_up')) {
         showRetainedSessionAnswer(sessionId, retained, request.payload, options?.scope ?? getActiveServerAccountScope(),

@@ -6425,7 +6425,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),
           ...(typeof reason === 'string' && reason.trim().length > 0 ? { reason: reason.trim() } : {}),
           ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
-        }, { serverId: serverId ?? undefined, signal: ownedSignal,
+        }, { serverId: serverId ?? undefined, signal: ownedSignal, workEventLifetime: accountContext?.accountOnlyLifetime,
           ...((context as NativeAnswerDeliveryContext)[nativeAnswerDelivery] === 'retained' ? { retainNativeAnswer: true } : {}),
         }));
         if (accountContext && approved && !disposition && readRetainedSessionAnswer(answered)) {

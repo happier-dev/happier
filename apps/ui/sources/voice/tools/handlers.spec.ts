@@ -3959,7 +3959,10 @@ describe('voice tool handlers', () => {
     { scenario: 'accepted with a lead', hasLead: true, refused: false },
     { scenario: 'refused with a lead', hasLead: true, refused: true },
     { scenario: 'accepted without a lead', hasLead: false, refused: false },
-  ])('reviews Inbox questions and records confirmed helper answers ($scenario)', async ({ hasLead, refused }) => {
+    { scenario: 'walk on another Home', hasLead: true, refused: false, crossHome: true },
+    { scenario: 'single question on another Home', hasLead: true, refused: false, crossHome: true, single: true },
+    { scenario: 'single question when its lead line fails', hasLead: true, refused: false, crossHome: true, single: true, writeFails: true },
+  ])('records confirmed Voice helper answers ($scenario)', async ({ hasLead, refused, crossHome, single, writeFails }) => {
     account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true,
       privacy: { ...storage.getState().settings.voice.privacy, sharePermissionRequests: true, shareToolNames: true, shareToolArgs: true } });
     account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
@@ -3989,20 +3992,30 @@ describe('voice tool handlers', () => {
     if (boundHome.kind !== 'bound' || boundOther.kind !== 'bound') throw new Error('Review Homes must be signed in');
     const { scope } = captureServerCredentialAccountScopeLifetime(boundHome);
     const { scope: otherScope } = captureServerCredentialAccountScopeLifetime(boundOther);
+    const answerHome = crossHome ? homeB : homeA;
+    const answerOrigin = crossHome ? 'https://server-b.test' : homeUrlA;
+    const helperId = crossHome ? 'remote-helper' : 's1';
+    const leadId = crossHome ? 'remote-lead' : 's2';
+    if (crossHome) {
+      expect(getActiveServerSnapshot().serverId).toBe(homeA);
+      expect(answerHome).not.toBe(homeA);
+      const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+      saveAccountSettings(otherScope, storage.getState().settings, 1);
+    }
     const now = Date.now();
     const ask = (question: string, createdAt: number) => ({
       tool: 'AskUserQuestion', arguments: { questions: [{ question, options: [{ label: 'Blue' }, { label: 'Red' }] }] },
       kind: 'user_action' as const, createdAt, questionV1: { mode: 'wait' as const, lasting: false },
     });
     const sessions = [
-      createSessionFixture({ ...storage.getState().sessions.s1, id: 's1', serverId: homeA, activeAt: now,
-        manager: hasLead ? { sessionId: 's2' } : null,
+      createSessionFixture({ ...storage.getState().sessions.s1, id: helperId, serverId: answerHome, activeAt: now,
+        manager: hasLead ? { sessionId: leadId } : null,
         agentState: { requests: { first: ask('First question?', now - 4), second: ask('Second question?', now - 3) } },
         pendingUserActionRequestCount: 2 }),
-      createSessionFixture({ ...storage.getState().sessions.s2, id: 's2', serverId: homeA, presence: 'online', activeAt: now,
+      createSessionFixture({ ...storage.getState().sessions.s2, id: leadId, serverId: answerHome, presence: 'online', activeAt: now,
         agentState: { requests: { third: ask('Third question?', now - 2) } }, pendingUserActionRequestCount: 1 }),
-      createSessionFixture({ id: 's-private', serverId: homeB, active: true, activeAt: now,
-        agentState: { requests: { private: ask('Other Home private text?', now - 1) } }, pendingUserActionRequestCount: 1 }),
+      ...(!crossHome ? [createSessionFixture({ id: 's-private', serverId: homeB, active: true, activeAt: now,
+        agentState: { requests: { private: ask('Other Home private text?', now - 1) } }, pendingUserActionRequestCount: 1 })] : []),
     ];
     for (const session of sessions) {
       storage.getState().sessions[session.id] = session;
@@ -4024,7 +4037,7 @@ describe('voice tool handlers', () => {
         sessionCandidates: overview.candidates,
         source: { isDataReady: true, activeServerId: homeA, sessionsById: Object.fromEntries(sessions.map(session => [session.id, session])),
           audienceScopes: new Map([[homeA, scope], [homeB, otherScope]]), sessionListRowsByServerId: {},
-          personalSessionListMembershipByServerId: { [homeA]: ['s1', 's2'] },
+          personalSessionListMembershipByServerId: { [answerHome]: [helperId, leadId] },
           ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
         hasContent: true, hasPrimaryAttention: true, showCaughtUp: false, spansHomes: false, isLoading: false,
         openApprovals: [], openUsageNotices: [], friendRequests: [], actionOperationEntries: [], pendingReadKeys: new Set(),
@@ -4055,12 +4068,36 @@ describe('voice tool handlers', () => {
         const record = content.t === 'plain' ? RawRecordSchema.parse(content.v) : null;
         const event = record?.role === 'agent' && record.content.type === 'event' ? readSessionWorkEventV1(record.content.data) : null;
         writes.push({ url: url.href, localId: body.localId, event });
+        if (writeFails) return Response.json({ error: 'unavailable' }, { status: 503 });
         return Response.json({ didWrite: true, message: { id: 'work-event', seq: 1, localId: body.localId, createdAt: now } });
       }
       return http(request, init);
     });
     onTestFinished(() => { account.request.mockImplementation(http); });
     const ledger = createVoiceSpokenDecisionLedger();
+    const assertAnswerAndLine = async () => {
+      expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
+        expect.objectContaining({ serverUrl: answerOrigin, sessionId: helperId, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+          payload: expect.objectContaining({ id: 'first', answers: expect.objectContaining({ 'First question?': ['Blue'] }) }) }),
+      ]);
+      expect(getActiveServerSnapshot().serverId).toBe(homeA);
+      await vi.waitFor(() => expect(writes).toEqual([{
+        url: `${answerOrigin}/v2/sessions/${leadId}/messages`, localId,
+        event: expect.objectContaining({
+          kind: 'answered', accountId: crossHome ? otherScope.accountId : scope.accountId, requestId: 'first',
+          helpers: [expect.objectContaining({ sessionId: helperId })],
+        }),
+      }]));
+    };
+    if (single) {
+      const tools = createVoiceToolHandlers({ resolveSessionId: () => helperId, currentServerId: homeA, decisionLedger: ledger });
+      const result = JSON.parse(await tools.answerUserActionRequest({
+        requestId: 'first', answers: [{ question: 'First question?', values: ['Blue'] }],
+      }, { serverId: answerHome, callId: 'single-answer', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() }));
+      expect(result).toMatchObject({ ok: true, status: 'done' });
+      await assertAnswerAndLine();
+      return;
+    }
     const connect = () => createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: homeA, decisionLedger: ledger });
     let tools = connect();
     let call = 0;
@@ -4068,7 +4105,7 @@ describe('voice tool handlers', () => {
       actionId: 'ui.voice_global.questions.review', input,
     }, { serverId: homeA, callId: `review-${++call}`, turnOrigin: 'person', personTurnSeq }));
     const first = await review({ operation: 'start' });
-    expect(first).toMatchObject({ ok: true, result: { status: 'question', privateCount: 1 } });
+    expect(first).toMatchObject({ ok: true, result: { status: 'question', privateCount: crossHome ? 0 : 1 } });
     expect(JSON.stringify(first)).not.toContain('Other Home private text?');
     expect(JSON.stringify(first)).toContain('First question?');
     ledger.markReadoutBegun();
@@ -4083,10 +4120,10 @@ describe('voice tool handlers', () => {
     ledger.markReadoutFinished();
     await expect(review(firstAnswer, earlyTurn)).resolves.toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(daemonRpc).not.toHaveBeenCalled();
-    const aroundReview = await createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: homeA, decisionLedger: ledger })
+    const aroundReview = await createVoiceToolHandlers({ resolveSessionId: () => helperId, currentServerId: homeA, decisionLedger: ledger })
       .answerUserActionRequest!({ requestId: 'first',
       answers: [{ question: 'First question?', values: ['Blue'] }] },
-    { serverId: homeA, callId: 'around-review', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() });
+    { serverId: answerHome, callId: 'around-review', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() });
     expect(JSON.parse(aroundReview)).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(aroundReview).toContain('reviewMyQuestions');
     expect(daemonRpc).not.toHaveBeenCalled();
@@ -4111,6 +4148,10 @@ describe('voice tool handlers', () => {
       return;
     }
     expect(JSON.stringify(second)).toContain('Second question?');
+    if (crossHome) {
+      await assertAnswerAndLine();
+      return;
+    }
     ledger.markReadoutBegun();
     tools = connect();
     const repeated = await review({ operation: 'confirm' }, confirmationTurn);

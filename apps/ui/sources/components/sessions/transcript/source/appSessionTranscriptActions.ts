@@ -6,7 +6,6 @@ import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/se
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
-import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, readSharedMetadataActionConfirmationState,
     type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { readSessionPresentationCompletedRequests, readSessionPresentationRequestCompletion } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
@@ -91,7 +90,6 @@ export function createAppSessionTranscriptActions(
                     : { answers: buildSessionUserActionAnswerItems(params.answers, params.answerDetails) }),
             }, params.decision !== 'reject' && params.liveQuestionAnswer ? { ...context, liveQuestionAnswer: true } : context);
             requireActionSuccess(result);
-            recordHelperWorkEvent({ kind: params.decision === 'reject' ? 'dismissed' : 'answered', sessionId, serverId, requestId: params.id });
             const retained = readRetainedSessionAnswer(result.result);
             if (retained) {
                 options?.onRetainedAnswer?.(retained.pendingAnswerLocalId);
