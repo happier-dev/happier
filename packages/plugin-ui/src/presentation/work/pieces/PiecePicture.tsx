@@ -160,6 +160,8 @@ function ActiveMark(props: Readonly<{ box: PiecePictureBox; theme: HappierWorkTh
       fill="none" stroke={stroke} strokeWidth={2} />;
 }
 
+/** What a group's note takes above its marks. */
+const NOTE_PX = 46;
 /** The ring of a mark at the rim is drawn whole: the drawing keeps this much room around it. */
 const BLEED = 5;
 
@@ -237,7 +239,14 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
       } }} />}
   </ChartDrawing>;
   const groupByKey = new Map(props.groups.map(group => [group.key, group]));
+  // Beside an opened group the others are too small to carry a day; it stands on their own page.
+  const dayOf = (key: string) => props.openGroupKey === undefined || props.openGroupKey === key ? groupByKey.get(key)!.day : undefined;
+  const noteTop = (span: PiecePictureLayout['spans'][number]) =>
+    Math.min(layout.height, ...layout.boxes.filter(box => box.x < span.x + 110 && box.x >= span.x).map(box => box.y)) - NOTE_PX;
+  // A day over high columns gets its room above the drawing instead of standing on them.
+  const headroom = props.named ? Math.max(0, ...layout.spans.map(span => dayOf(span.key) === undefined ? 0 : -noteTop(span))) : 0;
   return <>
+    {headroom === 0 ? null : <View style={{ height: headroom }} />}
     {drawing}
     {rows ? layout.spans.map(span => {
       const group = groupByKey.get(span.key)!;
@@ -265,12 +274,10 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
     </View> : null}
     {props.named ? layout.spans.map(span => {
       const group = groupByKey.get(span.key)!;
-      // Beside an opened group the others are too small to carry a day; it stands on their own page.
-      const day = props.openGroupKey === undefined || props.openGroupKey === group.key ? group.day : undefined;
+      const day = dayOf(group.key);
       // Among the others the word under an empty group says it; the note would run into its neighbour.
       if (day === undefined && (group.marks.length > 0 || props.openGroupKey !== group.key)) return null;
-      const highest = Math.min(layout.height, ...layout.boxes.filter(box => box.x < span.x + 110 && box.x >= span.x).map(box => box.y));
-      return <View key={`${span.key}:note`} pointerEvents="none" style={{ position: 'absolute', left: span.x, bottom: undefined, top: Math.max(0, highest - 44) }}>
+      return <View key={`${span.key}:note`} pointerEvents="none" style={{ position: 'absolute', left: span.x, bottom: undefined, top: Math.max(0, headroom + noteTop(span)) }}>
         {day === undefined ? <GroupText role="rowDescription" color={theme.colors.secondaryText}>{props.emptyLabel}</GroupText>
           : <DayMark theme={theme} day={day} />}
       </View>;

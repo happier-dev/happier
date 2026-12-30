@@ -32,6 +32,8 @@ type EditingOptions = Readonly<{
   onDisconnect?: (from: string, to: string) => void;
   refuse?: (from: string, to: string) => string | null;
   removeLabel?: string;
+  /** The one card Tab reaches; its own lines are reached beside it, so a large map isn't a walk through every line. */
+  tabStop?: string;
 }>;
 
 const HANDLE_SIZE = 12;
@@ -72,7 +74,7 @@ function nextCard(cards: readonly WorkMapGraphCard[], origin: WorkMapGraphCard, 
 
 export function useWorkMapGraphEditing({
   cards, allCards = cards, lines, canvasRef, canvasSize, precisePointer, testIDPrefix, connectorColor, theme,
-  focusCard, labelForNode, onConnect, onDisconnect, refuse, removeLabel,
+  focusCard, labelForNode, onConnect, onDisconnect, refuse, removeLabel, tabStop,
 }: EditingOptions) {
   const cardsById = useMemo(() => new Map(cards.map((card) => [card.nodeId, card])), [cards]);
   const allCardsById = useMemo(() => new Map(allCards.map((card) => [card.nodeId, card])), [allCards]);
@@ -176,6 +178,11 @@ export function useWorkMapGraphEditing({
     );
   }, [canvasRef, cardsById, connectorColor, focusCard, onConnect, precisePointer, testIDPrefix, theme.colors.surface, update]);
 
+  /** A card that takes the keyboard ends a line's selection. */
+  function onCardFocus() {
+    if (current.current?.kind === 'edge') update(null);
+  }
+
   function onCardKeyDown(nodeId: string, key: string): boolean {
     const draft = current.current;
     if (key === 'Escape' && draft !== null) {
@@ -219,6 +226,7 @@ export function useWorkMapGraphEditing({
     onDisconnect?.(line.edge.from, line.edge.to);
   }, [focusCard, onDisconnect, update]);
 
+  const lineTabStop = editing?.kind === 'edge' ? editing.edge.from : tabStop;
   const edgeHitPaths = useMemo(() => onDisconnect ? lines.map((line) => {
     const { edge } = line;
     const from = labelForNode?.(edge.from);
@@ -230,7 +238,7 @@ export function useWorkMapGraphEditing({
         data-testid={`${testIDPrefix}-edge-${edge.from}-${edge.to}`}
         role="button"
         aria-label={[removeLabel, from, to].filter(Boolean).join(' · ')}
-        tabIndex={0}
+        tabIndex={edge.from === lineTabStop ? 0 : -1}
         d={line.path}
         fill="none"
         stroke="transparent"
@@ -260,7 +268,7 @@ export function useWorkMapGraphEditing({
         }}
       />
     );
-  }) : null, [focusCard, labelForNode, lines, onDisconnect, precisePointer, remove, removeLabel, testIDPrefix, update]);
+  }) : null, [focusCard, labelForNode, lines, lineTabStop, onDisconnect, precisePointer, remove, removeLabel, testIDPrefix, update]);
 
   const draft = editing?.kind === 'connection' ? editing : null;
   const origin = draft ? cardsById.get(draft.from) : undefined;
@@ -317,7 +325,7 @@ export function useWorkMapGraphEditing({
   );
 
   return {
-    canvasPointerProps, renderConnectionHandle, onCardKeyDown, moveFocusFrom, target,
+    canvasPointerProps, renderConnectionHandle, onCardFocus, onCardKeyDown, moveFocusFrom, target,
     livePath, edgeHitPaths, edgeRemoveControl, selectedEdgePath: selectedLine?.path ?? null,
   };
 }

@@ -227,40 +227,6 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
     const node = map.nodesById.get(nodeId);
     return node === undefined ? undefined : accessibilityLabelForNode(node);
   }, [map.nodesById, accessibilityLabelForNode]);
-  const editor = useWorkMapGraphEditing({
-    cards: editorCards,
-    allCards: enabledCards,
-    lines: taskLines,
-    canvasRef,
-    canvasSize: layout,
-    precisePointer: precisePointer && !narrow,
-    testIDPrefix,
-    connectorColor: theme.colors.secondaryText,
-    theme,
-    labelForNode,
-    ...(web && !narrow && view.onConnect !== undefined ? { onConnect: view.onConnect } : {}),
-    ...(web && !narrow && view.onDisconnect !== undefined ? { onDisconnect: view.onDisconnect } : {}),
-    ...(view.refuse === undefined ? {} : { refuse: view.refuse }),
-    ...(view.removeLabel === undefined ? {} : { removeLabel: view.removeLabel }),
-    focusCard,
-  });
-  const editorRef = useCurrent(editor);
-  const interaction = useMemo<CardInteraction<TNode>>(() => ({
-    focus(nodeId, focused) {
-      setFocusedId((current) => focused ? nodeId : current === nodeId ? null : current);
-      if (focused) viewRef.current.onNodeFocus?.(nodeId);
-    },
-    hover(nodeId, hovered) {
-      setHoveredId((current) => hovered ? nodeId : current === nodeId ? null : current);
-    },
-    register: rowFocus.register,
-    keyDown(node, key, event) {
-      return editorRef.current.onCardKeyDown(node.nodeId, key)
-        || viewRef.current.onNodeKeyDown?.(node, key, event) === true
-        || editorRef.current.moveFocusFrom(node.nodeId, key);
-    },
-  }), [editorRef, rowFocus, viewRef]);
-
   const hovered = nearestVisibleId(hoveredId);
   const focused = nearestVisibleId(focusedId);
   const allLines = useMemo(() => taskLines.map((line) => line.path).join(' '), [taskLines]);
@@ -284,6 +250,43 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
   const tabStop = preferredTabStop !== null && enabledIds.has(preferredTabStop)
     && cards.some(({ nodeId }) => nodeId === preferredTabStop) ? preferredTabStop
     : cards.find(({ nodeId }) => enabledIds.has(nodeId))?.nodeId;
+
+  const editor = useWorkMapGraphEditing({
+    cards: editorCards,
+    allCards: enabledCards,
+    lines: taskLines,
+    canvasRef,
+    canvasSize: layout,
+    precisePointer: precisePointer && !narrow,
+    testIDPrefix,
+    connectorColor: theme.colors.secondaryText,
+    theme,
+    labelForNode,
+    ...(web && !narrow && view.onConnect !== undefined ? { onConnect: view.onConnect } : {}),
+    ...(web && !narrow && view.onDisconnect !== undefined ? { onDisconnect: view.onDisconnect } : {}),
+    ...(view.refuse === undefined ? {} : { refuse: view.refuse }),
+    ...(view.removeLabel === undefined ? {} : { removeLabel: view.removeLabel }),
+    focusCard,
+    tabStop,
+  });
+  const editorRef = useCurrent(editor);
+  const interaction = useMemo<CardInteraction<TNode>>(() => ({
+    focus(nodeId, focused) {
+      setFocusedId((current) => focused ? nodeId : current === nodeId ? null : current);
+      if (!focused) return;
+      editorRef.current.onCardFocus();
+      viewRef.current.onNodeFocus?.(nodeId);
+    },
+    hover(nodeId, hovered) {
+      setHoveredId((current) => hovered ? nodeId : current === nodeId ? null : current);
+    },
+    register: rowFocus.register,
+    keyDown(node, key, event) {
+      return editorRef.current.onCardKeyDown(node.nodeId, key)
+        || viewRef.current.onNodeKeyDown?.(node, key, event) === true
+        || editorRef.current.moveFocusFrom(node.nodeId, key);
+    },
+  }), [editorRef, rowFocus, viewRef]);
 
   const setScrollOffset = (left: number, top: number) => {
     setOffset((current) => current.left === left && current.top === top ? current : { left, top });

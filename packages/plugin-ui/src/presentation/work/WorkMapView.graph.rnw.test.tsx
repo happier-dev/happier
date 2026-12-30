@@ -177,6 +177,22 @@ describe('Work Map graph editing', () => {
     }
   });
 
+  it('reaches with Tab only the lines of the card the keyboard is on', () => {
+    const mounted = mountEditor();
+    try {
+      const line = mounted.find<SVGPathElement>('edge-review-publish')!;
+      expect(line.getAttribute('tabindex')).toBe('-1');
+      act(() => mounted.find('node-review')!.focus());
+      expect(line.getAttribute('tabindex')).toBe('0');
+      act(() => line.focus());
+      expect(line.getAttribute('tabindex')).toBe('0');
+      act(() => mounted.find('node-publish')!.focus());
+      expect(line.getAttribute('tabindex')).toBe('-1');
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('leaves connection handles off a touch map and ignores touch on a hybrid device', () => {
     const touch = mountEditor({ precise: false });
     try {
