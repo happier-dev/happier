@@ -1308,9 +1308,9 @@ describe('AppShellPluginUiProjectionProvider', () => {
             : dictation !== 'device' ? 'dictation_stt' : 'conversation_stt';
         const occurrenceId = `${pluginId}:bundled-voice`;
         const entries = (generation: number) => Object.fromEntries((selectedProviders.length ? selectedProviders : [providerId]).map(id => {
-            const declaration = getBundledVoiceProviderEntry(id)?.declaration;
-            if (declaration?.kind !== 'speech') throw new Error(`Missing bundled speech fixture ${id}`);
-            return [id, { id, pluginId, occurrenceId, generation, contributionKey: id, definition: declaration }];
+            const entry = getBundledVoiceProviderEntry(id);
+            if (entry?.kind !== 'voice.speech-engine.v1' || !entry.declaration) throw new Error(`Missing bundled speech fixture ${id}`);
+            return [id, { id, pluginId, occurrenceId, generation, contributionKey: id, definition: entry.declaration }];
         }));
         const makeSnapshot = (enabled: boolean, generation: number) => buildDeferredDaemonProjectionSections({
             protocolVersion: 1, projectionDigest: String(generation).repeat(64), projection: PluginProjectionV2Schema.parse({
