@@ -22,6 +22,7 @@ function createJsonStreamHandle() {
         signal: string | null;
         stdout: string;
         stderr: string;
+        providerStopped?: true;
     }>) => void) | null = null;
     const exit = new Promise<Readonly<{
         exitCode: number | null;
@@ -67,8 +68,10 @@ function createJsonStreamHandle() {
             signal: string | null;
             stdout?: string;
             stderr?: string;
+            providerStopped?: true;
         }>) {
             resolveExit?.({
+                ...(result.providerStopped ? { providerStopped: result.providerStopped } : {}),
                 exitCode: result.exitCode,
                 signal: result.signal,
                 stdout: result.stdout ?? '',
@@ -131,6 +134,48 @@ describe('Claude plugin SDK query', () => {
             expect(followUpSettled).toBe(false);
             await stream.emit({ ...receipt, state: 'started', command_uuid: followUpUuid });
             await expect(followUp).resolves.toEqual({ kind: 'accepted' });
+        } finally { await running.dispose(); }
+    });
+
+    it.each([
+        { finalReceipt: undefined, eof: true, expected: { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission' } },
+        { finalReceipt: 'started', eof: true, expected: { kind: 'effect_may_have_occurred' } },
+        { finalReceipt: 'user', eof: true, expected: { kind: 'effect_may_have_occurred' } },
+        { finalReceipt: undefined, eof: false, expected: { kind: 'effect_may_have_occurred' } },
+    ])('settles quota retirement with EOF $eof and final receipt $finalReceipt', async ({ finalReceipt, eof, expected }) => {
+        const stream = createJsonStreamHandle();
+        const uuid = 'steer-at-quota';
+        const receipt = { type: 'command_lifecycle', command_uuid: uuid };
+        const { promise: closed, resolve: finishStream } = Promise.withResolvers<void>();
+        let steerSettled = false;
+        const { ctx } = createContextFixture({
+            ...stream,
+            handle: {
+                ...stream.handle,
+                client: { ...stream.handle.client, closed },
+                async dispose() {
+                    await stream.exitWith({ exitCode: null, signal: 'SIGTERM', providerStopped: true });
+                    if (finalReceipt === 'user') await stream.emit({ type: 'user', uuid });
+                    else if (finalReceipt === 'started') await stream.emit({ ...receipt, state: 'started' });
+                    expect(steerSettled).toBe(false);
+                    if (eof) finishStream();
+                },
+            },
+        });
+        const running = query(ctx, { prompt: prompt() });
+        try {
+            const steer = running.sendUserMessage('steer', uuid);
+            void steer.then(() => { steerSettled = true; });
+            await vi.waitFor(() => expect(stream.written).toContainEqual(expect.objectContaining({ uuid })));
+            await stream.emit({ ...receipt, state: 'queued' });
+            const retirement = running.dispose('usage-limit');
+            await expect(running.sendUserMessage('after retirement began', 'after-quota')).resolves.toMatchObject({
+                kind: 'rejected_before_effect',
+                code: 'native_steer_requires_turn_admission',
+            });
+            expect(stream.written).not.toContainEqual(expect.objectContaining({ uuid: 'after-quota' }));
+            await retirement;
+            await expect(steer).resolves.toMatchObject(expected);
         } finally { await running.dispose(); }
     });
 

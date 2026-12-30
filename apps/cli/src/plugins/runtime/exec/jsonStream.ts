@@ -28,6 +28,8 @@ export type CreateJsonStreamProcessClientParams = Readonly<{
     write: (input: string) => Promise<void>;
     encoding?: BufferEncoding;
     maxFrameBytes?: number;
+    /** Native command receipts require delivered records and an actual EOF. */
+    drainOnExit?: boolean;
     readStderrPreview?: () => string;
     onFailure?: (error: Error) => void;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
@@ -61,7 +63,7 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
     let disposedError: Error | null = null;
     let closedSettled = false;
     let cleanStreamEndCanYieldToProcessExit = false;
-    let drainingExitedReplay = false;
+    let drainingEof = false;
     let retainedExitError: Error | undefined;
     let resolveClosed: () => void = () => undefined;
     let rejectClosed: (error: Error) => void = () => undefined;
@@ -85,7 +87,7 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
         closedSettled = true;
         detachLineReader();
         stdout.off('end', onStreamEnd);
-        stdout.off('close', onStreamEnd);
+        stdout.off('close', onStreamClose);
         stdout.off('error', onStreamError);
         if (error) {
             cleanStreamEndCanYieldToProcessExit = false;
@@ -176,17 +178,24 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
     }
 
     function onStreamEnd(): void {
-        if (closedSettled || drainingExitedReplay) return;
+        if (closedSettled || drainingEof) return;
         const replay = adoption?.waitForExitedReplayRelease();
-        if (!replay) {
+        if (!replay && !params.drainOnExit) {
             settleClosed();
             return;
         }
-        drainingExitedReplay = true;
-        void replay.then(async () => {
+        drainingEof = true;
+        void Promise.resolve(replay).then(async () => {
             await deliveryQueue.drained();
             settleClosed(retainedExitError);
         });
+    }
+
+    function onStreamClose(): void {
+        if (!params.drainOnExit) return onStreamEnd();
+        if (!drainingEof) {
+            settleClosed(createPluginExecClientProtocolError('JSON stream closed without EOF', undefined, readStderrPreview()));
+        }
     }
 
     function onStreamError(error: unknown): void {
@@ -210,7 +219,7 @@ export function createJsonStreamProcessClient(params: CreateJsonStreamProcessCli
     });
 
     stdout.on('end', onStreamEnd);
-    stdout.on('close', onStreamEnd);
+    stdout.on('close', onStreamClose);
     stdout.on('error', onStreamError);
 
     const client: JsonStreamClientV1 = Object.freeze({

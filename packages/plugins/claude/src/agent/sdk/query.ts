@@ -1,5 +1,6 @@
 import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { randomUUID } from 'node:crypto';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudePromptSettlementTracker, type ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
@@ -22,6 +23,8 @@ import { materializeClaudeMcpConfigArgsForSpawn } from '../mcp/materializeConfig
 import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs } from '../runtime/launchSettings.js';
 import { buildClaudePluginDirArgs } from '../runtime/pluginDirArgs.js';
 import { materializeClaudeStartupInstructions } from '../runtime/startupInstructions.js';
+
+type ReadSavedPrompts = (uuids: ReadonlySet<string>) => Promise<readonly string[]>;
 
 export type ClaudeSdkExecResult = Readonly<{
     providerStopped?: true;
@@ -440,7 +443,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private exitResult: ClaudeSdkExecResult | null = null;
     private unsubscribe: (() => void) | null = null;
     private readonly promptSettlement = createClaudePromptSettlementTracker();
-    private promptSubmissionClosed: Error | null = null;
+    private promptSubmissionClosed: Error | Promise<void> | null = null;
     private promptTransportAttempted = false;
     private promptTransportSettled = false;
     private readonly sessionCredential: {
@@ -578,6 +581,13 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return outcome;
         };
         const signal = this.config.options?.abort;
+        if (this.promptSubmissionClosed instanceof Promise) {
+            return publishOutcome({
+                kind: 'rejected_before_effect',
+                code: STEER_REQUIRES_OWN_TURN,
+                error: new Error('Claude SDK query is being retired.'),
+            });
+        }
         if (this.promptSubmissionClosed || signal?.aborted || message.type !== 'user') {
             return publishOutcome({
                 kind: 'rejected_before_effect',
@@ -619,9 +629,9 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     }
 
     /** Retire prompt transport while the process may still report background work. */
-    closePromptSubmissions(error: Error): void {
+    closePromptSubmissions(error: Error, quotaStreamDrained = false): void {
         this.promptSubmissionClosed ??= error;
-        this.promptSettlement.settlePending(error);
+        this.promptSettlement.settlePending(error, quotaStreamDrained);
         this.settlePromptTransport({
             kind: this.promptTransportAttempted && !isClaudeResumeStateMissing(error)
                 ? 'effect_may_have_occurred' : 'rejected_before_effect',
@@ -682,12 +692,28 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
     }
 
-    async dispose(): Promise<void> {
-        this.closePromptSubmissions(new Error('Claude SDK query disposed before prompt acknowledgment.'));
-        if (this.unsubscribe) {
-            this.unsubscribe();
-            this.unsubscribe = null;
-            this.config.onObservationLost?.('query_disposed');
+    dispose(reason?: 'usage-limit', readSaved?: ReadSavedPrompts): Promise<void> {
+        if (this.promptSubmissionClosed instanceof Promise) return this.promptSubmissionClosed;
+        const error = new Error('Claude SDK query disposed before prompt acknowledgment.');
+        if (reason === 'usage-limit' && this.promptSubmissionClosed === null) {
+            // Seal writes immediately. Keep receiving receipts until the existing host disposal finishes.
+            this.promptSubmissionClosed = Promise.resolve().then(() => this.disposeQuery(error, true, readSaved));
+            return this.promptSubmissionClosed;
+        }
+        return this.disposeQuery(error, false);
+    }
+
+    private unsubscribeFromRecords(): void {
+        if (!this.unsubscribe) return;
+        this.unsubscribe();
+        this.unsubscribe = null;
+        this.config.onObservationLost?.('query_disposed');
+    }
+
+    private async disposeQuery(error: Error, drainQuotaReceipts: boolean, readSaved?: ReadSavedPrompts): Promise<void> {
+        if (!drainQuotaReceipts) {
+            this.closePromptSubmissions(error);
+            this.unsubscribeFromRecords();
         }
         for (const controller of this.controlControllers.values()) {
             controller.abort();
@@ -695,12 +721,29 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.controlControllers.clear();
         this.rejectPendingControlResponses(new Error('Claude SDK query disposed before control response.'));
         const handle = await this.handlePromise.catch(() => this.handle);
+        let quotaStreamDrained = false;
         try {
             await handle?.dispose({ code: 'CLAUDE_SDK_QUERY_DISPOSED' });
-        } catch (error) {
+            if (drainQuotaReceipts && handle) {
+                // Both promises must have settled at the cutoff owned by host disposal.
+                const exit = await Promise.race([handle.process.exit, null]).catch(() => null);
+                const stream = await Promise.race([handle.client.closed, false]).catch(() => false);
+                quotaStreamDrained = exit?.providerStopped === true && stream === undefined
+                    && !this.config.options?.abort?.aborted;
+            }
+        } catch (failure) {
             this.config.onObservationLost?.('dispose_failed');
-            throw error;
+            throw failure;
         } finally {
+            if (drainQuotaReceipts) {
+                if (readSaved) {
+                    await this.promptSettlement.acceptSavedPrompts(readSaved).catch(() => {
+                        this.ctx.logger?.debug('Claude saved prompt evidence unavailable at usage limit');
+                    });
+                }
+                this.closePromptSubmissions(error, quotaStreamDrained);
+                this.unsubscribeFromRecords();
+            }
             await this.cleanupSpawnArtifacts?.().catch(() => undefined);
         }
         this.messages.finish();
@@ -790,7 +833,9 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 const clientStartup = startupFailure || this.sessionCredential.apiKeySource === 'pending';
                 await cleanup().catch(() => undefined);
                 const failure = formatProcessExitFailure(result, clientStartup, Boolean(options.resume));
-                this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
+                if (!(this.promptSubmissionClosed instanceof Promise)) {
+                    this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
+                }
                 this.rejectPendingControlResponses(
                     (startupFailure ? failure ?? createClaudeSdkNoResultError(result, true)
                         : isClaudeResumeStateMissing(failure) ? failure : null) ?? new Error('Claude SDK process exited before control response.'),
@@ -939,7 +984,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
         // Claude exits right after this result; the exit reports the missing conversation with its own code.
         if (this.config.options?.resume && this.sessionCredential.apiKeySource === 'pending' && isMissingConversationResult(record)) return;
-        this.promptSettlement.observeMessage(record);
+        this.promptSettlement.observeMessage(record, this.promptSubmissionClosed instanceof Promise);
         // Preserve protocol observations; runtime projection owns visibility and distinguishes
         // stdout acknowledgments from ordered native transcript facts.
         if (record.type === 'system' && record.subtype === 'commands_changed') {

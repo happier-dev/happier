@@ -1,3 +1,7 @@
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { openFiniteAgentConversation } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { assertAgentExecutionRunConversationContract } from '../../../../../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
@@ -16,6 +20,7 @@ import {
     createEventsFixture,
     createPluginContextFixture,
     createSdkExecFixture,
+    createSessionHooksFixture,
     createTerminalHostFixture,
 } from '../../engine.testkit.js';
 import { createClaudeAgentSdkTurnOperations } from './session.js';
@@ -409,6 +414,71 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally {
             clock.mockRestore();
             await operations.disposeProviderSession();
+        }
+    });
+
+    it.each([
+        ['queued', { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission' }],
+        ['saved', { kind: 'accepted' }],
+        ['other uuid', { kind: 'effect_may_have_occurred' }],
+    ] as const)('settles a steer on account quota retirement with a %s receipt', async (receipt, expected) => {
+        const directory = await mkdtemp(join(tmpdir(), 'claude-allowance-'));
+        const sessionId = 'claude-allowance-session';
+        const path = join(directory, sessionId + '.jsonl');
+        await writeFile(path, '');
+        const hooks = createSessionHooksFixture();
+        const saveUser = (uuid: string, content: string) => appendFile(path, JSON.stringify({
+            type: 'user', uuid, sessionId, message: { role: 'user', content },
+        }) + '\n');
+        const exec = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts: false });
+        const spawn = exec.spawnClient.getMockImplementation()!;
+        exec.spawnClient.mockImplementation(async (...args) => {
+            const handle = await spawn(...args);
+            return { ...handle, async dispose() {
+                if (receipt !== 'queued') {
+                    const uuid = userRecord('queued steer')!.uuid;
+                    await exec.emit({ type: 'command_lifecycle', state: 'started', command_uuid: uuid });
+                    await saveUser(receipt === 'saved' ? uuid : 'other', 'queued steer');
+                }
+                await exec.exitWith({ exitCode: null, signal: 'SIGTERM' });
+            } };
+        });
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service, sessionHooks: hooks.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory, enableSessionResumability: true, launchEnv: {}, happierSessionId: 'claude-allowance-session', permissionMode: 'default',
+        });
+        const userRecord = (content: string) => exec.written.find((record): record is { uuid: string } =>
+            record !== null && typeof record === 'object' && 'uuid' in record && typeof record.uuid === 'string'
+            && 'message' in record && JSON.stringify(record.message).includes(content));
+        try {
+            operations.beginProviderTurn('allowance-turn');
+            const prompt = operations.sendProviderTurnPrompt('first prompt');
+            await vi.waitFor(() => expect(userRecord('first prompt')).toBeDefined());
+            const first = userRecord('first prompt')!.uuid;
+            await exec.emit({ type: 'command_lifecycle', state: 'started', command_uuid: first });
+            await expect(prompt).resolves.toMatchObject({ kind: 'accepted' });
+
+            const receive = hooks.service.startServer.mock.calls.at(-1)?.[0].onSessionHook;
+            if (!receive) throw new Error('Missing Claude session hook');
+            await receive(sessionId, { hook_event_name: 'SessionStart', session_id: sessionId, source: 'startup', transcript_path: path });
+            await exec.emitSessionHook(sessionId, { hook_event_name: 'UserPromptSubmit', session_id: sessionId, prompt: 'first prompt' });
+            await saveUser(first, 'first prompt');
+            const steer = operations.steerProviderTurn('queued steer');
+            await vi.waitFor(() => expect(userRecord('queued steer')).toBeDefined());
+            await exec.emit({ type: 'command_lifecycle', state: 'queued', command_uuid: userRecord('queued steer')!.uuid });
+            await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
+                status: 'rejected', rateLimitType: 'five_hour', resetsAt: Math.floor(Date.now() / 1000) + 3600,
+            } });
+            let failure: unknown;
+            const completion = operations.waitForProviderTurnCompletion().catch(error => { failure = error; });
+            await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, api_error_status: 429,
+                errors: ["You've hit your 5-hour limit"], user_message_uuids: [first], queued_turn_count: 1 });
+            await vi.waitFor(() => expect(failure).toBeInstanceOf(Error));
+            await completion;
+            await expect(steer).resolves.toMatchObject(expected);
+        } finally {
+            await operations.disposeProviderSession();
+            await rm(directory, { recursive: true, force: true });
         }
     });
 

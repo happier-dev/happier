@@ -1,3 +1,4 @@
+import { open } from 'node:fs/promises';
 import type {
     AgentTranscriptFileFollowHandle,
     AgentTranscriptFileFollowService,
@@ -46,6 +47,7 @@ export type ClaudeAgentSdkResumeIdentityPromotion = Readonly<{
 export type ClaudeAgentSdkResumeIdentityOwner = Readonly<{
     recordSubmittedPrompt(prompt: string): void;
     settleCurrentCandidate(): Promise<void>;
+    readSavedPrompts(uuids: ReadonlySet<string>): Promise<readonly string[]>;
     observeSessionHook(
         providerSessionId: string,
         payload: Readonly<Record<string, unknown>>,
@@ -479,6 +481,27 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         recordSubmittedPrompt(prompt) {
             promptIntents.push({ text: prompt, acceptedCandidate: null });
             if (activeCandidate) activeCandidate.promotionRetryRequested = true;
+        },
+        async readSavedPrompts(uuids) {
+            const candidate = activeCandidate;
+            // A member's proof only permits the host's owned prompt reader.
+            if (followOwnedPrompt || !candidate?.promoted || candidate.invalidated) return [];
+            const saved = new Set<string>();
+            const file = await open(candidate.transcriptPath, 'r');
+            try {
+                for await (const line of file.readLines()) {
+                    const row = parseJsonRecord(line);
+                    if (row && typeof row.uuid === 'string' && uuids.has(row.uuid)
+                        && readProviderSessionId(undefined, row) === candidate.providerSessionId
+                        && readUserPromptText(row) !== null) {
+                        saved.add(row.uuid);
+                        if (saved.size === uuids.size) break;
+                    }
+                }
+            } finally {
+                await file.close();
+            }
+            return activeCandidate === candidate && !candidate.invalidated ? [...saved] : [];
         },
         async settleCurrentCandidate() {
             while (!disposed) {

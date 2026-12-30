@@ -2568,7 +2568,9 @@ export function createStablePluginExecService(params: Readonly<{
             spec.launch.maxStderrBytes ?? 4_096,
         );
         const adoptHandshake = spec.adoptsHeldAgentTurns ? JSON_STREAM_ADOPT_HANDSHAKES[spec.adoptsHeldAgentTurns] : null;
+        const drainsControlStream = spec.adoptsHeldAgentTurns === 'streamJsonControl';
         const protocol = createJsonStreamProcessClient({
+            drainOnExit: drainsControlStream,
             process: adaptStablePluginExecLegacyProcessHandle(supervised),
             stdout: supervised.child.stdout,
             write: async (data) => supervised.handle.write(new Uint8Array(Buffer.from(data, 'utf8'))),
@@ -2618,10 +2620,17 @@ export function createStablePluginExecService(params: Readonly<{
             dispose: () => protocol.dispose(),
         });
         const dispose = async (): Promise<void> => {
-            protocol.dispose();
-            await supervised.dispose('caller');
+            if (!drainsControlStream) protocol.dispose();
+            try {
+                await supervised.dispose('caller');
+            } finally {
+                // Root exit can precede stdout EOF. Keep delivery live until the host's
+                // existing stop finishes, then reject any remaining incomplete stream.
+                if (drainsControlStream) protocol.dispose();
+            }
         };
-        void supervised.handle.waitForExit().then(({ observed }) => {
+        void supervised.handle.waitForExit().then(async ({ observed }) => {
+            if (drainsControlStream) await protocol.client.closed.catch(() => undefined);
             protocol.settleExit(createPluginExecClientExitError({
                 exitCode: observed.kind === 'exit' ? observed.exitCode : null,
                 signal: observed.kind === 'signal' ? observed.signal : null,
