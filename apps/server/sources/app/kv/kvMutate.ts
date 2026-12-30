@@ -512,25 +512,32 @@ export async function kvMutate(
     storedContentAdmission: KVMutationStoredContentAdmission =
         LEGACY_STORED_CONTENT_ADMISSION,
 ): Promise<KVMutateResult> {
-    try { return await inTx(
-        async (tx) => {
-            return await kvMutateInTx(
-                tx,
-                ctx,
-                mutations,
-                storedContentAdmission,
-            );
-        },
-    ); } catch (error) {
-        const conflict = await readUserKvMutationConflict(error, async current => {
-            if (current.value === null) return;
-            await assertAccountJsonKvReadStoredContentMatchesAccount(ctx.uid, [
-                { key: current.key, value: current.value },
-            ], storedContentAdmission.supportsCurrentProtocol);
-        });
-        if (conflict) return { success: false, errors: [conflict] };
-        throw error;
+    let result: KVMutateResult;
+    let unreadConflicts: NonNullable<KVMutateResult["errors"]>;
+    try {
+        result = await inTx(tx => kvMutateInTx(tx, ctx, mutations, storedContentAdmission));
+        if (!result.errors?.length) return result;
+
+        // Owner tombstones bypass value admission to support older Apps. Their
+        // stale versions must still follow the normal conflict snapshot read policy.
+        const tombstoneKeys = new Set(mutations.filter(isTaskKvTombstone).map(mutation => mutation.key));
+        unreadConflicts = result.errors.filter(conflict => tombstoneKeys.has(conflict.key));
+    } catch (error) {
+        const conflict = await readUserKvMutationConflict(error);
+        if (!conflict) throw error;
+        unreadConflicts = [conflict];
+        result = { success: false, errors: unreadConflicts };
     }
+    await assertAccountJsonKvReadStoredContentMatchesAccount(
+        ctx.uid,
+        unreadConflicts.flatMap(({ key, value }) => value === null ? [] : [{ key, value }]),
+        storedContentAdmission.supportsCurrentProtocol,
+    );
+    return result;
+}
+
+function isTaskKvTombstone(mutation: KVMutation): boolean {
+    return mutation.value === null && isTaskResourceKvKey(mutation.key);
 }
 
 export async function kvMutateInTx(
@@ -601,7 +608,7 @@ async function kvMutateWithStoredContentPolicyInTx(
         }
 
         const isRawTaskTombstone = (mutation: KVMutation) =>
-            storedContentPolicy.kind === "regular" && mutation.value === null && isTaskResourceKvKey(mutation.key);
+            storedContentPolicy.kind === "regular" && isTaskKvTombstone(mutation);
         const hasAccountJsonValues = mutations.some(
             (mutation) => classifyAccountJsonKvModeKey(mutation.key) !== null && !isRawTaskTombstone(mutation),
         );
