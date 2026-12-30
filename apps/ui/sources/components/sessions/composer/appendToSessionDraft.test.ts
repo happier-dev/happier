@@ -61,6 +61,7 @@ const ref = { kind: 'session', sessionId: 'capture-session' } as const;
 let attachmentScope: ReturnType<typeof resolveSessionAttachmentDraftScope>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let rpcRequests = 0;
+let secureStorage: ReturnType<typeof createDesktopSecureStorageBoundary>;
 const originalState = storage.getState();
 const image = (name: string) => ({ kind: 'image' as const,
     source: { kind: 'memory' as const, bytes: new Uint8Array([137, 80, 78, 71]), name,
@@ -71,7 +72,8 @@ const captureExecutor = (screenCaptureAction: NonNullable<ActionExecutorDeps['sc
     createActionExecutor({ screenCaptureAction } as ActionExecutorDeps);
 
 async function prepareDraftFixture({ machineTransfer }: { machineTransfer?: boolean } = {}) {
-    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+    secureStorage = createDesktopSecureStorageBoundary();
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secureStorage.invoke });
     await homes.reset();
     storage.setState(originalState, true);
     const serverIdentityId = machineTransfer ? 'srv_capture_draft_test' : undefined;
@@ -461,7 +463,6 @@ describe('appendToSessionDraft', () => {
         const video = { captureRef: 'recording', kind: 'video', path: '/Other-Desktop/recording.mp4', mimeType: 'video/mp4',
             byteSize: 100, pixelSize: { width: 4, height: 4 }, scale: 1, origin: null, source: null, windowTextRef: null };
         const commands: string[] = [];
-        const secureStorage = createDesktopSecureStorageBoundary();
         // Browser media decoding and native file I/O are genuine system boundaries;
         // document projection, delivery, draft admission and transaction remain real.
         let videoTime = 0;
