@@ -377,6 +377,7 @@ import { formatActiveStepElapsed } from '@/components/projects/deployments/Deplo
 import { submitPendingActivationRequest } from "@/components/sessions/pending/pendingActivationRequest";
 import { useSessionPendingActivationPresentation } from "@/components/sessions/pending/useSessionPendingActivationPresentation";
 import { useSessionPeerWake } from "@/components/sessions/peerWake/useSessionPeerWake";
+import { readSessionPeerState } from '@/sync/api/session/sessionPeerWakeApi';
 import { pendingActivationLineCopy } from "@/components/sessions/pending/pendingActivationLineCopy";
 import { usePlainSessionWaitsForResume } from "@/components/sessions/pending/usePlainSessionWaitsForResume";
 import { findExchangeCheckInRoot, SessionExchangeCheckInBanner } from "@/components/sessions/pending/ExchangeCheckInBanner";
@@ -1810,8 +1811,11 @@ export function useSessionComposerController({
     const waitingForOwner = useProjectDashboardOwner(sessionRouteServerId ?? '',
         pendingActivationPresentation?.kind === 'waiting_for_owner' && !pendingActivationPresentation.holdReason ? session.ownerAccountId ?? null : null);
     const waitingForOwnerName = waitingForOwner?.named ? waitingForOwner.displayName : null;
-    // What a message to a colleague's Session will do, on the composer's status line. The hook itself skips one's own.
-    const peerWake = useSessionPeerWake(hasWriteAccess && !isEmbedWindowContext() ? sessionAccountScope : null, sessionId);
+    // What a message to a colleague's Session will do, on the composer's status line.
+    const peerWake = useSessionPeerWake(
+        hasWriteAccess && !isEmbedWindowContext() ? sessionAccountScope : null,
+        readSessionPeerState(session) === 'none' ? null : sessionId,
+    );
     const [pendingActivationActionBusy, setPendingActivationActionBusy] = React.useState(false);
     const goalControlMachineId = controlMachineTarget?.machineId ?? machineId;
     const goalControlMachineRecord = useMachine(typeof goalControlMachineId === 'string' ? goalControlMachineId : '');

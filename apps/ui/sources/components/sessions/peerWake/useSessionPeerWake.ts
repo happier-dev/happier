@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionPeerState, readSessionPeerWake, type SessionPeerWakeRead } from '@/sync/api/session/sessionPeerWakeApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -27,19 +27,23 @@ export function useSessionPeerWake(scope: ServerAccountScope | null, sessionId: 
     // A Session named with @ may not be loaded here; then the answer itself carries its state.
     const loaded = useSessionSelector(address?.sessionId ?? '', address?.serverId, session => session && readSessionPeerState(session));
     const key = address && loaded !== 'none' ? JSON.stringify([address.serverId, address.accountId, address.sessionId]) : null;
-    const presented = useLayoutPresentationActive();
+    const presentation = useLayoutPresentationSignal();
     const [answer, setAnswer] = React.useState<Readonly<{ key: string; read: SessionPeerWakeRead | null }> | null>(null);
     React.useEffect(() => {
-        if (key === null || !scope || !sessionId || !presented) return;
-        const request = new AbortController();
-        const settle = (read: SessionPeerWakeRead | null) => {
-            if (!request.signal.aborted) setAnswer({ key, read });
-        };
-        // The earlier words stay until the new answer; a failed read says nothing rather than something old.
-        void readSessionPeerWake(scope, sessionId, request.signal).then(settle, () => settle(null));
-        return () => request.abort();
+        if (key === null || !scope || !sessionId) return;
+        return followSignal(presentation, presented => {
+            if (!presented) return;
+            const request = new AbortController();
+            const settle = (read: SessionPeerWakeRead | null) => {
+                if (request.signal.aborted) return;
+                setAnswer(current => read === null && current?.key !== key ? current : { key, read });
+            };
+            // The earlier words stay until the new answer; a failed read clears previously displayed words.
+            void readSessionPeerWake(scope, sessionId, request.signal).then(settle, () => settle(null));
+            return () => request.abort();
+        });
         // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is the scope and Session; `loaded` asks again
-    }, [key, loaded, presented]);
+    }, [key, loaded, presentation]);
     const read = key !== null && answer?.key === key ? answer.read : null;
     const owner = useProjectDashboardOwner(scope?.serverId ?? '', read?.wake?.kind === 'held_by_person' ? read.ownerAccountId : null);
     const ownerName = owner?.named ? owner.displayName : null;
