@@ -11,6 +11,7 @@ import {
   PluginUiPresentationHostProviderInternal,
   type PluginUiPresentationHost,
 } from '../presentationHost/context.js';
+import { Button } from './Button.js';
 import { ModalCardFooterActions } from './ModalCardFooterActions.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { HappierModalCardFooterActions } from '../presentation/interaction/ModalCardFooterActions.js';
@@ -76,6 +77,16 @@ describe('ModalCardFooterActions note', () => {
       expect(readOrder).toEqual([...(withNote ? ['note'] : []), 'cancel', ...(withPrimary ? ['primary'] : [])]);
     } finally { mount.unmount(); }
   });
+  it.each([[true, '44px'], [false, '32px']])('draws every action at the footer\'s own height (phone sheet=%s: %s)', (phoneSheet, height) => {
+    const mount = mountFooter(<ModalCardFooterActions cancel={{ onPress: () => undefined, testID: 'cancel', bordered: true }}>
+      <Button title="Move" size="small" testID="move" onPress={() => undefined} />
+    </ModalCardFooterActions>, phoneSheet);
+    try {
+      const drawn = ['cancel', 'move'].map(id => getComputedStyle(mount.container.querySelector(`[data-testid="${id}"]`)!).minHeight);
+      expect(drawn).toEqual([height, phoneSheet ? height : '28px']);
+    } finally { mount.unmount(); }
+  });
+
   it('announces a refusal in the footer, and keeps it on a phone sheet instead of dropping it', () => {
     for (const phoneSheet of [false, true]) {
       const mount = mountFooter(

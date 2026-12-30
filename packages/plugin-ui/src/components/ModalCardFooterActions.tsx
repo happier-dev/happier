@@ -8,7 +8,7 @@ import {
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import type { PluginActionExecution } from '../actionSettlement/index.public.js';
 import { ActionFailure } from './ActionFailure.js';
-import { Button } from './Button.js';
+import { Button, PluginUiPhoneSheetActionContext } from './Button.js';
 import { Text } from './Text.js';
 import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -54,12 +54,12 @@ export function ModalCardFooterActions(props: ModalCardFooterActionsProps) {
         {...(noteLines.length > 1 ? { numberOfLines: 1 } : {})}>{line}</Text>)}
   </View> : null;
   const { bordered = false, ...cancel } = props.cancel ?? {};
-  const actions = <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.spacing.small} phoneCancel={bordered}
+  const actions = <PluginUiPhoneSheetActionContext.Provider value={phoneSheet}><HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.spacing.small} phoneCancel={bordered}
     cancel={props.cancel ? <Button {...cancel} onPress={props.cancel.onPress} variant={bordered ? 'secondary' : 'plain'}
       title={props.cancelLabel ?? translate('happier.plugin-ui.common.cancel', 'Cancel')} /> : null}
     note={note}>
     {props.children}
-  </HappierModalCardFooterActions>;
+  </HappierModalCardFooterActions></PluginUiPhoneSheetActionContext.Provider>;
   // A phone sheet's actions fill its width, so the note takes its own line above them instead of being dropped.
   const footer = note && phoneSheet ? <View style={{ gap: theme.spacing.small }}>{note}{actions}</View> : actions;
   // The slot holds the latest footer; it renders apart from this form, so republishing never re-renders the form.
