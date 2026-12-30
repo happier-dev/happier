@@ -758,7 +758,10 @@ export function createBrowserSidecarCdpControlAdapter(
             if (document) {
                 const result = 'result' in outcome ? outcome.result : await document;
                 if (result === 'view_closed') return failed(command, 'view_not_found', 'Browser sidecar does not own this view.', false, 'known');
-                if (result !== 'committed') return cdpFailure(command, result === 'runtime_unavailable' || result === 'stale_navigation' ? 'known' : 'unknown');
+                // Chromium's reply settles the command itself. A page that never arrives, because the person
+                // pressed the next button or the time ran out, must not hold back later commands.
+                if (result !== 'committed') return cdpFailure(command, 'reply' in outcome
+                    || result === 'runtime_unavailable' || result === 'stale_navigation' ? 'known' : 'unknown');
                 if (method === 'Page.navigate' && boundView.captureScoped && scope.signal) {
                     return await waitForCapturePage(command, boundView, scope.signal, { previousGeneration: navigationGeneration });
                 }

@@ -121,8 +121,8 @@ function createRuntime() {
             openPage: async () => ({ targetId: 'target_browser_control', sessionId: 'cdp_browser_control' }),
             dispatchPageCommand: async ({ method, params }) => {
                 pageCommands.push(method);
-                if (method === 'Page.navigate') notify?.({ method: 'Page.frameNavigated', sessionId: 'cdp_browser_control',
-                    params: { frame: { id: 'frame', loaderId: 'document_next', url: params?.url } } });
+                if (method === 'Page.navigate' || method === 'Page.reload') notify?.({ method: 'Page.frameNavigated', sessionId: 'cdp_browser_control',
+                    params: { frame: { id: 'frame', loaderId: `document_${pageCommands.length}`, url: params?.url ?? 'https://browser.example.test/' } } });
                 return method === 'Page.getFrameTree'
                     ? { frameTree: { frame: { id: 'frame', loaderId: 'document', url: 'https://browser.example.test/' } } }
                     : {};

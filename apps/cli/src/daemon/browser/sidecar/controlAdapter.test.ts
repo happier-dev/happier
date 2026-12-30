@@ -116,9 +116,9 @@ describe('browser sidecar CDP control adapter', () => {
         { ending: 'unreachable', error: 'adapter_unavailable' },
         { ending: 'stop', error: 'adapter_unavailable' },
         { ending: 'closed', error: 'view_not_found' },
-        { ending: 'abort', error: 'adapter_unavailable' },
-        { ending: 'deadline', error: 'adapter_unavailable' },
-    ])('ends a reload without a committed document after $ending', async ({ ending, error }) => {
+        { ending: 'abort', error: 'adapter_unavailable', completion: 'known' },
+        { ending: 'deadline', error: 'adapter_unavailable', completion: 'known' },
+    ])('ends a reload without a committed document after $ending', async ({ ending, error, completion }) => {
         let emit!: BrowserSidecarCdpEventSubscriber;
         const open = externalOpenViewCommand();
         const url = 'https://browser.example.test/start';
@@ -155,7 +155,7 @@ describe('browser sidecar CDP control adapter', () => {
             if (ending === 'stop') await adapter.dispatchCommand({ ...view, kind: 'stop', commandId: 'stop' });
             if (ending === 'closed') await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'close' });
             if (ending === 'abort') abort.abort();
-            expect(await reload).toMatchObject({ status: 'failed', error: { code: error } });
+            expect(await reload).toMatchObject({ status: 'failed', error: { code: error }, ...(completion ? { completion } : {}) });
         } finally {
             reply.resolve({});
             adapter.dispose();

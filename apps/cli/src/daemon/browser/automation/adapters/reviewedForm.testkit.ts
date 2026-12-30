@@ -45,6 +45,7 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
   const listeners = new Set<(message: unknown) => void | Promise<void>>();
   const emit = async (message: unknown) => { for (const listener of [...listeners]) await listener(message); };
   let beforeReply: ((method: string) => Promise<void> | undefined) | undefined;
+  let opened = false;
   const client: LoopbackWebSocketJsonClientV1 = {
     closed: new Promise<void>(() => {}),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -61,6 +62,10 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
         : {};
       const pending = beforeReply?.(method);
       if (pending) await pending;
+      // Chromium reports the new document: only then is the page there. A test that commits its own page does so in the hook.
+      else if (opened && method === 'Page.navigate') {
+        await emit({ sessionId: 'cdp', method: 'Page.frameNavigated', params: { frame: { id: 'main-frame', loaderId: `navigation:${id}`, url: params?.url } } });
+      }
       await emit({ id, result });
     },
   };
@@ -72,6 +77,7 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
   const firstPage = { id: 'main-frame', loaderId: 'https://mail.example.test/', url: 'https://mail.example.test/' };
   await emit({ sessionId: 'cdp', method: 'Page.frameNavigated', params: { frame: firstPage } });
   await emit({ sessionId: 'cdp', method: 'Page.frameStoppedLoading', params: { frameId: 'main-frame' } });
+  opened = true;
   const contextCapture = { transport, resolvePageHandle: control.resolvePageHandle, getNavigationState: control.getNavigationState,
     subscribeCdpEvents: transport.subscribeCdpEvents };
   const adapter = createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
