@@ -3,7 +3,7 @@ import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artif
 
 import { readArtifactPreview } from './artifactBrowserModel';
 import { encodeImageToFit } from '@/components/ui/media/encodeImageToFit';
-import type { ResourceFilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
+import type { ResourceFilePreviewBytes } from '@/components/ui/media/useFilePreviewSource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /** Enough for a card on a dense screen; the full picture is never held for one. */
@@ -12,8 +12,6 @@ const PICTURE_MAX_BYTES = 48 * 1024;
 export const STILL_PAGE_MIME = 'text/html';
 /** Read, and there is nothing to draw: the icon stays and it isn't read again. */
 const NOTHING_TO_DRAW = { text: '', mimeType: 'text/plain' } as const;
-
-type SmallPicture = Awaited<ReturnType<ResourceFilePreviewSource['readBytes']>>;
 
 /** The page as it stands before any script runs, or nothing when it is empty until then. Its links and its network stay out. */
 export async function buildStillPage(bundle: ArtifactHtmlBundleV1): Promise<string> {
@@ -39,7 +37,7 @@ function inTurn<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
 
 /** What a small picture of exactly this version shows, opened on this device through the entry's own read. */
 export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVersion: number }>, lifetime: ServerAccountScopeLifetime,
-    canDrawPages: boolean, signal: AbortSignal): Promise<SmallPicture> {
+    canDrawPages: boolean, signal: AbortSignal): Promise<ResourceFilePreviewBytes> {
     return inTurn(signal, async () => {
         const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
         const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion });

@@ -19,6 +19,10 @@ import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
+/** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
+export type ResourceFilePreviewBytes = Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }>
+    | Readonly<{ text: string; mimeType: string }> | Readonly<{ rawBytes: Uint8Array }>;
+
 export type ResourceFilePreviewSource = Readonly<{
     kind: 'resource';
     /** Qualified resource/message/blob identity, including the owning Home and Account. */
@@ -26,8 +30,7 @@ export type ResourceFilePreviewSource = Readonly<{
     name: string;
     lifetime: Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
 }> & (Readonly<{
-    /** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
-    readBytes: (signal: AbortSignal) => Promise<Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }> | Readonly<{ text: string; mimeType: string }> | Readonly<{ rawBytes: Uint8Array }>>;
+    readBytes: (signal: AbortSignal) => Promise<ResourceFilePreviewBytes>;
 }> | Readonly<{
     resolveWorkspaceFile: (signal: AbortSignal) => Promise<Readonly<{
         scope: WorkspaceScopeBase; filePath: string; accountScope: ServerAccountScope;

@@ -14,7 +14,7 @@ import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binary
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import * as base64Module from '@/encryption/base64';
-import type { ResourceFilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
+import type { ResourceFilePreviewBytes } from '@/components/ui/media/useFilePreviewSource';
 import { storage } from '@/sync/domains/state/storage';
 import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -37,7 +37,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 
 const toBase64Url = (value: Uint8Array) => Buffer.from(value).toString('base64url');
 
-function previewBytes(result: Awaited<ReturnType<ResourceFilePreviewSource['readBytes']>>): Uint8Array {
+function previewBytes(result: ResourceFilePreviewBytes): Uint8Array {
     if (result instanceof Uint8Array) return result;
     if ('bytes' in result) return result.bytes;
     throw new Error('Expected binary Attachment preview bytes');
