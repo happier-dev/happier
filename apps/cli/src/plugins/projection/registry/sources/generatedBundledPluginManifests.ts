@@ -3106,6 +3106,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "voice",
       "context",
       "instructions",
+      "work-capacity",
       "view",
       "set-permission-mode",
       "set-model",

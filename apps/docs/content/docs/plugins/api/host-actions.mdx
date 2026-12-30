@@ -26870,6 +26870,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (text, required): Session id
 - `clientId` (text): Client id
 
+## `session.work_capacity.set`
+
+**Set Session work capacity** — Change how many workers can start or work at once in this Session’s job. Null restores unlimited capacity.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `sessionId` (select, required): Session id
+- `limit` (json, required): Limit
+
 ## `session.work_state.get`
 
 **Get Session work state** — Get the normalized current goal, task, and todo snapshot for a session.
@@ -33013,6 +33028,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `expectedRevision` (number, required): Observed Run revision — Use run.revision from the current workflow.run.get response. A stale revision is refused; reread before deciding again.
 - `runId` (text, required): Run id
+
+## `workflow.run.edit`
+
+**Edit workflow Run** — Edit workflow Run through the canonical workflow Action owner.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `runId` (text, required): Run id
+- `workCapacityShare` (integer, required): Work capacity share
 
 ## `workflow.run.get`
 

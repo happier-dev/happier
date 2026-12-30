@@ -1006,6 +1006,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.user_action.answer",
   "session.view.toolCalls.set",
   "session.voice.preference.set",
+  "session.work_capacity.set",
   "session.workspace.return.apply",
   "sessions.external.backgroundFollow.set",
   "sessions.external.candidate.delete",
@@ -1247,6 +1248,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.library.view.set",
   "workflow.run.cancel",
   "workflow.run.delete",
+  "workflow.run.edit",
   "workflow.run.invocations.complete_review",
   "workflow.run.invocations.publish_draft",
   "workflow.run.invocations.retry",
@@ -4156,6 +4158,9 @@ export type GeneratedActions = Readonly<{
     readonly work: Readonly<{
       readonly get: (input: PublicActionInputById["session.work.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.work.get">>;
     }> ;
+    readonly workCapacity: Readonly<{
+      readonly set: (input: PublicActionInputById["session.work_capacity.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.work_capacity.set">>;
+    }> ;
     readonly workspace: Readonly<{
       readonly return: Readonly<{
         readonly apply: (input: PublicActionInputById["session.workspace.return.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.workspace.return.apply">>;
@@ -4861,6 +4866,7 @@ export type GeneratedActions = Readonly<{
     readonly run: Readonly<{
       readonly cancel: (input: PublicActionInputById["workflow.run.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.cancel">>;
       readonly delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.delete">>;
+      readonly edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.edit">>;
       readonly get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.get">>;
       readonly invocations: Readonly<{
         readonly completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.complete_review">>;
@@ -7996,6 +8002,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         work: {
           get: (input: PublicActionInputById["session.work.get"], options?: ActionExecutionOptions) => execute("session.work.get", input, options),
         },
+        workCapacity: {
+          set: (input: PublicActionInputById["session.work_capacity.set"], options?: ActionExecutionOptions) => execute("session.work_capacity.set", input, options),
+        },
         workspace: {
           return: {
             apply: (input: PublicActionInputById["session.workspace.return.apply"], options?: ActionExecutionOptions) => execute("session.workspace.return.apply", input, options),
@@ -8743,6 +8752,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         run: {
           cancel: (input: PublicActionInputById["workflow.run.cancel"], options?: ActionExecutionOptions) => execute("workflow.run.cancel", input, options),
           delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => execute("workflow.run.delete", input, options),
+          edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => execute("workflow.run.edit", input, options),
           get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => execute("workflow.run.get", input, options),
           invocations: {
             completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.complete_review", input, options),

@@ -3443,6 +3443,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary': () => require('@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary'),
     '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc': () => require('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc'),
     '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1': () => require('@happier-dev/protocol/sessions/work/state/sessionWorkStateV1'),
+    '@happier-dev/protocol/sessions/work/workCapacityV1': () => require('@happier-dev/protocol/sessions/work/workCapacityV1'),
     '@happier-dev/protocol/sessions/work/workflow/index': () => require('@happier-dev/protocol/sessions/work/workflow/index'),
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineBuild': () => require('@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineBuild'),
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1': () => require('@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1'),
