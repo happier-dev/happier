@@ -300,8 +300,6 @@ export function TriageCreateTaskFields(props: Readonly<{
   onClose(): void;
   /** The source created the task: the draft becomes that task's detail in place. */
   onCreated?(created: TriageCreatedTask): void;
-  /** Session-side drafts hand the Task to another page after creation. */
-  useParticipantPicker?: boolean;
   /** The draft is the page (a phone): its band names the page, and the destination is a chip leading the draft. */
   pushed?: boolean;
 }>): React.ReactElement {
@@ -507,7 +505,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   const pickerDirectory = peopleDirectory?.state;
   const pickerPlace = JSON.stringify([context.accountScope, chosen?.source.sourceInstanceId, assigneeScope]);
   const pickerPending = pendingPickerPlace === pickerPlace;
-  const canPickParticipant = props.useParticipantPicker !== false && props.onCreated !== undefined
+  const canPickParticipant = props.onCreated !== undefined
     && props.draft?.originError === undefined && props.draft?.originReview === undefined
     && !pickerUnsupported && host.version().methods.includes('selectActionInput');
   React.useEffect(() => () => {

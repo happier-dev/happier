@@ -42,7 +42,7 @@ import {
     TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1,
     TriageListEntriesInputV1Schema,
 } from '../actions/listEntriesProtocol.js';
-import { TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TriageCreateTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
+import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TriageCreateTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1 } from '../actions/sessionLinksProtocol.js';
 import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
@@ -85,7 +85,7 @@ import {
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
 import { loadMoreTriageListWindow, readTriageListWindowReadOwner, readTriageListWindowSnapshot, refreshTriageListWindow, subscribeToTriageListWindow } from './window/mountedWindow.js';
-import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
+import { createTriageEphemeralSharedScopeFixture, createTriageEphemeralSharedScopeOriginFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
 import { openTriageEntryDetails } from '../composer/openEntryDetails.js';
 import { TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
@@ -571,6 +571,8 @@ async function mountSurface(
     context: Parameters<typeof createSurfaceContextFixture>[0] = {},
     options: Readonly<{ subPath?: string; tasksDestination?: boolean; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; recordSurfaceOpens?: boolean; directAccountData?: boolean; actionControls?: boolean;
         dragDropRequests?: PluginUiUpdateEntityDragDropRequestV1[]; notifications?: string[];
+        refuseSurfaceOpen?: boolean;
+        ephemeralSharedScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
         selectActionInput?: (request: Parameters<PluginUiTestkit['context']['hostApi']['selectActionInput']>[0]) => SelectActionInputResult }> = {},
 ): Promise<PluginUiTestkit> {
     // Mounting starts the window's first cycle, so the whole mount is driven
@@ -630,7 +632,7 @@ async function mountSurface(
                 } : {}),
             }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({
-                ephemeralSharedScope: harness.ephemeralSharedScope,
+                ephemeralSharedScope: options.ephemeralSharedScope ?? harness.ephemeralSharedScope,
                 sessions: true,
                 overlays: true,
             }),
@@ -647,6 +649,7 @@ async function mountSurface(
                 // Each open carries its own live signal; the launch is everything else.
                 ...(options.recordSurfaceOpens ? { openSurface: ({ signal: _signal, ...request }: PluginUiTestkitOpenSurfaceInput) => {
                     harness.surfaceOpens.push(request);
+                    if (options.refuseSurfaceOpen) throw new PluginError({ code: 'unsupported_method' });
                 } } : {}),
                 readSession: ({ sessionId }) => {
                     harness.state.sessionReads += 1;
@@ -1734,7 +1737,12 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.getByText(DRAFT_PURPOSE)).resolves.toEqual({ content: DRAFT_PURPOSE });
         expect(harness.actionCalls.filter((id) => id === 'tasks/create-v1')).toEqual([]);
     });
-    it('opens the created Task and keeps its Start notice when somebody takes it before Start', async () => {
+    it.each([
+        { host: 'Tasks page', detailsTarget: undefined, refused: false },
+        { host: 'Discussion in the App', detailsTarget: 'app', refused: false },
+        { host: 'Discussion in a Session', detailsTarget: 'session', refused: false },
+        { host: 'Discussion with a refused open', detailsTarget: 'app', refused: true },
+    ] as const)('hands Create and start to the saved Task once from $host', async ({ detailsTarget, refused }) => {
         const scope = { serverId: 'home-a', accountId: 'account-a' };
         const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
         const { sourceInstanceId } = instance.instance;
@@ -1777,11 +1785,51 @@ describe('the mounted PRs & Issues surface', () => {
                 takeRefusal: 'task_claimed', failure: { codes: ['task_claimed'] } };
         };
         Object.assign(harness, { executeAction });
-        const shell = await mountSurface(renderShellSurface, harness, 'new-task-start-conflict', sourceContextFixture(harness, { createInternalTasks: true }), {
-            subPath: 'tasks,everyone', actionControls: true, directAccountData: true,
-            selectActionInput: () => ({ kind: 'taskParticipant', choice: { kind: 'crew', crewId: 'deployers', label: 'Deployers' } }),
-        });
-        await settleWindow('view', shell);
+        const shared = createTriageEphemeralSharedScopeOriginFixture();
+        const context = sourceContextFixture(harness, { createInternalTasks: true });
+        const options = { actionControls: true, directAccountData: true };
+        const chooser = () => ({ kind: 'taskParticipant' as const, choice: { kind: 'crew' as const, crewId: 'deployers', label: 'Deployers' } });
+        const mountDetailsTab = (name: string, open: (typeof harness.surfaceOpens)[number], draft = false) => {
+            if (open.instanceKey === undefined) throw new Error('Expected an addressed details tab');
+            return mountSurface(renderShellSurface, harness, name, {
+                ...context, mount: { kind: 'destination', destination: open.view, container: 'detailsTab', instanceKey: open.instanceKey },
+            }, { ...options, launchInput: open.input, ephemeralSharedScope: shared.forExecutionOrigin(name),
+                ...(draft ? { selectActionInput: chooser, recordSurfaceOpens: true, refuseSurfaceOpen: refused } : {}) });
+        };
+        const mountDraft = async () => {
+            const shell = await mountSurface(renderShellSurface, harness, 'new-task-start', context, {
+                ...options, subPath: 'tasks,everyone', selectActionInput: chooser, recordSurfaceOpens: true,
+            });
+            await settleWindow('view', shell);
+            if (detailsTarget === undefined) {
+                await act(async () => { await shell.press(await shell.getByRole('button', { name: 'New task' })); });
+                return shell;
+            }
+            const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1);
+            if (declaration?.execution.target !== 'client') throw new Error('Missing Task draft Action');
+            const client = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST,
+                target: { ...declaration.execution.client, platform: 'web' }, activate });
+            try {
+                const handler = client.registration('actions', declaration.id);
+                if (!handler) throw new Error('Missing Task draft registration');
+                expect(await handler({ title, detailsTarget, originDiscussion: { serverId: scope.serverId,
+                    discussionId: 'discussion-a', quotes: [{ messageId: 'message-a', author: 'Nora', text: title }] },
+                }, {
+                    plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                    contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+                    invocationSurface: 'ui', signal: new AbortController().signal,
+                    ui: shell.context.hostApi, ephemeralSharedScope: shared.forExecutionOrigin('discussion'),
+                })).toEqual({ status: 'applied' });
+                const open = harness.surfaceOpens.at(-1);
+                if (open === undefined) throw new Error('Task draft did not open');
+                // The host mounts the actual destination with the launch emitted by Make a task.
+                await act(async () => { await shell.dispose(); });
+                return await mountDetailsTab('discussion-draft', open, true);
+            } finally {
+                await client.dispose();
+            }
+        };
+        const shell = await mountDraft();
         const press = async (name: string) => {
             await act(async () => {
                 const button = await shell.queryByRole('button', { name });
@@ -1789,7 +1837,6 @@ describe('the mounted PRs & Issues surface', () => {
                 await shell.press(button!);
             });
         };
-        await press('New task');
         const place = await shell.queryByRole('button', { name: 'Task' });
         if (place !== undefined) await act(async () => { await shell.press(place); });
         const titleInput = document.querySelector<HTMLTextAreaElement>('[data-testid="triage-task-draft-title"] textarea, textarea[data-testid="triage-task-draft-title"]')!;
@@ -1800,10 +1847,37 @@ describe('the mounted PRs & Issues surface', () => {
         });
         await press('Who does it');
         await press('Create and start');
-        await vi.waitFor(() => expect(starts, document.body.textContent ?? '').toHaveLength(1));
-        expect(starts[0]).toMatchObject({ entryRef, take: { expectedVersion: 3 } });
-        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ selection: entryRef });
-        await expect(shell.getByText('The session was created, but this entry is not linked to it yet. Press the same action again to finish linking.')).resolves.toBeDefined();
+        expect(persisted).toBe(true);
+        const startNotice = 'The session was created, but this entry is not linked to it yet. Press the same action again to finish linking.';
+        const assertStart = () => expect(starts).toEqual([expect.objectContaining({
+            entryRef, take: { expectedVersion: 3 }, destination: expect.objectContaining({ kind: 'crew', crewId: 'deployers' }),
+        })]);
+        if (detailsTarget === undefined) {
+            await expect(shell.getByText(startNotice)).resolves.toBeDefined();
+            assertStart();
+            expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ selection: entryRef });
+            return;
+        }
+        expect(starts).toEqual([]);
+        const [draftOpen, savedOpen] = harness.surfaceOpens;
+        expect(savedOpen).toMatchObject({ view: draftOpen?.view, instanceKey: `${draftOpen?.instanceKey}:saved`,
+            input: { entryRef } });
+        if (savedOpen === undefined) throw new Error('Saved Task did not open');
+        if (refused) await expect(shell.getByText('This page could not be updated')).resolves.toBeDefined();
+        await act(async () => { await shell.dispose(); });
+
+        const saved = await mountDetailsTab('saved-task', savedOpen);
+        await expect(saved.getByRole('heading', { name: title })).resolves.toBeDefined();
+        if (refused) expect(starts).toEqual([]);
+        else {
+            await expect(saved.getByText(startNotice)).resolves.toBeDefined();
+            assertStart();
+        }
+        await act(async () => { await saved.dispose(); });
+        const reopened = await mountDetailsTab('saved-task-reopened', savedOpen);
+        await expect(reopened.getByRole('heading', { name: title })).resolves.toBeDefined();
+        if (refused) expect(starts).toEqual([]);
+        else assertStart();
     });
 
     it.each(['everyone', 'agents'] as const)('keeps linked tasks in Agents beside an unadmitted source from %s', async audience => {

@@ -1,4 +1,3 @@
-import type { TriageCreatedTask, TriageCreatedTaskStart } from '../detail/taskCreatedParticipant.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../../projection/listSort.js';
 import * as React from 'react';
@@ -78,7 +77,7 @@ import type {
 import { projectTriageCurrentUiContextV1 } from '../currentContext.js';
 import { useTriageCurrentUiContextPublication } from '../currentContextPublication.js';
 import { bindTriageMountedUiActions, executeTriageMountedUiAction } from '../mountedActions.js';
-import { stageTriageTaskDraft } from '../taskDraftHandoff.js';
+import { stageTriageCreatedTaskStart, stageTriageTaskDraft, takeTriageCreatedTaskStart } from '../taskDraftHandoff.js';
 import { useTriageSourcePanelActionsV1 } from '../useSourcePanelActions.js';
 import { triageSourcePanelActionIdV1 } from '@happier-dev/triage-sources/ui';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../../actions/mountedUiProtocol.js';
@@ -524,16 +523,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const sharedScope = usePluginUiEphemeralSharedScope();
   const surfaceContext = useSurfaceContext();
   const surfaceActivity = usePluginSurfaceActivity();
-  const createdTaskStart = React.useRef<TriageCreatedTask | null>(null);
-  const takeCreatedTaskStart = React.useCallback((entryRef: TriageEntryRefV1, sourceInstanceId: TriageSourceInstanceIdV1): TriageCreatedTaskStart | undefined => {
-    const created = createdTaskStart.current;
-    if (created === null || created.sourceInstanceId !== sourceInstanceId
-      || triageEntryRowKey(created.entryRef) !== triageEntryRowKey(entryRef)) return undefined;
-    createdTaskStart.current = null;
-    return created.start;
-  }, []);
-  React.useEffect(() => () => { createdTaskStart.current = null; },
-    [surfaceContext.accountScope?.accountId, surfaceContext.accountScope?.serverId]);
+  const takeCreatedTaskStart = React.useCallback((entryRef: TriageEntryRefV1, sourceInstanceId: TriageSourceInstanceIdV1) =>
+    takeTriageCreatedTaskStart(sharedScope, entryRef, sourceInstanceId), [sharedScope]);
   const text = usePluginTranslation();
   // One word for one action: the host's retry (its offline band says Retry), from the shared copy, not Triage's own.
   const retryLabel = text('happier.plugin-ui.state.retry', 'Retry');
@@ -668,12 +659,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
   const openEntry = surface.selection?.entryRef ?? routedEntry;
   const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
-  React.useEffect(() => {
-    const created = createdTaskStart.current;
-    if (created !== null && selectedKey !== null && selectedKey !== triageEntryRowKey(created.entryRef)) {
-      createdTaskStart.current = null;
-    }
-  }, [selectedKey]);
   const adoptedLaunchRef = React.useRef<TriageEntryDetailLaunchInputV1 | undefined>(undefined);
   if (props.launch !== undefined && surface.selection !== null
     && sameTriageEntryRefV1(surface.selection.entryRef, props.launch.entryRef)
@@ -1823,7 +1808,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     [rowsByKey],
   );
   const dismissDetail = React.useCallback(() => {
-    createdTaskStart.current = null;
     applyLensEdit({ kind: 'detailDismissed', visibleOrder }, 'selection');
     setDetailTab(null);
   }, [applyLensEdit, visibleOrder]);
@@ -2973,18 +2957,23 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       suggestionRows={listWindow?.window.rows}
       {...(props.createDraft === undefined ? {} : { draft: props.createDraft })}
       onApplied={refresh} onClose={closeTaskDraft}
-      useParticipantPicker={props.onCreateDraftCreated === undefined}
       onCreated={(created) => {
+        const discardStart = stageTriageCreatedTaskStart(sharedScope, created);
         if (props.onCreateDraftCreated) {
           void props.onCreateDraftCreated(created).then(outcome => {
             if (outcome.kind === 'opened') closeTaskDraft();
-            else if (outcome.kind === 'refused') setRouteWriteFailure('rejected');
+            else {
+              discardStart?.();
+              if (outcome.kind === 'refused') setRouteWriteFailure('rejected');
+            }
           });
           return;
         }
-        createdTaskStart.current = created.start === undefined ? null : created;
         closeTaskDraft();
-        applyLensEdit({ kind: 'rowActivated', sectionId: null, entryRef: created.entryRef, sourceInstanceId: created.sourceInstanceId }, 'selection');
+        const opened = requestLensEdit({ kind: 'rowActivated', sectionId: null, entryRef: created.entryRef,
+          sourceInstanceId: created.sourceInstanceId }, 'selection', discardStart === undefined);
+        if (opened === null) discardStart?.();
+        else void opened.then(outcome => { if (outcome === null) discardStart?.(); });
       }} />
     : detailContent(headerHosted, pushed);
   const selectedHeader = selectedRow === null ? lastKnownHeader : projectTriageDetailHeaderV1({

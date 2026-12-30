@@ -25,6 +25,8 @@ import { useTriageCurrentUiContextPublication } from './currentContextPublicatio
 import { projectTriageEntryDisplay } from './window/entryDisplay.js';
 import type { TriageDetailAvailableTabV1 } from './detail/body.js';
 import { openTriageActionEditorV1 } from './actions/openActionEditor.js';
+import { takeTriageCreatedTaskStart } from './taskDraftHandoff.js';
+import type { TriageDetailRegionProps } from './detail/region.js';
 
 const EMPTY_LANES: readonly TriageListLaneV1[] = Object.freeze([]);
 
@@ -74,6 +76,8 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
   const host = usePluginHostApi();
   const context = useSurfaceContext();
   const scope = usePluginUiEphemeralSharedScope();
+  const takeCreatedTaskStart = React.useCallback<NonNullable<TriageDetailRegionProps['takeCreatedTaskStart']>>(
+    (entryRef, sourceInstanceId) => takeTriageCreatedTaskStart(scope, entryRef, sourceInstanceId), [scope]);
   const activity = usePluginSurfaceActivity();
   const mountId = React.useId();
   const text = usePluginTranslation();
@@ -215,6 +219,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
       sessionSelection={{ value: sessionId, onChange: id => execute({ kind: 'selectLinkedSession', sessionId: id }),
         onAvailableSessionsChange: reportSessions, onLoadMore: () => execute({ kind: 'loadMore', section: 'linkedSessions' }) }}
       lanes={EMPTY_LANES} rows={[row]} connectionLabel={null} target={resolveTriageActionTargetV1({ selection })}
-      actions={actions} onEditAction={editAction} originComposer={null} pin={pin} />}
+      actions={actions} onEditAction={editAction} originComposer={null} pin={pin}
+      takeCreatedTaskStart={takeCreatedTaskStart} />}
   </DetailPage>;
 }

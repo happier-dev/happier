@@ -8,7 +8,7 @@ import { buildTriageResourceSubPathV1, readTriageResourceSubPathV1 } from './nav
 import { PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { TriageActionEditorLaunchInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { TriageEntryDetail, TriageResourceSurface } from './resourceSurface.js';
-import { readTriageResourceIntent, TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 } from './contributions.js';
+import { readTriageResourceIntent, TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1, TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1 } from './contributions.js';
 import { useTriageTaskDraftLaunch } from './taskDraftLaunch.js';
 import { openTriageEntryDetails, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TriageTaskDraftLaunchV1Schema } from '../actions/tasksProtocol.js';
@@ -115,8 +115,10 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
     return <></>;
   }
 
-  if (launch && context.surface.mount.kind === 'destination'
-    && context.surface.mount.destination.localId === TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1) {
+  const mount = context.surface.mount;
+  if (launch && mount.kind === 'destination' && mount.container === 'detailsTab'
+    && (mount.destination.localId === TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1
+      || mount.destination.localId === TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1)) {
     return <TriageEntryDetail key={JSON.stringify([launch.entryRef, launch.sourceInstance])} launch={launch} />;
   }
 
