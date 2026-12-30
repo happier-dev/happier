@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { ReviewStartSteps, type ReviewStartStepsProps } from '@/components/reviews/start/ReviewStartSteps';
-import { describeReviewTester, ReviewTesterOptions } from '@/components/reviews/start/ReviewTesterOptions';
+import { ReviewTesterOptions } from '@/components/reviews/start/ReviewTesterOptions';
+import { bindReviewTesterRows, replaceReviewTester, toggleReviewParticipant } from '@/components/reviews/start/reviewTesterRows';
 import type { ReviewTryItService } from '@/components/reviews/start/ReviewTryItApp';
 import { isReviewTryItStep, readReviewTesterSizes, setReviewTesterSizes, type ReviewDraftStep, type ReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
@@ -14,9 +15,9 @@ import { ReviewStartAudienceRow } from '@/components/reviews/start/ReviewStartAu
 import { useReviewCreationAudience, type ReviewStartProjectSubject } from '@/components/reviews/start/useReviewCreationAudience';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSourceFromDiscovery, type ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
-import { executableParticipantOptionId, useExecutableParticipantDiscovery, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
+import { useExecutableParticipantDiscovery, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
 import type { AuthoredAgentParticipantSelectionV1, AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { participantStartAsKey, useParticipantStartAsSources, type ParticipantStartAsSources } from '@/components/sessions/authoring/useParticipantStartAs';
+import { useParticipantStartAsSources, type ParticipantStartAsSources } from '@/components/sessions/authoring/useParticipantStartAs';
 import { ReviewChangeTypeSchema, reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
@@ -462,14 +463,7 @@ function ParticipantStepWho(props: Props & Readonly<{
     const selected = reviewers.filter((reviewer): reviewer is AuthoredExecutableParticipantSelectionV1 =>
         reviewer.kind === 'session' || reviewer.kind === 'model' || reviewer.kind === 'agent');
     const replace = (next: typeof reviewers) => testers ? testers.replace(next) : props.onChange(previous => ({ ...previous, reviewers: next }));
-    const onChoose = (selection: AuthoredExecutableParticipantSelectionV1) => {
-        const has = (reviewer: typeof reviewers[number]) => reviewer === selection || (reviewer.kind === 'session'
-            && selection.kind === 'session' && reviewer.session.serverId === selection.session.serverId
-            && reviewer.session.sessionId === selection.session.sessionId)
-            || (reviewer.kind === 'agent' && selection.kind === 'agent'
-                && participantStartAsKey(reviewer.choice) === participantStartAsKey(selection.choice));
-        replace(reviewers.some(has) ? reviewers.filter(reviewer => !has(reviewer)) : [...reviewers, selection]);
-    };
+    const onChoose = (selection: AuthoredExecutableParticipantSelectionV1) => replace(toggleReviewParticipant(reviewers, selection));
     const people = {
         includeModels: true,
         title: t('session.collaboration.discussion.participants.peopleGroup'),
@@ -495,8 +489,8 @@ function ParticipantStepWho(props: Props & Readonly<{
         enabled: props.source.enabled, busy: props.disabled, selected, onChoose, people: testers ? undefined : people,
         startAs: { kinds: AUTHORED_REVIEWERS, sources: props.startAsChoices, placement: props.placement },
         requireWorkspaceWriteDenial: true,
-        onReplace: (previous, next) => replace(reviewers.map(reviewer => reviewer !== previous ? reviewer
-            : testers && 'targetIds' in previous ? Object.assign({}, next, { targetIds: previous.targetIds }) : next)),
+        onReplace: (previous, next) => replace(testers ? replaceReviewTester(reviewers, previous, next)
+            : reviewers.map(reviewer => reviewer === previous ? next : reviewer)),
         consumerSessionId: props.consumerSessionId,
         question: '', onQuestionChange: NO_PROJECT_CHANGE, showWhere: false, onProject: NO_PROJECT_CHANGE,
         sessionsContext: t('session.collaboration.discussion.secondOpinion.yourSession'),
@@ -504,28 +498,17 @@ function ParticipantStepWho(props: Props & Readonly<{
     // A Review step asks for Focus, not a question: the shared participant source's question field stays out.
     const { question: _question, ...participantFields } = participantSource;
     const joined = joinReviewSections(participantSource.sections, props.source.sections, props.consumerSessionId);
-    // A chosen tester's own options hang from its row's line, whatever kind of row it is.
-    const testerRows = new Map(testers ? reviewers.flatMap((reviewer, index) => {
-        const id = reviewer.kind === 'session' || reviewer.kind === 'agent' ? executableParticipantOptionId(reviewer) : null;
-        return id ? [[id, index] as const] : [];
-    }) : []);
-    const line = (index: number, own: string | undefined) => describeReviewTester(own, readReviewTesterSizes(testers!.step, index));
+    const testerRows = testers ? bindReviewTesterRows(testers.step, joined, testers.options) : null;
     const source: ContextualStartSource = { ...participantFields, loading: props.source.loading,
-        sections: testerRows.size === 0 ? joined : joined.map(entry => entry.section.kind !== 'static' ? entry : { ...entry, section: { ...entry.section,
-            options: entry.section.options.map(option => {
-                const index = testerRows.get(option.id);
-                return index === undefined ? option : { ...option, subtitle: line(index, option.subtitle) };
-            }) } }),
+        sections: testerRows?.sections ?? joined,
         selectedIds: new Set([...participantSource.selectedIds, ...props.source.selectedIds]),
     };
     const model = useContextualStartComposer(source, testers ? TESTERS_ADMISSIBLE : ADMISSIBLE);
-    const details = testers ? new Map([...props.details ?? [], ...[...testerRows].map(([id, index]) => [id, () => testers.options(index)] as const)]) : props.details;
-    const addedPositions = testers ? reviewers.flatMap((reviewer, index) => reviewer.kind === 'model' ? [index] : []) : [];
+    const details = testerRows ? new Map([...props.details ?? [], ...testerRows.details]) : props.details;
     return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
         whoCommandScope={`review.start.step.${props.stepIndex}.who`}
         whoLabel={t(testers ? 'reviewWalkthrough.start.tryIt.who' : 'reviewWalkthrough.start.whoReviews')} details={details}
-        added={testers && addedPositions.length > 0 ? { line: (at, recipe) => line(addedPositions[at] ?? 0, recipe),
-            render: at => addedPositions[at] === undefined ? null : testers.options(addedPositions[at]) } : undefined} />;
+        added={testerRows?.added} />;
 }
 
 /**

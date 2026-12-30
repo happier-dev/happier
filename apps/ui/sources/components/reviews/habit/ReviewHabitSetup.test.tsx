@@ -88,3 +88,46 @@ it('saves a Preset as who reviews each turn, on the Session\'s own Machine and f
   await screen.unmount();
   await scope.unmount();
 });
+
+it('saves testers with the app they open and the size they use, and says so when they are opened again', async () => {
+  const { ReviewHabitTesterSetup } = await import('./ReviewHabitTesting');
+  const { readReviewHabitTestingStep, readReviewHabitTesting } = await import('./reviewHabit');
+  const { createReviewTryItStep } = await import('@/components/reviews/start/reviewTryItDraft');
+  const home = boundary.serverIds[1]!;
+  boundary.http.answer(home, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+  boundary.setRows(home, ['habit-session']);
+  const scope = await renderHook(() => useServerCredentialAccountScopeBindings([home]));
+  await vi.waitFor(() => expect(scope.getCurrent().get(home)?.isCurrent()).toBe(true));
+  const accountLifetime = scope.getCurrent().get(home)!;
+  storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'habit-host', active: true, activeAt: Date.now() })] } });
+  await act(async () => storage.getState().applySessions([createSessionFixture({ id: 'habit-session', serverId: home,
+    encryptionMode: 'plain', seq: 2, metadataVersion: 2, metadataLayoutVersion: 1,
+    metadata: parseDecryptedSessionMetadata({ v: 1, agentPresentation: { agentId: 'codex' } }, 1),
+    ownerMetadataView: { machineId: 'habit-host', path: '/work', host: 'habit-host' }, access: createSessionAccessFixture('owner') })]));
+  const saved: import('./reviewHabit').ReviewHabitTesting[] = [];
+  function Setup(props: Readonly<{ initial: ReturnType<typeof createReviewTryItStep> }>) {
+    const [step, setStep] = React.useState(props.initial);
+    return <ReviewHabitTesterSetup accountLifetime={accountLifetime} consumerSessionId="habit-session"
+      place={{ machineId: 'habit-host', directory: '/work' }} step={step} onStepChange={setStep} saving={false}
+      onSave={testing => { saved.push(testing); }} onCancel={() => undefined} />;
+  }
+  const empty = createReviewTryItStep();
+  const screen = await renderScreen(<Setup initial={{ ...empty, tryIt: { ...empty.tryIt, app: { url: 'http://localhost:5173/' }, signIn: { profileId: 'work-login' } } }} />);
+  await vi.waitFor(() => expect(screen.findByTestId('start-as-row:preset:builtin:work')).not.toBeNull());
+  expect(screen.findByTestId('review-habit-tester-save')?.props.disabled).toBe(true);
+  await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
+  await screen.pressByTestIdAsync('review-habit-tester-save');
+  expect(saved).toMatchObject([{ testers: [{ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work' },
+    placement: { executionTarget: { serverId: home, machineId: 'habit-host' }, directory: { kind: 'path', path: '/work' } } }],
+    tryIt: { app: { url: 'http://localhost:5173/' }, signIn: { profileId: 'work-login' }, targets: [{ kind: 'browser' }] } }]);
+  await screen.unmount();
+
+  // The same choice, saved in a habit and opened again, is what Save would write unchanged.
+  const reopened = readReviewHabitTesting({ context: { inputs: { testers: saved[0]!.testers, tryIt: saved[0]!.tryIt } } } as never)!;
+  const again = await renderScreen(<Setup initial={readReviewHabitTestingStep(reopened)} />);
+  await vi.waitFor(() => expect(again.findByTestId('review-habit-tester-save')?.props.disabled).toBe(false));
+  await again.pressByTestIdAsync('review-habit-tester-save');
+  expect(saved[1]).toEqual(saved[0]);
+  await again.unmount();
+  await scope.unmount();
+});

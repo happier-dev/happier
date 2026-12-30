@@ -28,11 +28,14 @@ import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_PUBLICATION_PREVI
 export const REVIEW_QA_SLASH_TOKEN_V1 = '/qa';
 
 function reviewStartUsesSavedSignIn(input: unknown): boolean {
-  const steps = readRecord(input).steps;
-  return Array.isArray(steps) && steps.some(value => {
-    const step = readRecord(value);
-    return step.kind === 'try' && typeof readRecord(readRecord(step.tryIt).signIn).profileId === 'string';
-  });
+  const { steps, habitTryIt } = readRecord(input);
+  const usesSavedSignIn = (tryIt: unknown) => typeof readRecord(readRecord(tryIt).signIn).profileId === 'string';
+  const habitTarget = readRecord(readRecord(habitTryIt).tryIt);
+  return typeof readRecord(habitTarget.app).url === 'string' && usesSavedSignIn(habitTarget)
+    || Array.isArray(steps) && steps.some(value => {
+      const step = readRecord(value);
+      return step.kind === 'try' && usesSavedSignIn(step.tryIt);
+    });
 }
 
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({

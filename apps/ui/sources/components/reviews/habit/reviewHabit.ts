@@ -1,7 +1,13 @@
 import { REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerAddRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import {
+    ReviewHabitTestersV1Schema,
+    type ReviewHabitTesterV1,
+    type ReviewReviewerSelectionV1,
+} from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewHabitTryItInputV1Schema, type ReviewHabitTryItInputV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
@@ -18,6 +24,7 @@ import {
 
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
 import { buildTriggerDefinition, type SessionLifecycleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
+import { compileReviewTryItStep, type ReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 
 /**
  * The review habit is not a store of its own: it is one ordinary trigger that links the built-in review workflow
@@ -73,10 +80,16 @@ export type ReviewHabitScope =
   /** Runs where the reviewer was set up, optionally for Sessions using one launch profile. */
   | Readonly<{ kind: 'account'; project: WorkflowProjectTargetV1; launchProfileId?: string }>;
 
+export type ReviewHabitTesting = Readonly<{
+    testers: readonly ReviewHabitTesterV1[];
+    tryIt: ReviewHabitTryItInputV1;
+}>;
+
 type ExecutableAddRequest = Exclude<WorkflowTriggerAddRequestV1, Readonly<{ observationOnly: unknown }>>;
 
 export function buildReviewHabitTriggerRequest(scope: ReviewHabitScope,
-    reviewers: readonly ReviewReviewerSelectionV1[], cadence: ReviewHabitCadence = 'eachTurn'): ExecutableAddRequest | null {
+    reviewers: readonly ReviewReviewerSelectionV1[], cadence: ReviewHabitCadence = 'eachTurn',
+    testing: ReviewHabitTesting | null = null): ExecutableAddRequest | null {
     const session = scope.kind === 'session' ? scope : null;
     const launchProfileId = scope.kind === 'account' ? scope.launchProfileId : undefined;
     const kind = REVIEW_HABIT_WHEN_KIND[cadence];
@@ -87,11 +100,12 @@ export function buildReviewHabitTriggerRequest(scope: ReviewHabitScope,
         enabled: true,
         sessionId: session?.sessionId ?? null,
     });
-    if (!trigger || trigger.kind !== 'sessionLifecycle' || reviewers.length === 0) return null;
+    const inputs = setReviewHabitReviewers(undefined, reviewers);
+    if (!trigger || trigger.kind !== 'sessionLifecycle' || !inputs) return null;
     return {
         workflow: REVIEW_HABIT_WORKFLOW_ID,
         ...(scope.kind === 'session' ? { lifetimeSession: { sessionId: scope.sessionId } } : { project: scope.project }),
-        inputs: { reviewers: projectNativeJsonValueForTransport(reviewers) },
+        inputs: setReviewHabitTesters(inputs, testing),
         trigger,
     };
 }
@@ -169,4 +183,54 @@ export function readReviewHabitReviewers(
     const selection = normalizeAuthoredExecutableParticipantSelectionV1(entry);
     return selection ? [selection] : [];
   });
+}
+
+function parseReviewHabitTesting(testers: unknown, tryIt: unknown): ReviewHabitTesting | null {
+    const roster = ReviewHabitTestersV1Schema.safeParse(testers);
+    const setup = ReviewHabitTryItInputV1Schema.safeParse(tryIt);
+    return roster.success && setup.success ? { testers: roster.data, tryIt: setup.data } : null;
+}
+
+/** Save the same default address Run QA shows for the selected Machine and workspace. */
+export function buildReviewHabitTesting(step: ReviewTryItStep, shownAppUrl: string | null): ReviewHabitTesting | null {
+    const settled = compileReviewTryItStep(step, { appUrl: shownAppUrl, instructions: '' });
+    return settled ? parseReviewHabitTesting(settled.reviewers, settled.tryIt) : null;
+}
+
+/** The saved testing as the draft its setup edits. */
+export function readReviewHabitTestingStep(testing: ReviewHabitTesting): ReviewTryItStep {
+    return { kind: 'try', reviewers: [...testing.testers], instructions: '', tryIt: testing.tryIt };
+}
+
+export function readReviewHabitTesting(
+    set: Pick<WorkflowTriggerSetV1, 'context'> | null | undefined,
+): ReviewHabitTesting | null {
+    const inputs = set?.context?.inputs;
+    if (inputs?.testers === undefined || inputs.tryIt === undefined) return null;
+    return parseReviewHabitTesting(inputs.testers, inputs.tryIt);
+}
+
+/** Replace the reviewer roster without changing testing. A habit needs someone to review. */
+export function setReviewHabitReviewers(
+    inputs: Readonly<WorkflowResolvedInputsV1> | undefined,
+    reviewers: readonly ReviewReviewerSelectionV1[],
+): WorkflowResolvedInputsV1 | null {
+    if (reviewers.length === 0) return null;
+    return { ...inputs, reviewers: projectNativeJsonValueForTransport(reviewers) };
+}
+
+/** Replace testing without changing the saved reviewers or other Workflow inputs. */
+export function setReviewHabitTesters(
+    inputs: Readonly<WorkflowResolvedInputsV1> | undefined,
+    testing: ReviewHabitTesting | null,
+): WorkflowResolvedInputsV1 {
+    if (testing) {
+        return {
+            ...inputs,
+            testers: projectNativeJsonValueForTransport(testing.testers),
+            tryIt: projectNativeJsonValueForTransport(testing.tryIt),
+        };
+    }
+    const { testers: _testers, tryIt: _tryIt, ...remaining } = inputs ?? {};
+    return remaining;
 }

@@ -37,6 +37,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workflowActionHttpBoundary';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { getStorage } from '@/sync/domains/state/storage';
+import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -1344,6 +1345,92 @@ describe('the Session Info page Automations section', () => {
     }]);
     expect(rows[0]?.executionRecipe).toMatchObject({ workflow: recipe.workflow });
     expect(rows).toHaveLength(1);
+  });
+
+  describe('Also try UI changes', () => {
+    const reviewers = [{ kind: 'engine', engineId: 'coderabbit' }];
+    const testers = [{ kind: 'agent', choice: { kind: 'role', roleId: 'happier.role.qa' },
+      placement: { executionTarget: { serverId: 'portable-home', machineId: 'machine-a' }, directory: { kind: 'path', path: '/repo' } } }];
+    const tryIt = { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser', viewport: { width: 1280, height: 800 } }] };
+    const TESTING = 'review-habit-testing-switch';
+
+    async function openHabit(inputs: Record<string, unknown>) {
+      answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([lifecycleTrigger('trig-1', true)]),
+        target: { kind: 'workflow', ref: 'builtin:review-and-converge' }, context: { executionTarget: { kind: 'session' }, inputs } })]);
+      const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+      await vi.waitFor(() => expect(screen.findByTestId('review-habit:eachTurn')?.props.accessibilityState).toMatchObject({ checked: true }));
+      await vi.waitFor(() => expect(screen.findByTestId(TESTING)?.props.disabled).toBeFalsy());
+      return screen;
+    }
+    const savedInputs = () => {
+      const recipe = rows[0]?.executionRecipe;
+      return recipe?.v === 2 && recipe.workflow.t === 'plain' ? recipe.workflow.v.inputs : undefined;
+    };
+    const flip = async (screen: Awaited<ReturnType<typeof renderScreen>>, next: boolean) => {
+      await act(async () => { screen.findByTestId(TESTING)!.props.onValueChange(next); });
+      await vi.waitFor(() => expect(screen.findByTestId(TESTING)?.props).toMatchObject({ value: next, disabled: false }));
+    };
+
+    it('takes the testers off and brings the same ones back, and never touches who reviews', async () => {
+      const screen = await openHabit({ reviewers, testers, tryIt });
+      expect(screen.findByTestId(TESTING)?.props.value).toBe(true);
+      expect(screen.findByTestId('review-habit-testers')).not.toBeNull();
+      await flip(screen, false);
+      expect(savedInputs()).toEqual({ reviewers });
+      expect(screen.findByTestId('review-habit-testers')).toBeNull();
+      await flip(screen, true);
+      await vi.waitFor(() => expect(savedInputs()).toEqual({ reviewers, testers, tryIt }));
+      expect(rows[0]?.triggers).toMatchObject([{ id: 'trig-1', enabled: true, events: ['parentTurnCompleted'] }]);
+    });
+
+    it('keeps the testers when the timing changes and while the whole habit is off', async () => {
+      const screen = await openHabit({ reviewers, testers, tryIt });
+      await screen.pressByTestIdAsync('review-habit:eachCommit');
+      await vi.waitFor(() => expect(rows[0]?.triggers).toMatchObject([{ events: ['turnCommitted'] }]));
+      await vi.waitFor(() => expect(screen.findByTestId(TESTING)?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('review-habit:off');
+      await vi.waitFor(() => expect(rows[0]?.triggers).toMatchObject([{ enabled: false }]));
+      expect(savedInputs()).toEqual({ reviewers, testers, tryIt });
+      await vi.waitFor(() => expect(screen.findByTestId(TESTING)?.props).toMatchObject({ value: false, disabled: false }));
+    });
+
+    it('asks who tries it first and saves nothing before Save', async () => {
+      const screen = await openHabit({ reviewers });
+      expect(screen.findByTestId(TESTING)?.props.value).toBe(false);
+      await act(async () => { screen.findByTestId(TESTING)!.props.onValueChange(true); });
+      expect(screen.findByTestId('review-habit-tester-setup')).not.toBeNull();
+      expect(screen.findByTestId('review-habit-tester-save')?.props.disabled).toBe(true);
+      expect(savedInputs()).toEqual({ reviewers });
+      await screen.pressByTestIdAsync('review-habit-tester-cancel');
+      expect(screen.findByTestId('review-habit-tester-setup')).toBeNull();
+      expect(screen.findByTestId(TESTING)?.props.value).toBe(false);
+      expect(savedInputs()).toEqual({ reviewers });
+    });
+
+    it('says when no app is chosen, and Change saves one beside the reviewers and the same testers', async () => {
+      const screen = await openHabit({ reviewers, testers, tryIt: { targets: tryIt.targets } });
+      const line = () => String(screen.findHostByTestId('review-habit-testers:line')?.props.children);
+      expect(line()).toContain('reviewWalkthrough.detail.reviewHabitNoApp');
+      await screen.pressByTestIdAsync('review-habit-testers');
+      await act(async () => { screen.findAllByType(ReviewTryItApp)[0]!.props.onAppChange('http://localhost:4000/'); });
+      expect(savedInputs()?.tryIt).toEqual({ targets: tryIt.targets });
+      await screen.pressByTestIdAsync('review-habit-tester-save');
+      await vi.waitFor(() => expect(savedInputs()).toMatchObject({ reviewers, testers, tryIt: { ...tryIt, app: { url: 'http://localhost:4000/' } } }));
+      await vi.waitFor(() => expect(screen.findByTestId('review-habit-tester-setup')).toBeNull());
+      expect(line()).toContain('reviewWalkthrough.detail.reviewHabitTriedBy');
+    });
+
+    it('asks who reviews when there is no habit yet, because testers accompany a review', async () => {
+      answer([]);
+      const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+      await vi.waitFor(() => expect(screen.findByTestId(TESTING)?.props).toMatchObject({ value: false, disabled: false }));
+      await act(async () => { screen.findByTestId(TESTING)!.props.onValueChange(true); });
+      expect(screen.findByTestId('review-habit-reviewer-setup')).not.toBeNull();
+      expect(screen.findByTestId('review-habit-tester-setup')).toBeNull();
+      await screen.pressByTestIdAsync('review-habit-reviewer-cancel');
+      expect(screen.findByTestId(TESTING)?.props.value).toBe(false);
+      expect(rows).toEqual([]);
+    });
   });
 
   it('opens the first automation builder from an empty Automations pane', async () => {

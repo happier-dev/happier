@@ -6,13 +6,13 @@ import { SessionStatusResultSchema } from '../../../sessions/control/contract.js
 import { buildQualifiedPluginContributionKey } from '../../../plugins/contributionIdentity.js';
 import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 import { RoleActionOutputSchemasV1 } from '../../../prompts/roles/roleActionsV1.js';
-import { reviewReviewerIdentitiesForStartV1, type ReviewReviewerSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { reviewReviewerIdentitiesForStartV1, reviewStepsForStartV1, type ReviewReviewerSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 
 /** Resolve the Review's display names once, independently of SCM capture. A Role's name leads its engine's label. */
 export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInput, ctx: ActionExecutorContext,
   executeHostChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
   readEngineLabel?: (reviewerId: string) => string | undefined): Promise<ReturnType<typeof reviewReviewerIdentitiesForStartV1>> {
-  const reviewers = reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers;
+  const reviewers = reviewStepsForStartV1(reviewInput).flatMap(step => step.reviewers);
   const sessionKey = (session: Readonly<{ serverId: string; sessionId: string }>) => JSON.stringify([session.serverId, session.sessionId]);
   const selectedSessions = new Map(reviewers.flatMap(reviewer => reviewer.kind === 'session'
     ? [[sessionKey(reviewer.session), reviewer.session] as const] : []));

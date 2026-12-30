@@ -98,6 +98,12 @@ export const ReviewTryItInputV1Schema = lazyZodSchema(() => z.strictObject({
 
 export type ReviewTryItInputV1 = z.infer<typeof ReviewTryItInputV1Schema>;
 
+/** A saved habit may omit the app address. A runnable Try it step still requires it. */
+export const ReviewHabitTryItInputV1Schema = lazyZodSchema(() => z.extend(ReviewTryItInputV1Schema, {
+  app: z.optional(ReviewTryItInputV1Schema.shape.app),
+}));
+export type ReviewHabitTryItInputV1 = z.infer<typeof ReviewHabitTryItInputV1Schema>;
+
 /** Media without a reference was not retained; the results it would have shown are still valid. */
 export const ReviewTryItRecordingV1Schema = lazyZodSchema(() => z.strictObject({
   recordingId: Id,

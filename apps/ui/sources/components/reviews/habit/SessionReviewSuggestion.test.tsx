@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { router } from 'expo-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionTurnsProjectionV1, SessionTurnV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import '@/sync/ops/actions/defaultActionExecutor';
@@ -122,7 +123,7 @@ describe('SessionReviewSuggestion after a turn that changed the interface', () =
             messagesById: Object.fromEntries(evidence.map(message => [message.id, message])), isLoaded: true }) } });
         const screen = await renderScreen(<SessionReviewSuggestion sessionId={sessionId} serverId={serverId} />);
         await vi.waitFor(() => expect(screen.findHostByTestId('session-review-suggestion')).not.toBeNull());
-        const offers = () => ['try', 'review-and-try', 'review', 'habit']
+        const offers = () => ['try', 'review-and-try', 'try-habit', 'review', 'habit']
             .filter(offer => screen.findHostByTestId(`session-review-suggestion:${offer}`) !== null);
         /** The steps the start form opens with, read through the form's own draft. */
         const openedSteps = async () => {
@@ -139,7 +140,7 @@ describe('SessionReviewSuggestion after a turn that changed the interface', () =
     it('offers to try a mixed turn, counting its unreviewed interface files only', async () => {
         const view = await openSession('mixed-turn', [{ turnId: 'latest', paths: ['src/Page.tsx', 'src/page.css', 'src/server.ts'] }]);
         try {
-            expect(view.offers()).toEqual(['try', 'review-and-try']);
+            expect(view.offers()).toEqual(['try', 'review-and-try', 'try-habit']);
             expect(view.screen.getTextContent()).toContain('UI changed in 2 files.');
         } finally { await view.dispose(); }
     });
@@ -159,6 +160,17 @@ describe('SessionReviewSuggestion after a turn that changed the interface', () =
         try {
             await view.screen.pressByTestIdAsync(`session-review-suggestion:${offer}`);
             expect(await view.openedSteps()).toEqual(steps);
+        } finally { await view.dispose(); }
+    });
+
+    it('opens the same habit as the plain line, and switches nothing on', async () => {
+        const view = await openSession('opens-habit', [{ turnId: 'latest', paths: ['src/Page.tsx'] }]);
+        try {
+            const before = homes.requests.length;
+            await view.screen.pressByTestIdAsync('session-review-suggestion:try-habit');
+            expect(router.push).toHaveBeenLastCalledWith({ pathname: '/session/[id]/triggers',
+                params: { id: 'opens-habit', serverId: expect.any(String) } });
+            expect(homes.requests.slice(before).filter(({ method }) => method === 'PUT')).toEqual([]);
         } finally { await view.dispose(); }
     });
 

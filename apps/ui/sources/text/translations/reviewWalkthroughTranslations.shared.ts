@@ -288,11 +288,16 @@ export type ReviewWalkthroughTranslations = {
         reviewHabitReviewers: string;
         reviewHabitReviewersDetail: string;
         reviewHabitReviewersOn: (params: Readonly<{ reviewer: string }>) => string;
+        reviewHabitTryTitle: string;
+        reviewHabitTryDescription: string;
+        reviewHabitTriedBy: (params: Readonly<{ tester: string; browser: string; size: string }>) => string;
+        reviewHabitNoApp: string;
         reviewAfterEachTurn: string;
         reviewSuggestionUnreviewed: (params: Count) => string;
         reviewSuggestionReviewThem: (params: Count) => string;
         reviewSuggestionUiChanged: (params: Count) => string;
         reviewSuggestionReviewAndTryIt: string;
+        reviewSuggestionTryEachTurn: string;
         round: (params: Readonly<{ round: number }>) => string;
         rounds: string;
         failedTitle: string;
@@ -787,11 +792,16 @@ export const en: ReviewWalkthroughTranslations = {
         reviewHabitReviewers: 'Who reviews',
         reviewHabitReviewersDetail: 'Findings land in Reviews',
         reviewHabitReviewersOn: ({ reviewer }: { reviewer: string }) => `${reviewer} · findings land in Reviews`,
+        reviewHabitTryTitle: 'Also try UI changes',
+        reviewHabitTryDescription: 'When a turn changes UI files, they are tried in the browser and recorded. No plan to approve.',
+        reviewHabitTriedBy: ({ tester, browser, size }: { tester: string; browser: string; size: string }) => `Tried by ${tester} · ${browser}, ${size}`,
+        reviewHabitNoApp: 'No app is chosen, so nothing is tried',
         reviewAfterEachTurn: 'Review after each turn',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 changed file hasn\'t been reviewed.' : `${count} changed files haven\'t been reviewed.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Review it' : 'Review them',
         reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'UI changed in 1 file.' : `UI changed in ${count} files.`,
         reviewSuggestionReviewAndTryIt: 'Review and try it',
+        reviewSuggestionTryEachTurn: 'Try UI changes after each turn',
         round: ({ round }) => `Round ${round}`,
         rounds: 'Rounds',
         failedTitle: 'This review didn’t open',

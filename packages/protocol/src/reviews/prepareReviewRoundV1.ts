@@ -14,6 +14,7 @@ import { ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Sche
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 import { reviewReviewerIdentitiesForStartV1, reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1, type ReviewBase, type ReviewStartInput } from './reviewStart.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { isReviewUiFileV1 } from './reviewSessionCoverageV1.js';
 import type { ScmWorkingSnapshot } from '../scm/workingSnapshot.js';
 import { resolveCapturedReviewScmScopeV1, type ReviewScmScopeBaseRefV1 } from './scope.js';
 
@@ -386,11 +387,30 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const tryItReviewerIds = reviewTryItReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;
+  const habitTryIt = input.reviewInput.habitTryIt;
+  const selectedReviewerIds = pinnedRound?.reviewerIds
+    ?? (isInitialAdmission ? input.reviewStart.reviewerIds : retried ?? roster);
+  const omitHabitTesters = habitTryIt && !pinnedRound && (isInitialAdmission || isNewRound)
+    && tryItReviewerIds.some(id => selectedReviewerIds.includes(id));
+  const skipSummary = omitHabitTesters && !habitTryIt.tryIt.app
+    ? 'Try it was skipped because this Review has no app address.'
+    : omitHabitTesters && comparison?.inventory.state === 'complete' && scmReviewScope
+      && !scmReviewScope.selectedPaths.some(isReviewUiFileV1)
+      ? 'Try it was skipped because the captured changes have no UI files.'
+      : undefined;
+  const reviewerIds = skipSummary
+    ? selectedReviewerIds.filter(id => !tryItReviewerIds.includes(id))
+    : selectedReviewerIds;
+  // The initial child consumes the omissions made at admission. A new round uses its own capture.
+  const skipped = isNewRound || skipSummary ? roster.filter(id => !reviewerIds.includes(id)) : [];
+  const skippedReviewers = skipped.length ? Object.fromEntries(skipped.map(id => [id, true as const]))
+    : habitTryIt && !isInitialAdmission && !isNewRound ? input.initialSkippedReviewers : undefined;
   const replayWorkflowRunId = isNewRound ? readRecord(input.previousRoundContext).runId : undefined;
   const title = ('reviewStart' in input ? input.reviewStart.title : undefined)
     ?? preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
-    title, tryItReviewerIds,
+    title, reviewerIds, tryItReviewerIds,
+    ...(skipSummary ? { summary: skipSummary } : {}),
     subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : input.reviewStart.subjectKind,
     reviewedHead: readReviewedHead(comparison),
     startedAt: deps.startedAt, signal: deps.signal,
@@ -402,7 +422,8 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     ...(subject ? { subject } : {}),
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
-    reviewerIds: retried ?? roster, tryItReviewerIds, replayOfRoundOrdinal: input.reviewRound.roundOrdinal,
+    reviewerIds, tryItReviewerIds, replayOfRoundOrdinal: input.reviewRound.roundOrdinal,
+    ...(skipSummary ? { summary: skipSummary } : {}),
     ...(typeof replayWorkflowRunId === 'string' ? { replayWorkflowRunId } : {}),
     ...(retried ? { retryReviewerOutcomes: true } : {}),
     ...(await deps.readReviewerIdentities?.(input.reviewInput) ?? reviewReviewerIdentitiesForStartV1(input.reviewInput)),
@@ -420,12 +441,11 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const editionChanged = previousDocumentSubject && subject?.bodyVersion !== previousDocumentSubject.bodyVersion;
   const earlierFindings = isNewRound && !editionChanged && deps.listComments
     ? await readEarlierFindings(reviewRound.reviewId, deps.listComments) : [];
-  const skipped = retried ? roster.filter(id => !retried.includes(id)) : [];
   return { reviewRound, ...((isInitialAdmission || (isNewRound && deps.sourceKind === 'direct'))
     ? { updateHandle: started.updateHandle } : {}),
     ...(scmReviewScope ? { scmReviewScope } : {}),
     ...(earlierFindings.length ? { earlierFindings } : {}),
-    ...(skipped.length ? { skippedReviewers: Object.fromEntries(skipped.map(id => [id, true as const])) } : {}),
+    ...(skippedReviewers ? { skippedReviewers } : {}),
     retryFromRuns: Object.fromEntries(roster.map(id => [id, started.retryFromRuns?.[id] ?? null])),
     ...(comparison ? { comparisonId: comparison.id, comparison } : {}),
     ...(input.reviewInput.inlineThreshold === undefined ? {} : { inlineThreshold: input.reviewInput.inlineThreshold }) };

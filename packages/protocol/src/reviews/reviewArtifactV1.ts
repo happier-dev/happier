@@ -273,6 +273,7 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
   partialTranscriptReviewerIds?: readonly string[];
   tryItReviewerIds?: readonly string[];
+  summary?: string;
   replayOfRoundOrdinal?: number;
   replayWorkflowRunId?: string; retryReviewerOutcomes?: true; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
@@ -442,6 +443,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...input.reviewerIds],
+            ...(input.summary === undefined ? {} : { summary: input.summary }),
             ...(partialTranscriptReviewerIds?.length ? { partialTranscriptReviewerIds } : {}),
             ...(tryItReviewerIds?.length ? { tryItReviewerIds } : {}),
             runs: workflowRunId ? [{ kind: 'workflow', runId: workflowRunId }] : [],

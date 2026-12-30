@@ -52,7 +52,7 @@ import { resolveEffectivePermissionMode } from '../permissionPrivilege.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1, type NamedMachineV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
-import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, reviewReviewerIdsForStartV1, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
 import { openCrewStartDocumentsV1, type DefaultSubagentsListV1 } from '../../sessions/crews/openCrewStartDocumentsV1.js';
 import type { SessionStartDocumentsV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
@@ -679,10 +679,10 @@ export function isAgentStartActionInvocationV1(actionId: string, input: Readonly
     if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) return true;
     if (actionId === 'review.start') {
         // The Actions front door supplies parsed input; human requests admit no Agent work.
-        const review = input as Pick<ReviewStartInput, 'reviewers' | 'steps'>;
+        const review = input as Pick<ReviewStartInput, 'reviewers' | 'steps' | 'habitTryIt'>;
         return review.reviewers === undefined
             || review.reviewers.some(reviewer => reviewer.kind !== 'person')
-            || review.steps?.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person')) === true;
+            || reviewReviewerIdsForStartV1(review).length !== 0;
     }
     return isAgentStartActionV1(actionId)
         || (actionId === 'session.goal.set' && requestsSessionGoalStartV1(input))

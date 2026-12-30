@@ -39,7 +39,7 @@ const COVERING_REVIEWS_PAGE = 20;
  * read only once it is idle, and only while it has changed files. The decision owner uses the latest turn's
  * accepted changed-files fact, so older unreviewed files do not repeat the suggestion after an unchanged turn.
  * A turn that changed the interface offers to try it instead (lab `session:suggest`): "UI changed in N files · Try it ·
- * Review and try it".
+ * Review and try it · Try UI changes after each turn"; the last opens the same habit, whose testing is switched on there.
  */
 export const SessionReviewSuggestion = React.memo(
   function SessionReviewSuggestion(
@@ -235,6 +235,11 @@ function SuggestionLine(
               testID="session-review-suggestion:review-and-try"
               title={t('reviewWalkthrough.detail.reviewSuggestionReviewAndTryIt')}
               onPress={() => props.onTryIt(true)}
+            />
+            <SuggestionOffer
+              testID="session-review-suggestion:try-habit"
+              title={t('reviewWalkthrough.detail.reviewSuggestionTryEachTurn')}
+              onPress={props.onOpenReviewHabit}
             />
           </>
         )}

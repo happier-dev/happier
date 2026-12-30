@@ -6,7 +6,8 @@ import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureInput } from 
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewRoundAddressV1.js';
 import { REVIEW_DOCUMENT_SENTENCE_GUIDANCE_V1, ReviewDocumentEditionV1Schema, type ReviewDocumentEditionV1, type ReviewDocumentSubjectV1 } from '../../reviews/reviewKindsV1.js';
 import type { WorkflowAcceptedSnapshotV1 } from '../workflowDefinitionV1.js';
-import { changeReviewReviewersV1, omitLegacyReviewCostFieldsV1, reviewReviewerIdForSelectionV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { ReviewPreparedRoundV1Schema, type ReviewPreparedRoundV1 } from '../../reviews/reviewRoundActionsV1.js';
+import { changeReviewReviewersV1, omitLegacyReviewCostFieldsV1, reviewReviewerIdForSelectionV1, reviewStepsForStartV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { ReviewStartNativeTerminalValueV1Schema } from '../../actions/specs/executionRunCompletion.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -95,13 +96,15 @@ export function bindReviewWorkflowPreparedScopeV1(definition: WorkflowDefinition
 export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, reviewRound: ReviewRoundBindingV1,
   comparison?: ScmComparison, comparisonCapture?: ScmComparisonCaptureInput, transcriptInput?: string,
   /** What the Review reads; a reviewer Session is titled after it, beside the person's other Sessions. */
-  title?: string, edition?: string | ReviewDocumentEditionV1): Readonly<{ definition: WorkflowDefinitionV1; inputs: Record<string, JsonValue>; correctionStepIds?: readonly string[] }> {
+  title?: string, edition?: string | ReviewDocumentEditionV1, initialSkippedReviewers?: NonNullable<ReviewPreparedRoundV1['skippedReviewers']>,
+): Readonly<{ definition: WorkflowDefinitionV1; inputs: Record<string, JsonValue>; correctionStepIds?: readonly string[] }> {
   const reviewInput = omitLegacyReviewCostFieldsV1(inputToSave);
   const documentEdition = edition === undefined ? undefined : StrictJsonValueSchema.parse(edition);
   const legacyDocumentEdition = typeof edition === 'string';
   const inputs: Record<string, JsonValue> = {
     reviewInput: StrictJsonValueSchema.parse(reviewInput), reviewRound,
     previousRoundContext: null,
+    ...(initialSkippedReviewers ? { initialSkippedReviewers } : {}),
     ...(transcriptInput ? { [REVIEW_WORKFLOW_TRANSCRIPT_INPUT]: transcriptInput } : {}),
     ...(documentEdition ? { [REVIEW_WORKFLOW_DOCUMENT_INPUT]: documentEdition } : {}),
     ...(comparison ? { comparison: StrictJsonValueSchema.parse(comparison) } : {}),
@@ -111,6 +114,7 @@ export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, review
     { name: 'reviewInput', valueType: 'json', required: true },
     { name: 'reviewRound', valueType: 'json', required: true },
     { name: 'previousRoundContext', valueType: 'json', required: false, default: null },
+    ...(initialSkippedReviewers ? [{ name: 'initialSkippedReviewers', valueType: 'json' as const, required: false }] : []),
     ...(transcriptInput ? [{ name: REVIEW_WORKFLOW_TRANSCRIPT_INPUT, valueType: 'string' as const, required: true }] : []),
     ...(documentEdition ? [{ name: REVIEW_WORKFLOW_DOCUMENT_INPUT,
       valueType: legacyDocumentEdition ? 'string' as const : 'json' as const, required: true }] : []),
@@ -119,10 +123,11 @@ export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, review
   ];
   const blocks: WorkflowBlock[] = [{ kind: 'action', id: 'prepare', name: 'Prepare the Review round', actionId: 'review.prepare_round', input: {
     reviewInput: input('reviewInput'), reviewRound: input('reviewRound'), previousRoundContext: input('previousRoundContext'),
+    ...(initialSkippedReviewers ? { initialSkippedReviewers: input('initialSkippedReviewers') } : {}),
     ...(comparison ? { comparison: input('comparison') } : {}),
     ...(comparisonCapture ? { comparisonCapture: input('comparisonCapture') } : {}),
   } }];
-  const stages = reviewInput.steps ?? [{ kind: 'review' as const, reviewers: reviewInput.reviewers, instructions: reviewInput.instructions }];
+  const stages = reviewStepsForStartV1(reviewInput);
   const stageIds: string[] = [];
   // Reviewer Sessions are listed side by side, so several with one name are numbered among themselves.
   const sessionName = (stage: Readonly<{ kind?: string }>) => stage.kind === 'try' ? 'Try the app' : title ? `Review: ${title}` : 'Review';
@@ -135,7 +140,7 @@ export function buildReviewStepsWorkflowV1(inputToSave: ReviewStartInput, review
     namedSessions.set(name, position);
     return sessionNames.filter(other => other === name).length > 1 ? `${name} · ${position}` : name;
   };
-  const { reviewers: _reviewers, steps: _steps, then: _then, automaticFixRounds: _rounds, reviewRound: _round,
+  const { reviewers: _reviewers, steps: _steps, habitTryIt: _habitTryIt, then: _then, automaticFixRounds: _rounds, reviewRound: _round,
     reviewReviewerId: _reviewerId, reviewRetryFromRunId: _retryRunId,
     reviewRoundSettlement: _settlement, sessionId: _sessionId, outputs, narrator, ...sharedInput } = reviewInput;
   // A single Agent walks through its own findings. Several share one walkthrough after the last of them has finished.
@@ -198,7 +203,7 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
             } }] }];
         }
         const { includeSessionTranscript: _transcript, targetIds, ...participant } = reviewer;
-        const tryIt = stage.kind === 'try' ? { ...stage.tryIt,
+        const tryIt = stage.kind === 'try' && stage.tryIt.app ? { ...stage.tryIt, app: stage.tryIt.app,
           targets: stage.tryIt.targets.filter(target => targetIds === undefined || targetIds.includes(target.targetId)),
         } : undefined;
         const participantName = `reviewer_${stepIndex + 1}_${reviewerIndex + 1}`;
@@ -286,7 +291,7 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
 export function rebuildReviewStepsWorkflowV1(accepted: Pick<WorkflowAcceptedSnapshotV1, 'inputs' | 'origin'> & Readonly<{ title?: string }>,
   changes?: Readonly<Record<string, JsonValue>>, document?: Readonly<{ subject: ReviewDocumentSubjectV1; edition: ReviewDocumentEditionV1 }>,
 ): ReturnType<typeof buildReviewStepsWorkflowV1> | null {
-  const { reviewInput, reviewRound, comparison, comparisonCapture,
+  const { reviewInput, reviewRound, comparison, comparisonCapture, initialSkippedReviewers,
     [REVIEW_WORKFLOW_TRANSCRIPT_INPUT]: transcriptInput, [REVIEW_WORKFLOW_DOCUMENT_INPUT]: documentEdition } = accepted.inputs;
   const review = ReviewStartInputSchema.safeParse(reviewInput);
   const round = ReviewRoundBindingV1Schema.safeParse(reviewRound);
@@ -297,7 +302,8 @@ export function rebuildReviewStepsWorkflowV1(accepted: Pick<WorkflowAcceptedSnap
     comparison === undefined ? undefined : ScmComparisonSchema.parse(comparison),
     comparisonCapture === undefined ? undefined : ScmComparisonCaptureInputSchema.parse(comparisonCapture),
     typeof transcriptInput === 'string' ? transcriptInput : undefined, accepted.title,
-    document?.edition ?? (typeof documentEdition === 'string' ? documentEdition : readAdmittedReviewWorkflowDocumentV1(accepted)?.edition));
+    document?.edition ?? (typeof documentEdition === 'string' ? documentEdition : readAdmittedReviewWorkflowDocumentV1(accepted)?.edition),
+    ReviewPreparedRoundV1Schema.shape.skippedReviewers.safeParse(initialSkippedReviewers).data);
 }
 
 const starterReferences = ['Reviewers', 'Review instructions'].map((label, index) => {
@@ -305,21 +311,25 @@ const starterReferences = ['Reviewers', 'Review instructions'].map((label, index
   return { kind: MENTION_KIND_V1.workflowInput, ref, label, token: formatInlineReferenceTokenV1({ ref, label }) };
 });
 
-function startReview(withSteps: boolean): WorkflowActionLeafV1 {
-  return { kind: 'action', id: withSteps ? 'review-steps' : 'review', name: 'Review the changes', actionId: 'review.start', input: {
+function startReview(path: 'review' | 'review-steps' | 'review-habit'): WorkflowActionLeafV1 {
+  return { kind: 'action', id: path, name: 'Review the changes', actionId: 'review.start', input: {
     sessionId: { kind: 'input', name: 'reviewSession', path: ['sessionId'] },
     reviewers: input('reviewers'), instructions: input('focus'), then: input('then'),
     automaticFixRounds: input(REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1),
-    steps: withSteps ? input('steps') : { kind: 'text', document: {
-      text: `[{"kind":"review","reviewers":${starterReferences[0]!.token},"instructions":${starterReferences[1]!.token}}]`,
-      references: starterReferences,
-    }, input: [input('reviewers'), input('focus')] },
+    ...(path === 'review-habit' ? {
+      habitTryIt: { kind: 'object', fields: { testers: input('testers'), tryIt: input('tryIt') } },
+    } : {
+      steps: path === 'review-steps' ? input('steps') : { kind: 'text', document: {
+        text: `[{"kind":"review","reviewers":${starterReferences[0]!.token},"instructions":${starterReferences[1]!.token}}]`,
+        references: starterReferences,
+      }, input: [input('reviewers'), input('focus')] },
+    }),
   } };
 }
 
 export const REVIEW_AND_CONVERGE_BUILTIN_ID = 'builtin:review-and-converge';
 
-/** Freeze the admitted turn as the comparison for both paths through the built-in Review. */
+/** Freeze the admitted turn as the comparison for the built-in Review. */
 export function bindReviewWorkflowTurnScopeV1(
   definition: WorkflowDefinitionV1,
   turn: Readonly<{ sessionId: string; turnId: string }>,
@@ -335,6 +345,8 @@ export function bindReviewWorkflowTurnScopeV1(
   return { ...definition, blocks: definition.blocks.map(bind) };
 }
 
+const hasHabitTesters: WorkflowCondition = { kind: 'exists', value: input('testers') };
+
 /** Dispatch the chosen Review behavior through the Review Action. */
 export const REVIEW_AND_CONVERGE_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {},
@@ -342,6 +354,8 @@ export const REVIEW_AND_CONVERGE_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: 'reviewSession', presentation: { title: { key: 'workflows.builtins.reviewAndConverge.inputs.reviewSession', fallback: 'Session to review' } }, valueType: 'json', required: true, inputType: { hostType: 'session' }, defaultFrom: 'origin_session' },
     { name: 'reviewers', valueType: 'json', required: true, optionsSourceId: 'review.engines.available' },
     { name: 'steps', valueType: 'json', required: false },
+    { name: 'testers', valueType: 'json', required: false },
+    { name: 'tryIt', valueType: 'json', required: false },
     { name: 'then', presentation: {
       title: { key: 'workflows.builtins.reviewAndConverge.inputs.then', fallback: 'After the review' },
       optionLabels: {
@@ -354,6 +368,11 @@ export const REVIEW_AND_CONVERGE_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { name: 'focus', presentation: { title: { key: 'workflows.builtins.reviewAndConverge.inputs.focus', fallback: 'What to focus on' } }, valueType: 'string', required: false, default: 'Review the changes made in this session.' },
   ],
   blocks: [{ kind: 'if', id: 'review-composition', name: 'Run the selected Review steps',
-    when: { kind: 'exists', value: input('steps') }, then: [startReview(true)], otherwise: [startReview(false)] }],
+    when: { kind: 'exists', value: input('steps') }, then: [startReview('review-steps')],
+    otherwise: [
+      { ...startReview('review'), onlyWhen: { kind: 'not', condition: hasHabitTesters } },
+      { ...startReview('review-habit'), onlyWhen: hasHabitTesters },
+    ],
+  }],
   finalOutput: result('review-composition'),
 };

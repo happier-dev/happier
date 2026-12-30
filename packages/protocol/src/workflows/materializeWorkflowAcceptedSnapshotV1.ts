@@ -2137,7 +2137,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           for (const bound of bindWorkflowLeafInputsV1(authored, leaf, { ...input.context, inputs }, purpose, sidecar.actionContract?.inputSchema)) {
             const fields = projectActionWorkflowSelectionInputV1(leaf.actionId, bound, undefined);
             // An unselected optional branch or deferred roster confers no authority.
-            if (hasUnresolvedValue(fields.reviewers) || hasUnresolvedValue(fields.steps) || hasUnresolvedValue(fields.sourceSession)) continue;
+            if (hasUnresolvedValue(fields.reviewers) || hasUnresolvedValue(fields.steps) || hasUnresolvedValue(fields.habitTryIt)
+              || hasUnresolvedValue(fields.sourceSession)) continue;
             const addresses = readReviewSessionScopeAddressesV1(fields);
             if (!addresses) return invalidInput(leaf.id);
             for (const address of addresses) {

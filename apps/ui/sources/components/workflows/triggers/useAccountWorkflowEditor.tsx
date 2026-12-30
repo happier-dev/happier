@@ -3,6 +3,7 @@ import type { View } from 'react-native';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
@@ -302,6 +303,29 @@ export function useAccountWorkflowEditor(props: Readonly<{
             setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
         }
     });
+    /** Change only what a row's Workflow starts with; its trigger and the rest of its setup stay. */
+    const changeInputs = useEventCallback(async (
+        row: Pick<AccountTriggerRow, 'automationId'>,
+        change: (inputs: NonNullable<WorkflowTriggerSetV1['context']>['inputs']) => WorkflowResolvedInputsV1,
+    ): Promise<boolean> => {
+        if (pending.has(row.automationId)) return false;
+        setPending((current) => new Set(current).add(row.automationId));
+        try {
+            const lifetime = captureLifetime();
+            const set = await readSet(row.automationId);
+            if (!lifetime?.isCurrent()) return false;
+            const write = await updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
+                patch: { inputs: change(set.context?.inputs) } }, { accountLifetime: lifetime });
+            reconcileWrite(write.set);
+            publishWorkflowTriggerPostWriteFailure(write);
+            return true;
+        } catch (error) {
+            void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
+            return false;
+        } finally {
+            setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
+        }
+    });
     const popover = open === null ? null : (
         <React.Suspense fallback={null}>
             <LazyAccountTriggerEditorPopover
@@ -317,8 +341,8 @@ export function useAccountWorkflowEditor(props: Readonly<{
         </React.Suspense>
     );
     return React.useMemo(() => ({
-        pending, open: openRow, add, remove, toggle, withdraw, popover,
+        pending, open: openRow, add, remove, toggle, changeInputs, withdraw, popover,
         resolveWorkflowTitle: thenOptions.resolveWorkflowTitle,
         isWorkflowTitlePending: thenOptions.isWorkflowTitlePending,
-    }), [pending, openRow, add, remove, toggle, withdraw, popover, thenOptions.resolveWorkflowTitle, thenOptions.isWorkflowTitlePending]);
+    }), [pending, openRow, add, remove, toggle, changeInputs, withdraw, popover, thenOptions.resolveWorkflowTitle, thenOptions.isWorkflowTitlePending]);
 }

@@ -5,6 +5,7 @@ import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/trig
 import { TriggerTargetV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetSchemaV1';
 import { AutomationTriggerDefinitionBindingV1Schema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationActionTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readPluginEventAutomationFilterDraft } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
@@ -249,6 +250,15 @@ describe('session trigger form', () => {
         expect(buildSessionTriggerWorkflowInputs({ when, fields, declarations: inputs.slice(1),
             retainedInputs: { prUpdate: { undeclared: true } } })).toEqual({ request: 'Analyse this update' });
         expect(inputs).toHaveLength(2);
+    });
+    it('keeps the testers of a Review habit when its trigger form saves something else', () => {
+        const inputs = resolveBuiltinWorkflowDefinitionV1('review-and-converge')!.definition.inputs;
+        const when = { kind: 'turnEnds' as const, events: ['parentTurnCompleted' as const] };
+        const saved = { reviewers: [{ kind: 'engine', engineId: 'coderabbit' }], testers: [{ kind: 'agent' }],
+            tryIt: { app: { url: 'http://localhost:5173/' }, targets: [] } };
+        const fields = projectSessionTriggerWorkflowInputFields({ when, inputs, values: { ...saved, focus: 'Only the new page' } });
+        expect(buildSessionTriggerWorkflowInputs({ when, fields, declarations: inputs, retainedInputs: saved }))
+            .toMatchObject({ ...saved, focus: 'Only the new page' });
     });
     it('keeps non-PR required inputs and incompatible prUpdate declarations in the normal repair form', () => {
         const inputs = [{ name: 'prUpdate', valueType: 'json' as const, required: true }];

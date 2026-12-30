@@ -27,10 +27,13 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { projectScheduledWorkflowRows } from '@/components/workflows/triggers/scheduledWorkflowRows';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
-import { buildReviewHabitTriggerRequest, findReviewHabitRow, readReviewHabitReviewers, REVIEW_HABIT_WHEN_KIND,
-  setReviewHabitWhenKind, type ReviewHabitCadence } from '@/components/reviews/habit/reviewHabit';
+import { buildReviewHabitTriggerRequest, findReviewHabitRow, readReviewHabitReviewers, readReviewHabitTesting,
+  readReviewHabitTestingStep, REVIEW_HABIT_WHEN_KIND, setReviewHabitTesters, setReviewHabitWhenKind,
+  type ReviewHabitCadence, type ReviewHabitTesting } from '@/components/reviews/habit/reviewHabit';
 import { isSessionLifecycleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ReviewHabitControl, ReviewHabitReviewerSetup, alertReviewHabitWriteFailed } from '@/components/reviews/habit/ReviewHabitSetup';
+import { ReviewHabitTesterSetup, ReviewHabitTestingRow } from '@/components/reviews/habit/ReviewHabitTesting';
+import { createReviewTryItStep, type ReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -273,11 +276,15 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
   const combined = React.useMemo(() => ({ ...automations, rows: triggerRows,
     read: { ...read, status, retry, failure: read.failure ?? session?.failure } }),
     [automations, triggerRows, read, status, retry, session?.failure]);
-  // Who the habit runs is its own saved trigger's reviewers (the Session's lifetime set).
-  const habitReviewers = React.useMemo(() => readReviewHabitReviewers(habitRow
-    ? sessionSets.find(set => set.automationId === habitRow.automationId) : null), [habitRow, sessionSets]);
+  // Who the habit runs is its own saved trigger's inputs (the Session's lifetime set).
+  const habitSet = habitRow ? sessionSets.find(set => set.automationId === habitRow.automationId) ?? null : null;
+  const habitReviewers = React.useMemo(() => readReviewHabitReviewers(habitSet), [habitSet]);
+  const habitTesting = React.useMemo(() => readReviewHabitTesting(habitSet), [habitSet]);
+  const machineId = ownerMetadata?.machineId;
+  const directory = ownerMetadata?.path;
+  const habitPlace = React.useMemo(() => machineId && directory ? { machineId, directory } : null, [machineId, directory]);
   const habit = useSessionReviewHabit({ sessionId, homeId: props.homeId, serverId: props.serverId, automations, habitRow,
-    reviewers: habitReviewers, ready: read.status === 'ready' });
+    reviewers: habitReviewers, testing: habitTesting, place: habitPlace, ready: read.status === 'ready' });
   // The standalone Automations route preserves exact-turn prefills and trigger reveals.
   const params = useLocalSearchParams();
   const exactTurn = parseExactTurnAutomationPrefillRoute(params);
@@ -325,6 +332,16 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
     title={title ?? ''} automations={automations}>{content}</Frame> : content;
 }
 
+type ReviewHabitTestingDraft = Readonly<{
+  sessionId: string;
+  /** The person switched testing on or pressed Change: who tries it is being chosen. */
+  asking: boolean;
+  /** The unsaved choice, kept until it is saved, cancelled or the person leaves. */
+  step: ReviewTryItStep | null;
+  /** What was switched off here, so switching on again brings it back. */
+  switchedOff: ReviewHabitTesting | null;
+}>;
+
 /**
  * The Session's review habit switches through the trigger editor. Choosing a cadence for the first time opens
  * who reviews, then writes the trigger through the same editor's writer.
@@ -335,6 +352,9 @@ function useSessionReviewHabit(params: Readonly<{
   automations: ResourceAutomationsSectionDeferredRead | ResourceAutomationsSectionRead;
   habitRow: AccountTriggerRow | null;
   reviewers: ReturnType<typeof readReviewHabitReviewers>;
+  testing: ReviewHabitTesting | null;
+  /** Where the Session runs. */
+  place: React.ComponentProps<typeof ReviewHabitTesterSetup>['place'];
   serverId: string | null;
   ready: boolean;
 }>): React.ReactNode {
@@ -342,8 +362,14 @@ function useSessionReviewHabit(params: Readonly<{
   const { editor, accountLifetime } = params.automations;
   const [setup, setSetup] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; cadence: ReviewHabitCadence }> | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [storedDraft, setStoredDraft] = React.useState<ReviewHabitTestingDraft | null>(null);
+  const draft = storedDraft?.sessionId === sessionId ? storedDraft : null;
+  const patchDraft = React.useCallback((patch: Partial<ReviewHabitTestingDraft>) => setStoredDraft(current => ({
+    asking: false, step: null, switchedOff: null, ...(current?.sessionId === sessionId ? current : {}), ...patch, sessionId,
+  })), [sessionId]);
   const change = React.useCallback((row: AccountTriggerRow, next: 'off' | ReviewHabitCadence) => {
     if (next === 'off') {
+      patchDraft({ asking: false });
       void editor.toggle(row, false);
       return;
     }
@@ -352,7 +378,7 @@ function useSessionReviewHabit(params: Readonly<{
       if (!isSessionLifecycleWhen(when)) return null;
       return when.kind === kind ? when : setReviewHabitWhenKind(when, kind);
     });
-  }, [editor]);
+  }, [editor, patchDraft]);
   const openReviewers = React.useCallback((row: AccountTriggerRow, anchor: React.RefObject<View | null>) => {
     void editor.open(row, anchor);
   }, [editor]);
@@ -360,7 +386,10 @@ function useSessionReviewHabit(params: Readonly<{
     const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
     if (lifetime?.isCurrent()) setSetup({ lifetime, cadence });
   }, [accountLifetime]);
-  const cancel = React.useCallback(() => setSetup(null), []);
+  const cancel = React.useCallback(() => {
+    setSetup(null);
+    patchDraft({ asking: false });
+  }, [patchDraft]);
   const choose = React.useCallback(async (reviewer: ReviewReviewerSelectionV1) => {
     setSetup(null);
     if (!setup?.lifetime.isCurrent()) return;
@@ -372,14 +401,49 @@ function useSessionReviewHabit(params: Readonly<{
       await editor.add(request, lifetime);
     } catch (error) {
       alertReviewHabitWriteFailed(error);
+      patchDraft({ asking: false });
     } finally {
       setSaving(false);
     }
-  }, [editor, homeId, sessionId, setup]);
+  }, [editor, homeId, patchDraft, sessionId, setup]);
+  const { testing } = params;
+  const reviewing = habitRow !== null && !habitRow.off;
+  const pending = saving || (habitRow !== null && editor.pending.has(habitRow.automationId));
+  const writeTesting = async (row: AccountTriggerRow, next: ReviewHabitTesting | null) =>
+    await editor.changeInputs(row, inputs => setReviewHabitTesters(inputs, next));
+  const toggleTesting = async (next: boolean) => {
+    if (!next) {
+      patchDraft({ asking: false, ...(testing ? { switchedOff: testing } : {}) });
+      if (habitRow && reviewing && testing) await writeTesting(habitRow, null);
+      return;
+    }
+    // Testers accompany a review, so switching them on turns that on first; who tries it is asked once it is.
+    if (!habitRow) {
+      setUp('eachTurn');
+      patchDraft({ asking: true });
+      return;
+    }
+    if (!reviewing) await editor.toggle(habitRow, true);
+    if (testing) return;
+    if (reviewing && draft?.switchedOff && !draft.step) await writeTesting(habitRow, draft.switchedOff);
+    else patchDraft({ asking: true });
+  };
+  const step = draft?.step ?? (testing ?? draft?.switchedOff ? readReviewHabitTestingStep((testing ?? draft?.switchedOff)!) : null);
+  const [emptyStep] = React.useState(createReviewTryItStep);
+  const testersLifetime = draft?.asking && reviewing
+    ? accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime : null;
   return (
     <ReviewHabitControl status={params.ready ? 'ready' : 'loading'} row={habitRow}
       reviewers={params.reviewers} serverId={params.serverId}
-      pending={saving || (habitRow !== null && editor.pending.has(habitRow.automationId))}
+      pending={pending}
+      testing={<ReviewHabitTestingRow on={draft?.asking === true || (reviewing && testing !== null)} testing={testing} serverId={params.serverId}
+        disabled={pending || !params.ready} onToggle={next => { void toggleTesting(next); }} onOpenTesters={() => patchDraft({ asking: true })}
+        setup={habitRow && testersLifetime ? <ReviewHabitTesterSetup accountLifetime={testersLifetime} consumerSessionId={sessionId}
+          place={params.place} step={step ?? emptyStep} saving={pending}
+          onStepChange={edit => setStoredDraft(current => current?.sessionId === sessionId
+            ? { ...current, step: edit(current.step ?? step ?? emptyStep) } : current)}
+          onSave={next => { void writeTesting(habitRow, next).then(saved => { if (saved) patchDraft({ asking: false, step: null, switchedOff: null }); }); }}
+          onCancel={() => patchDraft({ asking: false, step: null })} /> : null} />}
       onChange={change} onSetUp={setUp} onOpenReviewers={openReviewers}
       setup={setup ? <ReviewHabitReviewerSetup accountLifetime={setup.lifetime} consumerSessionId={sessionId}
         onChoose={(reviewer) => { void choose(reviewer); }} onCancel={cancel} /> : null} />

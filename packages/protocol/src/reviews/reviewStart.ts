@@ -35,7 +35,7 @@ import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1 } from '../
 import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 import { deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
-import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
+import { ReviewHabitTryItInputV1Schema, ReviewTryItInputV1Schema, type ReviewHabitTryItInputV1 } from './reviewTryItV1.js';
 
 /**
  * Canonical, cross-surface input contract for starting reviews.
@@ -135,16 +135,41 @@ const sessionReviewerFields = {
   includeSessionTranscript: z.optional(z.boolean()),
   targetIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
 };
+const ReviewModelReviewerSelectionV1Schema = lazyZodSchema(() => z.extend(ExecutableModelParticipantSelectionV1Schema, sessionReviewerFields));
+const ReviewAgentReviewerSelectionV1Schema = lazyZodSchema(() => z.extend(AuthoredAgentParticipantSelectionV1Schema, sessionReviewerFields));
 export const ReviewReviewerSelectionV1Schema = lazyZodSchema(() => asProtocolZod(projectZodProtocolSchema(z.discriminatedUnion('kind', [
   ReviewEngineReviewerSelectionV1Schema,
   z.extend(ExecutableSessionParticipantSelectionV1Schema, sessionReviewerFields),
-  z.extend(ExecutableModelParticipantSelectionV1Schema, sessionReviewerFields),
-  z.extend(AuthoredAgentParticipantSelectionV1Schema, sessionReviewerFields),
+  ReviewModelReviewerSelectionV1Schema,
+  ReviewAgentReviewerSelectionV1Schema,
   z.strictObject({ kind: z.literal('person'), ...ReviewRequestedReviewerInputV1Schema.shape }),
 ]))));
 export type ReviewReviewerSelectionV1 = z.infer<typeof ReviewReviewerSelectionV1Schema>;
 /** Native launch drafts before the existing JSON transport admission. */
 export type ReviewReviewerSelectionInputV1 = z.input<typeof ReviewReviewerSelectionV1Schema>;
+
+export const ReviewHabitTestersV1Schema = lazyZodSchema(() => z.array(asProtocolZod(projectZodProtocolSchema(z.discriminatedUnion('kind', [
+  ReviewModelReviewerSelectionV1Schema,
+  ReviewAgentReviewerSelectionV1Schema,
+])))).check(z.minLength(1)));
+export type ReviewHabitTesterV1 = z.infer<typeof ReviewHabitTestersV1Schema>[number];
+
+type ReviewTryItTargetContext = Pick<ReviewHabitTryItInputV1, 'targets'>;
+function missingReviewTryItTargetIndices(tryIt: ReviewTryItTargetContext, targetIds: readonly string[]): number[] {
+  const targets = new Set(tryIt.targets.map(target => target.targetId));
+  return targetIds.flatMap((id, index) => targets.has(id) ? [] : [index]);
+}
+
+const ReviewHabitTryItV1Schema = lazyZodSchema(() => z.strictObject({
+  testers: ReviewHabitTestersV1Schema,
+  tryIt: ReviewHabitTryItInputV1Schema,
+}).check(z.superRefine(({ testers, tryIt }, ctx) => {
+  testers.forEach(({ targetIds }, index) => {
+    for (const targetIndex of missingReviewTryItTargetIndices(tryIt, targetIds ?? [])) {
+      ctx.addIssue({ code: 'custom', path: ['testers', index, 'targetIds', targetIndex], message: 'Target is absent from this Try it step' });
+    }
+  });
+})));
 
 const reviewStepFields = {
   reviewers: z.array(ReviewReviewerSelectionV1Schema).check(z.minLength(1)),
@@ -154,7 +179,6 @@ export const ReviewStepV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
   z.strictObject({ ...reviewStepFields, kind: z.enum(['review', 'verify']), shareFindings: z.optional(z.literal(true)) }),
   z.strictObject({ ...reviewStepFields, kind: z.literal('try'), tryIt: ReviewTryItInputV1Schema }),
 ]).check(z.superRefine((step, ctx) => {
-  const targets = new Set(step.kind === 'try' ? step.tryIt.targets.map(target => target.targetId) : []);
   step.reviewers.forEach((reviewer, index) => {
     if (reviewer.kind === 'engine' || reviewer.kind === 'person') {
       if (step.kind === 'try') ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'kind'], message: 'A Try it reviewer must run in a Session' });
@@ -165,9 +189,9 @@ export const ReviewStepV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
       ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds'], message: 'Target selection requires a Try it step' });
       return;
     }
-    reviewer.targetIds.forEach((id, targetIndex) => {
-      if (!targets.has(id)) ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds', targetIndex], message: 'Target is absent from this Try it step' });
-    });
+    for (const targetIndex of missingReviewTryItTargetIndices(step.tryIt, reviewer.targetIds)) {
+      ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds', targetIndex], message: 'Target is absent from this Try it step' });
+    }
   });
 })));
 export type ReviewStepV1 = z.infer<typeof ReviewStepV1Schema>;
@@ -188,27 +212,43 @@ export function reviewReviewersForEngineIdsV1(engineIds: readonly string[]): Pic
   return engineIds.map(engineId => ({ kind: 'engine', engineId }));
 }
 
-function reviewExecutableRosterForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>) {
-  return (input.steps ?? [{ reviewers: input.reviewers }]).flatMap((step, stepIndex) =>
-    step.reviewers.flatMap((reviewer, reviewerIndex) => reviewer.kind === 'person' ? []
-      : [{ reviewer, id: reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex) }]));
+type ReviewStartRoster = Pick<ReviewStartInput, 'reviewers' | 'steps' | 'habitTryIt'>;
+type ReviewComposedStep = ReviewStepV1 | (Omit<Extract<ReviewStepV1, { kind: 'try' }>, 'tryIt'> & { tryIt: ReviewHabitTryItInputV1 });
+
+/** Saved habits append a tester stage to the same ordinary Review stage. */
+export function reviewStepsForStartV1(input: ReviewStartRoster & Partial<Pick<ReviewStartInput, 'instructions'>>): ReviewComposedStep[] {
+  if (input.steps) return input.steps;
+  const stages: ReviewComposedStep[] = [{ kind: 'review', reviewers: input.reviewers, instructions: input.instructions ?? '' }];
+  if (input.habitTryIt) stages.push({
+    kind: 'try',
+    reviewers: input.habitTryIt.testers,
+    tryIt: input.habitTryIt.tryIt,
+    instructions: 'Nobody is waiting for this habit to finish, so if you cannot reach the app or sign in, report could_not_do with the reason.',
+  });
+  return stages;
 }
 
-export function reviewReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
+function reviewExecutableRosterForStartV1(input: ReviewStartRoster) {
+  return reviewStepsForStartV1(input).flatMap((step, stepIndex) =>
+    step.reviewers.flatMap((reviewer, reviewerIndex) => reviewer.kind === 'person' ? []
+      : [{ reviewer, kind: step.kind, id: reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex) }]));
+}
+
+export function reviewReviewerIdsForStartV1(input: ReviewStartRoster): string[] {
   return reviewExecutableRosterForStartV1(input).map(({ id }) => id);
 }
 
-export function reviewTranscriptReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
+export function reviewTranscriptReviewerIdsForStartV1(input: ReviewStartRoster): string[] {
   return reviewExecutableRosterForStartV1(input).flatMap(({ reviewer, id }) => reviewer.includeSessionTranscript === true ? [id] : []);
 }
 
 /** The reviewers that try the running app instead of reading the changes. */
-export function reviewTryItReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
-  return reviewReviewerIdsForStartV1(input).filter(id => input.steps?.[readReviewReviewerSlotV1(id)!.stepIndex]?.kind === 'try');
+export function reviewTryItReviewerIdsForStartV1(input: ReviewStartRoster): string[] {
+  return reviewExecutableRosterForStartV1(input).flatMap(({ kind, id }) => kind === 'try' ? [id] : []);
 }
 
 /** Projects the admitted roster with display facts from the Session and Agent catalog owners. */
-export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>,
+export function reviewReviewerIdentitiesForStartV1(input: ReviewStartRoster,
   readEngineLabel?: (reviewer: ReviewEngineReviewerSelectionV1, id: string) => string | undefined,
   readSessionIdentity?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'session' }>) => Readonly<{ displayName?: string; agentId?: string }> | undefined,
   readStartedLabel?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'model' | 'agent' }>) => string | undefined,
@@ -375,6 +415,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     cwd: ExecutionRunStartRequestBaseSchema.shape.cwd,
     reviewers: z.array(ReviewReviewerSelectionV1Schema).check(z.minLength(1)),
     steps: z.optional(z.array(ReviewStepV1Schema).check(z.minLength(1))),
+    habitTryIt: z.optional(ReviewHabitTryItV1Schema),
     then: z.optional(z.enum(['report', 'fix', 'improve'])),
     automaticFixRounds: z.optional(z.number().check(z.int(), z.positive())),
     // Host-bound leaves reuse the admitted round; composition inputs retain only reviewId.
@@ -425,6 +466,9 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
         ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds'], message: 'Target selection requires a Try it step' });
       }
     });
+    if (value.habitTryIt && (value.steps || value.reviewRound || value.subject)) {
+      ctx.addIssue({ code: 'custom', path: ['habitTryIt'], message: 'Habit testers accompany the habit’s Review' });
+    }
     if ('engineIds' in value) {
       ctx.addIssue({ code: 'custom', path: ['engineIds'], message: 'Choose the review roster through reviewers' });
     }
@@ -440,7 +484,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     if (hasConflictingReviewScope(value)) {
       ctx.addIssue({ code: 'custom', path: ['scope'], message: 'Repository reviews cannot be restricted to selected files, a captured comparison or pull request' });
     }
-    if (!value.sourceSession && [...value.reviewers, ...(value.steps?.flatMap(step => step.reviewers) ?? [])]
+    if (!value.sourceSession && [...value.reviewers, ...reviewStepsForStartV1(value).flatMap(step => step.reviewers)]
       .some(reviewer => reviewer.kind !== 'person' && reviewer.includeSessionTranscript === true)) {
       ctx.addIssue({ code: 'custom', path: ['sourceSession'], message: 'Selected transcript requires an explicit source Session and Home' });
     }
@@ -498,6 +542,7 @@ export function omitLegacyReviewCostFieldsV1(input: ReviewStartInput): ReviewSta
 
 const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
   reviewers: ReviewStartInputFieldsSchema.shape.reviewers, steps: ReviewStartInputFieldsSchema.shape.steps,
+  habitTryIt: ReviewStartInputFieldsSchema.shape.habitTryIt,
   sourceSession: ReviewStartInputFieldsSchema.shape.sourceSession,
 }));
 
@@ -505,7 +550,7 @@ const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
 export function readReviewSessionScopeAddressesV1(value: unknown): z.infer<typeof ActionSessionAddressV1Schema>[] | null {
   const parsed = ReviewSessionRosterV1Schema.safeParse(value);
   if (!parsed.success) return null;
-  const reviewers = (parsed.data.steps ?? [{ reviewers: parsed.data.reviewers }]).flatMap(step => step.reviewers);
+  const reviewers = reviewStepsForStartV1(parsed.data).flatMap(step => step.reviewers);
   return [...reviewers.flatMap(reviewer => reviewer.kind === 'session' ? [reviewer.session] : []),
     ...(parsed.data.sourceSession && reviewers.some(reviewer => reviewer.kind !== 'person' && reviewer.includeSessionTranscript === true)
       ? [parsed.data.sourceSession] : [])];
@@ -513,10 +558,10 @@ export function readReviewSessionScopeAddressesV1(value: unknown): z.infer<typeo
 
 /** A composed pass delegates executable admission to its concrete Workflow leaves. */
 export function requiresReviewWorkflowCompositionV1(input: Readonly<{
-  reviewRound?: unknown; steps?: unknown; then?: unknown; reviewers?: unknown;
+  reviewRound?: unknown; steps?: unknown; habitTryIt?: unknown; then?: unknown; reviewers?: unknown;
 }>): boolean {
   const reviewers = Array.isArray(input.reviewers) ? input.reviewers : undefined;
-  return !input.reviewRound && (input.steps !== undefined || (input.then === 'fix' || input.then === 'improve')
+  return !input.reviewRound && (input.steps !== undefined || input.habitTryIt !== undefined || (input.then === 'fix' || input.then === 'improve')
     || reviewers !== undefined && (reviewers.length !== 1 || reviewers[0]?.kind !== 'engine'));
 }
 

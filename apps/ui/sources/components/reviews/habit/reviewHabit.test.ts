@@ -3,6 +3,7 @@ import {
   WorkflowAttachedTriggerPageV1Schema,
   WorkflowTriggerAddRequestV1Schema,
   WorkflowTriggerSetV1Schema,
+  WorkflowTriggerUpdateRequestV1Schema,
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 vi.mock('@/text', async () => {
@@ -11,12 +12,16 @@ vi.mock('@/text', async () => {
 });
 
 const {
+  buildReviewHabitTesting,
   buildReviewHabitTriggerRequest,
   findAccountReviewHabit,
   findReviewHabitRow,
   projectReviewHabitPlacement,
   readReviewHabitReviewers,
+  readReviewHabitTesting,
   REVIEW_HABIT_WORKFLOW_ID,
+  setReviewHabitReviewers,
+  setReviewHabitTesters,
 } = await import('./reviewHabit');
 const { projectAccountTriggerRows } =
   await import('@/components/workflows/triggers/accountTriggerRows');
@@ -49,6 +54,7 @@ describe('buildReviewHabitTriggerRequest', () => {
         },
       },
     });
+    expect(WorkflowTriggerAddRequestV1Schema.parse(request)).toHaveProperty('inputs', { reviewers: [reviewer] });
   });
   it('makes the all-sessions habit an Account trigger with no Session subject, placed where the reviewer runs', () => {
     const project = { machineId: 'machine-1', directory: '/code/app' };
@@ -191,5 +197,83 @@ describe('readReviewHabitReviewers', () => {
         expect(readReviewHabitReviewers({ context: { inputs: {} } } as never)).toEqual([]);
         expect(readReviewHabitReviewers({} as never)).toEqual([]);
         expect(readReviewHabitReviewers(null)).toEqual([]);
+    });
+});
+
+describe('saved review habit testing', () => {
+    const scope = { kind: 'session' as const, homeId: 'home-1', sessionId: 'session-1' };
+    const testing = {
+        testers: [{
+            kind: 'model' as const,
+            launch: {
+                executionTarget: { serverId: 'home-1', machineId: 'machine-1' },
+                directory: { kind: 'path' as const, path: '/code/browser-app' },
+                agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            },
+            targetIds: ['browser-small'],
+        }],
+        tryIt: {
+            app: { url: 'http://localhost:3000' },
+            signIn: { profileId: 'test-sign-in' },
+            targets: [{ targetId: 'browser-small', kind: 'browser' as const, viewport: { width: 390, height: 844 } }],
+        },
+    };
+    const savedReviewer = {
+        kind: 'model' as const,
+        launch: { ...testing.testers[0]!.launch, directory: { kind: 'path' as const, path: '/code/review-app' } },
+    };
+
+    function savedHabit(inputs: unknown) {
+        return WorkflowTriggerSetV1Schema.parse({
+            automationId: 'habit', revision: 1, enabled: true, health: 'available', scopeSessionId: scope.sessionId,
+            target: { kind: 'workflow', ref: REVIEW_HABIT_WORKFLOW_ID }, triggers: [],
+            context: { executionTarget: { kind: 'session' }, inputs },
+        });
+    }
+
+    it('saves and reads the selected testers and browser settings next to the existing reviewers', () => {
+        const request = WorkflowTriggerAddRequestV1Schema.parse(buildReviewHabitTriggerRequest(scope, [savedReviewer], 'eachTurn', testing));
+        expect(request).toHaveProperty('inputs', { reviewers: [savedReviewer], ...testing });
+        if (!('inputs' in request)) throw new Error('Review habit request must be executable');
+        const habit = savedHabit(request.inputs);
+        expect(readReviewHabitTesting(habit)).toEqual(testing);
+        expect(readReviewHabitReviewers(habit)).toEqual([savedReviewer]);
+    });
+
+    it('switches testing off and on and changes reviewers without replacing their independent inputs', () => {
+        const habit = savedHabit({ reviewers: [savedReviewer], someOtherInput: { retain: true } });
+        expect(readReviewHabitTesting(habit)).toBeNull();
+        const pending = { testers: testing.testers, tryIt: { targets: testing.tryIt.targets } };
+        const updateInputs = (set: ReturnType<typeof savedHabit>, inputs: ReturnType<typeof setReviewHabitTesters>) => {
+            const request = WorkflowTriggerUpdateRequestV1Schema.parse({
+                automationId: set.automationId,
+                expectedRevision: set.revision,
+                patch: { inputs },
+            });
+            return savedHabit(request.patch.inputs);
+        };
+        const on = updateInputs(habit, setReviewHabitTesters(habit.context?.inputs, pending));
+        expect(readReviewHabitTesting(on)).toEqual(pending);
+        const changedReviewer = { ...savedReviewer, launch: { ...savedReviewer.launch, directory: { kind: 'path' as const, path: '/code/next-review' } } };
+        const newInputs = setReviewHabitReviewers(on.context?.inputs, [changedReviewer]);
+        expect(newInputs).not.toBeNull();
+        const changed = updateInputs(on, newInputs!);
+        expect(readReviewHabitTesting(changed)).toEqual(pending);
+        const off = updateInputs(changed, setReviewHabitTesters(changed.context?.inputs, null));
+        expect(off.context?.inputs).toEqual({ reviewers: [changedReviewer], someOtherInput: { retain: true } });
+        expect(readReviewHabitTesting(off)).toBeNull();
+        const onAgain = updateInputs(off, setReviewHabitTesters(off.context?.inputs, testing));
+        expect(readReviewHabitTesting(onAgain)).toEqual(testing);
+        expect(readReviewHabitReviewers(onAgain)).toEqual([changedReviewer]);
+    });
+
+    it('commits the app address shown by Run QA unless the habit names its own', () => {
+        const { app: _app, ...tryIt } = testing.tryIt;
+        const { targetIds: _targetIds, ...tester } = testing.testers[0]!;
+        const step = { kind: 'try' as const, instructions: '', reviewers: [tester] };
+        const shownAppUrl = 'http://localhost:5173/';
+        expect(buildReviewHabitTesting({ ...step, tryIt }, shownAppUrl)?.tryIt.app?.url).toBe(shownAppUrl);
+        expect(buildReviewHabitTesting({ ...step, tryIt: testing.tryIt }, shownAppUrl)?.tryIt.app?.url).toBe(testing.tryIt.app.url);
+        expect(buildReviewHabitTesting({ ...step, tryIt }, null)?.tryIt).toEqual(tryIt);
     });
 });

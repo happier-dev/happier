@@ -2924,7 +2924,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   it('executes a newly authored review once without an automatic fix or model completion check', async () => {
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
     const run = await h.run(builtin('review-and-converge'), { reviewers: [{ kind: 'engine', engineId: engine }] });
-    expect(run, JSON.stringify(h.store.list())).toMatchObject({ state: 'succeeded' });
+    expect(run, JSON.stringify(h.store.list())).toMatchObject({ state: 'succeeded', finalOutput: { review: expect.anything() } });
     expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(1);
     expect(h.events).not.toContain('check');
     expect(h.events).not.toContain('verify');
@@ -3219,6 +3219,69 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.store.list().find(row => row.blockId === 'fix')).toMatchObject({ lifecycle: 'skipped' });
     expect(run).toMatchObject({ state: 'succeeded', finalOutput: { review: { review: { state: 'completed', counts: { total: 0 } } } } });
   });
+  it.each([
+    { paths: ['src/api.ts'], url: 'https://ledger.example.test', skip: /no UI files/i },
+    { paths: ['src/App.vue'], url: 'https://ledger.example.test', skip: undefined },
+    { paths: ['src/api.ts', 'src/App.vue'], url: 'https://ledger.example.test', skip: undefined, signInMissing: true },
+    { paths: ['src/App.vue'], url: undefined, skip: /no app address/i },
+  ])('settles the habit after capturing $paths with address $url', async ({ paths, url, skip, signInMissing }) => {
+    const prompts: string[] = [];
+    const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+      directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'yolo' } };
+    const h = harness({
+      reviewCounts: { total: 0, needsDecision: 0 },
+      scmComparison: async capture => {
+        const source = capture.source!;
+        expect(source).toMatchObject({ kind: 'turnCheckpoint', sessionId: 'origin', turnId: 'turn-j5' });
+        const id = 'c'.repeat(64);
+        return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: { id, source,
+          repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete', reasons: [],
+            files: paths.map(path => ({ path, changeKind: 'modified', binary: false, generated: false, lockfile: false,
+              evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] })) } },
+          metadata: { source, sourceKey: id } });
+      },
+      freshSessionId: 'habit-tester',
+      sessionInputEnqueue: async request => {
+        prompts.push(request.text);
+        return { status: 'accepted', localId: 'habit-tester-input' };
+      },
+      readTryItView: async () => ({ recordings: [], actions: [] }),
+      session: id => {
+        expect(id).toBe('step-2-reviewer-1');
+        return { reviewOutcome: 'complete', summary: 'Tried the change', findings: [], questions: [], assumptions: [],
+          tryIt: { scenarios: [{ scenarioId: 'app', title: 'App', steps: [
+            { stepId: 'open', title: 'Open the app', targetId: 'laptop', requestIds: [],
+              ...(signInMissing ? { verdict: 'could_not_do', reason: 'No usable sign-in' } : { verdict: 'passed' }) },
+          ] }], notCovered: [] } };
+      },
+    });
+    const definition = reviewComposition.bindReviewWorkflowTurnScopeV1(builtin('review-and-converge'),
+      { sessionId: 'origin', turnId: 'turn-j5' });
+    const run = await h.runAccepted(await accepted(definition, {
+      reviewers: [{ kind: 'engine', engineId: engine }], testers: [tester],
+      tryIt: { ...(url ? { app: { url } } : {}), targets: [{ targetId: 'laptop', kind: 'browser' }] },
+    }));
+    expect(run, JSON.stringify(h.store.list())).toMatchObject({ state: 'succeeded' });
+    const prepared = h.store.list().find(row => row.blockId === 'prepare')?.result as { reviewRound?: unknown } | undefined;
+    const binding = ReviewRoundBindingV1Schema.parse(prepared?.reviewRound);
+    const round = (await h.readReview(binding.reviewId))?.rounds[0];
+    const reviewerIds = skip ? ['step-1-reviewer-1'] : ['step-1-reviewer-1', 'step-2-reviewer-1'];
+    expect(round).toMatchObject({ state: 'completed', reviewerIds });
+    expect(round?.reviewerOutcomes?.map(outcome => outcome.reviewerId).sort()).toEqual(reviewerIds);
+    expect(prompts).toHaveLength(skip ? 0 : 1);
+    if (skip) {
+      expect(prepared).toMatchObject({ skippedReviewers: { 'step-2-reviewer-1': true } });
+      expect(round?.summary).toMatch(skip);
+    } else {
+      expect(prompts[0]).toContain(url);
+      expect(prompts[0]).toMatch(/nobody is waiting/i);
+      const outcome = round?.reviewerOutcomes?.find(item => item.reviewerId === 'step-2-reviewer-1');
+      expect(outcome?.tryIt?.steps).toMatchObject(signInMissing
+        ? [{ verdict: 'could_not_do', reason: 'No usable sign-in' }]
+        : [{ verdict: 'passed' }]);
+    }
+  });
+
   it('finishes one authored Review pass without reading the Review aggregate or paging findings', async () => {
     const h = harness({ reviewCounts: { total: 51, needsDecision: 1 } });
     const reviewInput = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine }], instructions: 'Review once' });

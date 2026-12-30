@@ -17,7 +17,7 @@ import type { WorkflowAcceptedTestSelectionV1, WorkflowSelectedTestV1, WorkflowT
 import type { WorkflowIngressContextV1 } from './workflowV1.js';
 import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
-import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
+import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, reviewStepsForStartV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
 
 export type WorkflowResolvedSessionTargetV1 = Readonly<{ address: ActionSessionAddressV1; machineId: string }>;
@@ -229,7 +229,7 @@ function projectWorkflowReviewNewRoundReviewersV1(
   const leaves = new Map(accepted.materializedLeaves.filter(leaf => leaf.sourceKey === '$root')
     .map(leaf => [leaf.blockId, leaf]));
   const rows: WorkflowReviewNewRoundReviewerV1[] = [];
-  const stages = parsed.data.steps ?? [{ reviewers: parsed.data.reviewers }];
+  const stages = reviewStepsForStartV1(parsed.data);
   for (const [stepIndex, stage] of stages.entries()) {
     for (const [reviewerIndex, reviewer] of stage.reviewers.entries()) {
       const id = reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex);

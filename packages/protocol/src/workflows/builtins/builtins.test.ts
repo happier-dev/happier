@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as catalog from './catalog.js';
 import * as keepGoing from './keepGoing.js';
 import { WorkflowGoalConditionV1Schema } from '../workflowGoalConditionsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '../../actions/projectActionFamily.js';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../../actions/projectActionIdsV1.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample, workflowStarterRequiresSession } from './examples.js';
@@ -12,7 +12,9 @@ import { WorkflowActionLeafV1Schema, WorkflowDefinitionBaseSchema, type Workflow
 import { AutomationTriggerDefinitionInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { evaluateAutomationEventFilterV1 } from '../../automations/automationEventV1.js';
 import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from './starterActionsV1.js';
-import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
+import { bindWorkflowActionInputV1 } from '../materializeWorkflowAcceptedSnapshotV1.js';
+import { buildReviewStepsWorkflowV1, rebuildReviewStepsWorkflowV1 } from './reviewAndConverge.js';
 import { readWorkflowActionFieldTextEncodingV1, renderWorkflowActionTextV1 } from '../workflowActionTextV1.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../../actions/actionCatalog.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
@@ -40,6 +42,80 @@ function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
     return [block];
   });
 }
+
+describe('Review habit', () => {
+  const definition = catalog.resolveBuiltinWorkflowDefinitionV1('review-and-converge')!.definition;
+  const ordinaryInputs = {
+    reviewSession: { serverId: 'home', sessionId: 'session' },
+    reviewers: [{ kind: 'engine', engineId: 'codex' }],
+    automaticFixRounds: 2,
+  };
+  const testers = [{ kind: 'model', targetIds: ['phone'], launch: {
+    executionTarget: { serverId: 'home', machineId: 'machine' },
+    directory: { kind: 'path', path: '/repo' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    permissionMode: 'read-only',
+  } }];
+  const app = { url: 'https://example.com' };
+  const phone = { targetId: 'phone', kind: 'browser' };
+  const desktop = { targetId: 'desktop', kind: 'browser' };
+  const tryIt = { targets: [phone, desktop] };
+  const boundStart = (blockId: string, inputs: ReturnType<typeof resolveWorkflowRunStartInputsV1>) => {
+    const start = listBlocks(definition.blocks).find(block => block.id === blockId);
+    if (start?.kind !== 'action') throw new Error('Review start is missing');
+    const schema = zodSchemaToJsonSchemaObject(getActionSpec(REVIEW_START_ACTION_ID_V1).inputSchema);
+    return bindWorkflowActionInputV1(start.input, { inputs }, start.id, 'run', undefined, schema);
+  };
+
+  it.each([true, false])('builds the saved tester roster and keeps strict Try it leaves (has address: %s)', (hasAddress) => {
+    const inputs = resolveWorkflowRunStartInputsV1(definition, {
+      ...ordinaryInputs, testers, tryIt: { ...tryIt, ...(hasAddress ? { app } : {}) },
+    });
+    const input = ReviewStartInputSchema.parse(boundStart('review-habit', inputs));
+    const reviewId = 'step-1-reviewer-1';
+    const testerId = 'step-2-reviewer-1';
+    expect(reviewReviewerIdsForStartV1(input)).toEqual([reviewId, testerId]);
+    expect(reviewTryItReviewerIdsForStartV1(input)).toEqual([testerId]);
+
+    const skips = hasAddress ? undefined : { [testerId]: true as const };
+    const workflow = buildReviewStepsWorkflowV1(input, { reviewId: 'review', roundOrdinal: 1 },
+      undefined, undefined, undefined, undefined, undefined, skips);
+    const leaves = listBlocks(workflow.definition.blocks);
+    const reviewer = leaves.find(block => block.id === reviewId);
+    const tester = leaves.find(block => block.id === testerId);
+    expect(reviewer?.kind === 'action' && reviewer.input.habitTryIt).toBeUndefined();
+    expect(tester?.kind).toBe('step');
+    if (tester?.kind !== 'step') throw new Error('Review tester step is missing');
+    expect(tester.input[1]).toEqual({ kind: 'literal', value: { kind: 'review_session.v1', reviewerId: testerId,
+      ...(hasAddress ? { tryIt: { app, targets: [phone] } } : {}) } });
+    expect(rebuildReviewStepsWorkflowV1({ inputs: workflow.inputs })?.inputs.initialSkippedReviewers).toEqual(skips);
+  });
+
+  it('requires the existing Review approval when the habit opens a saved sign-in', () => {
+    const approval = getActionSpec(REVIEW_START_ACTION_ID_V1).approvalPolicy?.agentDefaultForInput;
+    const signIn = { profileId: 'saved' };
+    const habitInput = (target: typeof tryIt & { app?: typeof app; signIn?: typeof signIn }) => {
+      const inputs = resolveWorkflowRunStartInputsV1(definition, { ...ordinaryInputs, testers, tryIt: target });
+      return ReviewStartInputSchema.parse(boundStart('review-habit', inputs));
+    };
+    expect(approval?.(habitInput({ ...tryIt, app, signIn }))).toBe(true);
+    expect(approval?.(habitInput({ ...tryIt, app }))).toBe(false);
+    expect(approval?.(habitInput({ ...tryIt, signIn }))).toBe(false);
+  });
+
+  it('keeps an existing saved Review runnable and rejects tester-only habits or a malformed target', () => {
+    const inputs = resolveWorkflowRunStartInputsV1(definition, ordinaryInputs);
+    const input = ReviewStartInputSchema.parse(boundStart('review', inputs));
+    expect(reviewReviewerIdsForStartV1(input)).toEqual(['step-1-reviewer-1']);
+    expect(reviewTryItReviewerIdsForStartV1(input)).toEqual([]);
+    const bound = boundStart('review-habit', resolveWorkflowRunStartInputsV1(definition, { ...ordinaryInputs, testers, tryIt }));
+    expect(ReviewStartInputSchema.safeParse({ ...bound, reviewers: [] }).success).toBe(false);
+    expect(ReviewStartInputSchema.safeParse({ ...bound,
+      habitTryIt: { testers, tryIt: { ...tryIt, app: { url: 'file:///local' } } } }).success).toBe(false);
+    expect(ReviewStartInputSchema.safeParse({ ...bound,
+      habitTryIt: { testers: [{ ...testers[0], targetIds: ['missing'] }], tryIt } }).success).toBe(false);
+  });
+});
 
 describe('Keep going measurement sources', () => {
   const condition = {

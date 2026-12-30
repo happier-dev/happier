@@ -29,7 +29,7 @@ import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import type { ReviewDocumentEditionV1 } from '../../../reviews/reviewKindsV1.js';
-import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, readLimitedTokenReviewWorkflowV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1, mergeReviewSessionConfigOptionsV1, readLimitedTokenReviewWorkflowV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewStepsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -600,7 +600,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (improve && (!sourceSessionId || reviewInput.scope === 'repository')) {
           return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
         }
-        const people = (reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers).flatMap(reviewer => reviewer.kind === 'person'
+        const reviewers = reviewStepsForStartV1(reviewInput).flatMap(step => step.reviewers);
+        const people = reviewers.flatMap(reviewer => reviewer.kind === 'person'
           ? [{ principal: reviewer.principal, required: reviewer.required }] : []);
         if (limitedTokenStart && !reviewInput.reviewRound) {
           const requiredAction = (reviewInput.then === 'fix' || reviewInput.then === 'improve') && reviewReviewerIdsForStartV1(reviewInput).length > 0
@@ -703,7 +704,6 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (needsComparison && (!comparisonCwd || !comparisonTarget)) {
           return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' };
         }
-        const reviewers = reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers;
         const transcriptReviewers = reviewers.filter(reviewer => reviewer.kind !== 'person' && reviewer.includeSessionTranscript === true);
         const readReviewEngineInventory = async (dispatchOptions = opts) => {
           return readReviewStartEngineInventoryV1(deps, reviewInput, ctx, dispatchOptions?.targetMachineId);
@@ -884,7 +884,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               ...(executableReviewerIds.length === 0 ? { initialState: 'completed' } : {}),
               ...reviewerIdentities,
           };
-          const { reviewRound, updateHandle } = await prepareReviewRoundV1({ reviewInput,
+          const { reviewRound, updateHandle, skippedReviewers } = await prepareReviewRoundV1({ reviewInput,
             ...(initialComparison ? { comparison: initialComparison } : {}),
             ...(comparisonCapture ? { comparisonCapture: comparisonCapture.input } : {}),
             reviewStart,
@@ -910,7 +910,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           const title = reviewedDocument?.title ?? preparedReviewTitleV1(reviewInput, initialComparison, comparisonCapture?.input.source, comparisonCwd);
           const built = buildReviewStepsWorkflowV1(reviewInput, reviewRound, initialComparison, comparisonCapture?.input,
             transcript?.ok ? transcript.instructions : undefined, title,
-            reviewedDocument);
+            reviewedDocument, skippedReviewers);
           // The child Workflow consumes the same resolved Machine/workspace as
           // this Review; retain the original signed target for every effect.
           // A saved diff lies with the Session it was taken from; reviewers find it through their Run's origin.

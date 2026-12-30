@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -13,8 +13,9 @@ import { buildMachineAddHref } from '@/components/settings/machines/collection/m
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Item } from '@/components/ui/lists/Item';
+import { ItemGroupRowPositionProvider, useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { Text } from '@/components/ui/text/Text';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { Modal } from '@/modal';
@@ -94,23 +95,25 @@ export function ReviewHabitReviewerSetup(
     onProject: setProject,
   });
   const model = useContextualStartComposer({ ...source, question: undefined }, HABIT_REVIEWERS);
-  // No Machine can run a reviewer (the participant owner decides that once): say so and lead to adding one.
-  const router = useRouter();
   return (
     <View testID="review-habit-reviewer-setup" style={styles.setup}>
       {source.participants.who.offersAgents ? <>
         <ContextualStartComposerBody model={model} choice="single" whoLabel={t('reviewWalkthrough.start.whoReviews')} />
         <TextLinkButton testID="review-habit-reviewer-cancel" label={t('common.cancel')} onPress={onCancel} />
-      </> : (
-        <SurfaceStateCard testID="review-habit-no-machine" size="line" kind="unavailable"
-          title={t('addFlows.addMachineDescription')}
-          action={{ label: t('settings.addMachine'), onPress: () => router.push(buildMachineAddHref({ serverId }) as never) }} />
-      )}
+      </> : <ReviewHabitNoMachine serverId={serverId} />}
     </View>
   );
 }
 
-function useNewSessionProfileIntentId(): string | null {
+/** No Machine can run anyone (the participant owner decides that once): say so and lead to adding one. */
+export function ReviewHabitNoMachine({ serverId }: Readonly<{ serverId: string }>) {
+  const router = useRouter();
+  return <SurfaceStateCard testID="review-habit-no-machine" size="line" kind="unavailable"
+    title={t('addFlows.addMachineDescription')}
+    action={{ label: t('settings.addMachine'), onPress: () => router.push(buildMachineAddHref({ serverId }) as never) }} />;
+}
+
+export function useNewSessionProfileIntentId(): string | null {
   const scope = useAccountSettingsScope();
   const lastUsedProfile = useAuthoringMemoryField('lastUsedProfile');
   const { profiles } = useHomeAiLaunchProfileCatalog(scope);
@@ -141,6 +144,8 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
     serverId: string | null;
     pending: boolean;
     setup: React.ReactNode;
+    /** What else the habit does, under who reviews: "Also try UI changes". */
+    testing?: React.ReactNode;
     onChange: (row: AccountTriggerRow, next: Choice) => void;
     onSetUp: (cadence: ReviewHabitCadence) => void;
     onOpenReviewers: (
@@ -171,8 +176,8 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
     },
     [row, onChange, onSetUp],
   );
-  return (
-    <View ref={anchorRef} collapsable={false} testID="review-habit">
+  const position = useItemGroupRowPosition();
+  const habit = (
       <SegmentedChoiceItem<Choice>
         testID="review-habit-choice"
         testIDPrefix="review-habit"
@@ -182,26 +187,36 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
         value={value}
         onChange={change}
         accessoryLayout="stacked"
+        contentAlign="start"
         disabled={props.pending || props.status !== 'ready'}
+        // Who reviews, or choosing it, on the habit's own text edge.
+        bottomElementInset="text"
+        bottomElement={props.setup ?? (row && !row.off ? (
+          <ReviewHabitReviewersLine
+            reviewers={props.reviewers ?? NO_REVIEWERS}
+            serverId={props.serverId}
+            onPress={() => onOpenReviewers(row, anchorRef)}
+          />
+        ) : undefined)}
       />
-      {props.setup ? <View style={styles.setupInset}>{props.setup}</View> : null}
-      {row && !row.off ? (
-        <ReviewHabitReviewersRow
-          reviewers={props.reviewers ?? NO_REVIEWERS}
-          serverId={props.serverId}
-          onPress={() => onOpenReviewers(row, anchorRef)}
-        />
-      ) : null}
+  );
+  return (
+    <View ref={anchorRef} collapsable={false} testID="review-habit">
+      {props.testing
+        // Two rows in one: the section rules between them as between any two.
+        ? <ItemGroupRowPositionProvider value={{ isFirst: position?.isFirst ?? true, isLast: false }}>{habit}</ItemGroupRowPositionProvider>
+        : habit}
+      {props.testing}
     </View>
   );
 });
 
 /**
- * "Who reviews" names the saved reviewers and where they run (lab `session-habit`: "Claude on MacBook Pro · findings
- * land in Reviews"), in the participant owner's words. Mounted only while the habit is on, so its Machine and Session
- * name reads happen only then.
+ * The line under the choice names the saved reviewers and where they run (lab `session-habit`: "Claude on MacBook Pro ·
+ * findings land in Reviews · Change"), in the participant owner's words. Mounted only while the habit is on, so its
+ * Machine and Session name reads happen only then.
  */
-function ReviewHabitReviewersRow(
+function ReviewHabitReviewersLine(
   props: Readonly<{
     reviewers: readonly AuthoredExecutableParticipantSelectionV1[];
     serverId: string | null;
@@ -210,14 +225,37 @@ function ReviewHabitReviewersRow(
 ) {
   const who = useExecutableParticipantLabel(props.reviewers, props.serverId, props.reviewers.length > 0);
   return (
-    <Item
+    <ReviewHabitLine
       testID="review-habit-reviewers"
-      title={t('reviewWalkthrough.detail.reviewHabitReviewers')}
-      // Who and where it lands read as one sentence (lab `session-habit`).
-      subtitle={who ? t('reviewWalkthrough.detail.reviewHabitReviewersOn', { reviewer: who })
+      about={t('reviewWalkthrough.detail.reviewHabitReviewers')}
+      line={who ? t('reviewWalkthrough.detail.reviewHabitReviewersOn', { reviewer: who })
         : t('reviewWalkthrough.detail.reviewHabitReviewersDetail')}
-      onPress={props.onPress}
+      onChange={props.onPress}
     />
+  );
+}
+
+/** Who does it and on what, as one quiet line that ends in Change (lab qa-1216 `session:habit`). */
+export function ReviewHabitLine(
+  props: Readonly<{
+    testID: string;
+    /** What Change changes, for a screen reader. */
+    about: string;
+    line: string;
+    /** "Change", unless there is nothing to change yet. */
+    changeLabel?: string;
+    disabled?: boolean;
+    onChange: () => void;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const change = props.changeLabel ?? t('common.change');
+  return (
+    <View style={styles.line}>
+      <Text testID={`${props.testID}:line`} variant="meta" style={{ color: theme.colors.text.tertiary }}>{`${props.line} · `}</Text>
+      <TextLinkButton testID={props.testID} size="meta" label={change} accessibilityLabel={`${change}. ${props.about}`}
+        disabled={props.disabled} onPress={props.onChange} />
+    </View>
   );
 }
 
@@ -231,6 +269,5 @@ export function alertReviewHabitWriteFailed(error: unknown) {
 
 const styles = StyleSheet.create((theme) => ({
   setup: { gap: theme.space.s12, alignItems: 'stretch' },
-  // The picker lines up with the rows it opens between.
-  setupInset: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 },
+  line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
 }));
