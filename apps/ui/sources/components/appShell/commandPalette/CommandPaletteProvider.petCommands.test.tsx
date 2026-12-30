@@ -50,11 +50,10 @@ vi.mock('@/hooks/session/useNavigateToSession', () => ({
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: (featureId: string) => featureId === 'pets.companion',
 }));
-// The same server feature seam, as the canonical decision the Workflows entry reads.
-vi.mock('@/hooks/server/useFeatureDecision', () => ({
-    useFeatureDecision: () => null,
-    useDeploymentNewWorkEnabled: () => false,
-}));
+vi.mock('@/hooks/server/useFeatureDecision', async () => {
+    const { createServerFeatureDecisionMock } = await import('@/dev/testkit/mocks/serverFeatureDecisions');
+    return createServerFeatureDecisionMock();
+});
 
 vi.mock('@/sync/store/settingsWriters', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/store/settingsWriters')>(),
