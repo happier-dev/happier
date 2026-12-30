@@ -59,6 +59,7 @@ import {
   type AutomationEncryptedTriggerEvidenceEnvelopeV1,
 } from './automationStoredContentEnvelopeV1.js';
 import { AutomationTriggerDefinitionBindingV1Schema } from './automationTriggerDefinitionStoredContent.js';
+import { AutomationMissedIssueEvidenceV1Schema, type AutomationMissedIssueEvidenceV1 } from './automationTriggerDispositionV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from './automationTriggerIdentity.js';
 
 export const AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1 =
@@ -243,6 +244,24 @@ export function sealAutomationOccurrenceTriggerEvidenceEnvelopeV1(params: Readon
       kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
       material: params.material,
       payload: evidence,
+      randomBytes: params.randomBytes,
+    }),
+  };
+}
+
+export function sealAutomationMissedIssueEvidenceEnvelopeV1(params: Readonly<{
+  material: AccountScopedContentCryptoMaterial;
+  writePolicy: AdmittedAccountWritePolicy;
+  evidence: AutomationMissedIssueEvidenceV1;
+  randomBytes: (length: number) => Uint8Array;
+}>): z.infer<typeof ENCRYPTED_STORED_CONTENT_SCHEMA> {
+  return {
+    t: 'encrypted',
+    c: sealAccountScopedBlobCiphertext({
+      writePolicy: params.writePolicy,
+      kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
+      material: params.material,
+      payload: AutomationMissedIssueEvidenceV1Schema.parse(params.evidence),
       randomBytes: params.randomBytes,
     }),
   };

@@ -8,7 +8,8 @@ import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happie
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1, sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1, sealAutomationMissedIssueEvidenceEnvelopeV1, sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealAutomationRunTriggerEvidenceEnvelopeV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
+import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -25,6 +26,7 @@ import type { createAutomationTriggerInstallationEvidenceWriter } from './automa
 
 /** HTTP transport marks the parsed object without extending the strict JSON result. */
 export const automationEventWorkflowSubjectIndexSupport = Symbol('automationEventWorkflowSubjectIndexSupport');
+export const automationEventMissedIssueEvidenceSupport = Symbol('automationEventMissedIssueEvidenceSupport');
 
 export type AutomationEventAdoptedDefinitionSetRefreshResultV1 =
   | Readonly<{ kind: 'adopted'; revision: string }>
@@ -190,6 +192,7 @@ export type AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 =
 type AdoptedSnapshot = Readonly<{
   revision: string;
   supportsWorkflowSubjectIndex: boolean;
+  supportsMissedIssueEvidence: boolean;
   storedDefinitionScope: string | undefined;
   eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
   /**
@@ -659,6 +662,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     revision: string,
     storedDefinitionScope: string | undefined,
     supportsWorkflowSubjectIndex: boolean,
+    supportsMissedIssueEvidence: boolean,
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
     definitions: readonly (
@@ -700,6 +704,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
       revision,
       storedDefinitionScope,
       supportsWorkflowSubjectIndex,
+      supportsMissedIssueEvidence,
       eventDeclarationRelease,
       accountCurrentness,
       definitions: immutableDefinitions,
@@ -735,6 +740,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     let expectedEventDeclarationRelease: AutomationEventDeclarationReleaseV1 | undefined;
     let expectedStoredDefinitionScope: string | undefined;
     let expectedWorkflowSubjectSupport: boolean | undefined;
+    let expectedMissedIssueEvidenceSupport: boolean | undefined;
     let hasExpectedStoredDefinitionScope = false;
     let firstPage = true;
     const seenCursors = new Set<string>();
@@ -747,6 +753,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     while (true) {
       let result: AutomationEventStoredDefinitionsReadResultV1;
       let supportsWorkflowSubjectIndex: boolean;
+      let supportsMissedIssueEvidence: boolean;
       try {
         const raw = await params.readStoredDefinitions({
           caller: params.caller,
@@ -761,6 +768,8 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         });
         supportsWorkflowSubjectIndex = typeof raw === 'object' && raw !== null
           && automationEventWorkflowSubjectIndexSupport in raw;
+        supportsMissedIssueEvidence = typeof raw === 'object' && raw !== null
+          && automationEventMissedIssueEvidenceSupport in raw;
         const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'discarded', reason: 'invalidPage' };
         result = parsed.data;
@@ -795,6 +804,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           return { kind: 'discarded', reason: 'invalidPage' };
         }
         if (supportsWorkflowSubjectIndex !== adopted.supportsWorkflowSubjectIndex
+          || supportsMissedIssueEvidence !== adopted.supportsMissedIssueEvidence
           || !isSameAutomationEventDeclarationReleaseV1(result.eventDeclarationRelease, adopted.eventDeclarationRelease)) {
           if (useAuthoritativeRead) return { kind: 'discarded', reason: 'invalidPage' };
           // The Event catalog revision intentionally does not change for a
@@ -831,7 +841,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
       }
       expectedRevision ??= result.revision;
       expectedWorkflowSubjectSupport ??= supportsWorkflowSubjectIndex;
-      if (expectedWorkflowSubjectSupport !== supportsWorkflowSubjectIndex) {
+      expectedMissedIssueEvidenceSupport ??= supportsMissedIssueEvidence;
+      if (expectedWorkflowSubjectSupport !== supportsWorkflowSubjectIndex
+        || expectedMissedIssueEvidenceSupport !== supportsMissedIssueEvidence) {
         return { kind: 'discarded', reason: 'invalidPage' };
       }
       if (
@@ -923,6 +935,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           expectedRevision,
           expectedStoredDefinitionScope,
           expectedWorkflowSubjectSupport,
+          expectedMissedIssueEvidenceSupport,
           expectedEventDeclarationRelease!,
           attemptAccountCurrentness,
           candidate,
@@ -1665,12 +1678,24 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             ...sealInput, accountId: request.accountId, automationId: definition.automationId, signal,
             occurrence: { triggerId: definition.triggerId, triggerRevision: definition.triggerRevision, occurrenceKey },
           }) ?? sealAutomationRunTriggerEvidenceEnvelopeV1(sealInput);
+          const missedIssueEvidence = snapshot.supportsMissedIssueEvidence && definition.observationTransport.kind === 'durablePush'
+            ? readAdmittedAutomationMissedIssueEvidenceV1({
+                pluginId: admissionInput.eventRef.pluginId,
+                payload: admissionInput.payload,
+                sourceInstanceId: definition.sourceInstanceId,
+              })
+            : undefined;
           return {
             ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: triggerEvidence,
             ...(workflowSubject === undefined ? {} : { workflowSubject }),
             ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
-            outcome: { kind: 'matched' },
+            outcome: missedIssueEvidence === undefined ? { kind: 'matched' } : {
+              kind: 'matched',
+              missedIssueEvidenceEnvelope: sealAutomationMissedIssueEvidenceEnvelopeV1({
+                material: accountMaterial, writePolicy, evidence: missedIssueEvidence, randomBytes: request.randomBytes,
+              }),
+            },
           };
         };
         async function* prepareEncryptedRequests(): AutomationEventAdmitPreparedRequestSequenceV1 {

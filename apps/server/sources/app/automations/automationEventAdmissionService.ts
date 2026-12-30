@@ -5,6 +5,7 @@ import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/a
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema, isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -71,6 +72,11 @@ import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/manag
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { db } from '@/storage/db';
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+
+function encodePlainMissedIssueEvidence(params: Parameters<typeof readAdmittedAutomationMissedIssueEvidenceV1>[0]): string | undefined {
+    const evidence = readAdmittedAutomationMissedIssueEvidenceV1(params);
+    return evidence === undefined ? undefined : createCanonicalJsonSigningInput({ t: "plain", v: evidence });
+}
 
 function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
     return createCanonicalJsonSigningInput(AutomationStoredContentEnvelopeV1Schema.parse({ t: "plain", v: evidence }));
@@ -186,6 +192,7 @@ type Candidate = Readonly<{
     occurrenceEvidenceEqualityTag: string | null;
     triggerEvidenceEnvelope: string;
     executionTriggerEvidenceEnvelope: string;
+    sourceInstanceId: string;
     overlapPolicy?: AutomationOverlapPolicyV1;
 }>;
 
@@ -537,7 +544,7 @@ function collectTriggerDisposition(
     entries: AutomationTriggerDispositionWrite[],
     trigger: EvaluatedTrigger,
     result: AutomationEventAdmitItemResultV1,
-    metadata?: Readonly<{ reasonCode?: string; filterRuleIndex?: number; id?: string }>,
+    metadata?: Readonly<{ reasonCode?: string; filterRuleIndex?: number; id?: string; missedIssueEvidenceEnvelope?: string }>,
 ): void {
     const identity = { triggerId: trigger.id, automationId: trigger.automationId };
     switch (result.kind) {
@@ -549,7 +556,11 @@ function collectTriggerDisposition(
         case "blocked":
         case "refreshDefinition":
             entries.push({ ...identity, disposition: "source_unavailable", reasonCode: metadata?.reasonCode ?? result.reason,
-                ...(metadata?.id ? { id: metadata.id } : {}) });
+                ...(metadata?.id ? { id: metadata.id } : {}),
+                ...(metadata?.missedIssueEvidenceEnvelope === undefined ? {} : {
+                    missedIssueEvidenceEnvelope: metadata.missedIssueEvidenceEnvelope,
+                }),
+            });
             return;
         case "skipped":
             entries.push({
@@ -569,19 +580,26 @@ function collectTriggerRunDisposition(
     entries: AutomationTriggerDispositionWrite[],
     trigger: EvaluatedTrigger,
     result: AutomationRunAdmissionResult,
-    occurrence: Readonly<{ key: string; missWithoutComputer?: boolean }>,
+    occurrence: Readonly<{
+        key: string;
+        missWithoutComputer?: boolean;
+        readMissedIssueEvidenceEnvelope?: () => string | undefined;
+    }>,
 ): void {
     if (result.kind === "rejoined") return;
     if (result.kind === "ineligible") {
         const decision = ineligibleAdmissionResult(result.reason);
         const reasonCode = result.reason;
+        const missed = occurrence.missWithoutComputer && reasonCode === "noEnabledAssignment";
         // A webhook's missed event settles that occurrence. Temporary refusals use
         // a cause-specific ID so they cannot mask a later webhook settlement.
         const id = decision.checkpointSafe ? undefined : eventOccurrenceDispositionId(
             { triggerId: trigger.id, occurrenceKey: occurrence.key },
-            occurrence.missWithoutComputer && reasonCode === "noEnabledAssignment" ? undefined : reasonCode,
+            missed ? undefined : reasonCode,
         );
-        collectTriggerDisposition(entries, trigger, decision, { reasonCode, id });
+        collectTriggerDisposition(entries, trigger, decision, {
+            reasonCode, id, missedIssueEvidenceEnvelope: missed ? occurrence.readMissedIssueEvidenceEnvelope?.() : undefined,
+        });
     } else {
         collectTriggerDisposition(entries, trigger, occurrenceResult(result.kind, result.run));
     }
@@ -1148,6 +1166,11 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 if (trigger && evaluated.delete(candidate.group.indexes[0]!)) {
                     collectTriggerRunDisposition(entries, trigger, admitted, {
                         key: candidate.occurrenceKey, missWithoutComputer: trigger.observationTransport === "durablePush",
+                        readMissedIssueEvidenceEnvelope: () => {
+                            const outcome = candidate.group.definition.outcome;
+                            const envelope = outcome.kind === "matched" ? outcome.missedIssueEvidenceEnvelope : undefined;
+                            return envelope === undefined ? undefined : createCanonicalJsonSigningInput(envelope);
+                        },
                     });
                 }
                 assignGroupResult(
@@ -1491,6 +1514,11 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             const candidate = admissibleCandidates[i]!;
             collectTriggerRunDisposition(entries, candidate.item.trigger, admitted, {
                 key: candidate.item.occurrenceKey, missWithoutComputer: true,
+                readMissedIssueEvidenceEnvelope: () => encodePlainMissedIssueEvidence({
+                    pluginId: candidate.item.eventRef.pluginId,
+                    payload: event.payload.data,
+                    sourceInstanceId: candidate.sourceInstanceId,
+                }),
             });
             if (admitted.kind === "ineligible") {
                 // A Workflow without a computer mustn't hide a sibling that can still start later.
@@ -2008,6 +2036,7 @@ export async function admitAutomationEventV1(
                 occurrenceEvidenceEqualityTag: null,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
                 executionTriggerEvidenceEnvelope: triggerEvidenceEnvelope,
+                sourceInstanceId: triggerDefinition.data.sourceInstanceId,
                 overlapPolicy: resolveEventOverlapPolicy(automation, triggerDefinition.data.overlapPolicy),
             });
         }
@@ -2086,6 +2115,9 @@ export async function admitAutomationEventV1(
                 if (trigger && evaluated.delete(group.indexes[0]!)) {
                     collectTriggerRunDisposition(entries, trigger, admitted, {
                         key: candidate.occurrenceKey, missWithoutComputer: trigger.observationTransport === "durablePush",
+                        readMissedIssueEvidenceEnvelope: () => encodePlainMissedIssueEvidence({
+                            pluginId: input.eventRef.pluginId, payload: input.payload, sourceInstanceId: candidate.sourceInstanceId,
+                        }),
                     });
                 }
                 assignGroupResult(

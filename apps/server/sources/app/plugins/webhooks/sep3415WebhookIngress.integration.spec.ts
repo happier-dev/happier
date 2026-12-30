@@ -30,6 +30,7 @@ import {
     McpUntrustedExternalEventEnvelopeV1Schema,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { applyAccountEncryptionTransitionInTx } from "@/app/encryption/accountEncryptionTransition";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -1303,7 +1304,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             sourceIdentity?: string;
         }> = {}) => {
             const account = await db.account.create({
-                data: { publicKey: randomUUID(), encryptionMode: opts.encryptionMode ?? "plain" },
+                data: { ...createSignedAccountContentBinding(), encryptionMode: opts.encryptionMode ?? "plain" },
             });
             const machineId = randomUUID();
             await db.machine.create({
@@ -1590,6 +1591,67 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(malformedRes.statusCode).toBe(503);
             expect(await db.automationRun.findMany({ where: { automationId: malformedFixture.automation.id } })).toHaveLength(0);
 
+            const issueAssignmentName = "issues.assigned";
+            const missedIssue = await seedHttpEndpoint({
+                sourceIdentity: buildSep3415EventSourceIdentityV1({ serverId: "linear-server", eventName: issueAssignmentName }),
+                definitionOverrides: { sourceConfig: { serverId: "linear-server", event: issueAssignmentName } },
+            });
+            await db.automationAssignment.updateMany({
+                where: { automationId: missedIssue.automation.id }, data: { enabled: false },
+            });
+            const entryRef = {
+                source: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: "test-issues" },
+                kindId: "work-item", collisionScope: "test-workspace", entryId: "test-issue",
+            };
+            const issueEvent = await postEvent(missedIssue.opaqueRouteId, {
+                eventId: "evt_issue_assigned_without_computer",
+                name: issueAssignmentName,
+                timestamp: new Date().toISOString(),
+                data: { reviewTarget: { assignment: true, entryRef }, body: "A private issue body" },
+            });
+            expect(issueEvent.statusCode, issueEvent.body).toBe(202);
+            expect(await db.automationRun.count({ where: { automationId: missedIssue.automation.id } })).toBe(0);
+            const [issueMiss] = await db.automationTriggerDisposition.findMany({
+                where: { triggerId: missedIssue.triggerId },
+                select: { id: true, reasonCode: true, missedIssueEvidenceEnvelope: true },
+            });
+            expect(issueMiss?.reasonCode).toBe("noEnabledAssignment");
+            expect(JSON.parse(issueMiss?.missedIssueEvidenceEnvelope ?? "null")).toEqual({
+                t: "plain", v: { entryRef, sourceInstanceId: missedIssue.sourceIdentity },
+            });
+            if (!issueMiss) throw new Error("Expected the admitted assignment in Trigger History");
+            const historyPath = `/v3/automations/${missedIssue.automation.id}`;
+            const headers = { "x-test-user-id": missedIssue.account.id };
+            const reopenIssue = async () => {
+                const response = await app.inject({
+                    method: "GET", headers,
+                    url: `${historyPath}/trigger-dispositions/${encodeURIComponent(issueMiss.id)}/issue-evidence`,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            await expect(reopenIssue()).resolves.toEqual({
+                envelope: { t: "plain", v: { entryRef, sourceInstanceId: missedIssue.sourceIdentity } },
+            });
+            const convert = async (toMode: "plain" | "e2ee") => {
+                const { seq } = await db.account.findUniqueOrThrow({ where: { id: missedIssue.account.id }, select: { seq: true } });
+                return await inTx(tx => applyAccountEncryptionTransitionInTx(tx, {
+                    accountId: missedIssue.account.id, expectedVersion: seq, toMode, contentKey: { kind: "preserve" },
+                }));
+            };
+            await expect(convert("plain")).resolves.toMatchObject({ mode: "plain" });
+            await expect(db.automationTriggerDisposition.findUniqueOrThrow({ where: { id: issueMiss.id } }))
+                .resolves.toMatchObject({ reasonCode: "noEnabledAssignment", missedIssueEvidenceEnvelope: issueMiss.missedIssueEvidenceEnvelope });
+            await expect(convert("e2ee")).resolves.toMatchObject({ mode: "e2ee" });
+            await expect(db.automationTriggerDisposition.findUniqueOrThrow({ where: { id: issueMiss.id } }))
+                .resolves.toMatchObject({ reasonCode: "noEnabledAssignment", missedIssueEvidenceEnvelope: null });
+            await expect(reopenIssue()).resolves.toEqual({ envelope: null });
+            const convertedHistory = await app.inject({ method: "GET", headers, url: `${historyPath}/runs` });
+            expect(convertedHistory.statusCode, convertedHistory.body).toBe(200);
+            expect(convertedHistory.json().dispositions).toEqual([
+                expect.objectContaining({ id: issueMiss.id, reasonCode: "noEnabledAssignment" }),
+            ]);
+
             // 3b. No computer: the event isn't made up for, so it is accepted once and shown in History.
             const noAssignmentFixture = await seedHttpEndpoint({});
             await db.automationAssignment.updateMany({
@@ -1600,15 +1662,16 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 eventId: "evt_no_assignment",
                 name: "issues.opened",
                 timestamp: new Date().toISOString(),
-                data: {},
+                data: { reviewTarget: { entryRef } },
             });
             expect(noAssignmentRes.statusCode, noAssignmentRes.body).toBe(202);
             expect(await db.automationRun.findMany({ where: { automationId: noAssignmentFixture.automation.id } })).toHaveLength(0);
             await expect(db.automationTriggerDisposition.findMany({
                 where: { triggerId: noAssignmentFixture.triggerId },
-                select: { sourceMachineId: true, reasonCode: true, runId: true },
+                select: { sourceMachineId: true, reasonCode: true, runId: true, missedIssueEvidenceEnvelope: true },
             })).resolves.toEqual([{
                 sourceMachineId: noAssignmentFixture.machineId, reasonCode: "noEnabledAssignment", runId: null,
+                missedIssueEvidenceEnvelope: null,
             }]);
 
             // 3c. Beside it, a Workflow that can't be read just now keeps the retry, and starts once when it can.

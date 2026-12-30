@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import {
+    AutomationMissedIssueEvidenceV1Schema,
     DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
     MACHINE_RESTRICTED_TRIGGER_REASON_V1,
     type AutomationTriggerDispositionCodeV1,
@@ -13,6 +14,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prismaRuntime } from '@/storage/prisma';
 
+import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
 import { readSharedWorkflowTriggerRecipientsInTx } from './automationSharedWorkflowSummaries';
 import { AUTOMATION_RUN_TERMINAL_STATES, type AutomationRunTerminalState } from './automationTypes';
 
@@ -21,7 +23,13 @@ type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_r
 export type AutomationTriggerDispositionWrite = Readonly<{
     automationId: string;
     triggerId: string;
-}> & (Readonly<{ disposition: NonRunDisposition; reasonCode?: string; filterRuleIndex?: number; id?: string }> | Readonly<{ runId: string }>);
+}> & (Readonly<{
+    disposition: NonRunDisposition;
+    reasonCode?: string;
+    filterRuleIndex?: number;
+    id?: string;
+    missedIssueEvidenceEnvelope?: string;
+}> | Readonly<{ runId: string }>);
 
 export type EventOccurrence = Readonly<{ triggerId: string; occurrenceKey: string }>;
 
@@ -75,7 +83,7 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     const nonRunEntries = newEntries.filter(entry => 'disposition' in entry);
     const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
     const audienceByAutomation = new Map(audiences.map(audience => [audience.automationId, audience]));
-    for (const entries of portableQueryChunks({ values: newEntries, bindingsPerValue: 11 })) {
+    for (const entries of portableQueryChunks({ values: newEntries, bindingsPerValue: 12 })) {
         await tx.automationTriggerDisposition.createMany({ data: entries.map(entry => ({
             ...('id' in entry ? { id: entry.id } : {}),
             automationId: entry.automationId,
@@ -84,6 +92,7 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
             disposition: 'disposition' in entry ? entry.disposition : null,
             reasonCode: 'reasonCode' in entry ? entry.reasonCode : null,
             filterRuleIndex: 'filterRuleIndex' in entry ? entry.filterRuleIndex : null,
+            ...('missedIssueEvidenceEnvelope' in entry ? { missedIssueEvidenceEnvelope: entry.missedIssueEvidenceEnvelope } : {}),
             runId: 'runId' in entry ? entry.runId : null,
             sourceMachineId: 'disposition' in entry ? params.sourceMachineId : null,
             sourceTeamId: 'disposition' in entry ? audienceByAutomation.get(entry.automationId)?.visibleTeamId : null,
@@ -152,6 +161,35 @@ type TriggerDispositionRow = Readonly<{
     runErrorCode: string | null;
     encryptionMode: string;
 }>;
+
+/** Protected Account content: shared History audiences only receive the reason projection. */
+export async function readAutomationMissedIssueEvidence(
+    tx: Pick<Tx, '$queryRaw'>,
+    params: Readonly<{ accountId: string; automationId: string; dispositionId: string }>,
+) {
+    const [row] = await tx.$queryRaw<{
+        missedIssueEvidenceEnvelope: string | null;
+        encryptionMode: string;
+    }[]>(prismaRuntime.sql`
+        SELECT d.${id('missedIssueEvidenceEnvelope')}, o.${id('encryptionMode')}
+        FROM ${id('AutomationTriggerDisposition')} d
+        JOIN ${id('Automation')} a ON a.${id('id')} = d.${id('automationId')}
+        JOIN ${id('Account')} o ON o.${id('id')} = a.${id('accountId')}
+        WHERE d.${id('id')} = ${params.dispositionId}
+            AND d.${id('automationId')} = ${params.automationId}
+            AND o.${id('id')} = ${params.accountId}
+    `);
+    if (row?.missedIssueEvidenceEnvelope == null || (row.encryptionMode !== 'plain' && row.encryptionMode !== 'e2ee')) {
+        return null;
+    }
+    const result = validateAutomationStoredContentEnvelopeOuterForMode({
+        raw: row.missedIssueEvidenceEnvelope, mode: row.encryptionMode,
+    });
+    if (result.kind !== 'available') return null;
+    if (result.envelope.t === 'encrypted') return result.envelope;
+    const evidence = AutomationMissedIssueEvidenceV1Schema.safeParse(result.envelope.v);
+    return evidence.success ? { t: 'plain' as const, v: evidence.data } : null;
+}
 
 /** Read the bounded window and project current settlement in one content-free database query. */
 export async function listAutomationTriggerDispositionsInSnapshot(

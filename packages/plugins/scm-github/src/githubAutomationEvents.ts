@@ -115,7 +115,7 @@ export type GithubAutomationEventPayloadV1 =
       issue: GithubTitledEventItem;
       label?: string;
       assigneeLogin?: string;
-      reviewTarget?: Readonly<{ entryRef: TriageEntryRefV1 }>;
+      reviewTarget?: Readonly<{ entryRef: TriageEntryRefV1; assignment?: true }>;
     }>
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1 }>
   | Readonly<{
@@ -282,7 +282,10 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     title: { key: 'plugins.scmGithub.text.githubIssueAssigned', fallback: 'GitHub issue assigned' },
     description: { key: 'plugins.scmGithub.text.githubIssueAssignedDescription', fallback: 'A GitHub issue was assigned.' },
     payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, assigneeLogin: { type: 'string', minLength: 1 },
-      reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['issue', 'assigneeLogin', 'reviewTarget']),
+      reviewTarget: {
+        ...ENTRY_REVIEW_TARGET_SCHEMA,
+        properties: { ...ENTRY_REVIEW_TARGET_SCHEMA.properties, assignment: { const: true } },
+      } }, ['issue', 'assigneeLogin', 'reviewTarget']),
   }),
   Object.freeze({
     kind: 'pullRequestMerged' as const,
@@ -371,7 +374,10 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
         issue: input.issue,
         ...(input.kind === 'issueLabeled' && input.label !== undefined ? { label: input.label } : {}),
         ...(input.kind === 'issueAssigned' ? { assigneeLogin: input.assigneeLogin } : {}),
-        ...(entryRef === null ? {} : { reviewTarget: { entryRef } }),
+        ...(entryRef === null ? {} : { reviewTarget: {
+          entryRef,
+          ...(input.kind === 'issueAssigned' ? { assignment: true as const } : {}),
+        } }),
       }) });
     }
     case 'pullRequestOpened':

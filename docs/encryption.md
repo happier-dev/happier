@@ -1022,6 +1022,15 @@ different comparison. Home can still compare those tags on already sealed
 requests. Fresh replays of those retained Runs can conflict until an Account
 content migration regenerates the tag from the retained evidence.
 
+In unreleased 0.3, a durable assignment webhook with no eligible computer
+can retain the qualified issue address and the original source binding on the
+missed History row. History lists and Team readers receive the reason. The
+owning Account can open the address for a selected row. An encrypted address
+uses the same Account key history as Run evidence, and Triage reads the issue
+through the reader's selected connection before offering Fix. Switching between
+Plain and E2EE clears the retained address and preserves the missed reason.
+The person can still find the issue at its source.
+
 Follow rule sealing (`follow.set`), Follow personal
 receiver traversal/progress, and the requester Session admission Settings floor
 retain fresh authority reads.

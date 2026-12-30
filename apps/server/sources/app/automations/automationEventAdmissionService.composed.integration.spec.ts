@@ -61,6 +61,7 @@ import {
     serializeAutomationRunExecutionRecipeV1,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
+    openAccountScopedBlobCiphertext,
     sealAccountScopedBlobCiphertext,
     sealAutomationOccurrenceTriggerEvidenceEnvelopeV1,
     sealAutomationRunTriggerEvidenceEnvelopeV1,
@@ -118,6 +119,7 @@ import { registerAutomationV3Routes } from "@/app/api/routes/automations/registe
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { applyAccountEncryptionTransitionInTx } from "@/app/encryption/accountEncryptionTransition";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
 import { retargetPluginWebhookEndpointV1 } from "@/app/plugins/webhooks/endpointStore";
@@ -229,6 +231,7 @@ type CurrentAutomationAdmissionSources = Readonly<{
     createEventActionExecutor(params: DynamicRecord): DynamicEventActionExecutor;
     createAdoptedDefinitionSet(params: DynamicRecord): DynamicAdoptedDefinitionSet;
     workflowSubjectIndexSupport: symbol;
+    missedIssueEvidenceSupport: symbol | undefined;
     createGithubObserver(params: DynamicRecord): DynamicGithubObserver;
     createGithubCheckpointRowId(params: DynamicRecord): string;
     createGithubCheckpointRow(params: DynamicRecord): GithubCheckpointRow;
@@ -334,6 +337,8 @@ async function loadCurrentAutomationAdmissionSources(): Promise<CurrentAutomatio
             CurrentAutomationAdmissionSources["createAdoptedDefinitionSet"]
         >(adoptedSetModule, "createAutomationEventAdoptedDefinitionSetHostV1"),
         workflowSubjectIndexSupport: adoptedSetCoreModule.automationEventWorkflowSubjectIndexSupport,
+        missedIssueEvidenceSupport: typeof adoptedSetCoreModule.automationEventMissedIssueEvidenceSupport === "symbol"
+            ? adoptedSetCoreModule.automationEventMissedIssueEvidenceSupport : undefined,
         createGithubObserver: readRequiredFunction<
             CurrentAutomationAdmissionSources["createGithubObserver"]
         >(observerModule, "createGithubAutomationEventCheckpointedPullObserver"),
@@ -3941,6 +3946,147 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual({ automationId: SECOND_AUTOMATION_ID });
     });
 
+    it("seals only the originally matched issue address for an E2EE durable assignment miss", async () => {
+        const receivedAtMs = Date.parse("2024-08-10T00:00:00.000Z");
+        const issueTitle = "Private issue title in original event only";
+        const normalize = (providerDeliveryId: string) => {
+            const { automationEvent } = normalizeGithubWebhookDelivery({
+                rawBody: new TextEncoder().encode(JSON.stringify({
+                    action: "assigned", repository: { id: 77, full_name: "acme/widgets" },
+                    issue: { id: 100, number: 12345, title: issueTitle, updated_at: new Date(receivedAtMs).toISOString(),
+                        assignees: [{ login: "octocat" }] },
+                    assignee: { login: "octocat" },
+                })),
+                eventType: "issues", providerDeliveryId, receivedAtMs,
+            });
+            if (!automationEvent) throw new Error("Expected the GitHub assignment occurrence");
+            return automationEvent;
+        };
+        const { eventRef } = normalize("with-issue-evidence");
+        const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.localId === eventRef.localId);
+        if (!catalog) throw new Error("Expected the GitHub assignment declaration");
+        const sourceInstanceId = GITHUB_SOURCE_INSTANCE_ID;
+        const routingSource = "signed-webhook-installation";
+        await seed({ eventRef, payloadSchema: catalog.payloadSchema, sourceInstanceId, supportedObservationTransports: ["durablePush"] });
+        const webhookInvocationReference = await seedCurrentDurablePushDelivery(eventRef.pluginId, routingSource);
+        const { e2ee } = await configureE2eeEventAutomation({ eventRef, sourceInstanceId });
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            observationTransport: "durablePush", webhookEndpointId: DURABLE_PUSH_ENDPOINT_ID,
+            observationStartsAt: new Date(receivedAtMs - 1_000),
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: "e2ee",
+                writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: e2ee.accountScopedWriteV2At }),
+                material: e2ee.snapshot.material,
+                randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+                binding: { v: 1, automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1,
+                    triggerKind: "pluginEvent", eventRef, sourceSelectorId: SOURCE_SELECTOR_ID },
+                definition: { v: 1, sourceInstanceId, webhookRoutingSourceInstanceId: routingSource,
+                    sourceConfig: {}, displayLabel: "Repository acme/widgets", filter: null, maximumObservationAgeMs: null },
+            })),
+            watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,
+        } });
+        await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: false } });
+        const eventCaller = { ...caller, pluginId: eventRef.pluginId };
+        const materialization = webhookInvocationReference.target.materialization;
+        const sources = await loadCurrentAutomationAdmissionSources();
+        const invocationSources: typeof import("../../../../cli/src/plugins/runtime/webhooks/pluginWebhookInvocationReference") =
+            await import(/* @vite-ignore */ new URL(
+                "../../../../cli/src/plugins/runtime/webhooks/pluginWebhookInvocationReference.ts", import.meta.url,
+            ).href);
+        const { lease, ...referenceWithoutLease } = webhookInvocationReference;
+        const signal = new AbortController().signal;
+        const attempt = async (supportsEvidence: boolean) => invocationSources.runWithPluginWebhookInvocationReferenceV1({
+            referenceWithoutLease, readLease: () => lease, signal,
+        }, async () => {
+            let readFailure: unknown;
+            const adopted = sources.createAdoptedDefinitionSet({
+                credentials: { token: "test-token", encryption: e2ee.snapshot.material },
+                caller: materialization,
+                occurrenceId: eventCaller.occurrenceId,
+                sourceCustody: eventCaller.sourceCustody,
+                transport: { kind: "durablePush" },
+                occurrenceSignal: signal,
+                isOccurrenceCurrent: () => true,
+                revalidateCallerMaterialization: async () => true,
+                revalidateCallerOccurrence: async () => true,
+                readStoredDefinitions: async ({ input }: DynamicRecord) => {
+                    try {
+                        const page = await readAutomationEventStoredDefinitionsV1({ accountId: ACCOUNT_ID, caller: eventCaller,
+                            input, webhookInvocationReference });
+                        if (supportsEvidence && sources.missedIssueEvidenceSupport) {
+                            Object.defineProperty(page, sources.missedIssueEvidenceSupport, { value: true });
+                        }
+                        return page;
+                    } catch (error) {
+                        readFailure = error;
+                        throw error;
+                    }
+                },
+                resolveAccountEncryptionCurrentness: async (): Promise<AccountEncryptionCurrentnessResponse> => {
+                    const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true, updatedAt: true } });
+                    return { ...e2ee.accountCurrentness, version: account.seq, updatedAt: account.updatedAt.getTime(),
+                        accountScopedWriteV2At: e2ee.accountScopedWriteV2At, signingKeyFingerprint: null,
+                        recipientEnvelopeReadiness: { status: "available" } };
+                },
+                resolveAccountEncryptionMaterial: async () => e2ee.snapshot,
+            });
+            const refresh = await adopted.refresh();
+            if (readFailure) throw readFailure;
+            if (refresh.kind !== "adopted") throw new Error(JSON.stringify(refresh));
+            const event = normalize(supportsEvidence ? "with-issue-evidence" : "legacy-home");
+            const requests = await adopted.prepareAdmission({
+                accountId: ACCOUNT_ID,
+                caller: { pluginId: eventCaller.pluginId, occurrenceId: eventCaller.occurrenceId,
+                    sourceCustody: eventCaller.sourceCustody, materialization },
+                input: { ...input({ payload: event.payload, occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs }),
+                    eventRef, observationReceivedAt: receivedAtMs },
+                randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
+            });
+            if (!requests) throw new Error("Expected the encrypted webhook admission request");
+            let requestCount = 0;
+            for await (const raw of requests) {
+                const request = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(raw);
+                if ("input" in request) throw new Error("Expected only encrypted host evidence");
+                expect(JSON.stringify(request)).not.toContain(issueTitle);
+                expect(JSON.stringify(request)).not.toContain('"12345"');
+                if (!supportsEvidence) expect(request.hostEvidence.definitions[0]?.outcome).toEqual({ kind: "matched" });
+                await expect(admitAutomationEventV1Impl({ accountId: ACCOUNT_ID, caller: eventCaller, request }))
+                    .resolves.toMatchObject({ results: [{ kind: "blocked", reason: "noEnabledAssignment" }] });
+                requestCount += 1;
+            }
+            expect(requestCount).toBe(1);
+        });
+        await attempt(false);
+        await expect(db.automationTriggerDisposition.findMany({
+            where: { triggerId: TRIGGER_ID }, select: { missedIssueEvidenceEnvelope: true },
+        })).resolves.toEqual([{ missedIssueEvidenceEnvelope: null }]);
+        await attempt(true);
+        const misses = await db.automationTriggerDisposition.findMany({
+            where: { triggerId: TRIGGER_ID, reasonCode: "noEnabledAssignment", missedIssueEvidenceEnvelope: { not: null } },
+            select: { id: true, missedIssueEvidenceEnvelope: true },
+        });
+        expect(misses).toHaveLength(1);
+        const [miss] = misses;
+        if (!miss) throw new Error("Expected the admitted assignment in Trigger History");
+        const envelope = JSON.parse(miss.missedIssueEvidenceEnvelope ?? "null");
+        expect(envelope).toEqual({ t: "encrypted", c: expect.any(String) });
+        const opened = openAccountScopedBlobCiphertext({
+            kind: "automation_trigger_evidence", material: e2ee.snapshot.material, ciphertext: envelope.c,
+        });
+        expect(opened?.kindTag).toBe("canonical");
+        expect(opened?.value).toEqual({ sourceInstanceId, entryRef: {
+            source: { pluginId: eventRef.pluginId, localId: "github-forge" },
+            kindId: "issue", collisionScope: "github:77", entryId: "12345",
+        } });
+        await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(0);
+        const { seq } = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });
+        await expect(inTx(tx => applyAccountEncryptionTransitionInTx(tx, {
+            accountId: ACCOUNT_ID, expectedVersion: seq, toMode: "plain", contentKey: { kind: "preserve" },
+        }))).resolves.toMatchObject({ mode: "plain" });
+        await expect(db.automationTriggerDisposition.findUniqueOrThrow({ where: { id: miss.id } }))
+            .resolves.toMatchObject({ reasonCode: "noEnabledAssignment", missedIssueEvidenceEnvelope: null });
+    });
+
     it.each(["poll", "webhook"] as const)("GitHub assignment via %s queues distinct issues and keeps the reassignment disposition", async transport => {
         const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned;
         const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.localId === eventLocalId);
@@ -4011,6 +4157,26 @@ describe("Automation Event admission", () => {
             const missed = history.find((entry) => entry.reasonCode === "noEnabledAssignment");
             expect(missed).toMatchObject({ disposition: "source_unavailable" });
             expect(missed?.runId).toBeUndefined();
+            const stored = await db.automationTriggerDisposition.findUniqueOrThrow({
+                where: { id: missed!.id },
+                select: { missedIssueEvidenceEnvelope: true },
+            });
+            expect(JSON.parse(stored.missedIssueEvidenceEnvelope ?? "null")).toEqual({
+                t: "plain",
+                v: {
+                    sourceInstanceId,
+                    entryRef: {
+                        source: { pluginId: eventRef.pluginId, localId: "github-forge" },
+                        kindId: "issue", collisionScope: "github:77", entryId: "14",
+                    },
+                },
+            });
+        } else {
+            const retryable = await db.automationTriggerDisposition.findFirstOrThrow({
+                where: { triggerId: TRIGGER_ID, reasonCode: "noEnabledAssignment" },
+                select: { missedIssueEvidenceEnvelope: true },
+            });
+            expect(retryable.missedIssueEvidenceEnvelope).toBeNull();
         }
         const [first] = (await admit(firstEvent)).results;
         if (first?.kind !== "admitted") throw new Error("Expected the assignment to start after a computer was enabled");

@@ -7,6 +7,8 @@ import {
     AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
     AutomationV3RunDetailSchema, AutomationV3RunListResponseSchema, AutomationV3RunMutationResponseSchema, AutomationV3WorkerClaimResponseSchema,
 } from "@happier-dev/protocol/automations/automationApiV3";
+import { sealAutomationMissedIssueEvidenceEnvelopeV1 } from "@happier-dev/protocol/automations/automationEventTriggerEvidence";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { WorkflowTriggerListResultV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
 import { db } from "@/storage/db";
@@ -66,6 +68,80 @@ describe("Automation current transport and retained 0.2 data", () => {
     }, 120_000);
 
     afterAll(async () => await harness.close());
+
+    it("reopens a historical missed assignment with only its reason", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: "Assignment Workflow", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+        } });
+        const history = await db.automationTriggerDisposition.create({ data: {
+            automationId: automation.id, triggerId: randomUUID(), observedAt: new Date(),
+            disposition: "source_unavailable", reasonCode: "noEnabledAssignment",
+        } });
+        const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user", signIn: "new" });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const response = await app.inject({
+                method: "GET", url: `/v3/automations/${automation.id}/trigger-dispositions/${history.id}/issue-evidence`,
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ envelope: null });
+        }, { authentication: "real" });
+    });
+
+    it("opens only the selected account's retained issue and keeps it out of the Run list after reopening", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const other = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: "Assignment Workflow", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+        } });
+        const evidence = {
+            entryRef: {
+                source: { pluginId: "example.issues", localId: "issues" },
+                kindId: "issue", collisionScope: "project", entryId: "42",
+            },
+            sourceInstanceId: "private-webhook-binding",
+        };
+        const envelope = sealAutomationMissedIssueEvidenceEnvelopeV1({
+            evidence,
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: 4 }),
+            material: { type: "contentRoot", contentRoot: new Uint8Array(32).fill(17) },
+            randomBytes: (length) => new Uint8Array(length).fill(19),
+        });
+        const history = await db.automationTriggerDisposition.create({ data: {
+            automationId: automation.id, triggerId: randomUUID(), observedAt: new Date(),
+            disposition: "source_unavailable", reasonCode: "noEnabledAssignment",
+            missedIssueEvidenceEnvelope: JSON.stringify(envelope),
+        } });
+        const ownerToken = await createAccountTokenForTests(owner.id, { kind: "account", authority: "present_user", signIn: "new" });
+        const otherToken = await createAccountTokenForTests(other.id, { kind: "account", authority: "present_user", signIn: "new" });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const read = async (token: string, workflowId = automation.id) => {
+                const response = await app.inject({
+                    method: "GET", url: `/v3/automations/${workflowId}/trigger-dispositions/${history.id}/issue-evidence`,
+                    headers: { authorization: `Bearer ${token}` },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            expect(await read(ownerToken)).toEqual({ envelope });
+            expect(await read(otherToken)).toEqual({ envelope: null });
+            expect(await read(ownerToken, randomUUID())).toEqual({ envelope: null });
+            const list = await app.inject({
+                method: "GET", url: `/v3/automations/${automation.id}/runs`,
+                headers: { authorization: `Bearer ${ownerToken}` },
+            });
+            expect(list.statusCode, list.body).toBe(200);
+            expect(list.json().dispositions).toEqual([
+                expect.objectContaining({ reasonCode: "noEnabledAssignment" }),
+            ]);
+            expect(list.body).not.toContain(envelope.c);
+            expect(list.body).not.toContain(evidence.sourceInstanceId);
+            expect(await read(ownerToken)).toEqual({ envelope });
+        }, { authentication: "real" });
+    });
 
     it("admits and replays one bodyless Run now using a Home-issued signed Account request", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

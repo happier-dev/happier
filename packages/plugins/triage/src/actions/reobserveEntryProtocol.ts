@@ -1,3 +1,4 @@
+import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import {
   defineProtocolLiteral,
   defineProtocolJsonValue,
@@ -16,9 +17,11 @@ import {
   TriageTaskFieldChoicesV1Schema,
   TriageTaskFieldsV1Schema,
   TriageInvestigationDefaultsV1Schema,
+  type TriageEntryRefV1,
   TriagePullRequestReviewRevisionV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 
+import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import { TriageProjectedObservationV1Schema } from './listEntriesProtocol.js';
 
 const exactEntryInput = {
@@ -73,3 +76,18 @@ export type TriageReobserveEntryActionResultV1 = ReturnType<
 >;
 
 export const TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 = 'entries/reobserve-v1';
+
+/** The existing exact Triage read, retaining a present observation for the selected connection. */
+export async function readTriageExactEntryObservation(
+  host: Readonly<{ executeAction(action: string, input: JsonValue, options?: PluginCancellationOptions): Promise<unknown> }>,
+  entryRef: TriageEntryRefV1,
+  source: Readonly<{ sourceInstanceId: string; sourceInstanceRowId?: string }>,
+  options?: PluginCancellationOptions,
+) {
+  const result = TriageReobserveEntryResultV1Schema.parse(await host.executeAction(
+    TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, { v: 1, entryRef, ...source }, options,
+  ));
+  if (result.kind !== 'observed' || !sameTriageEntryReference(result.entryRef, entryRef)
+    || result.observation.sourceInstanceId !== source.sourceInstanceId || result.observation.outcome.kind !== 'present') return null;
+  return { entryRef: result.entryRef, ...result.observation, outcome: result.observation.outcome };
+}

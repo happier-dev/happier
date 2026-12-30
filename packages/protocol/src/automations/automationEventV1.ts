@@ -941,7 +941,12 @@ const AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema = AutomationEncryp
   }));
 
 export const AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('matched') }),
+  z.strictObject({
+    kind: z.literal('matched'),
+    missedIssueEvidenceEnvelope: zMini.optional(AutomationAdmitEncryptedTriggerEvidenceEnvelopeV1Schema.check(
+      zMini.refine(envelope => envelope.installationRecipient === undefined, 'Missed issue evidence is Account-only'),
+    )),
+  }),
   z.strictObject({
     kind: z.literal('skipped'),
     reason: z.enum([
@@ -972,7 +977,16 @@ export const AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema = lazyZodSc
   outcome: AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema,
   workflowSubject: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
   overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
-}));
+}).check(z.superRefine((value, context) => {
+  if (value.observationTransport !== 'durablePush' && value.outcome.kind === 'matched'
+    && value.outcome.missedIssueEvidenceEnvelope !== undefined) {
+    context.addIssue({
+      code: 'custom',
+      path: ['outcome', 'missedIssueEvidenceEnvelope'],
+      message: 'Missed issue evidence requires a durable Event delivery',
+    });
+  }
+})));
 export type AutomationEventAdmitEncryptedDefinitionEvidenceV1 = z.infer<
   typeof AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema
 >;
@@ -1601,6 +1615,9 @@ export type AutomationEventActionHttpCallerV1 = z.infer<typeof AutomationEventAc
  */
 /** Private response negotiation for the structural digest in encrypted Event admission. */
 export const AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 = 'x-happier-event-workflow-subject-index-v1';
+
+/** Older Homes use a strict matched outcome and require omission of this evidence field. */
+export const AUTOMATION_EVENT_MISSED_ISSUE_EVIDENCE_HEADER_V1 = 'x-happier-event-missed-issue-evidence-v1';
 
 export const AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 =
   '/v1/automations/events/stored-definitions/read';

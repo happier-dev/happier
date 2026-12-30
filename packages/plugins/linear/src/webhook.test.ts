@@ -3,7 +3,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 
 import { readLinearWebhookIssue } from './automationActions.js';
 import { LINEAR_AUTOMATION_EVENT_REF } from './automationEvents.js';
-import { LINEAR_ACTIONS, LINEAR_PLUGIN_ID } from './contracts.js';
+import { LINEAR_ACTIONS, LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID } from './contracts.js';
 import { account, host } from './fixtures.test-support.js';
 import { receiveLinearAutomationWebhook } from './webhook.js';
 
@@ -119,7 +119,13 @@ describe('Linear webhook Automation Action', () => {
   it('admits a matching reassignment from its signed delivery without an issue read', async () => {
     const { context, eventRef, admissions, request } = webhookHost('issueAssigned');
     expect(await receiveLinearAutomationWebhook(assignment(teamId), context)).toEqual({ kind: 'settled', disposition: 'accepted' });
-    expect(admissions).toMatchObject([{ eventRef, occurrenceId, payload: { issue, actor: { id: actorId, name: 'Ana' } } }]);
+    expect(admissions).toMatchObject([{ eventRef, occurrenceId, payload: {
+      issue, actor: { id: actorId, name: 'Ana' },
+      reviewTarget: { assignment: true, entryRef: {
+        source: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_SOURCE_ID },
+        kindId: 'issue', collisionScope: 'linear', entryId: issue.id,
+      } },
+    } }]);
     expect(request).not.toHaveBeenCalled();
   });
 

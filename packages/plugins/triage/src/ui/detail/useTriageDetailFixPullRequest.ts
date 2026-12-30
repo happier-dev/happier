@@ -17,7 +17,7 @@ import { TriagePullRequestStatusResultV1Schema } from '@happier-dev/triage-proto
 import type { TriageListRowV1 } from '../../projection/listWindow.js';
 import { sameTriageEntryRefV1 } from '../state/surface.js';
 import { readTriageSelectedObservationV1, type TriageSelectedObservationV1 } from '../window/selectedObservation.js';
-import { TriageReobserveEntryResultV1Schema, TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 } from '../../actions/reobserveEntryProtocol.js';
+import { readTriageExactEntryObservation } from '../../actions/reobserveEntryProtocol.js';
 import { TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1 } from '../../actions/entryDetailProtocol.js';
 import type { TriageDetailSourceMountV1 } from './body.js';
 import type { TriageFixPullRequestPickV1 } from './fixPullRequests.js';
@@ -66,14 +66,12 @@ export async function readTriageExactFixPullRequest(
   options?: PluginCancellationOptions,
 ): Promise<TriageSelectedObservationV1 | null> {
   if (candidate.sourceContext === undefined) return null;
-  const result = TriageReobserveEntryResultV1Schema.parse(await host.executeAction(TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
-    { v: 1, entryRef: candidate.entryRef, ...candidate.sourceContext }, options));
-  if (result.kind !== 'observed' || !sameTriageEntryRefV1(result.entryRef, candidate.entryRef)
-    || result.observation.sourceInstanceId !== candidate.sourceContext.sourceInstanceId || result.observation.outcome.kind !== 'present') return null;
-  const { outcome, observedAtMs, sourceInstanceId } = result.observation;
+  const exact = await readTriageExactEntryObservation(host, candidate.entryRef, candidate.sourceContext, options);
+  if (exact === null) return null;
+  const { entryRef, outcome, observedAtMs, sourceInstanceId } = exact;
   return { sourceInstanceId,
     ...(candidate.sourceContext.sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId: candidate.sourceContext.sourceInstanceRowId }),
-    observation: { entryRef: result.entryRef, observedAtMs,
+    observation: { entryRef, observedAtMs,
     locator: outcome.locator, snapshot: outcome.snapshot, viewer: outcome.viewer,
     ...(outcome.sourceUpdatedAtMs === undefined ? {} : { sourceUpdatedAtMs: outcome.sourceUpdatedAtMs }) } };
 }

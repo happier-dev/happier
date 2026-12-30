@@ -2,7 +2,7 @@ import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
-import { AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEvidenceResponseSchema, AutomationRunNowBodyV1Schema, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
@@ -88,7 +88,7 @@ import {
     toAutomationDefinitionListItemApiDto,
 } from "@/app/automations/automationApiProjection";
 import { loadAutomationEventStatusProjections } from "@/app/automations/automationEventStatusProjection";
-import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/automationTriggerDispositionStore";
+import { listAutomationTriggerDispositionsInSnapshot, readAutomationMissedIssueEvidence } from "@/app/automations/automationTriggerDispositionStore";
 import { loadAutomationSessionLifecycleStatusProjections } from "@/app/automations/automationSessionLifecycleStatusProjection";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
 import { readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
@@ -1633,6 +1633,19 @@ export function registerAutomationV3Routes(
             nextCursor: result.nextCursor,
             ...(dispositions.length > 0 ? { dispositions: [...dispositions] } : {}),
         } satisfies z.infer<typeof AutomationV3RunListResponseSchema>;
+    });
+
+    runApp.get(AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, {
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        schema: {
+            params: z.object({ id: z.string(), dispositionId: z.string() }),
+            response: { 200: AutomationV3MissedIssueEvidenceResponseSchema },
+        },
+    }, async (request, reply) => {
+        const envelope = await readAutomationMissedIssueEvidence(db, {
+            accountId: request.userId, automationId: request.params.id, dispositionId: request.params.dispositionId,
+        });
+        return reply.header("cache-control", "no-store").send({ envelope });
     });
 
     runApp.get("/v3/automations/:id/runs/:runId", {

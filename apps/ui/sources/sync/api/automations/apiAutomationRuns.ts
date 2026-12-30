@@ -2,7 +2,9 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch } from '@/sync/http/client';
 import {
     AUTOMATION_V3_RUN_LIST_MAX_ITEMS,
+    AutomationV3MissedIssueEvidenceResponseSchema,
     AutomationV3RunListResponseSchema,
+    bindAutomationV3MissedIssueEvidencePath,
     type AutomationV3RunListItem,
 } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -36,4 +38,20 @@ export async function listAutomationDefinitionRuns(params: Readonly<{
         { includeAuth: params.credentials === undefined }, params.requestContext, params.requestContext?.request ?? serverFetch, params.credentials,
     );
     return AutomationV3RunListResponseSchema.parse(raw);
+}
+
+/** A single selected History row, outside the content-free Run list. */
+export async function readAutomationMissedIssueEvidenceEnvelope(params: Readonly<{
+    credentials: AuthCredentials;
+    automationId: string;
+    dispositionId: string;
+    signal: AbortSignal;
+    requestContext: AutomationRequestContext;
+}>) {
+    const raw = await readAutomationApiJson(
+        bindAutomationV3MissedIssueEvidencePath(params.automationId, params.dispositionId),
+        { headers: getAutomationAuthHeaders(params.credentials), signal: params.signal },
+        { includeAuth: false }, params.requestContext, params.requestContext.request, params.credentials,
+    );
+    return AutomationV3MissedIssueEvidenceResponseSchema.parse(raw).envelope;
 }

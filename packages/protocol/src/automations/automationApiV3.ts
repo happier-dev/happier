@@ -2009,6 +2009,18 @@ export const AutomationV3RunListResponseSchema = lazyZodSchema(() => z.strictObj
 }));
 export type AutomationV3RunListResponse = z.infer<typeof AutomationV3RunListResponseSchema>;
 
+export const AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH = '/v3/automations/:id/trigger-dispositions/:dispositionId/issue-evidence';
+
+export function bindAutomationV3MissedIssueEvidencePath(automationId: string, dispositionId: string): string {
+  return AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH
+    .replace(':id', () => encodeURIComponent(automationId))
+    .replace(':dispositionId', () => encodeURIComponent(dispositionId));
+}
+
+export const AutomationV3MissedIssueEvidenceResponseSchema = lazyZodSchema(() => z.strictObject({
+  envelope: z.nullable(AutomationStoredContentEnvelopeV1Schema),
+}));
+
 /** Result of removing eligible terminal history for one Automation. */
 export const AutomationV3ClearRunHistoryResponseSchema = lazyZodSchema(() => z.strictObject({
   clearedRuns: z.number().check(z.int(), z.nonnegative(), z.int()),

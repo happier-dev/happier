@@ -3966,7 +3966,7 @@ model AutomationAssignment {
     @@index([automationId, enabled])
 }
 
-/// Bounded, content-free Event trigger evaluation history. A linked Run supplies its settlement.
+/// Bounded Event trigger evaluation history. A linked Run supplies its settlement.
 model AutomationTriggerDisposition {
     id             String @id @default(cuid())
     automationId   String
@@ -3976,6 +3976,8 @@ model AutomationTriggerDisposition {
     disposition    String?
     reasonCode     String?
     filterRuleIndex Int?
+    /// Protected issue evidence on a missed assignment webhook.
+    missedIssueEvidenceEnvelope String? @db.LongText
     /// Captured only on newly admitted evaluations without a Run.
     sourceMachineId String?
     sourceTeamId    String?

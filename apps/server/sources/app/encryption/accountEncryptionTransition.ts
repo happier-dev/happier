@@ -283,6 +283,11 @@ export async function applyAccountEncryptionTransitionInTx(
             where: { accountId: params.accountId, repositoryWorkflowLookupKey: { not: null } },
             data: { repositoryWorkflowLookupKey: null },
         });
+        // Missed trigger evidence is optional. Only retain evidence in the mode in which it was admitted.
+        await tx.automationTriggerDisposition.updateMany({
+            where: { automation: { accountId: params.accountId }, missedIssueEvidenceEnvelope: { not: null } },
+            data: { missedIssueEvidenceEnvelope: null },
+        });
         await cancelAccountPendingDeploymentsInTx(tx, params.accountId);
         await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date());
     }
