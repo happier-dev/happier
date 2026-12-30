@@ -119,7 +119,6 @@ export function catalogWithPublicLimits(raw: unknown) {
         hostedAnalyticsEventsPerMonthPooled: teamAnalytics,
       }
     : null;
-  const events = (id: string, fallback: number) => livePlans.get(id)?.limits.hostedAnalyticsEventsPerMonth ?? fallback;
   return {
     ...BASE_CATALOG,
     publishedAddOns,
@@ -153,10 +152,10 @@ export function catalogWithPublicLimits(raw: unknown) {
     } : null,
     teamLimits: teamOffer?.limits ?? null,
     analytics: {
-      free: { ...freeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? freeAnalytics.eventsPerMonth },
-      plus: { ...plusAnalytics, eventsPerMonth: events('plus', plusAnalytics.eventsPerMonth) },
-      pro: { ...proAnalytics, eventsPerMonth: events('pro', proAnalytics.eventsPerMonth) },
-      teamFree: { ...teamFreeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? teamFreeAnalytics.eventsPerMonth },
+      free: { ...freeAnalytics, eventsPerMonth: planFactAllowance(base.data.hostedAnalyticsEventsPerMonth) },
+      plus: { ...plusAnalytics, eventsPerMonth: planFactAllowance(livePlans.get('plus')?.limits.hostedAnalyticsEventsPerMonth) },
+      pro: { ...proAnalytics, eventsPerMonth: planFactAllowance(livePlans.get('pro')?.limits.hostedAnalyticsEventsPerMonth) },
+      teamFree: { ...teamFreeAnalytics, eventsPerMonth: planFactAllowance(base.data.hostedAnalyticsEventsPerMonth) },
       team: teamOffer ? { ...teamAnalyticsDefaults, eventsPerMonthPooled: teamAnalytics } : null,
     },
   };
