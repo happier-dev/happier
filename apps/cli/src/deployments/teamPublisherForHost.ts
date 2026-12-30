@@ -32,9 +32,11 @@ export function createDeploymentTeamPublisher(context: ActionExecutorContext, ow
     const binding = context.externalActionExecutionAuthorization?.binding;
     // An encrypted requester's content is never saved readable.
     if (mode === 'e2ee' ? !custodian.encryption : binding?.accountEncryptionMode !== 'plain') return refuseEncryption();
-    return { content: { owner, savedBy: null },
-        artifacts: createCredentialedAccountArtifactStore(custodian, {
-            serverIdentityId: binding?.serverIdentityId, getAccountEncryptionMode: async () => mode }) };
+    const artifacts = createCredentialedAccountArtifactStore(custodian, {
+        serverIdentityId: binding?.serverIdentityId, getAccountEncryptionMode: async () => mode });
+    return { content: { owner, savedBy: null }, artifacts,
+        /** The Home's refusal to this computer's owner, before something outside the Home changes. */
+        requireCreation: async () => { if (owner.kind === 'team') await artifacts.requireTeamCreation(owner.teamId, context.signal); } };
 }
 
 /**

@@ -2326,6 +2326,15 @@ export function createAccountArtifactStore(params: Readonly<{
     const refused = ArtifactAccessErrorCodeV1Schema.safeParse(response.data?.error);
     if (refused.success) throw createActionExecuteFailureError({ ok: false, errorCode: refused.data, error: refused.data, effectAttempted: false });
   };
+  /** Who gets a new Team item's key, or the Home's refusal that this Account may not create one. */
+  const readTeamCreateRecipients = async (teamId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
+    const url = `${resolveServerHttpBaseUrl()}${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?${new URLSearchParams({ teamId })}`;
+    const response = await axios.get(url, await authorizedArtifactRequestConfig(url, 'GET', signal, authorizationHeaders));
+    refuseTeamCreation(response);
+    const census = TeamArtifactCreateRecipientsResponseV1Schema.parse(requireAccessResponse(response));
+    if (census.teamId !== teamId) throw new ArtifactEncryptionMaterialUnavailableError();
+    return census;
+  };
   /** One creation body; writeNotice passes the notice id it already derived, so creation never derives it twice. */
   const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; versionEnvironmentId?: string; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string, admittedMode?: ConnectedServiceAccountEncryptionMode): Promise<AccountArtifactCreateResult> => {
     input.signal?.throwIfAborted();
@@ -2416,13 +2425,7 @@ export function createAccountArtifactStore(params: Readonly<{
     let recipientKeyEnvelopes: Awaited<ReturnType<typeof sealArtifactRecipientKeyEnvelopesV1>> | undefined;
     if (sealedTeam && codec.mode === 'e2ee') {
       // The Team's current members get their keys with the item, so none of them starts with a locked one.
-      const url = `${resolveServerHttpBaseUrl()}${TEAM_ARTIFACT_CREATE_RECIPIENTS_PATH_V1}?${new URLSearchParams({ teamId: sealedTeam.teamId })}`;
-      const census = await requestWithoutFileBytes(async signal => {
-        const response = await axios.get(url, await authorizedArtifactRequestConfig(url, 'GET', signal, input.authorizationHeaders));
-        refuseTeamCreation(response);
-        return TeamArtifactCreateRecipientsResponseV1Schema.parse(requireAccessResponse(response));
-      });
-      if (census.teamId !== sealedTeam.teamId) throw new ArtifactEncryptionMaterialUnavailableError();
+      const census = await requestWithoutFileBytes(signal => readTeamCreateRecipients(sealedTeam.teamId, signal, input.authorizationHeaders));
       recipientKeyEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({
         // The person creates the item for this Team; the Home owns who is in it.
         admits: () => true, actor: sealActor, dataKey: codec.dataKey, provenanceDataKey: privateMetadata.provenanceDataKey,
@@ -3195,6 +3198,8 @@ export function createAccountArtifactStore(params: Readonly<{
       }, options, true);
     },
     create: (input: Parameters<typeof create>[0]) => create(input),
+    /** For a change that can't be undone before its Team item is saved: the same answer `create` acts on. */
+    requireTeamCreation: async (teamId: string, signal?: AbortSignal): Promise<void> => { await readTeamCreateRecipients(teamId, signal); },
     // A personal draft can travel inline on a plain Account when no review must retain it.
     createUnlessPlain: async (input: Parameters<typeof create>[0], retain: boolean) => {
       const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });

@@ -31,7 +31,7 @@ import { readDeploymentEnvironmentContentForHost } from '../readEnvironmentForHo
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { isSettledEnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -42,6 +42,8 @@ import { materializeSavedSecretReferenceBinding } from '@/settings/secrets/secre
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveDeploymentTeamPublisher } from '../teamPublisherForHost';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import type { DeploymentBindingPreparationRequestV1, DeploymentBindingPreparationResultV1, PreparedDeploymentBindingStorageV1 } from '../createCliDeploymentActionDeps';
@@ -97,6 +99,8 @@ export type PreparePlatformBindingsForHost = (request: Readonly<{
 /** Explicit author preparation only. P40's single bindings CAS remains the sole writer. */
 export function createPrepareDeploymentBindingsForHost(host: Readonly<{
     credentials: StoredCredentials;
+    /** The sign-in of this computer's owner, for a Team's variables that somebody else saves here. */
+    installedCredentials?: StoredCredentials;
     accountArtifacts?: ReturnType<typeof createCredentialedAccountArtifactStore>;
     serverId: string;
     serverHttpBaseUrl: string;
@@ -121,9 +125,13 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
         let dataRolePreparation: Awaited<ReturnType<PrepareDataRoleBindingsForHost>> | undefined;
         try {
             const authorization = request.context.externalActionExecutionAuthorization;
-            const patArtifacts = authorization && !readRequesterAccountActionContext(authorization)
-                ? readRequesterDeploymentArtifactStore(authorization) : null;
-            const { credentials, operation } = patArtifacts
+            const requester = readRequesterAccountActionContext(authorization);
+            const patArtifacts = authorization && !requester ? readRequesterDeploymentArtifactStore(authorization) : null;
+            // Somebody else's computer never gets an encrypted person's Settings. A Team's plain variables don't need them.
+            const settingsWithheld = requester?.accountSettingsContext === null
+                && authorization?.binding.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
+            const refuseWithheldSettings = (): never => { throw createRequesterSettingsUnavailableError('saved_secret'); };
+            const { credentials, operation } = patArtifacts || settingsWithheld
                 ? { credentials: host.credentials, operation: undefined }
                 : resolveRequesterSavedSecretActionCustody({
                     authorization,
@@ -180,6 +188,9 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             if (loaded.environment.id !== input.environmentId) return refuse('target_mismatch');
             if (!loaded.environment.capabilities.manageBindings) return refuse('deployment_access_denied');
             if (loaded.environment.revision !== input.expectedRevision) return refuse('deployment_conflict');
+            const team = settingsWithheld && !('copyRestoreSeal' in input)
+                ? await resolveDeploymentTeamPublisher(context, loaded.environment.owner, host.installedCredentials) : undefined;
+            if (settingsWithheld && !team) return refuseWithheldSettings();
             const targetLinkId = loaded.environment.runtimeTargetLinkId;
             const runtimeLink = loaded.targetLinks.find(link => link.id === targetLinkId);
             const platformLink = runtimeLink?.source.kind === 'plugin' ? runtimeLink : undefined;
@@ -190,7 +201,9 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const expectedOwner = expectedDeploymentContentOwner(context, loaded.environment.owner);
             const open = (id: string) => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
                 includeSharedAudience: false, authorizationHeaders: headers, expectedOwner,
-                allowHostedDeploymentRead: context.authority !== 'account_automation' });
+                allowHostedDeploymentRead: context.authority !== 'account_automation' })
+                // This computer's owner can't open it for them either.
+                .catch(error => settingsWithheld && error instanceof ArtifactEncryptionMaterialUnavailableError ? refuseWithheldSettings() : Promise.reject(error));
             if (loaded.environment.contentArtifactId === null) return refuse('deployment_content_unavailable');
             if ('copyRestoreSeal' in input) {
                 // A cross-Machine Data Move: seal the source's existing backup credential for the destination's data
@@ -354,13 +367,13 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                         && (child.role === 'backup.bindings' || child.role === 'template.bindings' || telemetryChild || databaseReadAccessChild)
                         ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                             environmentId: input.environmentId }) : undefined;
-                const created = await createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, projectSourceId: loaded.environment.projectSourceId,
+                const created = await createDeploymentArtifactForHost({ artifacts: team?.artifacts ?? artifacts, owner: loaded.environment.owner, projectSourceId: loaded.environment.projectSourceId,
                     environmentId: input.environmentId, assertCurrent,
                     ...(artifactId ? { publication: 'create' as const } : {}),
                     content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: candidate.content.name },
                         body: JSON.stringify(candidate.content), signal: context.signal, beforeWrite: assertCurrent,
-                        authorizationHeaders: headers } });
+                        ...(team?.content ?? { authorizationHeaders: headers }) } });
                 await assertCurrent();
                 return { ...DeploymentBindingsPreparedInputV1Schema.parse({ serverId: input.serverId,
                     environmentId: input.environmentId, expectedRevision: input.expectedRevision,
@@ -381,6 +394,11 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 requireTargetLinkSavedForEnvironment(current.content.secretAnchor,
                     { targetLink: platformLink, content: opened.content, savedFor: opened.savedFor });
+                if (team) {
+                    // The provider changes before the content is saved, so what would refuse the save has to come first.
+                    if (candidate.content.bindings.some(binding => binding.purpose === 'variable' && binding.source.kind === 'secret')) return refuseWithheldSettings();
+                    await team.requireCreation();
+                }
                 const synchronized = await host.preparePlatformBindings({ input, environment: loaded, content: candidate.content,
                     previousContent: current.content, targetLink: platformLink, linkContent: opened.content, context,
                     ...(telemetryChild ? { async acknowledgeTelemetryBearer(source: Readonly<{ ref: string; resourceRevision: number }>) {
@@ -418,11 +436,11 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const artifactId = binding && (binding.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || telemetryChild)
                     ? createDeploymentLinkContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                         deploymentLinkAdmission: { environmentId: input.environmentId } }) : undefined;
-                const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, projectSourceId: loaded.environment.projectSourceId,
+                const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts: team?.artifacts ?? artifacts, owner: loaded.environment.owner, projectSourceId: loaded.environment.projectSourceId,
                     environmentId: input.environmentId, assertCurrent, ...(secretAnchor ? { secretMark: environmentSecretMarkV1(secretAnchor, 'target') } : {}),
                     ...(artifactId ? { publication: 'create' as const } : {}), content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: candidate.content.name },
-                        body: JSON.stringify(synchronized.linkContent), signal: context.signal, beforeWrite: assertCurrent, authorizationHeaders: headers } });
+                        body: JSON.stringify(synchronized.linkContent), signal: context.signal, beforeWrite: assertCurrent, ...(team?.content ?? { authorizationHeaders: headers }) } });
                 if (dataRoleTargetLinkIds.length === 0) {
                     const [linkResult, completedResult] = await Promise.allSettled([createTargetLinkArtifact(), complete([])]);
                     if (linkResult.status === 'rejected') throw linkResult.reason;
@@ -521,7 +539,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const admitted = await readSavedSecretMaterializerForOperation({ expectedScopeKey: snapshot.scopeKey,
                     operationContext: operation, signal: context.signal, references });
                 return admitted.materializer;
-            } : patArtifacts ? async () => refuse('client_required') : undefined;
+            } : patArtifacts ? async () => refuse('client_required') : settingsWithheld ? async () => refuseWithheldSettings() : undefined;
             const decodeInstallation = (installation: typeof retainedAdmission.bindingPreparation.runtimeInstallations[number]) => ({
                 ...installation, publicKey: decodeBase64(installation.publicKey, 'base64url'),
                 xWingPublicKey: decodeBase64(installation.xWingPublicKey, 'base64url'),
@@ -574,6 +592,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 prepared.referencedSavedSecretRevisions)) return refuse('deployment_invalid');
             const grants = new Map([...prepared.grants, ...retainedOperationalGrants]
                 .map(grant => [machineSecretGrantSubjectKey(grant), grant]));
+            if (dataRolePreparation) await team?.requireCreation();
             await dataRolePreparation?.complete([...grants.values()]);
             const secretRecipients = recipientProof.recipients();
             const confirmed = await recipientProof.confirmed();

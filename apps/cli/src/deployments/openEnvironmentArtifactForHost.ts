@@ -1,6 +1,6 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1, createDeploymentOwnEnvironmentClosedToComputerRefusalV1, deploymentEnvironmentNeedsOwnerV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
@@ -108,7 +108,7 @@ export function createEnvironmentDatabaseReaderAdmission(input: Readonly<{
 }
 
 /**
- * Where a deployment that somebody else starts on this computer finds its content, when that person's own keys stay
+ * Where a deployment, or a change of the variables, that somebody else starts on this computer finds its content, when that person's own keys stay
  * away: what it can't open is read with the computer owner's keys, if the owner lets that person deploy the
  * Environment named in the content's own encrypted header. The deployment's record belongs to the person and can be
  * opened again here after a restart. Null when this computer has nothing to open for them.
@@ -133,7 +133,8 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
             || (createSourceEnvironmentId !== preparation.copyFrom?.environmentId
                 && createSourceEnvironmentId !== preparation.preview?.templateEnvironmentId
                 && createSourceEnvironmentId !== preparation.previewCompanionOfEnvironmentId)) return null;
-    } else if (!deploymentOperationForRootActionV1(binding.actionId, preparation)) return null;
+    // Saving the variables also starts from what the Environment and its target hold now.
+    } else if (binding.actionId !== DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && !deploymentOperationForRootActionV1(binding.actionId, preparation)) return null;
     const native = binding.deploymentNativeAdmission;
     const environmentId = createSourceEnvironmentId ?? binding.environmentId ?? binding.deploymentCandidatePublication?.environmentId;
     if (!environmentId) return null;
