@@ -989,7 +989,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             const parsed = ExecutionRunGetResponseSchema.safeParse(read);
             if (parsed.success && parsed.data.run.runId === run.runId) {
               const outcome = readActionCompletionRunObservationV1(parsed.data, run.observation);
-              return { ...run, outcome, active: parsed.data.run.status === 'running'
+              return { ...run, end: undefined, outcome, active: parsed.data.run.status === 'running'
                 && (!run.observation || isActionCompletionRunObservationPendingV1(outcome)) };
             }
             const end = await readForgottenRunEnd(run.runId, refusal?.errorCode, input,
@@ -999,7 +999,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               code: refusal?.errorCode ?? 'execution_run_correspondence_mismatch' }, active: false } as const;
           } catch (error) {
             input.signal?.throwIfAborted();
-            return { ...run, outcome: { kind: 'observation_pending' as const,
+            return { ...run, end: undefined, outcome: { kind: 'observation_pending' as const,
               code: readActionErrorCodeV1(error) ?? 'execution_run_observation_unavailable' }, active: false };
           }
         }));
