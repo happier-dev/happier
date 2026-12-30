@@ -186,7 +186,9 @@ export function diagnostics(output, folder) {
     const match = DIAGNOSTIC.exec(line.replace(/\u001b\[[\d;]*m/gu, ''));
     if (!match) continue;
     const file = !match[1] ? `${folder}/tsconfig.json` : match[1].startsWith('/') ? match[1].replace(WORKER, '') : posix.join(folder, match[1]);
-    const said = match[4].replace(WORKER, ''); // so that an error stays the same one on another worker
+    // So that an error stays the same one on another worker. The compiler cuts a long text at a fixed length, the folder's
+    // name included, so a path that it cut ends elsewhere there.
+    const said = match[4].replace(WORKER, '').replace(/(?<=import\(")[^"']*(?=\.\.\.')/gu, '');
     const key = `${file} ${match[3]} ${said}`;
     found.set(key, { file, times: (found.get(key)?.times ?? 0) + 1, text: `${file}(${match[2] ?? 1}): ${match[3]}: ${said.slice(0, 300)}` });
   }

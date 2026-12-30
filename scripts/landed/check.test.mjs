@@ -456,6 +456,8 @@ test('an error stays the same one on another worker', () => {
   const shared = root => [...diagnostics(`src/x.ts(1,1): error TS2322: Type 'import("${root}/node_modules/.pnpm/zod/index").Z' is not assignable.`, 'packages/a').keys()];
   assert.deepEqual(shared('/home/one/.happier-stack/run/mirrors/a-1/installed-12-3'), shared('/srv/two/.happier-stack/run/mirrors/b-2/installed-45-6'));
   assert.equal(at('/home/one/.happier-stack/run/runs/large-1/')[0][1].file, 'packages/a/src/x.ts');
+  const cut = (place, path) => [...diagnostics(`x.ts(1,2): error TS1: Type '{ a: typeof import("/home/one/.happier-stack/run/runs/${place}/${path}...' is wrong\n`, 'packages/a').keys()];
+  assert.deepEqual(cut('large-9', 'packages'), cut('large-10', 'package'));
 });
 
 function landingRepository(t) {
