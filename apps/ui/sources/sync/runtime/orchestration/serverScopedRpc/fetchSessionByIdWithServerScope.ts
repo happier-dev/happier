@@ -31,7 +31,8 @@ import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domain
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { fetchAndApplySessionById, type SessionByIdContentDemand, type SessionByIdEncryption, type SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionById';
-import { fetchOperationAccountEncryptionIdentity, fetchAccountEncryptionIdentity, captureAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createOperationAccountIdentitySource } from '@/sync/api/account/operationAccountCurrentness';
 import { readSessionDetailAccessProjectionVersion, resolveSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { bindCurrentAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
@@ -49,7 +50,7 @@ import {
 } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
-import { sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 type AppliedSession = Omit<Session, 'presence'> & { presence?: 'online' | number };
 
@@ -65,85 +66,27 @@ export type SessionMetadataTupleWriterContext = Readonly<{
         SessionMetadataOwnerMigrationCurrentnessV1;
 }>;
 
-/**
- * Exact HTTP witness retained only for this finite operation's metadata/key
- * correspondence. Its Account/Settings cursors must never come from a socket
- * encryption-identity observation, even when that socket remains connected.
- */
-export function createOperationAccountCurrentnessSource(params: Readonly<{
-    credentials: AuthCredentials;
-    request: (path: string, init: RequestInit) => Promise<Response>;
-    readTransport?: CapturedServerReadTransport;
-    initial?: AccountEncryptionIdentity;
-    serverId?: string | null;
-}>) {
-    let currentness = params.initial;
-    let expected = params.initial;
-    let inFlight: Promise<AccountEncryptionIdentity> | null = null;
+/** Retains the material proof derived from this operation's admitted Account identity. */
+export function createOperationAccountCurrentnessSource(params: Parameters<typeof createOperationAccountIdentitySource>[0]) {
+    const source = createOperationAccountIdentitySource(params);
     let proof: Readonly<{ accountCurrentness: AccountEncryptionIdentity; snapshot: ReturnType<typeof resolveCurrentAccountOwnerMetadataMaterialSnapshot> }> | undefined;
-    let readWithdrawn = false;
-    const observation = captureAccountEncryptionCurrentness(params.serverId, () => {
-        currentness = undefined;
-        // Finish a pending read before starting its replacement; concurrent
-        // borrowers still share one HTTP read through this finite owner.
-        if (inFlight) readWithdrawn = true;
-    });
-    const isCurrent = observation.isCurrent;
-    const assertCurrent = () => {
-        if (!isCurrent()) throw Object.assign(new Error('Account encryption currentness changed'),
-            { code: 'account_encryption_currentness_changed' });
-    };
-    // One proof for this finite operation, however many of its steps need the Account's material.
     const readAccountMaterialProof = (accountCurrentness: AccountEncryptionIdentity) => {
-        assertCurrent();
+        source.assertCurrent();
         if (!proof || proof.accountCurrentness !== accountCurrentness) {
             proof = { accountCurrentness, snapshot: resolveCurrentAccountOwnerMetadataMaterialSnapshot({
                 credentials: params.credentials, accountCurrentness }) };
         }
         return proof.snapshot;
     };
-    const read = async (): Promise<AccountEncryptionIdentity> => {
-        assertCurrent();
-        if (currentness) return currentness;
-        if (!inFlight) {
-            readWithdrawn = false;
-            inFlight = fetchOperationAccountEncryptionIdentity(params.credentials, {
-                request: params.request,
-                ...(params.readTransport ? { readTransport: params.readTransport } : {}),
-            });
-        }
-        const pending = inFlight;
-        const observed = await pending;
-        assertCurrent();
-        if (pending !== inFlight) return await read();
-        inFlight = null;
-        if (readWithdrawn) return await read();
-        if (expected && !sameAccountEncryptionIdentity(expected, observed)) {
-            observation.dispose();
-            assertCurrent();
-        }
-        expected ??= observed;
-        currentness = observed;
-        return observed;
-    };
     return {
-        isCurrent,
-        assertCurrent,
-        dispose: observation.dispose,
-        peek: () => { assertCurrent(); return currentness; },
+        ...source,
         readAccountMaterial: () => {
-            assertCurrent();
+            const currentness = source.peek();
             if (!currentness) return null;
             try { return readAccountMaterialProof(currentness).material; }
             catch { return null; }
         },
         readAccountMaterialProof,
-        ensureCurrent: async () => {
-            assertCurrent();
-            if (expected && !currentness) await read();
-            assertCurrent();
-        },
-        read,
     };
 }
 

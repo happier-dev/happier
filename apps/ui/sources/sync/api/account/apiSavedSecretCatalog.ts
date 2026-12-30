@@ -20,7 +20,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
-import { captureAccountEncryptionCurrentness, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createOperationAccountIdentitySource } from './operationAccountCurrentness';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { installedSecretSourceDeclarations, withSavedSecretProviderLabels } from './savedSecretCatalogPresentation';
 
@@ -425,11 +425,11 @@ async function readSavedSecretContents(
         context.assertCurrent();
         if (admission?.isCurrent?.() === false) throw new Error('saved-secret-read-retired');
     };
-    let transportWithdrawn = false;
-    const currentness = captureAccountEncryptionCurrentness(context.serverId, () => { transportWithdrawn = true; });
+    const currentness = createOperationAccountIdentitySource({ credentials: context.credentials,
+        request: context.request, serverId: context.serverId, signal });
     const assertDisclosureCurrent = () => {
         assertCurrent();
-        if (transportWithdrawn || !currentness.isCurrent()) throw new Error('saved-secret-account-identity-withdrawn');
+        currentness.assertCurrent();
     };
     try {
         assertCurrent();
@@ -464,12 +464,9 @@ async function readSavedSecretContents(
             return { ok: false, reason: 'unavailable' };
         }
 
-        // A selected resource was authorized by this Home. Borrow one current Account identity
-        // for its finite disclosure and retire it on a same-Home key, mode or transport change.
+        // Keep the Home's authorization and the admitted Account identity across the finite disclosure.
         assertDisclosureCurrent();
-        const accountIdentity = await fetchAccountEncryptionIdentity(context.credentials, {
-            request: context.request, signal, usage: 'identity',
-        });
+        const accountIdentity = await currentness.read();
         assertDisclosureCurrent();
         // Resource protection is independent of Account Settings protection. Only encrypted
         // resources require this Account's verified recipient-envelope material.
@@ -494,6 +491,8 @@ async function readSavedSecretContents(
             throw error;
         }) : null;
         assertDisclosureCurrent();
+        await currentness.ensureCurrent();
+        assertDisclosureCurrent();
 
         const opened = await materializeSavedSecretResources({
             resources,
@@ -505,6 +504,8 @@ async function readSavedSecretContents(
                     dataKeyPurpose, workClass: 'interactive', signal })
                 : null,
         });
+        assertDisclosureCurrent();
+        await currentness.ensureCurrent();
         assertDisclosureCurrent();
         const contents = new Map<string, Readonly<{ content: SavedSecretResourceContentV1; revision: number; entry: SavedSecretCatalogEntryV1 }>>();
         const openedEntries = new Map(opened.entries.map(row => [row.ref, row]));

@@ -212,17 +212,26 @@ describe('SavedSecret catalog captured request boundary', () => {
         let materialReads = 0;
         let modeReads = 0;
         let withdrawOnAdmission = false;
+        let replaceTransportOnAdmission = false;
+        let reportedIdentity = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+        let onResolveAccountEncryption: (() => void) | undefined;
         const context = { serverId: 'home-a', accountId: 'passkey-owner', credentials,
             resolveAccountMode: async (): Promise<'plain' | 'e2ee'> =>
                 (await fetchOperationAccountEncryptionIdentity(credentials, { request: context.request })).mode,
-            resolveAccountEncryption: async () => ({ accountMode: mode, encryption }),
+            resolveAccountEncryption: async () => {
+                onResolveAccountEncryption?.();
+                return { accountMode: mode, encryption };
+            },
             assertCurrent: () => { if (!current) throw new Error('account changed'); },
             request: (async path => {
                 if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
                     modeReads++;
                     if (withdrawOnAdmission) invalidateAccountEncryptionModeCache({ serverId: 'home-a' });
-                    return Response.json(path === '/v1/account/encryption' ? { mode, updatedAt: 1 }
-                        : createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                    if (replaceTransportOnAdmission) {
+                        replaceTransportOnAdmission = false;
+                        invalidateAccountEncryptionModeCache({ serverId: 'home-a', reason: 'transport-withdrawal' });
+                    }
+                    return Response.json(path === '/v1/account/encryption' ? { mode, updatedAt: 1 } : reportedIdentity);
                 }
                 materialReads++;
                 if (denied) return Response.json({ error: 'forbidden' }, { status: 403 });
@@ -238,6 +247,28 @@ describe('SavedSecret catalog captured request boundary', () => {
         expect(opened.contents.get(ref)).toMatchObject({ content, revision: 2,
             entry: { ref, relationship: 'owner', revision: 2 } });
         expect(modeReads).toBe(1);
+        replaceTransportOnAdmission = true;
+        const openedAfterTransportChange = await read(context, [ref], undefined, { expectedRevision: 2 });
+        expect(openedAfterTransportChange.ok).toBe(true);
+        if (openedAfterTransportChange.ok) expect(openedAfterTransportChange.contents.get(ref)).toEqual(opened.contents.get(ref));
+        if (mode === 'e2ee') {
+            const originalIdentity = reportedIdentity;
+            const replacementIdentity = createAccountEncryptionCurrentnessFixtureForCredentials({
+                token: credentials.token, secret: encodeBase64(new Uint8Array(32).fill(13), 'base64url'),
+            });
+            const originalFingerprint = originalIdentity.contentKeyFingerprint;
+            const replacementFingerprint = replacementIdentity.contentKeyFingerprint;
+            if (!originalFingerprint || !replacementFingerprint) throw new Error('Expected encrypted Account identity');
+            reportedIdentity = { ...originalIdentity, rotatedContentKeyFingerprint: originalFingerprint };
+            await expect(read(context, [ref])).resolves.toEqual(opened);
+            onResolveAccountEncryption = () => {
+                reportedIdentity = { ...originalIdentity, rotatedContentKeyFingerprint: replacementFingerprint };
+                invalidateAccountEncryptionModeCache({ serverId: 'home-a', reason: 'transport-withdrawal' });
+            };
+            await expect(read(context, [ref])).resolves.toEqual({ ok: false, reason: 'unavailable' });
+            onResolveAccountEncryption = undefined;
+            reportedIdentity = originalIdentity;
+        }
         withdrawOnAdmission = true;
         await expect(read(context, [ref])).resolves.toEqual({ ok: false, reason: 'unavailable' });
         withdrawOnAdmission = false;
