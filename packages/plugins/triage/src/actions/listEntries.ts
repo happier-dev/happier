@@ -479,11 +479,13 @@ export async function assembleTriageListPass(
         }
         const selectedIds = new Set(refs.filter(ref => ref.collisionScope === 'personal').map(ref => ref.entryId));
         const claimsByEntry = new Map<string, NonNullable<InternalTaskListProjection['entries'][number]['claim']>>();
+        const groupTasks = new Set<string>();
         if (loadedTaskList !== null) for (const task of loadedTaskList.todos) {
-            if (!task.attemptBinding || task.version === undefined) continue;
             const owner = task.ownerAccountId === loadedTaskList.scope.accountId ? undefined : task.ownerAccountId;
             const key = keyOf({ source: taskLane.source, ...internalTaskLocalRefV1(task.id, owner) });
-            if (refKeys.has(key)) claimsByEntry.set(key, { attemptBinding: task.attemptBinding, version: task.version,
+            if (!refKeys.has(key)) continue;
+            if (owner === undefined && 'group' in task && task.group === true) groupTasks.add(key);
+            if (task.attemptBinding && task.version !== undefined) claimsByEntry.set(key, { attemptBinding: task.attemptBinding, version: task.version,
                 ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) });
         }
         const linksByEntry = new Map<string, Array<InternalTaskListProjection['entries'][number]['result']['links'][number]>>();
@@ -508,6 +510,7 @@ export async function assembleTriageListPass(
                 const health = relation.kind === 'failed' ? relation : unavailable
                     ? { kind: 'partial' as const, unavailableRefs: [entryRef] } : { kind: 'complete' as const };
                 return { entryRef, ...(claim === undefined ? {} : { claim }),
+                    ...(!unavailable && groupTasks.has(key) ? { groupTask: true as const } : {}),
                     result: { kind: relation.kind === 'failed' ? 'failed' as const : unavailable ? 'partial' as const : 'complete' as const,
                     links: linksByEntry.get(key) ?? [],
                     lanes: [{ source: taskLane.source, sourceInstanceId: taskLane.sourceInstanceId,

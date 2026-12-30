@@ -24,6 +24,7 @@ import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgent
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
+import { triageJobPhaseStatus } from '../detail/job/jobWords.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
 /**
@@ -89,9 +90,11 @@ export type TriageListItemV1 = Readonly<{
 /** A task row's status and relation facts, read from the source's live snapshot (never stored by Happier). */
 export type TriageListTaskFactsV1 = Readonly<{
   category: ReturnType<typeof triageTaskStatusCategoryV1>;
+  /** A finished phase borrows the Done mark while the workflow keeps its stored category. */
+  displayCategory?: 'completed';
   /** The word shown on the row; null when the source names none. */
   statusLabel: string | null;
-  /** When live activity supplies a different word, the workflow menu still selects the stored state. */
+  /** When the row shows a derived status, the workflow menu still selects the stored state. */
   storedStatusLabel?: string;
   /** Null is source-confirmed unassigned; omission is unknown. */
   assigneeLabel?: string | null;
@@ -225,6 +228,7 @@ export function planTriageListItemsV1(input: Readonly<{
     /** Home's urgency order; the full page retains its own status bands and manual order. */
     urgency?: Readonly<{ nowMs: number; locale: string; text: PluginTranslate }>;
     isTask: (entryRef: TriageListRowV1['entryRef']) => boolean;
+    isGroupTask?: (key: string) => boolean;
     hasSessions: (key: string) => boolean;
     capabilitiesOf?: (entryRef: TriageListRowV1['entryRef']) => TriageTaskCapabilitiesV1 | undefined;
     /** Caller supplies its calendar boundary. Unknown completion times cannot claim membership. */
@@ -273,12 +277,20 @@ export function planTriageListItemsV1(input: Readonly<{
     const internal = isInternalTaskReferenceV1(row.entryRef);
     if (input.tasks === undefined && !internal) return { row };
     const task = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
-    if (!internal || task === null || task.statusLabel !== internalTaskStateV1('started').nativeLabel
-      || input.readStartedTaskGroup?.(row.key, task.readiness) !== 'ready_for_review') return { row, task };
-    const statusLabel = internalTaskStateV1('ready_for_review').nativeLabel;
+    if (!internal || task === null) return { row, task };
+    const children = task.relations?.children;
+    const finishedPhase = task.relations?.parent !== undefined && children?.completed !== undefined
+      && input.tasks?.isGroupTask?.(row.key) === true
+      && triageJobPhaseStatus({ done: children.completed, total: children.total, complete: children.complete === true }) === 'completed';
+    const status = finishedPhase ? 'completed'
+      : task.statusLabel === internalTaskStateV1('started').nativeLabel
+        && input.readStartedTaskGroup?.(row.key, task.readiness) === 'ready_for_review' ? 'ready_for_review' : null;
+    if (status === null || task.statusLabel === null) return { row, task };
+    const statusLabel = internalTaskStateV1(status).nativeLabel;
     return {
       row: Object.freeze({ ...row, lifecycleLabel: presentTriageStatusWordV1(statusLabel, input.display?.text ?? englishText) }),
-      task: Object.freeze({ ...task, statusLabel, storedStatusLabel: task.statusLabel }),
+      task: Object.freeze({ ...task, statusLabel, storedStatusLabel: task.statusLabel,
+        ...(finishedPhase ? { displayCategory: 'completed' as const } : {}) }),
     };
   };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
@@ -409,6 +421,7 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
   if (left === right) return true;
   if (left == null || right == null) return false;
   return left.category === right.category
+    && left.displayCategory === right.displayCategory
     && left.statusLabel === right.statusLabel
     && left.storedStatusLabel === right.storedStatusLabel
     && left.assigneeLabel === right.assigneeLabel

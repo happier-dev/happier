@@ -30,6 +30,14 @@ const NOW_ORDER = ['needs_you', 'failed', 'ready_for_review', 'working', 'can_st
 const JOB_ORDER = [...NOW_ORDER, 'waiting'] as const;
 const FINISHED: ReadonlySet<PieceGroup> = new Set(['done', 'canceled']);
 
+/** A complete, nonempty phase is Done once all its Tasks have finished. */
+export function triageJobPhaseStatus(
+  { done, total, complete }: Readonly<{ done: number; total: number; complete: boolean }>,
+  begun = false,
+): 'completed' | 'started' | 'unstarted' {
+  return complete && total > 0 && done === total ? 'completed' : begun || done > 0 ? 'started' : 'unstarted';
+}
+
 export function triageJobPhaseTally(pieces: readonly TriageJobPiece[], complete: boolean): Readonly<{
   done: number; total: number; status: 'completed' | 'started' | 'unstarted';
 }> {
@@ -40,7 +48,7 @@ export function triageJobPhaseTally(pieces: readonly TriageJobPiece[], complete:
     else if (piece.group === 'working' || piece.group === 'ready_for_review') begun = true;
   }
   const total = pieces.length;
-  return { done, total, status: complete && total > 0 && done === total ? 'completed' : begun || done > 0 ? 'started' : 'unstarted' };
+  return { done, total, status: triageJobPhaseStatus({ done, total, complete }, begun) };
 }
 
 export function triageJobPhaseMarks(phase: TriageJobPhase): readonly PiecePictureMark[] {

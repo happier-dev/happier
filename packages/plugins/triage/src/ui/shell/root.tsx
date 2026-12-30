@@ -804,6 +804,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   ], [exactPinReads, marks.pins, window.readOwner]);
   const workflowSubjectOf = React.useCallback((entryRef: TriageEntryRefV1) =>
     projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entryRef.source), entryRef.kindId), [readSourceDescriptor]);
+  const taskProjectionEntries = window.snapshot.taskProjection?.entries;
+  const groupTaskKeys = React.useMemo(() => new Set(taskProjectionEntries
+    ?.flatMap(entry => entry.groupTask === true ? [triageEntryRowKey(entry.entryRef)] : [])), [taskProjectionEntries]);
   const planItems = React.useCallback((rows: readonly TriageListRowV1[], previous: readonly TriageListItemV1[] = NO_LIST_ITEMS, incremental = false) =>
     planTriageListItemsV1({
           rows,
@@ -823,6 +826,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           display: { text, stale: listedStale, ...(staleCompletedAtMs === undefined ? {} : { completedAtMs: staleCompletedAtMs }) },
           ...(taskAudience === undefined ? {} : { tasks: {
             audience: taskAudience,
+            isGroupTask: key => groupTaskKeys.has(key),
             completedSinceMs,
             ...(incremental || personalTaskOrder.value === null ? {} : { personalOrder: personalTaskOrder.value.undoneOrder,
               personalAccountId: personalTaskOrder.value.scope.accountId }),
@@ -832,7 +836,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
     }, previous),
-    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, groupTaskKeys, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;

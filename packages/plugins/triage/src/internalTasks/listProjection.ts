@@ -1,4 +1,4 @@
-import { TodoClaimAttemptBindingV1ProtocolSchema, defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { TodoClaimAttemptBindingV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { TriageEntryRefV1Schema, TriageSourceFailureV1Schema, TriageSourceInstanceIdV1Schema, TriageTaskVersionV1Schema,
   TriageReadSourceSessionLinksResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { isPersonalTaskReferenceV1 } from './identity.js';
@@ -16,6 +16,7 @@ export const InternalTaskListProjectionSchema = defineProtocolObject({
   entries: defineProtocolArray(defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
     result: TriageReadSourceSessionLinksResultV1Schema,
+    groupTask: defineProtocolLiteral(true).optional(),
     claim: defineProtocolObject({
       attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema,
       claimedAt: defineProtocolNumber().optional(),

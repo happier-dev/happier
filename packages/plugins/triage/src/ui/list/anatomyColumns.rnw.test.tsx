@@ -10,7 +10,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 
 import { planTriageListItemsV1, type TriageListItemV1 } from './sections.js';
 import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
-import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
+import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey } from '../../projection/listWindow.js';
 // A mounted plugin renderer loads after its real declaration/registration entry.
 import '../../manifest.js';
 import { TRIAGE_ROW_REASON_TEST_ID_V1, useTriageListAnatomyV1 } from './rows.js';
@@ -62,9 +62,10 @@ function taskTransitionContribution(source: ReturnType<typeof testkitEntryRef>['
 }
 
 describe('Task list status', () => {
-  it.each(['table', 'list'] as const)('says when a Happier Task is ready for review in the %s row', async presentation => {
+  it.each(['table', 'list'] as const)('shows derived Task status in the %s row', async presentation => {
     const settled = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'settled' });
     const unknown = { ...settled, entryId: 'unknown' };
+    const phase = { ...settled, entryId: 'phase' };
     const github = testkitEntryRef({ source: { pluginId: 'happier.github', localId: 'github' }, kindId: 'issue', entryId: 'github' });
     const githubInstanceId = '22222222-2222-4222-8222-222222222222';
     const base = testkitObservation();
@@ -72,6 +73,7 @@ describe('Task list status', () => {
       { entryRef: settled, title: 'Put the winter banner on the start page', sessionId: 'answered', sourceInstanceId: base.sourceInstanceId },
       { entryRef: unknown, title: 'Check the sale dates', sessionId: 'unreadable', sourceInstanceId: base.sourceInstanceId },
       { entryRef: github, title: 'Update the GitHub issue', sessionId: 'answered', sourceInstanceId: githubInstanceId },
+      { entryRef: phase, title: 'Prepare the release', sessionId: 'answered', sourceInstanceId: base.sourceInstanceId },
     ];
     const entryRefs = entries.map(({ entryRef }) => entryRef);
     const window = foldTriageListWindow({
@@ -79,7 +81,10 @@ describe('Task list status', () => {
         ...base, entryRef, sourceInstanceId,
         outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({
           title, state: entryRef === github ? { presentation: 'active', stage: 'started', nativeLabel: 'Investigating' }
-            : internalTaskStateV1('started'),
+            : internalTaskStateV1(entryRef === phase ? 'unstarted' : 'started'),
+          ...(entryRef === phase ? { relations: {
+            parent: { ...phase, entryId: 'job' }, children: { total: 1, completed: 1, complete: true as const },
+          } } : {}),
         }) }),
       })),
       lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [base.sourceInstanceId, githubInstanceId],
@@ -90,10 +95,10 @@ describe('Task list status', () => {
     });
     const taskProjection = {
       sourceInstanceId: base.sourceInstanceId,
-      entries: entries.slice(0, 2).map(entry => ({
+      entries: [...entries.slice(0, 2).map(entry => ({
         entryRef: entry.entryRef, result: relationOf(entry),
         claim: { version: 1, claimedAt: 1, attemptBinding: { sessionId: entry.sessionId, runId: 'run' } },
-      })),
+      })), { entryRef: phase, result: { kind: 'complete' as const, links: [] }, groupTask: true as const }],
     };
     const reads: string[] = [];
     const watches: string[] = [];
@@ -108,10 +113,11 @@ describe('Task list status', () => {
             agentStatesOf: key => activity.agentStates.get(key) ?? [],
             readStartedTaskGroup: activity.readStartedTaskGroup,
             tasks: { audience: 'everyone', isTask: () => true, hasSessions: key => activity.linkedSessions.has(key),
+              isGroupTask: key => taskProjection.entries.some(entry => 'groupTask' in entry && entry.groupTask && triageEntryRowKey(entry.entryRef) === key),
               capabilitiesOf: ref => isInternalTaskReferenceV1(ref) ? INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities : undefined },
           });
           const model = useHappierCollection({ items, keyOf: item => item.key, openKey: null, onOpenChange: () => undefined,
-            groups: { groupOf: item => item.group, axis: [{ key: 'started', title: 'In progress' }] } });
+            groups: { groupOf: item => item.group, axis: [{ key: 'started', title: 'In progress' }, { key: 'unstarted', title: 'To do' }] } });
           const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
           const paneMinimums = useTriagePaneMinimumWidthsV1();
           return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" presentation={presentation}
@@ -153,6 +159,8 @@ describe('Task list status', () => {
     expect(row(entries[2]!.title).textContent).toContain('Investigating');
     expect(row(entries[0]!.title).textContent).toContain('Ready for review');
     expect(row(entries[0]!.title).querySelector('[aria-label="Change status, Ready for review"]')).not.toBeNull();
+    expect(row('Prepare the release').textContent).toContain('Done');
+    expect(row('Prepare the release').querySelector('[aria-label="Change status, Done"]')).not.toBeNull();
     const accessibleRow = document.querySelector(`[aria-label="${entries[0]!.title}"]`)!;
     const descriptionId = accessibleRow.getAttribute('aria-describedby');
     expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('Ready for review');

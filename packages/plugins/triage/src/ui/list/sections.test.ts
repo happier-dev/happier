@@ -8,7 +8,8 @@ import {
 } from '../../corpus/testkit/observations.test-support.js';
 import { TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
 import type { TriagePinnedEntryV1 } from '../marks/pinCommand.js';
-import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
+import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import {
   planTriageListItemsV1,
   readTriageListGroupV1,
@@ -234,6 +235,37 @@ describe('the PRs & Issues grouping axis', () => {
     const [plain] = planTriageListItemsV1({ rows: [task], pins: [], workflowSubjectOf: pullRequests });
     expect(plain!.task).toBeUndefined();
   });
+  it.each([
+    { name: 'all children finished', phase: true, parent: true, complete: true, total: 2, done: 2, finished: true },
+    { name: 'one child open', phase: true, parent: true, complete: true, total: 2, done: 1, finished: false },
+    { name: 'empty phase', phase: true, parent: true, complete: true, total: 0, done: 0, finished: false },
+    { name: 'job without a parent', phase: true, parent: false, complete: true, total: 2, done: 2, finished: false },
+    { name: 'ordinary Task with children', phase: false, parent: true, complete: true, total: 2, done: 2, finished: false },
+    { name: 'only visible children finished', phase: true, parent: true, complete: false, total: 1, done: 1, finished: false },
+  ])('shows the right phase status when $name', ({ phase, parent, complete, total, done, finished }) => {
+    const base = row('phase', { kindId: 'task', state: internalTaskStateV1('unstarted') });
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('phase') };
+    const content = base.content!;
+    const projected = { ...base, entryRef, content: { ...content, outcome: { ...content.outcome, snapshot: {
+      ...content.outcome.snapshot,
+      relations: {
+        ...(parent ? { parent: { ...entryRef, entryId: 'job' } } : {}),
+        children: { total, completed: done, ...(complete ? { complete: true as const } : {}) },
+      },
+    } } } };
+    const input = {
+      rows: [projected], pins: [], workflowSubjectOf: () => null,
+      tasks: { audience: 'everyone' as const, isTask: () => true, hasSessions: () => false,
+        isGroupTask: (key: string) => phase && key === triageEntryRowKey(entryRef) },
+    };
+    const [item] = planTriageListItemsV1(input);
+    expect(item?.task?.statusLabel).toBe(finished ? 'Done' : 'To do');
+    expect(item?.task?.displayCategory ?? item?.task?.category).toBe(finished ? 'completed' : 'unstarted');
+    expect(item?.task?.category).toBe('unstarted');
+    expect(item?.task?.storedStatusLabel ?? item?.task?.statusLabel).toBe('To do');
+    expect(item?.group).toBe('unstarted');
+  });
+
   it('retains unchanged items in a 2000-row window when one linked Session changes work group', () => {
     const rows = Array.from({ length: 2000 }, (_, index) => row(String(index)));
     const working = {

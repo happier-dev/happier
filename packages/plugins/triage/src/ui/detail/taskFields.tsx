@@ -202,15 +202,15 @@ export function TriageTaskRowStatusControl(props: Readonly<{
     if (declared && transition !== undefined) selectTransition(transition);
   }, [declared, dropped, selectTransition, transitions]);
   const category = transitionRead === null ? task.category : triageTaskStatusCategoryV1(transitionRead.state);
-  if (category === null || !declared || (transitions.length === 0 && !held)) {
-    return category === null ? null : <TaskStatusGlyph category={category} />;
-  }
+  if (category === null) return null;
+  const displayCategory = transitionRead === null ? task.displayCategory ?? category : category;
+  if (!declared || (transitions.length === 0 && !held)) return <TaskStatusGlyph category={displayCategory} />;
   const statusLabel = transitionRead === null ? task.statusLabel : transitionRead.state.nativeLabel ?? null;
   const statusWord = statusLabel === null ? text(`plugins.triage.tasks.${category}`, TASK_CATEGORY_WORDS[category])
     : presentTriageStatusWordV1(statusLabel, text);
   const completing = category === 'completed' || category === 'canceled' || transitionRead !== null ? undefined : task.completingTransitionId;
   if (held) return <Popover open={open} onOpenChange={setOpen} trigger={statusWord}
-    triggerTaskStatus={category} triggerAccessibilityLabel={`${text('plugins.triage.tasks.write.checkAgain', 'Check again')}, ${statusWord}`}>
+    triggerTaskStatus={displayCategory} triggerAccessibilityLabel={`${text('plugins.triage.tasks.write.checkAgain', 'Check again')}, ${statusWord}`}>
     <TaskWriteNotice result={write.result} checking={write.checking} onCheckAgain={write.checkAgain} sourceUrl={address.lastKnownLocator.webUrl}
       context={{ sourceName, operation: 'edit', target: write.progress }} />
   </Popover>;
@@ -221,7 +221,7 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   if (workflow.form !== null) return workflow.form;
   if (completing !== undefined && transitions.length === 1) {
     const transition = transitions.find(candidate => candidate.id === completing);
-    return <IconButton icon={<TaskStatusGlyph category={category} />} disabled={disabled}
+    return <IconButton icon={<TaskStatusGlyph category={displayCategory} />} disabled={disabled}
       accessibilityLabel={movingLabel ?? `${text('plugins.triage.tasks.complete', 'Mark as done')}, ${statusWord}`}
       {...(transition === undefined ? { onPress: () => undefined } : (transition.requiredFields?.length ?? 0) > 0
         ? { onPress: () => workflow.select(transition) } : { action: workflow.action<void>(transition) })} />;
@@ -233,7 +233,7 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   const statusAccessibilityLabel = transitionRead === null ? statusControlLabel
     : `${statusControlLabel}. ${taskTransitionFieldsUnconfirmed(text)}`;
   return <Menu open={open && !disabled} onOpenChange={(next) => setOpen(next && !disabled)} disabled={disabled}
-    trigger={statusWord} triggerTaskStatus={category} triggerAccessibilityLabel={movingLabel ?? statusAccessibilityLabel}
+    trigger={statusWord} triggerTaskStatus={displayCategory} triggerAccessibilityLabel={movingLabel ?? statusAccessibilityLabel}
     items={menu.items} radioGroups={menu.radioGroups}
     onSelect={(id) => { const transition = transitions.find(candidate => candidate.id === id);
       if (transition !== undefined && id !== menu.currentId) workflow.select(transition); }} />;

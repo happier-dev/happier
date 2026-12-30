@@ -1754,7 +1754,11 @@ function openListWindowScope(
                     return;
                 }
                 const entries = taskProjection.entries.filter(value => triageEntryRowKey(value.entryRef) !== key);
-                if (entry !== undefined) entries.push(entry);
+                if (entry !== undefined) {
+                    // The exact-read adjunct refreshes links and claims. The inventory supplies the Task's group flag.
+                    const previousEntry = taskProjection.entries.find(value => triageEntryRowKey(value.entryRef) === key);
+                    entries.push(previousEntry?.groupTask === true ? { ...entry, groupTask: true } : entry);
+                }
                 lane.taskProjection = { ...taskProjection, entries };
             };
             if (options?.reconcileMembership && observation.outcome.kind === 'absent') {

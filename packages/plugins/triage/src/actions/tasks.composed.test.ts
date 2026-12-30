@@ -18,7 +18,7 @@ import { TriageListEntriesResultV1Schema } from './listEntriesProtocol.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 } from './reobserveEntryProtocol.js';
 import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } from './sessionLinksProtocol.js';
 import { TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey } from '../projection/listWindow.js';
-import { INTERNAL_TASK_DRAFT_V1, INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/source.js';
+import { INTERNAL_TASK_DRAFT_V1, INTERNAL_TASK_SOURCE_V1, type TaskList } from '../internalTasks/source.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import { administerConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
@@ -46,7 +46,7 @@ async function withExternalTaskSource(
         setAccountTasksUnavailable: (unavailable: boolean) => void;
         withContext: (run: (context: PluginAccountActionContext) => Promise<void>) => Promise<void>;
     }>) => Promise<void>,
-    options: ExternalTaskSourceOptions & Readonly<{ retired?: boolean; secondInstance?: boolean; machineUnavailable?: boolean;
+    options: ExternalTaskSourceOptions & Readonly<{ retired?: boolean; secondInstance?: boolean; machineUnavailable?: boolean; accountTaskList?: TaskList;
         linkTransport?: 'failed' | 'lost' | 'malformed' | 'notStarted'; originLinkTransport?: 'failed' | 'lost'; reviewLinkConflict?: boolean; reviewReadApproval?: boolean; sourceWriteTransport?: 'notStarted' | 'responseLost' | 'denied' | 'cancelled'; setupReadFailure?: boolean; sourceWriteGate?: () => Promise<void>; accountEncryptionMode?: 'plain' | 'e2ee'; accountTasksAvailable?: boolean; accountTasksUnavailable?: boolean }> = {},
 ) {
     const { configured, definition, writes, readRequests, setWriteResult } = createExternalTaskSource(options);
@@ -198,7 +198,7 @@ async function withExternalTaskSource(
             services: { storage, ...(options.machineUnavailable || options.accountTasksAvailable || options.accountTasksUnavailable ? { actions: { execute: async (id: string) => {
                 if (id !== 'tasks.internal.list') throw new Error(`Unexpected host Action ${id}`);
                 if (accountTasksUnavailable) throw new Error('Account tasks unavailable at the host boundary');
-                return { status: 'ok', scope: { serverId: 'home', accountId: 'account' },
+                return options.accountTaskList ?? { status: 'ok', scope: { serverId: 'home', accountId: 'account' },
                     todos: options.machineUnavailable ? [{ id: 'personal', title: 'My Account task', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 }] : [],
                     undoneOrder: options.machineUnavailable ? ['personal'] : [], completedOrder: [] };
             } } as unknown as PluginServices['actions'] } : {}) },
@@ -686,6 +686,26 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             expect(readRequests).toEqual([]);
             expect(writes).toEqual([]);
         }, { machineUnavailable: true, initialTaskPage: true });
+    });
+    it.each([false, true])('projects a personal phase from the Task inventory (partial: %s)', async (partial) => {
+        const job = { id: 'job', title: 'Job', state: 'unstarted', done: false, group: true, createdAt: 1, updatedAt: 1 } as const;
+        const phase = { ...job, id: 'phase', title: 'Phase', parentId: 'job' };
+        const child = { id: 'child', title: 'Canceled child', state: 'canceled', done: true, parentId: 'phase', createdAt: 1, updatedAt: 2 } as const;
+        await withExternalTaskSource(async ({ aggregate }) => {
+            const result = TriageListEntriesResultV1Schema.parse(await aggregate.invokeAction('tasks/list-v1', {
+                v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest',
+            }, { surface: 'agent' }));
+            const observation = result.window.rows.find(row => row.entryRef.entryId === 'phase')?.observation.outcome;
+            if (observation?.kind !== 'present') throw new Error('Expected the phase in the Tasks list');
+            expect(observation.snapshot.relations?.children).toEqual(partial ? { total: 1, entries: [expect.objectContaining({ entryId: 'child' })] } : {
+                total: 1, completed: 1, entries: [expect.objectContaining({ entryId: 'child' })], complete: true,
+            });
+            expect(result.window.taskProjection?.entries.find(entry => entry.entryRef.entryId === 'phase')?.groupTask).toBe(true);
+        }, { machineUnavailable: true, initialTaskPage: true, accountTaskList: {
+            status: 'ok', scope: { serverId: 'home', accountId: 'account' }, todos: [job, phase, child],
+            undoneOrder: ['job', 'phase'], completedOrder: ['child'],
+            ...(partial ? { unavailableTasks: [{ taskId: 'unreadable', ownerAccountId: 'account', error: 'task_content_unavailable', reason: 'recipient_key_pending' }] } : {}),
+        } });
     });
     it('sends the agent task lens completion boundary only to declared task kinds through admitted scan wiring', async () => {
         await withExternalTaskSource(async ({ aggregate }) => {
