@@ -8,8 +8,10 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { writeNewSessionDraft, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { flushSessionDraft, writeNewSessionDraft, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { SESSION_DRAFT_V2_ROUTE_MUTATE, SessionDraftMutateRequestV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -125,6 +127,7 @@ const windowSize = vi.hoisted(() => ({ width: 1280, height: 900 }));
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 let homeA: string;
 let homeB: string;
+let launchDraftId: string | null;
 const initialStorage = storage.getState();
 const servedSessions = new Map<string, Session>();
 type SessionRpcRequest = { serverUrl: string | undefined; accountId: string | null; method: string; params: unknown };
@@ -331,6 +334,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         storage.setState(initialStorage, true);
         servedSessions.clear();
         pendingWrites.length = 0;
+        launchDraftId = null;
         sessionRpcRequests.length = 0;
         sessionRpcResponse = undefined;
         pendingResponse = null;
@@ -370,6 +374,15 @@ describe('PendingMessagesTranscriptBlock', () => {
                     } });
                     tryWriteServerEnabledBitInPlace(features, 'sessions.drafts', true);
                     return Response.json(features);
+                }
+                if (launchDraftId && request.home === 'a' && request.method === 'POST'
+                    && (request.path === SESSION_DRAFT_ROUTE_MUTATE || request.path === SESSION_DRAFT_V2_ROUTE_MUTATE)) {
+                    const { address, content } = SessionDraftMutateRequestV2Schema.parse(request.body);
+                    if (address.kind === 'newSession' && address.draftId === launchDraftId) {
+                        return Response.json({ status: 'updated', record: {
+                            address, content, revision: 1, createdAt: 1, updatedAt: 1,
+                        } });
+                    }
                 }
                 const targetHome = home?.homes[request.home]?.id;
                 const waitingMachine = request.home === 'a' ? waitingInputMachine : null;
@@ -2008,10 +2021,12 @@ describe('PendingMessagesTranscriptBlock', () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const { t } = await import('@/text');
         const draftId = '00000000-0000-4000-8000-000000000081';
+        launchDraftId = draftId;
         const account = await captureLazyActionAccountContext(homeA);
         const scope = account.accountLifetime.scope;
         await prepareSessionDraftPersistenceStorage();
         writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Start here' } });
+        expect(await flushSessionDraft({ scope, address: { kind: 'newSession', draftId } })).toEqual({ status: 'clean' });
         const savedDraft = getSessionDraftSnapshot(scope, { kind: 'newSession', draftId });
         const launchRow = (pendingLaunch: PendingMessage['pendingLaunch']): PendingMessage => ({
             id: 'first-turn', localId: 'first-turn', text: 'Start here', createdAt: 0, updatedAt: 0, rawRecord: {},
