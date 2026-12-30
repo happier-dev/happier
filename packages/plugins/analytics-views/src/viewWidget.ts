@@ -21,7 +21,7 @@ import type { AnalyticsViewPage } from './viewPage.js';
 import { projectDatabaseViewChartRows } from './viewSeries.js';
 import {
     addSourceObservation, databaseViewAbout, openViewNodes, unavailableViewTableRows,
-    viewTableCursor, viewTablePageInput, widgetDocument,
+    viewTableCursor, viewTablePageInput, viewTableStatement, widgetDocument,
 } from './viewTable.js';
 
 const columnKey = (index: number) => `c${index}`;
@@ -244,8 +244,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             }
         }
         if (!result) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
-        const statement = result.results.length === 1 ? result.results[0] : undefined;
-        if ('tableRevision' in value && statement?.columns.length) {
+        const statement = viewTableStatement(result.results);
+        if ('tableRevision' in value && statement) {
             const revision = AnalyticsViewRevisionV1Schema.parse(value.tableRevision);
             const cursor = viewTableCursor(statement.completeness);
             const table = {

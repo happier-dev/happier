@@ -6,7 +6,7 @@ import {
     type SavedDatabaseQueryTrustStatusV1, type SavedDatabaseQueryV1,
 } from '@happier-dev/database-protocol/v1';
 import { resolveDatabaseRequesterKindV1 } from '@happier-dev/databases/access';
-import { computeSha256HexDigest, createCanonicalJsonSigningInput, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput, isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionDefinition, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition, type PluginCollectionMutation } from '@happier-dev/plugin-sdk/collections';
 import {
@@ -16,7 +16,7 @@ import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { admitConnection, connectionActionContext } from './connectionRecords.js';
+import { admitConnection, connectionActionContext, findAdmittedConnection } from './connectionRecords.js';
 import { savedQueryParameterKeys } from './statementParameters.js';
 import type { AccountDataContext } from './accountDataContext.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
@@ -279,18 +279,21 @@ async function projectChartRevision(
     const current = revision.value;
     if (previous.parameters.length === 0 || current.parameters.length === 0) return result;
     const connectionContext = connectionActionContext(context);
-    const readEngine = (connectionRef: SavedDatabaseQueryV1['connectionRef']) =>
-        admitConnection({ kind: 'connection', ...connectionRef }, 'read', connectionContext)
-            .then(({ value }) => value?.engine, () => undefined);
     const sameConnection = previous.connectionRef.ownerAccountId === current.connectionRef.ownerAccountId
         && previous.connectionRef.connectionId === current.connectionRef.connectionId;
-    const currentEngine = readEngine(current.connectionRef);
-    const [fromEngine, toEngine] = await Promise.all([
-        sameConnection ? currentEngine : readEngine(previous.connectionRef),
-        currentEngine,
+    const currentConnection = admitConnection({ kind: 'connection', ...current.connectionRef }, 'read', connectionContext);
+    const [fromConnection, toConnection] = await Promise.all([
+        // A connection that is gone, or no longer shared, leaves the new query's defaults; a read that failed changes nothing.
+        sameConnection ? currentConnection : findAdmittedConnection({ kind: 'connection', ...previous.connectionRef }, 'read', connectionContext)
+            .catch((error: unknown) => {
+                if (isPluginError(error) && error.code === 'collection_unavailable') return undefined;
+                throw error;
+            }),
+        currentConnection,
     ]);
     context.signal.throwIfAborted();
-    // Missing connection metadata leaves the new query's defaults in place.
+    const fromEngine = fromConnection?.value?.engine;
+    const toEngine = toConnection.value?.engine;
     if (!toEngine) return result;
     const previousKeys = fromEngine ? savedQueryParameterKeys(previous.sql, fromEngine, previous.parameters.length) : [];
     const previousPositions = new Map(previousKeys.flatMap((key, index) => key === undefined ? [] : [[key, index] as const]));

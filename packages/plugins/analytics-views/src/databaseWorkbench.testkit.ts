@@ -29,7 +29,9 @@ export const definitionRead = SAVED_DATABASE_QUERY_READ_ACTION_V1;
 export const sourceRefusalCode = 'collection_unavailable';
 
 export async function createRegisteredWorkbenchFixture(
-    refs: readonly (SavedDatabaseQueryRefV1 & { definition?: Pick<SavedDatabaseQueryV1, 'sql' | 'parameters'> })[],
+    refs: readonly (SavedDatabaseQueryRefV1 & {
+        definition?: Pick<SavedDatabaseQueryV1, 'sql' | 'parameters'> & Partial<Pick<SavedDatabaseQueryV1, 'connectionRef'>>;
+    })[],
     grants: { queryViewers: readonly string[]; connectionViewers: readonly string[] },
     series?: readonly Readonly<{ period: string; total: number; visitors?: number | null }>[],
     declaresRange: boolean | 'ordinary' | 'text' = true,
@@ -64,13 +66,19 @@ export async function createRegisteredWorkbenchFixture(
             ...definition, visibility: 'private',
         }, events: [] }, { expectedRevision: 'absent' });
     }
-    await connectionRows.put({
-        ...connectionRef, engine: 'sqlite', label: 'Orders', savedSecretRef: 'opaque-orders-secret',
-        placement: 'machine', agentAccess: 'read', projectKey: 'orders',
-        originScope: { kind: 'worktree', accountId: ownerAccountId, projectKey: 'orders',
-            installationId: chosenMachine.installationId, workspace: { serverId: 'home', machineId: chosenMachine.machineId,
-                workspaceId: 'warehouse', rootPath: '/warehouse' } },
-    }, { expectedRevision: 'absent' });
+    const connections = new Map(refs.map(({ definition }) => {
+        const ref = definition?.connectionRef ?? connectionRef;
+        return [ref.connectionId, ref] as const;
+    }));
+    for (const ref of connections.values()) {
+        await connectionRows.put({
+            ...ref, engine: 'sqlite', label: 'Orders', savedSecretRef: 'opaque-orders-secret',
+            placement: 'machine', agentAccess: 'read', projectKey: 'orders',
+            originScope: { kind: 'worktree', accountId: ref.ownerAccountId, projectKey: 'orders',
+                installationId: chosenMachine.installationId, workspace: { serverId: 'home', machineId: chosenMachine.machineId,
+                    workspaceId: 'warehouse', rootPath: '/warehouse' } },
+        }, { expectedRevision: 'absent' });
+    }
 
     const directory = await mkdtemp(join(tmpdir(), 'happier-analytics-view-db-'));
     const path = join(directory, 'connection.sqlite');
@@ -88,6 +96,7 @@ export async function createRegisteredWorkbenchFixture(
     } finally { database.close(); }
 
     const withdrawnQueries = new Set<string>();
+    let failedConnectionRead: { connectionId: string; error: PluginError } | undefined;
     // The test Home attests an addressed row and its grant for this exact requester.
     function accountStorage(accountId: string): PluginAccountStorageScope {
         const queries = { ...queryRows, sharing: { ...queryRows.sharing,
@@ -99,12 +108,21 @@ export async function createRegisteredWorkbenchFixture(
                 return { ...row, ownerAccountId, access: 'view' as const };
             },
         } };
-        const connections = { ...connectionRows, sharing: { ...connectionRows.sharing,
+        const connections = { ...connectionRows,
+            async get(rowId: string) {
+                if (failedConnectionRead?.connectionId === rowId) {
+                    const { error } = failedConnectionRead;
+                    failedConnectionRead = undefined;
+                    throw error;
+                }
+                const row = await connectionRows.get(rowId);
+                return row?.value.ownerAccountId === accountId ? row : null;
+            }, sharing: { ...connectionRows.sharing,
             async get(address: { ownerAccountId: string; rowId: string }) {
-                const row = address.ownerAccountId === ownerAccountId && grants.connectionViewers.includes(accountId)
+                const row = grants.connectionViewers.includes(accountId)
                     ? await connectionRows.get(address.rowId) : undefined;
-                if (!row) throw new PluginError({ code: sourceRefusalCode });
-                return { ...row, ownerAccountId, access: 'view' as const };
+                if (!row || row.value.ownerAccountId !== address.ownerAccountId) throw new PluginError({ code: sourceRefusalCode });
+                return { ...row, ownerAccountId: address.ownerAccountId, access: 'view' as const };
             },
         } };
         return {
@@ -134,6 +152,14 @@ export async function createRegisteredWorkbenchFixture(
         kit.invokeAction(localId, input, invocation(accountId, sessionId));
     return {
         readSecretsFor,
+        failNextOwnedConnectionRead(connectionId: string, error: PluginError) {
+            failedConnectionRead = { connectionId, error };
+        },
+        async deleteConnection(connectionId: string) {
+            const row = await connectionRows.get(connectionId);
+            if (!row) throw new Error('Expected the connection to exist');
+            await connectionRows.delete(connectionId, { expectedRevision: row.revision });
+        },
         recordPeriod(period: string, total: number, visitors: number | null) {
             const writer = openSqliteDatabaseSync(path);
             try { writer.prepare('INSERT OR REPLACE INTO daily_orders VALUES (?, ?, ?)').run(period, total, visitors); }

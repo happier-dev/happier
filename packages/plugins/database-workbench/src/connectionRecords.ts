@@ -247,6 +247,13 @@ export async function listCheckoutDatabaseConnections(
 }
 
 export async function admitConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1, context: ConnectionResolution) {
+    const admitted = await findAdmittedConnection(target, access, context);
+    if (!admitted) throw new PluginError({ code: 'database_target_unavailable' });
+    return admitted;
+}
+
+/** An owned collection read can confirm absence; shared collection reads can only refuse. */
+export async function findAdmittedConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1, context: ConnectionResolution) {
     const accountId = context.requesterAccount?.accountId;
     const requester = resolveDatabaseRequesterKindV1(context);
     if (target.kind !== 'connection' || !accountId || !requester) throw new PluginError({ code: 'database_target_unavailable' });
@@ -261,7 +268,8 @@ export async function admitConnection(target: DatabaseTargetV1, access: Database
     const owned = target.ownerAccountId === accountId;
     const row = owned ? await collection.get(target.connectionId, { signal: context.signal })
         : await collection.sharing.get({ ownerAccountId: target.ownerAccountId, rowId: target.connectionId }, { signal: context.signal });
-    if (!row || row.value.ownerAccountId !== target.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
+    if (!row) return undefined;
+    if (row.value.ownerAccountId !== target.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
     const level = 'access' in row ? row.access : 'owner';
     const mayWrite = level === 'owner' || level === 'edit' || level === 'admin';
     const { facts } = connectionAccess(row.value, requester, mayWrite, context);

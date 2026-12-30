@@ -699,6 +699,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         const marketQuery = { ...savedQuery, rowId: 'orders:5', revision: 5 };
         const reorderedQuery = { ...savedQuery, rowId: 'orders:6', revision: 6 };
         const newestQuery = { ...savedQuery, rowId: 'orders:7', revision: 7 };
+        const oldConnection = { ownerAccountId: surface.accountId, connectionId: 'old-orders-db' };
         const namedParameters = (fields: readonly string[], defaults: readonly string[]) => ({
             sql: `SELECT '2026-01-01' AS period, 10 AS total, ${fields.map(field => `:${field} AS ${field}`).join(', ')}`,
             parameters: fields.map((name, index) => ({ name, defaultValue: { type: 'text' as const, value: defaults[index]! } })),
@@ -709,8 +710,10 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         };
         const workbench = await createRegisteredWorkbenchFixture([
             savedQuery, repinnedSource.savedQuery,
-            { ...marketQuery, definition: namedParameters(['market', 'segment', 'obsolete'], ['US', 'all', 'old']) },
-            { ...reorderedQuery, definition: namedParameters(['segment', 'channel', 'market'], ['all', 'web', 'US']) },
+            { ...marketQuery, definition: {
+                ...namedParameters(['market', 'segment', 'obsolete'], ['US', 'all', 'old']), connectionRef: oldConnection,
+            } },
+            { ...reorderedQuery, definition: namedParameters(['segment', 'channel', 'market'], ['all', 'web', 'DE']) },
             { ...newestQuery, definition: {
                 sql: 'SELECT :market AS market, :locale AS locale',
                 parameters: [{ name: 'market', defaultValue: { type: 'text', value: 'CA' } }, { name: 'locale' }],
@@ -993,30 +996,45 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             });
             const reopenChart = () => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId },
                 bindRequester('agent-account', 'agent-session'));
-            const renderedValues = (...values: string[]) => ({
+            const renderedQuery = (savedQuery: SavedDatabaseQueryRefV1, ...values: string[]) => ({
                 result: {
-                    ok: true, provenance: { savedQuery: reorderedQuery },
+                    ok: true, provenance: { savedQuery },
                     results: [{ rows: [{ cells: [...textValues('2026-01-01'), { type: 'integer', value: '10' }, ...textValues(...values)] }] }],
                 },
             });
+            const renderedValues = (...values: string[]) => renderedQuery(reorderedQuery, ...values);
             await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'web', 'FR'));
             await expect(repinChart(newestQuery)).rejects.toMatchObject({ code: 'database_saved_query_parameter_missing' });
             await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'web', 'FR'));
 
             await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
             await repinChart(reorderedQuery, []);
-            await expect(reopenChart()).resolves.toMatchObject(renderedValues('all', 'web', 'US'));
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('all', 'web', 'DE'));
+
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            const writesBeforeFailure = artifactWrites;
+            workbench.failNextOwnedConnectionRead(oldConnection.connectionId,
+                new PluginError({ code: 'plugin_account_storage_unavailable', retryable: true }));
+            await expect(repinChart(reorderedQuery)).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable', retryable: true });
+            expect(artifactWrites).toBe(writesBeforeFailure);
+            await expect(reopenChart()).resolves.toMatchObject(renderedQuery(marketQuery, 'FR', 'retail', 'discard me'));
+            await repinChart(reorderedQuery);
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'web', 'FR'));
 
             await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
             const writesBeforeRefusal = artifactWrites;
             grants.connectionViewers = grants.connectionViewers.filter(accountId => accountId !== surface.accountId);
-            await expect(repinChart(reorderedQuery)).rejects.toMatchObject({ code: 'database_saved_query_parameter_missing' });
+            await expect(repinChart(reorderedQuery)).rejects.toMatchObject({ code: sourceRefusalCode });
             expect(artifactWrites).toBe(writesBeforeRefusal);
-            await expect(reopenChart()).resolves.toMatchObject({
-                result: { ok: true, provenance: { savedQuery: marketQuery } },
-            });
+            await expect(reopenChart()).resolves.toMatchObject(renderedQuery(marketQuery, 'FR', 'retail', 'discard me'));
             await repinChart(reorderedQuery, textValues('retail', 'store', 'FR'));
             await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'store', 'FR'));
+
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            grants.connectionViewers = [...grants.connectionViewers, surface.accountId];
+            await workbench.deleteConnection(oldConnection.connectionId);
+            await repinChart(reorderedQuery);
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('all', 'web', 'DE'));
 
             await repinChart(marketQuery, textValues('DE', 'business', 'discard me'));
             workbench.withdrawSharedQuery(marketQuery);

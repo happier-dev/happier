@@ -36,7 +36,7 @@ import { observeAnalyticsView } from './viewObservation.js';
 import {
     consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, readPinnedAnalyticsView, updateAnalyticsView,
 } from './viewStorage.js';
-import { viewTableCursor, viewTableDemand } from './viewTable.js';
+import { viewTableCursor, viewTableDemand, viewTableStatement } from './viewTable.js';
 
 type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs' | 'chosenMachine' | 'caller'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
@@ -139,29 +139,33 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
             const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
                 && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
                     || caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
-            const pagedTable = mounted && !preview && 'revision' in view && isDatabaseQueryAnalyticsViewV1(view)
+            const pageableTable = !preview && 'revision' in view && isDatabaseQueryAnalyticsViewV1(view)
                 && view.presentation.kind === 'table' && pricing?.kind !== 'estimate';
             const cursor = page && viewTableCursor({ complete: false, reason: 'page', continuation: page.cursor });
-            if (page && (!pagedTable || !cursor)) throw new PluginError({ code: 'analytics_view_invalid' });
+            if (page && (!pageableTable || !cursor)) throw new PluginError({ code: 'analytics_view_invalid' });
             if (!isDatabaseQueryAnalyticsViewV1(view)) {
                 if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
                 if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
                 return projectReadResult(await readProductAnalyticsChart(view, context, range, mounted));
             }
             const chartRange = range && view.presentation.kind === 'chart';
-            const demand = pagedTable ? viewTableDemand({
-                binding: { artifactId: input.artifactId, ...(range ? { range } : {}), ...(parameters ? { parameters } : {}) },
-                revision: view.revision, title: view.title, observedAtMs: context.invokedAtMs,
-                sourceRevision: view.source.savedQuery.revision,
-                detailPage: caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID,
-            }) : undefined;
+            const continuationDemand = cursor?.kind === 'rerun' ? cursor.demand : undefined;
+            const demand = mounted && pageableTable ? {
+                ...viewTableDemand({
+                    binding: { artifactId: input.artifactId, ...(range ? { range } : {}), ...(parameters ? { parameters } : {}) },
+                    revision: view.revision, title: view.title, observedAtMs: context.invokedAtMs,
+                    sourceRevision: view.source.savedQuery.revision,
+                    detailPage: caller.contribution.id === ANALYTICS_VIEW_DETAIL_RESOURCE_ID,
+                }),
+                ...(continuationDemand ? { window: continuationDemand.window } : {}),
+            } : continuationDemand;
             const sourcePricing = cursor?.kind === 'provider' ? cursor.request : pricing;
             const operand: DatabaseStatementReadSavedQueryInputV1 = {
                 operation: 'statement.run', mode: 'read',
                 savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
                 ...(range ? { range: chartRange ? { ...range, binding: 'if-declared' } : range } : {}),
                 ...(sourcePricing === undefined ? {} : { pricing: sourcePricing }),
-                ...(demand ? { demand: { ...demand, ...(cursor?.kind === 'rerun' ? { window: cursor.demand.window } : {}) } } : {}),
+                ...(demand ? { demand } : {}),
             };
             const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
             if (isPluginActionApprovalRequestCreated(output)) return projectReadResult(output);
@@ -202,9 +206,11 @@ function createOrdinaryReadAction(queryReadAction: PluginContributionRef): Ordin
                     ...(result.cost === undefined ? {} : { sourceCost: result.cost }),
                 });
             }
+            const tableRevision = pageableTable && (mounted || viewTableCursor(viewTableStatement(result.results)?.completeness))
+                ? view.revision : undefined;
             return projectReadResult({
                 ...data, result,
-                ...(pagedTable ? { tableRevision: view.revision } : {}),
+                ...(tableRevision === undefined ? {} : { tableRevision }),
                 ...(view.presentation.kind === 'chart' ? {
                     chartSeries: view.presentation.series,
                     ...chartAccess,

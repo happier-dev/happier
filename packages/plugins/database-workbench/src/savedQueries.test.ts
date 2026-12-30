@@ -318,7 +318,11 @@ describe('saved database query read Action', () => {
         const account: PluginAccountStorageScope = {
             get kv(): never { throw new Error('Expected requester-bound Collections'); },
             collection(declared) {
-                if (Object.is(declared, databaseConnections)) return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, connections);
+                if (Object.is(declared, databaseConnections)) {
+                    return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, { ...connections, sharing: {
+                        ...connections.sharing, async get() { throw new PluginError({ code: 'collection_unavailable' }); },
+                    } });
+                }
                 return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, queries);
             },
         };
@@ -355,6 +359,12 @@ describe('saved database query read Action', () => {
 
             await connections.delete(sqlite.connectionId, { expectedRevision: sqliteRow.revision });
             expect(await reopen(comparison)).toMatchObject({ parameters: toDefaults, chartParameterSources: [null, null] });
+
+            // A colleague's connection that is no longer shared answers a refusal, never an absence.
+            const colleague = { ownerAccountId: 'colleague', connectionId: 'their-sales' };
+            const theirs = await save({ label: 'Their sales', connectionRef: colleague, sql: fromSql, parameters: fromDefaults });
+            expect(await reopen({ chartParametersFrom: theirs, chartParametersTo: to }))
+                .toMatchObject({ parameters: toDefaults, chartParameterSources: [null, null] });
         } finally {
             await kit.dispose();
         }

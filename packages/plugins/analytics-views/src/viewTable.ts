@@ -1,4 +1,4 @@
-import { measureDatabaseStatementTableJson, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import { measureDatabaseStatementTableJson, type DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1,
@@ -12,7 +12,7 @@ import type { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 
 type Binding = ReturnType<typeof AnalyticsViewWidgetInputV1Schema.parse>;
 type Revision = { headerVersion: number; bodyVersion: number };
-type Completeness = NonNullable<Extract<DatabaseOperationResultV1, { ok: true; operation: 'statement.run' }>['completeness']>;
+type Completeness = DatabaseStatementResultV1['completeness'];
 
 export function widgetDocument(children: PluginUiDeclarativeNodeV2[]): {
     version: 1; root: { kind: 'stack'; gap: 'medium'; children: PluginUiDeclarativeNodeV2[] };
@@ -54,6 +54,11 @@ export function databaseViewAbout(trustStatus?: string): PluginUiDeclarativeNode
 }
 
 export const unavailableViewTableRows = { kind: 'text', text: 'Some results are unavailable.' } as const;
+
+export function viewTableStatement(results: readonly DatabaseStatementResultV1[]) {
+    const statement = results.length === 1 ? results[0] : undefined;
+    return statement?.columns.length ? statement : undefined;
+}
 
 export function viewTableCursor(completeness: Completeness | undefined) {
     const cursor = completeness?.complete === false ? completeness.continuation : undefined;
