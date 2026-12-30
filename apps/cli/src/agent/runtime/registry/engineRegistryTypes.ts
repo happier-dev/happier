@@ -151,6 +151,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'updateAgentState'
         | 'enqueueAgentMessageCommitted'
     > & Partial<Pick<ApiSessionClient,
+        | 'ownAccountId'
         | 'getProjectKey'
         | 'getServerBinding'
         | 'getProjectKey'

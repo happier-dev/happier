@@ -11219,8 +11219,8 @@ export async function startDaemonSessionControlRuntime(
           await tracked.requesterSessionRuntimeContext?.bootstrap.verifyRuntimeMachineAdmissionCurrent?.(signal) ?? false,
         // Same daemon-initiated Stop as the Machine guard: physical end is daemon-owned and the
         // Stop borrows the requester's metadata authority itself only while it still resolves.
-        stopSession: async (tracked, lifecycleStateReason) => await stopSession(tracked.happySessionId!, {
-          lifecycleStateReason, expectedTrackedRunner: {
+        stopSession: async (tracked, stop) => await stopSession(tracked.happySessionId!, {
+          ...stop, expectedTrackedRunner: {
             tracked, sessionRunnerPid: tracked.sessionRunnerPid, processStartTimeMs: tracked.processStartTimeMs,
             processCommandHash: tracked.processCommandHash,
           } }),

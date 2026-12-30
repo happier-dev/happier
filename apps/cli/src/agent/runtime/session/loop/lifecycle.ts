@@ -1599,14 +1599,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   let runnerTerminationWork: Promise<void> | null = null;
   let runtimeDisposeReason: RuntimeTurnDisposeReason = 'runtime_recovery';
   let runtimeDisposePromise: Promise<void> | null = null;
-  const disposeRuntimeOnce = (reason: RuntimeTurnDisposeReason): Promise<void> => {
+  const disposeRuntimeOnce = (reason: RuntimeTurnDisposeReason, endOpenRuns = false): Promise<void> => {
     runtimeDisposePromise ??= (async () => {
       // Physical runner retirement owns every child Run in this generation.
       // Start child cleanup before native or transport cleanup can suspend it.
       // A mode handoff/recovery retains the Session's independent child work.
       const outcomes = await Promise.allSettled([
         ...(reason === 'host_shutdown' || reason === 'session_closed'
-          ? [Promise.resolve().then(() => params.session.disposeExecutionRuns(reason))]
+          ? [Promise.resolve().then(() => endOpenRuns ? params.session.disposeExecutionRuns('session_closed', true) : params.session.disposeExecutionRuns(reason))]
           : []),
         Promise.resolve().then(() => runtimeForPromptLoop.resetOrDisposeRuntime(reason)),
       ]);
@@ -1986,6 +1986,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const cleanProcessExit = outcome.exitCode === 0 && !runtimeEndedWithoutCleanExit;
       const work = (() => {
         const stoppedByPerson = event.kind === 'signal' && (event.stoppedByPerson || params.session.wasStoppedByPerson?.());
+        const endOpenRuns = event.kind === 'signal' && (event.endOpenRuns || params.session.shouldEndOpenRunsOnStop?.());
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
         const stoppedTurnId = activeRuntimeTranscriptTurnId;
         const stoppedAt = Date.now();
@@ -2025,7 +2026,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               await cancellation.completed;
             },
             disposeRuntime: reason => {
-              runtimeRelease = disposeRuntimeOnce(reason);
+              runtimeRelease = disposeRuntimeOnce(reason, endOpenRuns);
               return runtimeRelease;
             },
             reason: runtimeDisposeReason,

@@ -1383,7 +1383,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
 
       holdPeer = true;
       let outcome: unknown;
-      const ending = added.session.end(undefined, undefined, stop.signal).then(result => { outcome = result; });
+      const ending = added.session.end(undefined, stop.signal).then(result => { outcome = result; });
       await admissionPending.promise;
       stop.abort();
       await vi.waitFor(() => expect(outcome).toEqual({ status: 'host_unavailable' }));

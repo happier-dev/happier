@@ -23,6 +23,8 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+import { buildExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { buildHostCallerSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
@@ -608,10 +610,22 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     enqueueSessionPendingByMachineOnSocket({ socket: machineSocket, machineId,
                         readInstallation: () => null, request, ...(options ? { options } : {}) });
             })() : undefined;
-            async function connectClient(transportSocket: typeof socket) {
+            async function connectClient(transportSocket: typeof socket, readPendingRunTargets = false) {
                 const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+                let pendingExecutionRunIds: readonly string[] | undefined;
+                if (readPendingRunTargets) {
+                    const rawSession = await fetchSessionById({ token, sessionId, reason: 'manual-recovery' });
+                    if (!rawSession || birthSession?.encryptionMode !== 'e2ee') throw new Error('Expected an encrypted Session for attach');
+                    const attach = await buildExistingSessionAttachContext({
+                        rawSession, credentials: null, restrictedRuntimeAdmission: true,
+                        sessionCrypto: { encryptionKey: birthSession.encryptionKey, encryptionVariant: birthSession.encryptionVariant },
+                    });
+                    if (!attach.ok) throw new Error(`Session attach refused: ${attach.reason}`);
+                    pendingExecutionRunIds = attach.attachPayload.snapshot?.pendingExecutionRunIds;
+                }
                 const client = new ApiSessionClient(token, { ...(birthSession ?? createPlainSessionFixture({ id: sessionId, metadata })),
-                    pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion }, {
+                    pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion,
+                    ...(pendingExecutionRunIds ? { pendingExecutionRunIds } : {}) }, {
                     localMachineId: machineId, durableMutationDeliveryInitiallyActive: false,
                     transformSessionInputBeforeCommit: options.transformSessionInputBeforeCommit,
                     metadataAuthority: { kind: 'owner', credentials: machineCredentials },
@@ -645,9 +659,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                         socket: socket as unknown as Parameters<typeof materializeNextPendingQueueV2Message>[0]['socket'],
                         deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
                 },
-                async restartPublisher({ retireBeforeDispatch, lostConnection, beforeReplacement }: {
+                async restartPublisher({ retireBeforeDispatch, lostConnection, readPendingRunTargets, beforeReplacement }: {
                     retireBeforeDispatch: boolean;
                     lostConnection?: boolean;
+                    readPendingRunTargets?: boolean;
                     beforeReplacement?: () => Promise<void>;
                 }) {
                     const priorClient = client;
@@ -656,7 +671,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                     if (retireBeforeDispatch) await priorClient.close();
                     await beforeReplacement?.();
                     socket = connectSocket(await registerPublisher(sessionId));
-                    client = await connectClient(socket);
+                    client = await connectClient(socket, readPendingRunTargets);
                     if (!retireBeforeDispatch) await priorClient.close();
                 },
                 async requestCloudObservationWithoutRunner() {

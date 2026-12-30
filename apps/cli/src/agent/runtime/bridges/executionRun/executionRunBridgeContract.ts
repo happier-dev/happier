@@ -199,7 +199,7 @@ export interface ExecutionRunHostBridgeContract {
   ): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
   stop(runId: string, admittedRun?: ExecutionRunState): ReturnType<typeof stopExecutionRun>;
   cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
-  dispose?(reason?: ExecutionRunHostDisposeReason): Promise<void>;
+  dispose?(reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void>;
   respondToPermissionRequest(
     runId: string,
     params: Readonly<{

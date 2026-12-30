@@ -193,7 +193,7 @@ export type LocalSessionRpcTarget = Readonly<{
   runnerRestartAdmission?: (request: unknown, signal: AbortSignal) => Promise<unknown>;
   readContentContext?: () => SessionStoredContentCryptoContext | null;
   /** Keeps why the daemon's following signal ends this Session; it starts nothing. */
-  keepStopReason?: (reason: SessionLifecycleStateReason | null, stoppedByPerson: boolean) => void;
+  keepStopReason?: (stop: SessionHostStopOptions) => void;
   publishIdleStopNotice?: (request: SessionGuardNoticeRequestV1) => Promise<boolean>;
   /**
    * False when this runtime writes the Session's transcript but its Session RPC must keep the
@@ -547,8 +547,8 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     return;
   }
   if (request.url === STOP_REASON_PATH) {
-    const { sessionId, reason, stoppedByPerson } = (body && typeof body === 'object' ? body : {}) as {
-      sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown };
+    const { sessionId, reason, stoppedByPerson, endOpenRuns } = (body && typeof body === 'object' ? body : {}) as {
+      sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown };
     const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
     if (!registered?.target.keepStopReason) {
       reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
@@ -559,11 +559,15 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     const parsed = SessionLifecycleStateReasonSchema.safeParse(reason);
-    if (!parsed.success && stoppedByPerson !== true) {
+    if (!parsed.success && stoppedByPerson !== true && endOpenRuns !== true) {
       reply(response, 400, { error: 'Invalid stop reason', errorCode: 'RPC_FORBIDDEN' });
       return;
     }
-    registered.target.keepStopReason(parsed.success ? parsed.data : null, stoppedByPerson === true);
+    registered.target.keepStopReason({
+      ...(parsed.success ? { lifecycleStateReason: parsed.data } : {}),
+      ...(stoppedByPerson === true ? { stoppedByPerson: true } : {}),
+      ...(endOpenRuns === true ? { endOpenRuns: true } : {}),
+    });
     reply(response, 200, { ok: true });
     return;
   }
@@ -1042,13 +1046,13 @@ export async function handOverLocalSessionStopReason(input: Readonly<{
   sessionId: string;
   expectedHostPid: number;
   reason?: SessionLifecycleStateReason;
-  stoppedByPerson?: true;
   signal: AbortSignal;
-}>): Promise<boolean> {
+}> & Omit<SessionHostStopOptions, 'lifecycleStateReason'>): Promise<boolean> {
   const descriptor = readDescriptor(input.sessionId);
   if (!descriptor || descriptor.pid !== input.expectedHostPid) return false;
   const response = await postJson(descriptor, STOP_REASON_PATH,
-    { sessionId: input.sessionId, reason: input.reason, stoppedByPerson: input.stoppedByPerson }, input.signal).catch(() => null);
+    { sessionId: input.sessionId, reason: input.reason, stoppedByPerson: input.stoppedByPerson, endOpenRuns: input.endOpenRuns },
+    input.signal).catch(() => null);
   return response?.status === 200;
 }
 
@@ -1269,6 +1273,14 @@ export class SessionHostClosingError extends Error {
   readonly code = SESSION_HOST_CLOSING;
 }
 
+export type SessionHostStopOptions = Readonly<{
+  lifecycleStateReason?: SessionLifecycleStateReason;
+  /** A person requested the stop and the Session reports that its answer was stopped. */
+  stoppedByPerson?: true;
+  /** Settle this Session's open Runs instead of releasing them for another host. */
+  endOpenRuns?: true;
+}>;
+
 export type LocalSessionHostEndResult = Readonly<{
   status: 'termination_requested' | 'not_hosted' | 'termination_unavailable' | 'peer_refused' | 'host_unavailable';
 }>;
@@ -1282,7 +1294,7 @@ export type LocalSessionHostAdmission = Readonly<{
   holdHomeFeatures?(serverId: string, signal: AbortSignal): (features: FeaturesResponse | null) => void;
   holdAccountCurrentness?(scope: SessionHostAccountCurrentnessScope, signal: AbortSignal): AccountCurrentnessListener;
   /** Ask one hosted Session to end, distinguishing absence from unavailable termination. */
-  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult;
+  endSession(trackingKey: string, stop?: SessionHostStopOptions): LocalSessionHostEndResult;
   /** This running Session's end (same result as its add), or null when this host does not run it. */
   watchSession(trackingKey: string): Promise<SessionHostCommandEnd> | null;
   /** This running Session's current live work (unparsed), or null when it has none to report. */
@@ -1459,10 +1471,14 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   const trackingKey = (body as { trackingKey?: unknown } | null)?.trackingKey;
   if (request.url === HOST_END_PATH) {
     // Only this host's daemon reaches here; the reason it names rides on the Session's exit write.
-    const told = body as { lifecycleStateReason?: unknown; stoppedByPerson?: unknown } | null;
+    const told = body as { lifecycleStateReason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown } | null;
     const reason = SessionLifecycleStateReasonSchema.safeParse(told?.lifecycleStateReason);
     reply(response, 200, typeof trackingKey === 'string'
-      ? host.endSession(trackingKey, reason.success ? reason.data : undefined, told?.stoppedByPerson === true ? true : undefined)
+      ? host.endSession(trackingKey, {
+        ...(reason.success ? { lifecycleStateReason: reason.data } : {}),
+        ...(told?.stoppedByPerson === true ? { stoppedByPerson: true } : {}),
+        ...(told?.endOpenRuns === true ? { endOpenRuns: true } : {}),
+      })
       : { status: 'not_hosted' });
     return;
   }
@@ -1812,11 +1828,14 @@ export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: '
 }
 
 /** Ask the session host to end one Session, retaining its refusal or transport outcome. */
-export async function endLocalSessionHostSession(input: Readonly<{ hostPid: number; trackingKey: string;
-  lifecycleStateReason?: SessionLifecycleStateReason; stoppedByPerson?: true; signal?: AbortSignal }>): Promise<LocalSessionHostEndResult> {
-  const result = await callLocalSessionHost(input.hostPid, HOST_END_PATH, { trackingKey: input.trackingKey,
-    ...(input.lifecycleStateReason ? { lifecycleStateReason: input.lifecycleStateReason } : {}),
-    ...(input.stoppedByPerson ? { stoppedByPerson: true } : {}) }, input.signal);
+export async function endLocalSessionHostSession(
+  { hostPid, trackingKey, signal, ...stop }: SessionHostStopOptions & Readonly<{
+    hostPid: number;
+    trackingKey: string;
+    signal?: AbortSignal;
+  }>,
+): Promise<LocalSessionHostEndResult> {
+  const result = await callLocalSessionHost(hostPid, HOST_END_PATH, { trackingKey, ...stop }, signal);
   if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
   const status = result?.status;
   if (status === 'termination_requested' || status === 'not_hosted' || status === 'termination_unavailable') return { status };

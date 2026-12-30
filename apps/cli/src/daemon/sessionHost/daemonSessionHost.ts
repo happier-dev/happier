@@ -1,6 +1,5 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { publishLocalSessionHostHomeFeatures } from '@/session/transport/rpc/localSessionRpcChannel';
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
@@ -29,6 +28,7 @@ import {
   type LocalSessionHostEndResult,
   type LocalSessionHostSession,
   type SessionHostCommandEnd,
+  type SessionHostStopOptions,
   type SessionHostAddRequest,
 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { configuration } from '@/configuration';
@@ -70,7 +70,7 @@ export type HostedSessionHandle = Readonly<{
   /** Physical host absence observed by the daemon's process census. */
   reportHostMissing(): void;
   /** Signal only this command. A request is not an observed exit. */
-  end(lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true, signal?: AbortSignal): Promise<LocalSessionHostEndResult>;
+  end(stop?: SessionHostStopOptions, signal?: AbortSignal): Promise<LocalSessionHostEndResult>;
 }>;
 
 export type HostedSessionEnd = Omit<SessionHostCommandEnd, 'exitCode'> & Readonly<{
@@ -319,7 +319,7 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
       if (handingOver) return await waitForStop(end.promise, signal) !== undefined;
       return reportedCommandEnd || hostExit !== undefined;
     },
-    end: async (lifecycleStateReason, stoppedByPerson, stopSignal): Promise<LocalSessionHostEndResult> => {
+    end: async (stop, stopSignal): Promise<LocalSessionHostEndResult> => {
       if (hostExit !== undefined || (!active && !host.isRunning())) return { status: 'host_unavailable' };
       if (await endHostWithoutEndpoint(host)) {
         reportedCommandEnd = true;
@@ -335,8 +335,7 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
         if (refusal.admissionFailure?.code === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
         return { status: refusal.notHosted ? 'not_hosted' : 'termination_unavailable' };
       }
-      const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey, signal,
-        ...(lifecycleStateReason ? { lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}) });
+      const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey, signal, ...stop });
       if (result.status !== 'termination_requested') {
         logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
       }

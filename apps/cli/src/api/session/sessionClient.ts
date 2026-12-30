@@ -230,7 +230,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
-import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
+import { registerLocalSessionRpcTarget, type SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { hasStoredSessionCredentialProvenance, readPublishedDaemonProcessBirth } from '@/persistence';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -807,8 +807,7 @@ export class ApiSessionClient extends EventEmitter {
     private presenceStopped = false;
     private closed = false;
     /** Why the daemon is about to stop this runner, as it said just before its signal. */
-    private stopReason: SessionLifecycleStateReason | null = null;
-    private stoppedByPerson = false;
+    private localStop: SessionHostStopOptions = {};
     private localSessionRpcRetirement: Promise<(() => Promise<void>) | null> | null = null;
     /** Secrets the daemon served this Session's Agent (request-auth), held until the Session closes. */
     private readonly servedSecretReleases: Array<() => void> = [];
@@ -2450,7 +2449,7 @@ export class ApiSessionClient extends EventEmitter {
             ...(this.metadataAuthorityKind === 'owner' ? {
                 readContentContext: () => this.closed ? null : this.getStoredContentEncryptionContext(),
             } : {}),
-            keepStopReason: (reason, stoppedByPerson) => { this.stopReason = reason; this.stoppedByPerson = stoppedByPerson; },
+            keepStopReason: (stop) => { this.localStop = stop; },
             publishIdleStopNotice: bindToHostedSessionScope(async notice => {
                 if (this.closed) return false;
                 const result = await this.runSessionRequest(() => this.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GUARD_NOTICE, notice));
@@ -3416,11 +3415,15 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     getStopReason(): SessionLifecycleStateReason | null {
-        return this.stopReason;
+        return this.localStop.lifecycleStateReason ?? null;
     }
 
     wasStoppedByPerson(): boolean {
-        return this.stoppedByPerson;
+        return this.localStop.stoppedByPerson === true;
+    }
+
+    shouldEndOpenRunsOnStop(): boolean {
+        return this.localStop.endOpenRuns === true;
     }
 
     hasOwnerMetadataAuthority(): boolean {
@@ -6882,8 +6885,8 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    async disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void> {
-        await this.sessionHandlersRegistration.disposeExecutionRuns(reason);
+    async disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void> {
+        await this.sessionHandlersRegistration.disposeExecutionRuns(reason, endOpenRuns);
     }
 
     /**

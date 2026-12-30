@@ -1121,7 +1121,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
         readTrustedCaller: async () => trusted.birth,
         readLiveWork: async () => ({ session: 'settled', input: 'active' }),
-        keepStopReason: (...told) => { stopReasons.push(told); },
+        keepStopReason: (told) => { stopReasons.push(told); },
         registerTranscriptSecrets: bindToHostedSessionScope((values: readonly string[]) => {
           for (const value of values) registerSessionTranscriptSecret(value);
         }) });
@@ -1139,7 +1139,9 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(await handOverLocalSessionStopReason({ ...stop, sessionId: 'sess-not-hosted', expectedHostPid: process.pid })).toBe(false);
       expect(await handOverLocalSessionStopReason({ sessionId: SESSION, stoppedByPerson: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
       expect(await handOverLocalSessionStopReason({ sessionId: SESSION, signal: stop.signal, expectedHostPid: process.pid })).toBe(false);
-      expect(stopReasons).toEqual([['machine_access_withdrawn', false], [null, true]]);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, endOpenRuns: true, signal: stop.signal, expectedHostPid: process.pid + 1 })).toBe(false);
+      expect(await handOverLocalSessionStopReason({ sessionId: SESSION, endOpenRuns: true, signal: stop.signal, expectedHostPid: process.pid })).toBe(true);
+      expect(stopReasons).toEqual([{ lifecycleStateReason: 'machine_access_withdrawn' }, { stoppedByPerson: true }, { endOpenRuns: true }]);
       // Its ordinary Session RPC stays on the server admission.
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST);
       expect(relay.calls).toBe(1);

@@ -296,7 +296,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
         const request = () => {
           if (!hostedStartupEndRequest) {
             const signal = AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs);
-            hostedStartupEndRequest = { outcome: hosted.end(undefined, undefined, signal), signal };
+            hostedStartupEndRequest = { outcome: hosted.end(undefined, signal), signal };
           }
           issuedRequest = hostedStartupEndRequest;
           return issuedRequest.outcome;

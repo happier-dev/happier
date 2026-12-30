@@ -96,10 +96,11 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
-import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, releaseRetainedExecutionRunHost, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunBrokerAuthority';
 import { restartSessionRunnerOnCurrentRuntime } from '@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { requestConnectedServiceSessionRestartSignal } from '@/daemon/connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal';
 import type { TrackedSession } from '@/daemon/types';
 import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
@@ -345,6 +346,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
         connectedServices: null }),
       session: parentSession ?? {
         sessionId,
+        ownAccountId: runtimeAccountId ?? 'account-1',
         getMetadataSnapshot: () => metadata,
         updateMetadata: vi.fn(),
         updateAgentState: vi.fn(),
@@ -450,14 +452,96 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.blockExecutionRunPendingDelivery.mock.calls).toEqual([['run-1', 'never-taken']]);
   });
 
+  it('ends a retained Run before the replacement host has loaded it, without ending other Runs', async () => {
+    const { manager, runs } = createHarness();
+    const resting = runState({ admittedAccountId: 'account-1' });
+    const colleague = runState({ runId: 'colleague-run', admittedAccountId: 'colleague' });
+    const anotherSession = runState({ runId: 'another-session-run', sessionId: 'session-2', admittedAccountId: 'account-1' });
+    await Promise.all([resting, colleague, anotherSession].map(releaseRetainedExecutionRunHost));
+    runs.set(colleague.runId, colleague);
+    expect(runs.has(resting.runId)).toBe(false);
+
+    await manager.dispose('session_closed', true);
+
+    expect(await readRetainedExecutionRunRecords()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ state: expect.objectContaining({ runId: resting.runId, status: 'cancelled' }) }),
+      expect.objectContaining({ state: expect.objectContaining({ runId: colleague.runId, status: 'running' }) }),
+      expect.objectContaining({ state: expect.objectContaining({ runId: anotherSession.runId, status: 'running' }) }),
+    ]));
+  });
+
+  it('returns input queued for an ended Run while its encrypted Session had no publisher', async () => {
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const session = await home.createSession('', {
+        enqueueImmediately: false, pairedTerminal: true, executionRunPending: true, encrypted: true,
+      });
+      const { sessionId } = session;
+      let unsubscribe: (() => void) | undefined;
+      try {
+        const original = createHarness(false, false, undefined, sessionId, session.client);
+        const occurrenceId = 'resting-occurrence';
+        const turnId = 'finished-turn';
+        const result = { kind: 'text', value: 'The previous answer' } as const;
+        const run = runState({ sessionId, admittedAccountId: session.client.ownAccountId, launch: { cwd: directory }, turnInFlight: false,
+          inputTurns: { occurrenceId, last: { turnId, state: 'completed', inputIds: ['finished-input'], result } },
+          publishedTurn: { occurrenceId, turnId, status: 'succeeded' },
+          latestToolResult: result.value,
+        });
+        original.runs.set(run.runId, run);
+        await retainExecutionRunState(run);
+        const waitingId = 'input-before-stop';
+        const waitingText = 'This was already waiting';
+        await session.enqueueSharedInput(waitingText, { runId: run.runId, localId: waitingId });
+        await original.manager.dispose('session_closed', true);
+        expect(original.manager.getPublic(run.runId)).toMatchObject({
+          status: 'cancelled', inputTurns: { last: { turnId, state: 'completed', result } },
+        });
+        expect(await session.readPending()).toEqual([expect.objectContaining({ localId: waitingId,
+          deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' })]);
+
+        const localId = 'input-between-publishers';
+        const text = 'The sender keeps these words';
+        await session.restartPublisher({
+          retireBeforeDispatch: true,
+          readPendingRunTargets: true,
+          beforeReplacement: async () => {
+            await session.enqueueSharedInput(text, { runId: run.runId, localId });
+            expect(await session.readPending()).toEqual(expect.arrayContaining([
+              expect.objectContaining({ localId, status: 'queued', deliveryState: null }),
+            ]));
+          },
+        });
+
+        const replacement = createHarness(false, false, undefined, sessionId, session.client);
+        unsubscribe = session.client.subscribeExecutionRunPendingTarget(
+          runId => replacement.manager.reconcilePendingExecutionRunTarget(runId));
+        await vi.waitFor(async () => {
+          const pending = await session.readPending();
+          expect(pending).toHaveLength(2);
+          for (const [id, originalText] of [[waitingId, waitingText], [localId, text]]) {
+            const row = pending.find(entry => entry.localId === id);
+            expect(row).toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
+            expect(session.openTranscriptContent(row!.content)).toMatchObject({ content: { text: originalText } });
+          }
+        });
+        expect(nativeOpen).not.toHaveBeenCalled();
+      } finally {
+        unsubscribe?.();
+        await session.close();
+      }
+    } finally { await home.close(); }
+  }, 120_000);
+
   it.each([
     { ending: 'person-stop', status: 'cancelled' },
     { ending: 'person-stop-signal', status: 'cancelled' },
+    { ending: 'end-open-runs', status: 'cancelled' },
     { ending: 'idle-exit', status: 'failed' },
     { ending: 'host-signal', status: 'failed' },
   ] as const)('settles a working child Run on $ending as $status', async ({ ending, status }) => {
-    const { manager, runs } = createHarness();
-    runs.set('run-1', runState({}));
+    const { manager, runs, blockExecutionRunPendingDelivery } = createHarness();
+    runs.set('run-1', runState({ admittedAccountId: 'account-1' }));
     const base = createLifecycleParams();
     const session = Object.assign(base.session, {
       wasStoppedByPerson: () => ending === 'person-stop-signal',
@@ -482,10 +566,16 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       if (!stop || !termination) throw new Error('Expected the runner Stop controls');
       if (ending === 'person-stop') await stop();
       else {
-        termination.requestTermination(ending === 'idle-exit' ? { kind: 'exit', code: 0 } : { kind: 'signal', signal: 'SIGTERM' });
+        termination.requestTermination(ending === 'idle-exit' ? { kind: 'exit', code: 0 } : { kind: 'signal', signal: 'SIGTERM',
+          ...(ending === 'end-open-runs' ? { endOpenRuns: true as const } : {}) });
         await termination.whenTerminated;
       }
       expect(manager.getPublic('run-1')).toMatchObject({ status });
+      if (ending === 'end-open-runs') {
+        await vi.waitFor(() => expect(blockExecutionRunPendingDelivery).toHaveBeenCalledWith('run-1', 'queued-1'));
+        expect(base.session.settleExplicitStopTurn).not.toHaveBeenCalled();
+        expect(base.runtime.resetOrDisposeRuntime).toHaveBeenCalledWith('host_shutdown');
+      }
       if (status === 'failed') {
         expect(manager.getPublic('run-1')?.error?.code).toBe('execution_run_host_lost');
       } else {
@@ -2642,6 +2732,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       // The daemon signals a real runner lifecycle, whose process boundary is
       // in-process here. A non-replying Home publisher is the network boundary.
       const processEvents = new EventEmitter();
+      let terminateRunner!: () => void;
       let runnerReady!: () => void;
       const ready = new Promise<void>(resolve => { runnerReady = resolve; });
       let runnerExited!: () => void;
@@ -2652,7 +2743,11 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const disposed = new Promise<void>(resolve => { childrenDisposed = resolve; });
       const base = createLifecycleParams();
       const session = Object.assign(base.session, {
-        disposeExecutionRuns: async () => { await original.manager.dispose(); childrenDisposed(); },
+        disposeExecutionRuns: async (reason: Parameters<typeof original.manager.dispose>[0]) => {
+          expect(reason).toBe('host_shutdown');
+          await original.manager.dispose(reason);
+          childrenDisposed();
+        },
       });
       const running = runSessionLoopLifecycle({ ...base, session,
         runtimeDirectory: directory,
@@ -2661,6 +2756,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           registerRunnerTerminationHandlersFn: input => {
             const handlers = registerRunnerTerminationHandlers({ ...input, process: processEvents,
               sessionExitReport: null, exit: () => { runnerExited(); releaseLoop(); } });
+            terminateRunner = () => handlers.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
             runnerReady();
             return handlers;
           },
@@ -2671,13 +2767,11 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         processCommand: '/runtime/cli-dev/versions/0.3.0/package-dist/index.mjs claude --happy-starting-mode remote --started-by daemon',
         spawnOptions: { directory, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, resume: 'parent-native-thread' },
       };
-      const realKill = process.kill.bind(process);
-      const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-        if (pid !== tracked.pid) return realKill(pid, signal);
-        expect(signal).toBe('SIGTERM');
-        processEvents.emit('SIGTERM');
-        return true;
+      const end = vi.fn(async () => {
+        terminateRunner();
+        return { status: 'termination_requested' } as const;
       });
+      tracked.hostedSession = hostedSessionFixture({ end });
       try {
         await ready;
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -2689,10 +2783,11 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
             deferral: { kind: 'none' }, restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
             isProcessSafeToSignal: async () => true,
             requestSignal: request => requestConnectedServiceSessionRestartSignal({ pid: tracked.pid, delayMs: 0,
-              shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure,
+              hostedSession: tracked.hostedSession, shouldSignal: request.shouldSignal, onSignalFailure: request.onSignalFailure,
               onProcessAlreadyMissing: request.onProcessAlreadyMissing }),
           }),
         })).toMatchObject({ ok: true, status: 'restarted' });
+        expect(end.mock.calls).toEqual([[]]);
         const publicationBlocked = await Promise.race([publishing.then(() => true), disposed.then(() => false)]);
         // Exercise the runner's own existing termination budget only when the
         // network stalls disposal. Do not invent another completion timeout.
@@ -2709,7 +2804,6 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         vi.useRealTimers();
         releasePublication();
         releaseLoop();
-        kill.mockRestore();
         await original.manager.dispose();
         await running;
       }

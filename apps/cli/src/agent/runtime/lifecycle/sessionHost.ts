@@ -1,4 +1,3 @@
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AsyncResource } from 'node:async_hooks';
 import type { EventEmitter } from 'node:events';
 
@@ -13,6 +12,7 @@ import {
   type SessionHostCommandEnd,
   type SessionHostLaunchRecordV1,
   type LocalSessionHostEndResult,
+  type SessionHostStopOptions,
 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { projectSessionLiveWorkItems, readSessionLiveWorkEligibility } from '@/agent/runtime/session/input/sessionLiveWorkEligibility';
 import { shareAccountUpdatesInThisProcess } from '@/api/session/accountUpdatesSocketSharing';
@@ -29,7 +29,7 @@ export { SESSION_HOST_READY_LINE } from '@/session/transport/rpc/localSessionRpc
 export type SessionHost = Readonly<{
   /** Same contract as the daemon's add call: resolves with the Session's exit code when it ends. */
   addSession(request: SessionHostAddRequest): Promise<SessionHostCommandEnd>;
-  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult;
+  endSession(trackingKey: string, stop?: SessionHostStopOptions): LocalSessionHostEndResult;
   /** This running Session's end, for a daemon that re-observes it after a restart. */
   watchSession(trackingKey: string): Promise<SessionHostCommandEnd> | null;
   /** Hand every Session to a newer host (see `LocalSessionHostAdmission.handOver`). */
@@ -279,11 +279,10 @@ export async function startSessionHost(params: Readonly<{
     });
     return session.ended;
   };
-  const endSession = (trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult => {
+  const endSession = (trackingKey: string, stop?: SessionHostStopOptions): LocalSessionHostEndResult => {
     const scope = sessions.get(trackingKey)?.scope;
     if (!scope) return { status: 'not_hosted' };
-    requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM',
-      ...(lifecycleStateReason ? { lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}) });
+    requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...stop });
     return { status: 'termination_requested' };
   };
   const watchSession = (trackingKey: string) => sessions.get(trackingKey)?.ended ?? null;

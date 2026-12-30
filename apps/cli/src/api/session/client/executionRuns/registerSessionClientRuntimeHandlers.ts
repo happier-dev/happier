@@ -250,7 +250,7 @@ export function registerSessionClientRuntimeHandlers(
 ): ReturnType<typeof registerSessionHandlers> & Readonly<{
     refreshDemandedMcpCatalog(signal?: AbortSignal): Promise<void>;
     restrictedCurrentSessionList: ActionExecutorDeps['sessionList'];
-    disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void>;
+    disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void>;
 }> {
     if (params.session) {
         registerDiscussionAgentPublisher({ rpcHandlerManager: params.rpcHandlerManager, serverId: params.serverId,
@@ -1702,10 +1702,10 @@ export function registerSessionClientRuntimeHandlers(
         }),
     });
     let executionRunsDisposal: Promise<void> | null = null;
-    const disposeExecutionRuns = (reason?: ExecutionRunHostDisposeReason): Promise<void> => {
+    const disposeExecutionRuns = (reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void> => {
         disposed = true;
         runtimeControlsLifetime.abort();
-        executionRunsDisposal ??= Promise.resolve().then(() => executionRunManager?.dispose?.(reason));
+        executionRunsDisposal ??= Promise.resolve().then(() => executionRunManager?.dispose?.(reason, endOpenRuns));
         return executionRunsDisposal;
     };
     let disposePromise: Promise<void> | null = null;

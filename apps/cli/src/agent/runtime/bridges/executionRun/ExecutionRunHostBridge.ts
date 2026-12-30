@@ -3987,7 +3987,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     },
     toolResult: { output: any; isError?: boolean; meta?: Record<string, unknown> },
     structuredMeta?: ExecutionRunStructuredMeta,
-    pendingReturn?: 'caller',
+    pendingReturn?: 'caller' | 'before_close',
   ): Promise<void> {
     await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId),
       () => this.finishRunInRunSecretScope(runId, next, toolResult, structuredMeta, pendingReturn));
@@ -4031,7 +4031,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     },
     toolResult: { output: any; isError?: boolean; meta?: Record<string, unknown> },
     structuredMeta?: ExecutionRunStructuredMeta,
-    pendingReturn?: 'caller',
+    pendingReturn?: 'caller' | 'before_close',
   ): Promise<void> {
     let terminalTransitionClaimed = false;
     const reportArtifacts = this.reportArtifacts;
@@ -4106,9 +4106,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.emitPublicStateUpdated(runId);
       const completedRun = this.runs.get(runId);
       if (terminalTransitionClaimed && completedRun && completedRun.status !== 'running') {
-        if (pendingReturn !== 'caller' && completedRun.runClass === 'long_lived'
-          && completedRun.sessionId === this.sessionInteractionHost?.session.sessionId) {
-          this.returnWaitingRunInputs(runId);
+        if (completedRun.runClass === 'long_lived' && completedRun.sessionId === this.sessionInteractionHost?.session.sessionId) {
+          if (pendingReturn === 'before_close') {
+            // Use the last live publisher. When the connection is gone, leave the durable rows for the next host.
+            await this.reconcileExecutionRunPendingDeliveries(runId, false, {}).catch(() => {
+              logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
+            });
+          } else if (pendingReturn !== 'caller') {
+            this.returnWaitingRunInputs(runId);
+          }
         }
         void this.emitLifecycleHookEvent({
           eventId: 'executionRun.completed',
@@ -6292,13 +6298,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async stopWithIntent(
-    runId: string, intent: 'explicit_stop' | 'dispose', admittedRun?: ExecutionRunState,
+    runId: string, intent: 'explicit_stop' | 'dispose' | 'session_closed', admittedRun?: ExecutionRunState,
   ): ReturnType<typeof stopExecutionRun> {
     return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => this.stopInRunSecretScope(runId, intent, admittedRun));
   }
 
   private async stopInRunSecretScope(
-    runId: string, intent: 'explicit_stop' | 'dispose', admittedRun?: ExecutionRunState,
+    runId: string, intent: 'explicit_stop' | 'dispose' | 'session_closed', admittedRun?: ExecutionRunState,
   ): ReturnType<typeof stopExecutionRun> {
     if (!admittedRun) await this.recoverRetainedRun(runId);
     if (admittedRun && this.runs.get(runId) !== admittedRun) {
@@ -6306,11 +6312,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     const waiting = this.restoredRunWaits.get(runId);
     waiting?.lifetime.abort();
-    const cancelRetainedWait = intent === 'explicit_stop' && (waiting || this.runs.get(runId)?.interruptedInput);
+    const cancelRetainedWait = intent !== 'dispose' && (waiting || this.runs.get(runId)?.interruptedInput);
     const pending = this.reportPublications.get(runId);
     const run = this.runs.get(runId);
     const stopping = this.reportArtifacts && run?.status === 'running' ? pending ?? new AbortController() : undefined;
-    const reportStopRun = intent === 'explicit_stop' && stopping ? run : undefined;
+    const reportStopRun = intent !== 'dispose' && stopping ? run : undefined;
     if (stopping) {
       this.reportPublications.set(runId, stopping);
       if (reportStopRun) stopping.abort(explicitExecutionRunReportStop);
@@ -6345,19 +6351,22 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
       const result = await stopExecutionRun({
         runId,
-        intent,
+        intent: intent === 'session_closed' ? 'explicit_stop' : intent,
         reportStopRun,
         runs: this.runs,
         controllers: this.controllers,
         terminalMarkerWritePromises: this.terminalMarkerWritePromises,
         voiceAgentManager: this.voiceAgentManager,
         getNowMs: this.getNowMs,
-        finishRun: this.finishRun.bind(this),
+        finishRun: (id, status, result, meta) =>
+          this.finishRun(id, status, result, meta, intent === 'session_closed' ? 'before_close' : undefined),
         onPublicStateUpdated: (updatedRunId) => this.emitPublicStateUpdated(updatedRunId),
-        onStopped: async run => await this.emitLifecycleHookEvent({
-          eventId: 'executionRun.stopped',
-          runId,
-          payload: { sessionId: run.sessionId, runId, reason: 'user' },
+        ...(intent === 'session_closed' ? {} : {
+          onStopped: async (run: ExecutionRunState) => await this.emitLifecycleHookEvent({
+            eventId: 'executionRun.stopped',
+            runId,
+            payload: { sessionId: run.sessionId, runId, reason: 'user' },
+          }),
         }),
       });
       if (result.ok && cancelRetainedWait) {
@@ -6382,7 +6391,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     await Promise.all(releases);
   }
 
-  private async settleIdleResumableRun(runId: string, disposition: 'host_shutdown' | 'finish'): Promise<boolean> {
+  private async settleIdleResumableRun(runId: string, disposition: 'host_shutdown' | 'finish' | 'session_closed'): Promise<boolean> {
     const controller = this.controllers.get(runId);
     if (controller && (controller.kind !== 'backend' || controller.turnInFlight)) return false;
     if (this.runs.get(runId)?.retentionPolicy !== 'resumable') return false;
@@ -6406,15 +6415,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // Close native custody while keeping the result and exact resume identity.
     if (controller) cancelExecutionRunController(controller);
     try {
-      await this.finishRun(runId, { status: 'succeeded', finishedAtMs: this.getNowMs(), summary: run.summary },
-        { output: run.latestToolResult }, run.structuredMeta);
+      const sessionClosed = disposition === 'session_closed';
+      await this.finishRun(runId, {
+        // A succeeded long-lived Run still takes ordinary input.
+        status: sessionClosed ? 'cancelled' : 'succeeded', finishedAtMs: this.getNowMs(), summary: run.summary,
+      }, { output: run.latestToolResult }, run.structuredMeta, sessionClosed ? 'before_close' : undefined);
     } finally {
       if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
     }
     return true;
   }
 
-  async dispose(reason: ExecutionRunHostDisposeReason = 'host_shutdown'): Promise<void> {
+  async dispose(reason: ExecutionRunHostDisposeReason = 'host_shutdown', endOpenRuns?: true): Promise<void> {
     if (this.disposePromise) {
       return await this.disposePromise;
     }
@@ -6424,7 +6436,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.unsubscribeHomeConnection?.();
     this.retainedRunWaitRecovery?.signal?.removeEventListener('abort', this.retireDetachedRunWaits);
     this.disposePromise = (async () => {
-      if (reason === 'host_shutdown') {
+      const shuttingDown = reason === 'host_shutdown' || endOpenRuns === true;
+      if (shuttingDown) {
         this.retireDetachedRunWaits();
         for (const wait of this.restoredRunWaits.values()) wait.lifetime.abort();
       }
@@ -6432,7 +6445,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.boundedRecoveryInputs.clear();
       await Promise.all(recoveryInputs.map(entry => entry.consumer?.dispose()));
       // Every host reads the resting Runs of this computer; ending a host leaves those of other owners alone.
-      const ownSessionId = this.sessionInteractionHost?.session.sessionId ?? null;
+      const session = this.sessionInteractionHost?.session;
+      const ownSessionId = session?.sessionId ?? null;
+      const requesterAccountId = session?.ownAccountId ?? undefined;
+      if (endOpenRuns && ownSessionId !== null && requesterAccountId) {
+        // A replacement may never have loaded the Runs released by the last host.
+        await reconcileRetainedExecutionRunRecords({
+          nowMs: this.getNowMs(),
+          scope: { sessionId: ownSessionId, requesterAccountId },
+          onReconciled: (record, resting) => {
+            if (resting) this.mergeRetainedRun(record, resting);
+          },
+        }).catch(() => logger.warn('[ExecutionRun] Could not reconcile retained Runs at Session close'));
+      }
       const runningRunIds = [...this.runs.values()]
         .filter((run) => run.status === 'running' && (this.controllers.has(run.runId)
           || run.sessionId === ownSessionId || !isRestingExecutionRunAfterHostLoss(run)))
@@ -6441,15 +6466,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       await Promise.allSettled(runningRunIds.map(async (runId) => {
         const run = this.runs.get(runId);
         const controller = this.controllers.get(runId);
+        const closingRun = endOpenRuns === true && ownSessionId !== null && run?.sessionId === ownSessionId
+          && isExecutionRunInRequesterAccountScope(run, requesterAccountId, run.admittedAccountId ?? run.personStarterAccountId);
         // Keep the checkpoint and scheduler intent for the replacement host to reconcile.
-        if (reason === 'host_shutdown' && run?.sessionId === null && run.interruptedInput) {
+        if (shuttingDown && run?.sessionId === null && run.interruptedInput) {
           if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
           return;
         }
         // Merely reading a retained Run does not take custody of it.
-        if (reason === 'host_shutdown' && await this.recoverRetainedRun(runId) === 'resting') return;
-        if (!await this.settleIdleResumableRun(runId, reason === 'host_shutdown' ? reason : 'finish')) {
-          await this.stopWithIntent(runId, reason === 'session_closed' ? 'explicit_stop' : 'dispose');
+        if (shuttingDown && !closingRun && await this.recoverRetainedRun(runId) === 'resting') return;
+        if (!await this.settleIdleResumableRun(runId, closingRun ? 'session_closed' : shuttingDown ? 'host_shutdown' : 'finish')) {
+          await this.stopWithIntent(runId, closingRun ? 'session_closed' : shuttingDown ? 'dispose' : 'explicit_stop');
         }
       }));
 

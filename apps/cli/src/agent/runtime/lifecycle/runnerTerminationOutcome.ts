@@ -1,9 +1,9 @@
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
 
 export type RunnerTerminationReason =
   | Readonly<{ kind: 'exit'; code: number }>
   /** A host's own Stop may name why; the runner's exit write carries it. `stoppedByPerson`: not a restart or a cleanup. */
-  | Readonly<{ kind: 'signal'; signal: NodeJS.Signals; lifecycleStateReason?: SessionLifecycleStateReason; stoppedByPerson?: true }>
+  | (Readonly<{ kind: 'signal'; signal: NodeJS.Signals }> & SessionHostStopOptions)
   | Readonly<{ kind: 'killSession' }>
   | Readonly<{ kind: 'account_access_revoked'; statusCode: 401 }>
   | Readonly<{ kind: 'unhandledRejection'; reason?: unknown }>

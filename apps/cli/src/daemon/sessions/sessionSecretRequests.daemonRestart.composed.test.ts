@@ -363,8 +363,8 @@ it.each(['the Session ends', "the guest's access ends"] as const)(
         activeServerDir: configuration.activeServerDir, readSessions: () => adopted.values(), readLiveWorkItems: async () => [{
           category: 'session', state: 'settled', ownerRef: session, attribution: facts.requesterWorkAttributionV1 }],
         subscribeLiveWork: () => () => {}, isRequesterAccessCurrent: async () => false, lifetimeSignal: new AbortController().signal,
-        stopSession: (tracked, lifecycleStateReason) => stop(tracked.happySessionId!,
-          { ...(lifecycleStateReason ? { lifecycleStateReason } : {}), expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+        stopSession: (tracked, intent) => stop(tracked.happySessionId!,
+          { ...intent, expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
             processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash } }) });
       other.requesterWorkAttributionV1 = { ...facts.requesterWorkAttributionV1, accountId: 'second-guest' };
       const outcome = await end({ requesterAccountId: 'guest', machineId, installationId: 'installation',
