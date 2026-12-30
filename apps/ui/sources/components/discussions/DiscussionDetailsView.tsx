@@ -269,7 +269,7 @@ const styles = StyleSheet.create((theme) => ({
     threadTextLine: { paddingLeft: theme.space.s16 + THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 },
     deliveryStatus: { color: theme.colors.text.secondary, fontSize: 12 },
     error: { color: theme.colors.text.destructive },
-    retry: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
+    retry: { alignSelf: 'flex-start', justifyContent: 'center' },
     audienceReview: { gap: theme.space.s8, paddingTop: theme.space.s4 },
     audienceReviewActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     retryText: { color: theme.colors.accent.blue, fontWeight: '600' },
