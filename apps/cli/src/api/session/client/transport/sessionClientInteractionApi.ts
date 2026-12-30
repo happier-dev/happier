@@ -113,6 +113,8 @@ export type ExecutionRunPendingInputBinding = Readonly<{
         receipt: ReturnType<typeof assertSessionInputAdmissionReceiptForRequest>,
     ) => AgentPermissionIntentV1 | undefined;
     consume: (message: ExecutionRunAdmittedPendingInputV1, waitingSendNowLocalIds?: readonly string[]) => boolean;
+    /** Home refused this claim before it reached the consumer, and the row was given back. */
+    onClaimRefused?: (localId: string, code: SessionInputAdmissionRejectionCodeV1) => void;
     /** Existing Session pending-version wake, projected to this exact target. */
     wake?: () => void;
 }>;
@@ -982,6 +984,7 @@ export function createSessionClientInteractionApi(
                     target ? { socket, recipient: target.recipient } : undefined)) {
                     return { didMaterialize: false, result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs } };
                 }
+                if (target?.isCurrent()) target.onClaimRefused?.(materializedLocalId, reconciled.code);
             }
             if (reconciled.status === 'rejected' || reconciled.status === 'held') {
                 return { didMaterialize: false, result: { type: 'no_pending' } };

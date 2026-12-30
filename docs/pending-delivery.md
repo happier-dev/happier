@@ -377,7 +377,9 @@ The admission receipt also notes who asked for a start. That note can change
 each time a person sends a waiting message again, so it isn't part of the
 comparison with the receipt in the conversation. If Home still can't confirm a
 claimed message, the runner gives it back as blocked: the person can send it
-again or remove it. Later messages wait until then.
+again or remove it. Later messages wait until then in the Session queue.
+For explicit recovery of a finished Run, the runner releases the refused
+message’s local binding so the next valid message can reopen that Run.
 
 ## First-input admission and storage failures (development)
 

@@ -66,6 +66,7 @@ export function createRetainedPendingHome(options: Readonly<{
   onReplySettled?(requestLocalId: string): void;
   onMaterialize?(request: SessionPendingExecutionRunMaterializeNextRequestV2): void;
   onRejected?(code: string): void;
+  refuseClaimAdmissionForLocalId?: string;
 }>) {
   const targets = new Map<string, { rows: TargetInput[]; claimed?: TargetInput; claimedAction?: PendingProviderAction;
     version: number; claimCount: number }>();
@@ -169,6 +170,10 @@ export function createRetainedPendingHome(options: Readonly<{
       if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
         const request = SessionPendingAdmissionSettlementRequestV1Schema.parse(raw);
         assertSession(request.sessionId);
+        if (request.localId === options.refuseClaimAdmissionForLocalId) {
+          return SessionPendingAdmissionSettlementResponseV1Schema.parse({ v: 1,
+            result: { status: 'rejected', code: 'session_input_source_authority_mismatch' } });
+        }
         if (request.decision.kind === 'reject') {
           options.onRejected?.(request.decision.code);
           return SessionPendingAdmissionSettlementResponseV1Schema.parse({ v: 1,

@@ -561,10 +561,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     'service', 'bound_action', 'external_cli', 'external_cli_revoked', 'cli_entry', 'encrypted_idle_exit',
     'attached_bounded_recovery', 'attached_bounded_finished', 'attached_bounded_stopped', 'attached_bounded_launch_failure', 'attached_bounded_turn_failure',
     'attached_bounded_undecodable', 'attached_bounded_no_transcript', 'attached_bounded_streamed',
+    'attached_bounded_home_refusal', 'running_home_refusal',
   ] as const)('settles a fresh input after Ensure through real materialization via %s', async entryPoint => {
     const stoppedBeforeRead = entryPoint === 'attached_bounded_stopped';
-    const initiallyFinished = entryPoint === 'attached_bounded_finished' || stoppedBeforeRead;
-    const authoredRecovery = initiallyFinished || entryPoint === 'attached_bounded_recovery';
+    const homeRefusal = entryPoint === 'attached_bounded_home_refusal' || entryPoint === 'running_home_refusal';
+    const initiallyFinished = entryPoint === 'attached_bounded_finished' || entryPoint === 'attached_bounded_home_refusal' || stoppedBeforeRead;
+    const authoredRecovery = (initiallyFinished && !homeRefusal) || entryPoint === 'attached_bounded_recovery';
     const launchFailure = entryPoint === 'attached_bounded_launch_failure';
     const turnFailure = entryPoint === 'attached_bounded_turn_failure';
     const undecodable = entryPoint === 'attached_bounded_undecodable';
@@ -577,7 +579,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     let secondCompletionWake: Promise<boolean> | undefined;
     const cliEntry = entryPoint === 'cli_entry';
     const encryptedIdleExit = entryPoint === 'encrypted_idle_exit';
-    const encrypted = cliEntry || encryptedIdleExit;
+    const encrypted = cliEntry || encryptedIdleExit || homeRefusal;
     const external = entryPoint === 'external_cli' || entryPoint === 'external_cli_revoked' || cliEntry;
     let requesterCurrent = true;
     const sessionId = 'c123456789012345678901234';
@@ -594,6 +596,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     let sidechainId = 'sidechain-1';
     let initialOccurrence = 'pre-ensure';
     const localId = 'fresh-after-ensure';
+    const refusedLocalId = 'home-refused-input';
     const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQazwCAAI8AWyGmJYeAAAAAElFTkSuQmCC', 'base64');
     const capture = `.happier/uploads/artifacts/${sessionId}/capture`;
     const pictureHash = createHash('sha256').update(pixel).digest('hex');
@@ -653,6 +656,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     }));
     const pendingHome = createRetainedPendingHome({ sessionId, authorAccountId: external ? null : authorAccountId,
       inputAdmissionReceipt,
+      ...(homeRefusal ? { refuseClaimAdmissionForLocalId: refusedLocalId } : {}),
       onMaterialize: request => expect(request).toMatchObject({ recipient, sidechainId }),
       onRejected: code => boundaryFailures.push({ decision: 'reject', code }),
       onEnqueued: (_runId, pendingVersion) => socket.trigger('update', { id: `pending-${pendingVersion}`, seq: pendingVersion, createdAt: 1,
@@ -903,7 +907,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           retireWorkerPublication = publication.dispose;
         }
       }
-      if (boundedRecovery || encryptedIdleExit) {
+      if (boundedRecovery || encryptedIdleExit || homeRefusal) {
         retirePendingTarget = session.subscribeExecutionRunPendingTarget(runId => harness.manager.reconcilePendingExecutionRunTarget(runId));
       }
       await sessionContractReady;
@@ -972,6 +976,37 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       }
       expect(manager.getPublic(recipient.runId)).toMatchObject({ lifecycle: { state: boundedRecovery ? 'recoverable_with_input' : 'recoverable' } });
       if (!boundedRecovery) expect(await manager.ensure(recipient.runId, { resume: true })).toEqual({ ok: true });
+      if (homeRefusal) {
+        const queue = async (inputId: string) => {
+          const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending`,
+            payload: { v: 1, localId: inputId, targetMachineId: 'machine-1', reply: { mode: 'wait' },
+              requestedAction: boundedRecovery ? { v: 2, kind: 'recover_execution_run' } : { v: 1, kind: 'enqueue' },
+              content: { t: 'encrypted', c: encryptSessionPayload({ ctx,
+                payload: { role: 'user', content: { type: 'text', text: inputId } } }) } } });
+          expect(response.statusCode).toBe(200);
+        };
+        const blocked = () => pendingHome.readRows(recipient.runId).filter(row => row.deliveryStatus.status === 'blocked');
+        await queue(refusedLocalId);
+        await vi.waitFor(() => expect(blocked()).toEqual([expect.objectContaining({ localId: refusedLocalId,
+          deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' } })]));
+        for (const inputId of [localId, 'third-input']) {
+          await queue(inputId);
+          await vi.waitFor(() => {
+            expect(blocked().map(row => row.localId)).toEqual([refusedLocalId]);
+            expect(pendingHome.readReply(inputId)).toMatchObject({ status: 'available',
+              progress: { outcome: { kind: 'answer' } } });
+            expect(manager?.getPublic(recipient.runId)).toMatchObject({
+              status: boundedRecovery ? 'succeeded' : 'running',
+              inputTurns: { last: { state: 'completed', inputIds: [inputId] } },
+            });
+          });
+        }
+        expect(nativeInputs).toEqual([...(boundedRecovery ? [['initial-input']] : []), [localId], ['third-input']]);
+        expect(rows.filter(row => [refusedLocalId, localId, 'third-input'].includes(row.localId ?? ''))
+          .map(row => row.localId)).toEqual([localId, 'third-input']);
+        expect(nativeOpen).toHaveBeenCalledTimes(boundedRecovery ? 3 : 1);
+        return;
+      }
       if (encryptedIdleExit) {
         const queue = async (inputId: string, text: string) => {
           const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending`,

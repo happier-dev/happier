@@ -5686,6 +5686,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         this.attachBoundedRunSessionInput(runId, controller, false);
       }
     };
+    const refuseRecoveryInput = (refusedLocalId: string, code: string) => {
+      this.endWaitsForRefusedInput(runId, refusedLocalId, code);
+      if (refusedLocalId === localId) retireRecoveryInput();
+    };
     const consumer = createExecutionRunPendingInputConsumer({
       recipient: { kind: 'execution_run', runId }, sidechainId,
       bindPendingInput: binding => session.bindExecutionRunPendingInput!(binding),
@@ -5695,10 +5699,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
-      onInputRefused: (outcome) => {
-        this.endWaitsForRefusedInput(runId, outcome.localId, outcome.diagnostic.code);
-        if (outcome.localId === localId) retireRecoveryInput();
-      },
+      onClaimRefused: refuseRecoveryInput,
+      onInputRefused: (outcome) => refuseRecoveryInput(outcome.localId, outcome.diagnostic.code),
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
         deliver: async (input, signal) => {

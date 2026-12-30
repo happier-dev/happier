@@ -81,6 +81,7 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     isCurrent: () => boolean;
     getMetadataSnapshot?: () => ReturnType<ExecutionRunPendingInputBinding['getMetadataSnapshot']>;
     readPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
+    onClaimRefused?: ExecutionRunPendingInputBinding['onClaimRefused'];
     /** A message its sender may not give this Run. It is refused alone; the Run goes on. */
     refuseInput?: (input: ExecutionRunAdmittedPendingInputV1) => SessionProviderInputRejectedBeforeEffectReason | null;
     /** A message was refused for good; its queue row shows the diagnostic's code. */
@@ -233,6 +234,7 @@ export function createExecutionRunPendingInputConsumer(
         getMetadataSnapshot: options.getMetadataSnapshot ?? (() => null),
         ...(options.readPermissionCeiling ? { readPermissionCeiling: options.readPermissionCeiling } : {}),
         consume: admit,
+        ...(options.onClaimRefused ? { onClaimRefused: options.onClaimRefused } : {}),
         wake,
     }));
 

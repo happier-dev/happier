@@ -6783,8 +6783,16 @@ export class ApiSessionClient extends EventEmitter {
         // when provider settlement releases local custody. Keep that acceptance
         // only for materializations that could still carry the old claim.
         const materializationAcceptances = new Set<Set<string>>();
+        const { onClaimRefused } = options;
         const binding: BoundExecutionRunPendingInput = {
             ...options,
+            ...(onClaimRefused ? {
+                onClaimRefused: (localId, code) => {
+                    onClaimRefused(localId, code);
+                    // The pending-version push may have arrived before the refusal retired its binding.
+                    this.notifyExecutionRunPendingTarget(runId);
+                },
+            } : {}),
             isCurrent: () => !disposed && !this.closed
                 && this.executionRunPendingBindings.get(runId) === binding && options.isCurrent(),
             recordMaterializationAcceptance: (localId) => {
