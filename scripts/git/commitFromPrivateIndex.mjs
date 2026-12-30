@@ -632,6 +632,14 @@ const fetchTip = repo => {
   return repo.rev(ORIGIN);
 };
 const isAncestor = (repo, older, newer) => repo.raw(['merge-base', '--is-ancestor', older, newer], { exits: [0, 1] }).status === 0;
+/** Says how whoever made a commit in the checkout lands it: until then nobody can land there. */
+function localCommits(repo, head, base) {
+  const landed = repo.git(['merge-base', head, base]).trim();
+  return new Error(`This checkout has commits that are not on origin (${head.slice(0, 11)} ${repo.git(['log', '-1', '--format=%s', head]).trim()}), so nobody can land here. Whoever made them:
+  git diff --binary ${landed} ${head} > PATCH
+  git update-ref HEAD ${landed} ${head}
+and then lands with --patch-file PATCH. The files in the folder stay as they are.`);
+}
 const startOf = (repo, name, merged) => (merged.get(name) ?? holdOf(repo, name) ?? repo.rev('HEAD')).slice(0, 11);
 const conflict = (repo, names, base, merged) => new Error(`Lines you changed also changed in v0.3:\n${names.map(name =>
   `  ${name}   see: git diff ${startOf(repo, name, merged)} ${base.slice(0, 11)} -- ${name}`).join('\n')}\nPut both changes in the file, then land again with --merged <file>@${base.slice(0, 11)} for each.`);
@@ -675,7 +683,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       const head = rev('HEAD');
       if (!isAncestor(repo, head, base)) {
         const fetched = fetchTip(repo);
-        if (fetched === base) throw new Error(`This checkout has commits that are not on origin (${head.slice(0, 11)}). Land files, not local commits.`);
+        if (fetched === base) throw localCommits(repo, head, base);
         base = fetched;
         continue;
       }
@@ -739,7 +747,7 @@ export function catchUp(cwd = process.cwd()) {
   return withLock(repo, scratch => {
     const head = repo.rev('HEAD');
     const tip = fetchTip(repo);
-    if (!isAncestor(repo, head, tip)) throw new Error(`This checkout has commits that are not on origin (${head.slice(0, 11)})`);
+    if (!isAncestor(repo, head, tip)) throw localCommits(repo, head, tip);
     advance(repo, tip, scratch);
     return head !== tip;
   });

@@ -578,6 +578,21 @@ test('a new dependency lands only with its lockfile entry', t => {
   a.land(['packages/a/package.json', 'packages/b/package.json', 'pnpm-lock.yaml']);
 });
 
+test('a commit made in the checkout stops landings, and the refusal says how to land it', t => {
+  const { dir, a, landed } = setup(t, { 'one.txt': 'one\n', 'two.txt': 'two\n' });
+  a.write('one.txt', 'one changed\n');
+  a.git('commit', '--quiet', '-a', '-m', 'fix: made here');
+  a.write('two.txt', 'two changed\n');
+  let refusal;
+  assert.throws(() => a.land(['two.txt']), error => { refusal = error.message; return /not on origin \(\w{11} fix: made here\)/u.test(refusal); });
+  assert.throws(() => catchUp(a.root), error => error.message === refusal);
+  const patchFile = join(dir, 'PATCH');
+  for (const command of refusal.split('\n').filter(line => line.startsWith('  git '))) execFileSync('sh', ['-c', command.replace('> PATCH', `> ${patchFile}`)], { cwd: a.root });
+  a.land([], { patchFile });
+  a.land(['two.txt']);
+  assert.deepEqual([landed('one.txt'), landed('two.txt'), a.git('status', '--short')], ['one changed\n', 'two changed\n', '']);
+});
+
 test('landings at the same time from two checkouts all arrive, one after the other', async t => {
   const { dir, a, b, landed } = setup(t, { 'file.txt': 'x\n' });
   writeFileSync(join(dir, 'message'), 'fix: at once\n');
