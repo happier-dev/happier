@@ -1,12 +1,16 @@
-import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import {
+    ACCOUNT_PLAN_CHANGE_ENTITY_ID, ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, AccountPlanResponseV1Schema, AccountPlanSwitchEstimateV1Schema,
+    BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeResultV1Schema, billingPlanChangeSourceV1, type BillingPlanChangeInputV1,
+} from '@happier-dev/protocol/plans/accountPlanV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1, HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
-import { HomeBillingBulkApplyResultV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanCancelResultV1Schema, HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeBillingBulkApplyResultV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanCancelResultV1Schema, HomeBillingPlanSetResultV1Schema, HomeBillingQueueListResultV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
+import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
@@ -622,7 +626,7 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each(["replaced-before-cancel", "two-live", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "failed", "canceled", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
+    it.each(["lost-revoke", "lost-revoke-with-replacement", "revoke-not-applied", "natural-end", "replaced-before-cancel", "two-live", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "failed", "canceled", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
         "retries only the cancelled subscription's verified refund: %s", async (failure) => {
         const productId = "897b5f06-d925-45a8-8de7-af2815372d11";
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -641,6 +645,7 @@ describe("Home billing mutations", () => {
             kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
+        const revokeReplyLost = failure === "lost-revoke" || failure === "lost-revoke-with-replacement";
         const subscription = { product_id: productId, id: "original-subscription", status: "active", customer_id: "existing-customer",
             recurring_interval: "month", product: { metadata: { happier_kind: "plus" } }, metadata: { reference_id: target.id } };
         const order = { id: `refund-retry-order-${failure}`, status: "paid", paid: true, net_amount: 1200,
@@ -659,14 +664,29 @@ describe("Home billing mutations", () => {
         let retryReads = 0;
         let boughtAgain = false;
         let endedElsewhere = false;
+        let endedAt: string | null = null;
+        let canceledAt: string | null = null;
         vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/") return list([
-                { ...subscription, status: cancelled.length || endedElsewhere ? "canceled" : "active" },
+                { ...subscription, status: cancelled.length || endedElsewhere ? "canceled" : "active",
+                    ended_at: endedAt, canceled_at: canceledAt },
                 ...(boughtAgain ? [replacement] : []),
             ]);
             if (path.startsWith("/v1/subscriptions/") && init?.method === "DELETE") {
+                if (failure === "revoke-not-applied") throw new DOMException("Timed out", "TimeoutError");
+                if (failure === "natural-end") {
+                    endedElsewhere = true;
+                    canceledAt = "2026-12-01T00:00:00Z";
+                    endedAt = "2026-12-31T00:00:00Z";
+                    throw new DOMException("Timed out", "TimeoutError");
+                }
                 cancelled.push(path.split("/").at(-1)!);
+                if (revokeReplyLost) {
+                    canceledAt = endedAt = new Date().toISOString();
+                    boughtAgain = failure === "lost-revoke-with-replacement";
+                    throw new DOMException("Timed out", "TimeoutError");
+                }
                 return new Response(null, { status: 204 });
             }
             if (path === "/v1/orders/") return list(boughtAgain ? [replacementOrder, order] : [order]);
@@ -686,7 +706,7 @@ describe("Home billing mutations", () => {
             if (path === "/v1/refunds/") {
                 const { order_id } = JSON.parse(String(init?.body));
                 refunds.push(order_id);
-                if (refunds.length === 1) {
+                if (refunds.length === 1 && !revokeReplyLost) {
                     if (failure === "validation" || failure === "bought-again") {
                         return Response.json({ detail: [{ loc: ["body", "amount"], msg: "Invalid amount", type: "value_error" }] }, { status: 422 });
                     }
@@ -765,6 +785,48 @@ describe("Home billing mutations", () => {
                 return;
             }
             const first = await cancel({ subscriptionId });
+            if (revokeReplyLost || failure === "natural-end" || failure === "revoke-not-applied") {
+                const secondOwner = await db.account.create({ data: {
+                    publicKey: `billing-refund-retry-second-owner-${failure}`, encryptionMode: "plain", homeRole: "owner",
+                } });
+                const secondToken = await auth.createToken(secondOwner.id, undefined, { signIn: { none: "readiness" },
+                    kind: "account", authority: "present_user",
+                    authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+                });
+                const reopen = () => app.inject({ method: "POST", url: "/v1/home/billing/people/get",
+                    headers: { authorization: `Bearer ${secondToken}` }, payload: { accountId: target.id },
+                });
+                const retry = (id: string) => app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
+                    headers: { authorization: `Bearer ${secondToken}` },
+                    payload: { accountId: target.id, target: "polar", refundLastOrder: true, retryRefundForSubscriptionId: id },
+                });
+                expect(refunds).toEqual([]);
+                const person = await reopen();
+                expect(person.statusCode, person.body).toBe(200);
+                if (revokeReplyLost) {
+                    expect(first.statusCode, first.body).toBe(200);
+                    expect(first.json()).toMatchObject({ kind: "polar", subscriptionId,
+                        refund: { status: "refused", reason: "provider_unavailable" } });
+                    expect(person.json().polarSubscriptionId).toBe(boughtAgain ? replacement.id : undefined);
+                    expect(person.json().polarRefundRetrySubscriptionId).toBe(subscriptionId);
+                    if (boughtAgain) expect((await retry(replacement.id)).statusCode).toBe(409);
+                    const recovered = await retry(person.json().polarRefundRetrySubscriptionId);
+                    expect(recovered.statusCode, recovered.body).toBe(200);
+                    expect(recovered.json().refund).toMatchObject({ status: "submitted", orderId: order.id });
+                    expect((await retry(subscriptionId)).statusCode).toBe(409);
+                    expect((await reopen()).json().polarRefundRetrySubscriptionId).toBeUndefined();
+                    expect(refunds).toEqual([order.id]);
+                    expect(cancelled).toEqual([subscriptionId]);
+                } else {
+                    expect(first.statusCode, first.body).toBe(failure === "natural-end" ? 409 : 503);
+                    expect(person.json().polarSubscriptionId).toBe(failure === "natural-end" ? undefined : subscriptionId);
+                    expect(person.json().polarRefundRetrySubscriptionId).toBeUndefined();
+                    expect((await retry(subscriptionId)).statusCode).toBe(409);
+                    expect(cancelled).toEqual([]);
+                    expect(refunds).toEqual([]);
+                }
+                return;
+            }
             const retryable = ["validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "failed", "canceled"].includes(failure);
             expect(first.statusCode, first.body).toBe(200);
             expect(first.json()).toMatchObject({ kind: "polar", subscriptionId: subscription.id,
@@ -821,6 +883,164 @@ describe("Home billing mutations", () => {
             expect(cancelled).toEqual([subscription.id]);
             expect(refunds).toEqual(retryable ? [order.id, order.id] : [order.id]);
             expect(providerRefunded).toBe(failure === "unproven-422" || failure === "unnamed-403" ? 0 : 1);
+        } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
+    it.each([
+        { name: "keeps the existing yearly product after the yearly offer changes", keepYearly: true },
+        { name: "applies a customer upgrade immediately even when the same tier awaits renewal", keepYearly: false },
+    ])("$name", async ({ keepYearly }) => {
+        const plusProduct = "897b5f06-d925-45a8-8de7-af2815372d11";
+        const proProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
+        const yearlyProduct = "897b5f06-d925-45a8-8de7-af2815372d13";
+        const yearlyOffer = "897b5f06-d925-45a8-8de7-af2815372d14";
+        const { planId: yearlyPlanId, ...yearlyPrice } = HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1;
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => ({ ...plan,
+                prices: [
+                    ...plan.prices.map(price => ({ ...price, polarProductId: plan.id === "plus" ? plusProduct : proProduct })),
+                    ...(plan.id === yearlyPlanId ? [{ ...yearlyPrice, polarProductId: yearlyOffer }] : []),
+                ],
+            })),
+        }));
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>();
+        enableAuthentication(typed);
+        homeGovernanceRoutes(typed);
+        registerAccountPlanRoute(typed);
+        try {
+            const suffix = keepYearly ? "yearly" : "monthly";
+            const owner = await db.account.create({ data: { publicKey: `billing-switch-${suffix}-owner`, homeRole: "owner", encryptionMode: "plain" } });
+            const customer = await db.account.create({ data: { publicKey: `billing-switch-${suffix}-customer`, encryptionMode: "plain" } });
+            const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const customerHeaders = { authorization: `Bearer ${await token(customer.id)}` };
+            const ownerHeaders = { authorization: `Bearer ${await token(owner.id)}` };
+            const interval = keepYearly ? "year" : "month";
+            const nextPlanId = keepYearly ? "plus" : "pro";
+            const nextProduct = keepYearly ? plusProduct : proProduct;
+            const now = Date.now();
+            const day = 86_400_000;
+            const subscription = {
+                id: "polar-plan", status: "active", product_id: keepYearly ? yearlyProduct : plusProduct,
+                recurring_interval: interval, recurring_interval_count: 1, amount: keepYearly ? 6900 : 699, currency: "usd",
+                current_period_start: new Date(now - (keepYearly ? 350 : 15) * day).toISOString(),
+                current_period_end: new Date(now + 15 * day).toISOString(),
+                cancel_at_period_end: false,
+                product: { metadata: { happier_kind: "plus", happier_interval: interval } },
+                metadata: { reference_id: customer.id },
+                pending_update: null as { product_id: string } | null,
+            };
+            const writes: unknown[] = [];
+            vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[reference_id]") === customer.id) {
+                    return Response.json({ items: [subscription], pagination: { total_count: 1, max_page: 1 } });
+                }
+                if (url.pathname === "/v1/orders/" && url.searchParams.get("metadata[reference_id]") === customer.id) {
+                    return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+                }
+                if (init?.method === "PATCH" && url.pathname === `/v1/subscriptions/${subscription.id}`) {
+                    const change = JSON.parse(String(init.body));
+                    writes.push({ id: subscription.id, body: change });
+                    if (change.proration_behavior === "next_period") {
+                        subscription.pending_update = { product_id: change.product_id };
+                    } else {
+                        subscription.pending_update = null;
+                        if (change.product_id) {
+                            subscription.product_id = change.product_id;
+                            if (change.product_id === proProduct) subscription.product.metadata.happier_kind = "pro";
+                        }
+                    }
+                    return Response.json(subscription);
+                }
+                throw new Error(`Unexpected Polar call ${url.pathname}`);
+            });
+            billingRoutes(typed);
+            const refresh = async () => {
+                const result = await app.inject({ method: "POST", url: "/v1/home/billing/resync", headers: ownerHeaders,
+                    payload: { accountId: customer.id } });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            const readPlan = async () => {
+                const result = await app.inject({ url: "/v1/account/plan", headers: customerHeaders });
+                expect(result.statusCode, result.body).toBe(200);
+                return AccountPlanResponseV1Schema.parse(result.json()).plan;
+            };
+            const readHomePlan = async () => {
+                const result = await app.inject({ method: "POST", url: "/v1/home/billing/people/get", headers: ownerHeaders,
+                    payload: { accountId: customer.id } });
+                expect(result.statusCode, result.body).toBe(200);
+                return HomeBillingPersonGetResultV1Schema.parse(result.json()).providerPlans.find(plan => plan.source === "polar");
+            };
+            await refresh();
+            const current = await readPlan();
+            expect(current).toMatchObject({ id: "plus", source: "polar", subscriptionId: subscription.id });
+            if (!current) throw new Error("Missing customer plan");
+            const reviewedSource = billingPlanChangeSourceV1({ subscriptionId: current.subscriptionId, planId: current.id,
+                interval: current.interval, endsAt: current.endsAt, renews: current.renews });
+            const schedule = () => app.inject({ method: "POST", url: "/v1/home/billing/plan/set", headers: ownerHeaders,
+                payload: { accountId: customer.id, planId: nextPlanId, effectiveAt: "renewal", reviewedSource } });
+            for (const result of [await schedule(), await schedule()]) {
+                expect(result.statusCode, result.body).toBe(200);
+                expect(HomeBillingPlanSetResultV1Schema.parse(result.json())).toMatchObject({ kind: "polar", subscriptionId: subscription.id });
+            }
+            expect(writes.splice(0)).toEqual([{ id: subscription.id, body: { product_id: nextProduct, proration_behavior: "next_period" } }]);
+            const change = (input: BillingPlanChangeInputV1) => app.inject({
+                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: customerHeaders, payload: input,
+            });
+            if (keepYearly) {
+                expect(await readPlan()).toMatchObject({ id: "plus", interval: "year", nextInterval: "month" });
+                const keep = () => change({ offerId: "plus", interval: "year", intervalChange: "keep", reviewedSource });
+                const kept = await keep();
+                expect(kept.statusCode, kept.body).toBe(200);
+                expect.soft(BillingPlanChangeResultV1Schema.parse(kept.json())).toEqual({ status: "changed" });
+                expect.soft(await readPlan()).not.toHaveProperty("nextInterval");
+                expect.soft(await readHomePlan()).not.toHaveProperty("nextInterval");
+                const replay = await keep();
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(BillingPlanChangeResultV1Schema.parse(replay.json())).toEqual({ status: "unchanged" });
+                expect.soft(writes.splice(0)).toEqual([{ id: subscription.id, body: { pending_update: null } }]);
+                expect(subscription.product_id).toBe(yearlyProduct);
+                expect(await readPlan()).toMatchObject({ id: "plus", interval: "year", renews: true, endsAt: current.endsAt });
+
+                subscription.id = "polar-replacement";
+                subscription.pending_update = { product_id: plusProduct };
+                const stale = await keep();
+                expect(stale.statusCode, stale.body).toBe(409);
+                expect(stale.json()).toEqual({ error: "plan_changed" });
+                expect(writes).toEqual([]);
+                expect(await readPlan()).toMatchObject({ subscriptionId: "polar-replacement", nextInterval: "month" });
+            } else {
+                expect(await readPlan()).toMatchObject({ id: "plus", nextPlan: { planId: "pro", interval: "month" } });
+                const quote = await app.inject({
+                    url: ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, headers: customerHeaders, query: { product: "pro" },
+                });
+                expect(quote.statusCode, quote.body).toBe(200);
+                const { estimate } = AccountPlanSwitchEstimateV1Schema.parse(quote.json());
+                expect(estimate?.amountMinor).toBeGreaterThan(0);
+                expect(estimate?.startsAt).toBeUndefined();
+                const upgraded = await change({ offerId: "pro", reviewedSource });
+                expect(upgraded.statusCode, upgraded.body).toBe(200);
+                expect.soft(BillingPlanChangeResultV1Schema.parse(upgraded.json())).toEqual({ status: "changed" });
+                expect.soft(writes).toEqual([{ id: subscription.id, body: { product_id: proProduct, proration_behavior: "invoice" } }]);
+                const newPlan = await readPlan();
+                expect.soft(newPlan).toMatchObject({ id: "pro", subscriptionId: subscription.id });
+                expect.soft(newPlan).not.toHaveProperty("nextPlan");
+                const homePlan = await readHomePlan();
+                expect.soft(homePlan).toMatchObject({ planId: "pro" });
+                expect.soft(homePlan).not.toHaveProperty("nextPlan");
+            }
         } finally {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();

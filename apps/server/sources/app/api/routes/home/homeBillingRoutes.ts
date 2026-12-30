@@ -5,7 +5,7 @@ import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresen
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, grantHomeBillingResetInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, prepareHomeBillingPlanSetInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx } from '@/app/home/governance/homeGovernanceService';
-import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription } from '@/app/billing/accountPlanSubscription';
+import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, readEndedPolarAccountSubscription } from '@/app/billing/accountPlanSubscription';
 import { createPolarClient, PolarChangeUnconfirmedError, PolarRequestError } from '@/app/billing/polarClient';
 import { createRevenueCatClient, RevenueCatRequestError } from '@/app/billing/revenueCatClient';
 import { readBillingConfig } from '@/app/billing/readBillingConfig';
@@ -200,11 +200,10 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             const polar = createPolarClient(billingConfig.polar);
             const reconcile = () => reconcileHomePolarBilling(accountId, { billingConfig, env, polar });
             let subscription: { subscriptionId: string; customerId: string | null };
+            let revocationObservedAfterLostReply = false;
             try {
                 if (retrySubscriptionId) {
-                    const ended = (await polar.listSubscriptionsForRef(accountId)).find(item =>
-                        item.id === retrySubscriptionId && item.status === 'canceled'
-                        && item.metadata?.reference_id === accountId && item.metadata.team_id == null);
+                    const ended = await readEndedPolarAccountSubscription(polar, accountId, retrySubscriptionId);
                     if (!ended) return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
                     subscription = { subscriptionId: ended.id, customerId: ended.customer_id ?? null };
                 } else {
@@ -219,6 +218,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                         return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
                     }
                     subscription = mutation;
+                    revocationObservedAfterLostReply = mutation.status === 'revocation_observed';
                 }
             } catch (error) {
                 if (error instanceof PolarRequestError) {
@@ -227,11 +227,11 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 }
                 throw error;
             }
-            const refund = request.body.refundLastOrder
-                ? await refundLastVerifiedPolarOrder({ accountId, subscriptionId: subscription.subscriptionId,
-                    subscriptionCustomerId: subscription.customerId, polar })
-                : { status: 'not_requested' as const };
-            const providerRecoveryNeeded = await reconcile();
+            // An observed end can open recovery for the requested refund. The operator explicitly retries the money movement.
+            const refund = !request.body.refundLastOrder ? { status: 'not_requested' as const }
+                : revocationObservedAfterLostReply ? { status: 'refused' as const, reason: 'provider_unavailable' as const }
+                : await refundLastVerifiedPolarOrder({ accountId, subscriptionId: subscription.subscriptionId,
+                    subscriptionCustomerId: subscription.customerId, polar });
             const duplicateRetry = retrySubscriptionId !== undefined
                 && refund.status === 'refused' && refund.reason === 'attempt_already_started';
             // The retry that owns the refund writes its outcome. A duplicate cannot reopen the retry.
@@ -246,6 +246,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                     } },
                 }));
             }
+            const providerRecoveryNeeded = await reconcile();
             return await reply.send({ kind: 'polar' as const, subscriptionId: subscription.subscriptionId, providerRecoveryNeeded, refund });
         }
         return await reply.send(outcome.result);
