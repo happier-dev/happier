@@ -145,7 +145,7 @@ describe('transcriptQueries (plaintext envelopes)', () => {
       localIds: getSessionCommittedTranscriptLocalIds(session),
     });
     const project = createRuntimeTranscriptProjector();
-    const publish = (provider: 'opencode' | 'claude', toolCallId: string, output: unknown, isError: boolean, emittedAtMs: number) =>
+    const publish = (provider: 'opencode' | 'claude', toolCallId: string, output: Record<string, string>, isError: boolean, emittedAtMs: number) =>
       project({ session, provider, ...(provider === 'opencode' ? { toolNormalizationSource: source } : {}), event: {
         kind: 'tool-result', sessionId: 's1', toolCallId, sequence: 1, emittedAtMs, output, isError,
       } });
