@@ -99,7 +99,7 @@ export function DiscussionRouteScreen(props: Readonly<{
     const sourceSurface = normalizeSessionMobileSurface(readParam(params.sourceSurface)) ?? 'discussions';
     // Opened from a passage in a Doc: Back returns to that Doc (lab K1-Ap).
     const returnArtifactId = readParam(params.returnArtifactId);
-    const fallbackHref = returnArtifactId ? artifactViewRoute(returnArtifactId)
+    const fallbackHref = returnArtifactId ? artifactViewRoute(returnArtifactId, { serverId: serverId ?? undefined })
         : serverId ? buildDiscussionsRouteHref({ serverId }) : '/';
     React.useEffect(() => {
         // Covered by a page opened above it, this screen no longer decides the address.

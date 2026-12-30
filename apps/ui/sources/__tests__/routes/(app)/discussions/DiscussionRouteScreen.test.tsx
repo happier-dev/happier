@@ -19,7 +19,7 @@ const routerReplaceSpy = vi.fn();
 const routerPushSpy = vi.fn();
 const viewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 let routeFocused = true;
-let routeParams: { discussionId: string; serverId?: string; messageId?: string } = {
+let routeParams: { discussionId: string; serverId?: string; messageId?: string; returnArtifactId?: string } = {
     discussionId: 'discussion-1',
 };
 let navigationBoundary: ReturnType<typeof import('@/dev/testkit/mocks/reactNavigation').createReactNavigationNativeMock>;
@@ -325,6 +325,23 @@ describe('DiscussionRouteScreen', () => {
             // A cold link has nothing behind it, so Back leaves for this Home's Discussions.
             expect(routerReplaceSpy).toHaveBeenCalledWith(`/discussions?serverId=${encodeURIComponent(runtime.serverId)}`);
         } finally { await screen.unmount(); }
+    });
+
+    it('returns to the Doc on the Home named by a cold Discussion link', async () => {
+        const otherHome = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-doc-home.test', active: false });
+        const returnArtifactId = 'shared-doc-id';
+
+        for (const serverId of [runtime.serverId, otherHome]) {
+            routeParams = { discussionId: '', serverId, returnArtifactId };
+            routerReplaceSpy.mockClear();
+            const screen = await renderDiscussionRoute();
+            try {
+                await screen.pressByTestIdAsync('unavailable-destination.back');
+                expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith(
+                    `/artifacts/${returnArtifactId}?serverId=${encodeURIComponent(serverId)}`,
+                );
+            } finally { await screen.unmount(); }
+        }
     });
 
     it('opens this Home\'s Discussions from a cold link without a Home once the Account is admitted', async () => {
