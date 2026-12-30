@@ -5512,6 +5512,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.reading": "S’està llegint el fitxer",
   "plugins.documentPreviews.reloadFile": "Torna a provar de llegir el fitxer.",
   "plugins.documentPreviews.reloadLatest": "Torna a provar de llegir la versió més recent.",
+  "plugins.documentPreviews.resultsMissing": "Aquest fitxer es va desar sense els resultats de les fórmules, per això aquestes cel·les són buides.",
   "plugins.documentPreviews.retryOrMenu": "Torna-ho a provar o utilitza el menú del fitxer.",
   "plugins.documentPreviews.sheet": "Full {number}",
   "plugins.documentPreviews.sheets": "Fulls",

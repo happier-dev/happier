@@ -5512,6 +5512,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.reading": "ファイルを読み込んでいます",
   "plugins.documentPreviews.reloadFile": "ファイルの読み込みを再試行してください。",
   "plugins.documentPreviews.reloadLatest": "最新版の読み込みを再試行してください。",
+  "plugins.documentPreviews.resultsMissing": "このファイルには数式の結果が保存されていないため、該当するセルは空です。",
   "plugins.documentPreviews.retryOrMenu": "再試行するか、ファイルメニューを使用してください。",
   "plugins.documentPreviews.sheet": "シート {number}",
   "plugins.documentPreviews.sheets": "シート",

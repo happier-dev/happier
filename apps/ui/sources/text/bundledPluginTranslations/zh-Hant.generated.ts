@@ -5512,6 +5512,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.reading": "正在讀取檔案",
   "plugins.documentPreviews.reloadFile": "請重試讀取檔案。",
   "plugins.documentPreviews.reloadLatest": "請重試讀取最新版本。",
+  "plugins.documentPreviews.resultsMissing": "此檔案儲存時未包含公式的結果，因此這些儲存格是空的。",
   "plugins.documentPreviews.retryOrMenu": "請重試或使用檔案選單。",
   "plugins.documentPreviews.sheet": "工作表 {number}",
   "plugins.documentPreviews.sheets": "工作表",
