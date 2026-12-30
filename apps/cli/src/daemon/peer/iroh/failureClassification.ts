@@ -37,7 +37,9 @@ export function classifyDaemonHomeCarrierFailure(
       const identityMismatch = probe.status === 'auth_failed'
         ? probe.reasonCode === HOME_IDENTITY_MISMATCH_FAILURE_CODE
         : error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE;
-      if (identityMismatch && !savedHttpsCandidate.certificateConfigured) return { fallbackAllowed: true };
+      if (identityMismatch && !savedHttpsCandidate.named && !savedHttpsCandidate.certificateConfigured) {
+        return { fallbackAllowed: true };
+      }
 
       // The daemon may try its declared HTTPS route after an inferred saved
       // candidate closes without answering. The declared route is verified separately.
