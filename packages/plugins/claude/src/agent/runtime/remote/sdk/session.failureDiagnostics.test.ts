@@ -431,10 +431,13 @@ describe('Claude SDK turn failure diagnostics', () => {
             type: 'user', uuid, sessionId, message: { role: 'user', content },
         }) + '\n');
         const exec = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts: false });
+        let releaseExit!: () => void;
+        const exit = new Promise<void>(resolve => { releaseExit = resolve; });
         const spawn = exec.spawnClient.getMockImplementation()!;
         exec.spawnClient.mockImplementation(async (...args) => {
             const handle = await spawn(...args);
             return { ...handle, async dispose() {
+                await exit;
                 if (receipt !== 'queued') {
                     const uuid = userRecord('queued steer')!.uuid;
                     await exec.emit({ type: 'command_lifecycle', state: 'started', command_uuid: uuid });
@@ -471,12 +474,20 @@ describe('Claude SDK turn failure diagnostics', () => {
             } });
             let failure: unknown;
             const completion = operations.waitForProviderTurnCompletion().catch(error => { failure = error; });
-            await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, api_error_status: 429,
-                errors: ["You've hit your 5-hour limit"], user_message_uuids: [first], queued_turn_count: 1 });
+            if (receipt === 'saved') {
+                await exec.emit({ type: 'assistant', error: 'rate_limit', isApiErrorMessage: true, apiErrorStatus: 429,
+                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your 5-hour limit" }] } });
+            } else {
+                await exec.emit({ type: 'result', subtype: 'error_during_execution', is_error: true, api_error_status: 429,
+                    errors: ["You've hit your 5-hour limit"], user_message_uuids: [first], queued_turn_count: 1 });
+            }
+            // The person sees the failure even while Claude is still draining the steer receipts.
             await vi.waitFor(() => expect(failure).toBeInstanceOf(Error));
             await completion;
+            releaseExit();
             await expect(steer).resolves.toMatchObject(expected);
         } finally {
+            releaseExit();
             await operations.disposeProviderSession();
             await rm(directory, { recursive: true, force: true });
         }

@@ -2733,10 +2733,9 @@ export function createClaudeAgentSdkTurnOperations(
                         ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
                         : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                 const isUsageLimitFailure = Boolean(nextProviderFailure?.usageLimit);
-                // Stop accepting native input before waiting for transcript identity and publishing recovery.
-                const quotaRetirement = nextProviderFailure?.usageLimit?.limitCategory === 'usage_limit' && !cancelledQueries.has(turnQuery)
-                    ? turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined)
-                    : null;
+                // Seal writes immediately. finishReading awaits receipt settlement after the turn fails.
+                const quotaRetirement = nextProviderFailure?.usageLimit?.limitCategory === 'usage_limit' && !cancelledQueries.has(turnQuery);
+                if (quotaRetirement) void turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
                 observeSessionWorkStateMessage(message);
                 if (isSdkSystemMessage(message) && message.subtype === 'model_refusal_fallback'
                     && isClaudePrimaryNativeActivity(message)) {
@@ -2964,7 +2963,6 @@ export function createClaudeAgentSdkTurnOperations(
                     if (retainedIdleQuery?.query !== turnQuery && waitingTurn?.query !== turnQuery) return;
                 }
                 if (nextProviderFailure) {
-                    if (quotaRetirement) await quotaRetirement;
                     if (activeQuery === turnQuery) activeQuery = null;
                     releaseActiveTurn(completion);
                     publishSteerAvailability();
@@ -3153,7 +3151,7 @@ export function createClaudeAgentSdkTurnOperations(
                         return;
                     }
                     providerActivityLedger.completeQueryObservation(turnQuery);
-                    if (retireForQuota) await turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
+                    if (retireForQuota) void turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
                     if (activeQuery === turnQuery) activeQuery = null;
                     releaseActiveTurn(completion);
                     publishSteerAvailability();
