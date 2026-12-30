@@ -3917,6 +3917,34 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
     });
 
+    it.each([
+        ['workflow-definition.v1', WORKFLOW_DOCUMENT, true],
+        ['design_preview.v1', { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' }, true],
+        ['work-board.v1', { header: { kind: 'work-board.v1', title: 'Launch' }, body: '{}' }, false],
+        ['prompt_doc.v2', { header: { kind: 'prompt_doc.v2', title: 'Notes' }, body: '{}' }, false],
+    ] as const)('says before a %s link is made whether guests keep this version or read the latest one', async (kind, document, keepsVersion) => {
+        host.document = document;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-options')).not.toBeNull());
+        const kept = t('shareSheet.publicLink.frozenUntilUpdate'), latest = t('shareSheet.publicLink.latestOnOpen');
+        expect(screen.getTextContent()).toContain(keepsVersion ? kept : latest);
+        expect(screen.getTextContent()).not.toContain(keepsVersion ? latest : kept);
+    });
+
+    it('says on a Board link that guests read the latest saved version', async () => {
+        host.document = { header: { kind: 'work-board.v1', title: 'Launch' }, body: '{}' };
+        host.publicShare = { id: 'board-share', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null, useCount: 0,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="work-board.v1" />);
+        await settle();
+        if (!screen.findByTestId('document-share-pane:link')) await screen.pressByTestIdAsync('document-share-public-link');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.latestOnOpen')));
+        expect(screen.getTextContent()).not.toContain(t('shareSheet.publicLink.frozenUntilUpdate'));
+    });
+
     it('shows an existing public link as on before the owner opens its controls', async () => {
         seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,

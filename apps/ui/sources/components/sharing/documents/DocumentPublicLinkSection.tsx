@@ -91,6 +91,8 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
     const frozen = link.publication ? link.frozen : undefined;
     const frozenWhen = frozen ? formatWithCachedDateTimeFormatter(frozen.at, undefined, FROZEN_TIME_OPTIONS) : '';
     const newerVersions = frozen?.version !== undefined && props.workVersion !== undefined ? props.workVersion - frozen.version : 0;
+    // A Workflow and a Design are published as a copy that Update replaces; every other kind is read as it is saved now.
+    const publishesCopy = props.kind === 'workflow-definition.v1' || props.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1;
     // The link is named for what it opens.
     const words = props.kind === 'workflow-definition.v1'
         ? { label: t('shareSheet.publicLink.linkLabel'), description: t('shareSheet.publicLink.workflowDescription'), grants: t('shareSheet.publicLink.workflowGrants') }
@@ -210,7 +212,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             presentation="inline"
             configurationScope={link.configurationScope}
             publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null} urlLabel={words.label}
-            description={`${words.description} ${t('shareSheet.publicLink.frozenUntilUpdate')}`} publishCommit={props.publishCommit}
+            description={`${words.description} ${t(publishesCopy ? 'shareSheet.publicLink.frozenUntilUpdate' : 'shareSheet.publicLink.latestOnOpen')}`} publishCommit={props.publishCommit}
             grantsLabel={words.grants}
             loading={link.loading} loaded={link.loaded && workflowContentReady} failed={link.error} readFailure={link.issue}
             presentFailure={link.presentFailure} readOnly={link.readOnly}
@@ -237,6 +239,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             guestView={link.publication ? <PublishedLinkGuestView
                 key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])} link={link} idPrefix={idPrefix}
                 facts={[
+                    ...(publishesCopy ? [] : [{ text: t('shareSheet.publicLink.latestOnOpen'), icon: <GuestFactIcon name="file" /> }]),
                     ...(shownVersion === undefined ? [] : [{ text: t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: '' }),
                         icon: <GuestFactIcon name="file" /> }]),
                     { text: describePublicLinkComments(link.publication), testID: `${idPrefix}document-share-public-link-guest-comments`,
