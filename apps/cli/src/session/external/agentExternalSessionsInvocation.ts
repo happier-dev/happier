@@ -194,7 +194,7 @@ type WithoutHostStampedInvocationServices<T> = T extends unknown
  * generation-bound owner stamps the capability into the plugin leaf request.
  */
 export type BoundedAgentExternalSessionsContribution = Readonly<{
-    [Method in keyof AgentExternalSessionsContribution as Method extends 'localHistory' | 'nativeImport' ? never : Method]:
+    [Method in keyof AgentExternalSessionsContribution as Method extends 'hydrateCandidates' | 'localHistory' | 'nativeImport' ? never : Method]:
         NonNullable<AgentExternalSessionsContribution[Method]> extends (
             request: infer Request,
         ) => infer Result
