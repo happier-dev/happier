@@ -19,7 +19,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { captureSessionDraftCurrentness, clearSessionDraftCurrentness, getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { getSessionInputFailureLabelKey, hasOrdinaryRowForFirstTurn, isRetryableNewSessionFirstTurn, type RetryableNewSessionFirstTurn } from './pendingMessageVisualState';
+import { getSessionInputFailureLabelKey, hasOrdinaryRowForFirstTurn, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn, type RetryableNewSessionFirstTurn } from './pendingMessageVisualState';
 
 async function hasFirstMessageArrived({ scope, ...message }: Readonly<{
     scope: ServerAccountScope; sessionId: string; localId: string; message: string;
@@ -40,21 +40,24 @@ async function hasFirstMessageArrived({ scope, ...message }: Readonly<{
 }
 
 /**
- * Sends a new Session's first message again under its original id, from its notice or from the composer
- * that still holds it unchanged. The one way to repeat it, so Home can recognise a message it already has.
+ * Delivers a held first turn under its original id. The launch, retry notice and unchanged composer
+ * all use this path so Home can recognise an input it already has.
  */
-export async function resendNewSessionFirstTurn({ sessionId, scope, message, executor }: Readonly<{
+export async function resendNewSessionFirstTurn({ sessionId, scope, localId, executor, signal }: Readonly<{
     sessionId: string;
     scope: ServerAccountScope;
-    message: RetryableNewSessionFirstTurn;
+    localId: string;
     executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
-}>): Promise<void> {
+    signal?: AbortSignal;
+}>): Promise<boolean> {
+    const readRow = () => storage.getState().sessionPending[sessionId]?.messages
+        .find((row): row is RetryableNewSessionFirstTurn => row.localId === localId && isRetryableNewSessionFirstTurn(row));
+    const message = readRow();
+    if (!message || isAnotherAccountsUnsentMessage(message, scope)) return false;
     const homePictures = message.pendingLaunch.homePictures;
     const key = homePictures ? sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...scope, sessionId })) : null;
     const release = key ? retainAttachmentDraftsForKey(key) : undefined;
     let drafts: AttachmentDraft[] | undefined;
-    const readRow = () => storage.getState().sessionPending[sessionId]?.messages
-        .find((row): row is RetryableNewSessionFirstTurn => row.localId === message.localId && isRetryableNewSessionFirstTurn(row));
     try {
         if (key && homePictures) {
             try {
@@ -68,12 +71,12 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, message, exe
             } catch {
                 if (homePictures.uploadIds === undefined) {
                     Modal.alert(t('newSession.initialInputRejectedTitle'), t('files.transfers.failureReasons.sourceUnavailable'));
-                    return;
+                    return false;
                 }
             }
         }
-        await resend({
-            sessionId, scope, message, executor, drafts, readRow,
+        return await resend({
+            sessionId, scope, message, executor, drafts, readRow, signal,
             onAccepted: () => { if (key && drafts) settleAttachmentDraftsForKey(key, drafts); },
         });
     } finally {
@@ -81,15 +84,16 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, message, exe
     }
 }
 
-async function resend({ sessionId, scope, message, executor, drafts, readRow, onAccepted }: Readonly<{
+async function resend({ sessionId, scope, message, executor, drafts, readRow, signal, onAccepted }: Readonly<{
     sessionId: string;
     scope: ServerAccountScope;
     message: RetryableNewSessionFirstTurn;
     executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
     drafts?: readonly AttachmentDraft[];
     readRow(): RetryableNewSessionFirstTurn | undefined;
+    signal?: AbortSignal;
     onAccepted(): void;
-}>): Promise<void> {
+}>): Promise<boolean> {
     const address = { kind: 'session' as const, sessionId };
     const text = message.text;
     const savedText = getSessionComposerDraftSnapshot(scope, address)?.composer.text.value;
@@ -113,10 +117,11 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, on
                 });
             },
         } : undefined;
+    const hasAuthoredMessageMeta = message.displayText !== text || meta?.happier !== undefined;
     const input = {
         sessionId, localId: message.localId, message: text, requestedAction: { v: 1, kind: 'send_now' },
         ...(structuredInput.success ? { structuredInput: structuredInput.data } : {}),
-        ...(!pictureSubmission ? { messageMeta: { displayText: message.displayText, happier: meta?.happier } } : {}),
+        ...(!pictureSubmission || hasAuthoredMessageMeta ? { messageMeta: { displayText: message.displayText, happier: meta?.happier } } : {}),
     } as const;
     const execute = pictureSubmission ? createFrontDoorActionExecute(undefined, {
         sessionMessageAuthoringInput: () => input,
@@ -127,12 +132,12 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, on
         },
     }) : executor.execute;
     const result = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, {
-        surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
+        surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal,
         ...(pictureSubmission ? { actionRequestId: message.localId } : {}),
     });
     const admission = result.ok ? readSessionComposerMessageAdmission(result.result) : null;
     const failureCode = !result.ok ? result.errorCode : admission?.kind === 'unaccepted' ? admission.code : null;
-    if (isActionApprovalDeclinedErrorCode(failureCode)) return;
+    if (isActionApprovalDeclinedErrorCode(failureCode)) return false;
     // The first try may have reached Home by another route, which wraps the same message differently.
     const conflicts = failureCode === 'session_input_idempotency_conflict';
     const arrived = conflicts && await hasFirstMessageArrived({
@@ -154,11 +159,12 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, on
         if (!label) settleNewSessionFirstTurnLaunch({ sessionId, localId: message.localId, settlement: { state: 'unresolved' } });
         Modal.alert(t(label ? 'newSession.initialInputRejectedTitle' : 'newSession.initialInputNotConfirmedTitle'),
             t(label ?? 'newSession.initialInputNotConfirmed'));
-        return;
+        return false;
     }
     const row = readRow();
     if (row) storage.getState().removePendingMessage(sessionId, row.id);
     onAccepted();
     if (currentness) fireAndForget(clearSessionDraftCurrentness({ scope, address, currentness, fieldIds: ['composer.text'] }),
         { tag: 'PendingMessages.clearRetriedFirstMessageDraft' });
+    return true;
 }

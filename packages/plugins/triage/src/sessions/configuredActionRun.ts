@@ -351,9 +351,9 @@ export async function runTriageConfiguredHandoffV1(
             return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, undefined, projectTriageNewSessionFailureV1(error));
         }
     }
-    const promptText = databaseBrief === undefined
+    const promptText = taskTake?.delivery.text ?? (databaseBrief === undefined
         ? resolveTriageActionInstructionV1(action, references.prompt?.text ?? null, { task: input.task, context: input.context.kind })
-        : [references.prompt?.text, databaseBrief.text].filter(Boolean).join('\n\n');
+        : [references.prompt?.text, databaseBrief.text].filter(Boolean).join('\n\n'));
     const forgeEvidence = handoffForgeEvidence(input, healthRead, databaseBrief?.evidence);
     const attachment = forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(forgeEvidence)];
     if (attachment.some((item) => !ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(item.value).success)) return unavailable('evidenceInvalid');

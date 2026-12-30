@@ -11355,8 +11355,17 @@ different Account, the checkpoint discards the intent and shows a follow-up
 notice. For ordinary Machine creation, the launcher attempts the Action before
 it automatically opens the Session or starts another draft. An Action refusal
 surfaces its typed cause and Action request ID in the same notice. Clearing
-the draft discards the intent. If the create acknowledgement is lost, the Action is
-skipped and the person can link the entry from the recovered Session.
+the draft discards the intent. When an ordinary post-create Action loses the
+create acknowledgement, the person can link the entry from the recovered Session.
+
+A seed with `beforeFirstMessage` runs its Action before first input is sent.
+Machine and ordinary Home starts supply the ID of the empty Session. A private
+Broker Start supplies the exact ID already bound by its signer, so the Action
+can run before that Session row exists. A prerequisite can declare
+`onStartRefused` to release its own claim using the Action receipt and update
+the kept draft with the released version. An uncertain Start keeps the claim
+and the original input for retry.
+
 Triage declares its `sessions/link-entry-v1` Action on both its single-entry
 Create session and Add instructions drafts. A Walkthrough draft also carries
 the exact comparison as the optional post-create `destination`. New Session

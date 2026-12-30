@@ -26,7 +26,7 @@ import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublishe
 import { wakeIdleHomeCloudSession } from './reopenAdmittedHomeCloudSession';
 import { retryAdmittedHomeCloudStart } from './retryAdmittedHomeCloudStart';
 
-/** Resolve the first prompt and retain the new Session at Home before opening its publisher. */
+/** Retain the new Session at Home before admitting its first input or opening its publisher. */
 export async function commitAdmittedHomeCloudStart(params: Readonly<{
     homeId: string;
     requester: HomeCloudRequester;
@@ -50,12 +50,15 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     const identity = resolveSessionSpawnCreationIdentity(input, projectHomeCloudActionContext(requester, context));
     const firstInputText = input.initialInput?.text;
     const uploadIds = input.homePictureUploadIds;
-    if (!identity || firstInputText === undefined
-        || !hasSessionInputContentV1({ text: firstInputText, attachmentCount: uploadIds?.length ?? 0 })) {
+    if (!identity || (!input.deferInitialInput && (firstInputText === undefined
+        || !hasSessionInputContentV1({ text: firstInputText, attachmentCount: uploadIds?.length ?? 0 })))) {
         throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
     }
     const origin = requester.sessionActionOrigin;
     const brokerProof = requester.brokerJob?.press.request;
+    if (input.deferInitialInput && (!requester.authentication.verifiedPresentAccountCredential || origin || brokerProof)) {
+        throw new PluginError({ code: 'present_user_required', effectAttempted: false });
+    }
     if (brokerProof && (origin || requester.authentication.authority !== 'present_user'
         || brokerProof.requester.accountId !== requester.accountId || brokerProof.homeId !== homeId
         || !brokerProof.requester.sessionId
@@ -79,9 +82,11 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
     }
     const scope = { kind: 'creation' as const, creationKey: identity.creationKey };
-    await retireUnboundHomeSessionInputPictures({
-        actorAccountId: requester.accountId, authentication: requester.authentication, scope, keepUploadIds: uploadIds,
-    });
+    if (!input.deferInitialInput) {
+        await retireUnboundHomeSessionInputPictures({
+            actorAccountId: requester.accountId, authentication: requester.authentication, scope, keepUploadIds: uploadIds,
+        });
+    }
     const selection = retained ? readRetainedHomeCloudSelection(retained.ownerEnvelope.v, retained.hasTurn) : readHomeCloudStartSelection(input);
     const pictureLimits = uploadIds && selection ? await readHomeCloudAgentInputPictures(selection.identity) : undefined;
     if (uploadIds && !pictureLimits) throw new PluginError({ code: 'unsupported_action', effectAttempted: false });
@@ -119,7 +124,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             },
         });
         if (birth.kind === 'rejected') return birth;
-        const initialInput = {
+        const initialInput = firstInputText === undefined ? null : {
             text: firstInputText, localId: buildSessionSpawnInitialInputLocalIdV1(identity),
             pictures: uploadIds && pictureLimits ? { scope, uploadIds, maxFileBytes: pictureLimits.maxFileBytes } : undefined,
         };
@@ -156,7 +161,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
 
 type AdmittedStart = Parameters<typeof commitAdmittedHomeCloudStart>[0];
 
-/** Complete ordinary birth and first input before delivering the Session to its publisher. */
+/** Complete birth, then deliver to a publisher only when Start also holds the first input. */
 export async function startAdmittedHomeCloudSession(params: AdmittedStart & Readonly<{
     openPublisher: OpenHomeCloudPublisher;
 }>) {
@@ -168,8 +173,18 @@ export async function startAdmittedHomeCloudSession(params: AdmittedStart & Read
     const { birth, initialInput } = committed;
     const { session, organizationPlacement } = birth;
     const placement = { kind: 'home', homeId: params.homeId, accountId: session.accountId, sessionId: session.id } as const;
+    const result = {
+        type: 'success',
+        disposition: birth.kind,
+        sessionId: session.id,
+        executionTarget: { kind: 'home', homeId: placement.homeId },
+        organizationPlacement: { sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds },
+    } as const satisfies Omit<SessionSpawnNewHomeActionSuccessV1, 'initialInput'>;
     let cleanupPrepared = committed.kind === 'created';
     try {
+        if (!initialInput) {
+            return { kind: 'committed', result: { ...result, initialInput: { status: 'notRequested' } } } as const;
+        }
         const pending = await enqueueAdmittedHomeCloudInput({
             requester: params.requester,
             placement,
@@ -203,15 +218,10 @@ export async function startAdmittedHomeCloudSession(params: AdmittedStart & Read
                 reportCleanupFailure: params.reportCleanupFailure,
             }).catch(params.reportCleanupFailure);
         }
-        const result: SessionSpawnNewHomeActionSuccessV1 = {
-            type: 'success',
-            disposition: birth.kind,
-            sessionId: session.id,
-            executionTarget: { kind: 'home', homeId: placement.homeId },
-            organizationPlacement: { sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds },
+        return { kind: 'committed', result: {
+            ...result,
             initialInput: admission.status === 'rejected' ? { status: admission.status, code: admission.code } : admission,
-        };
-        return { kind: 'committed', result } as const;
+        } } as const;
     } finally {
         if (cleanupPrepared && committed.kind === 'created') {
             await committed.prepared.agent.dispose().catch(params.reportCleanupFailure);

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/specs/session/messages';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
@@ -28,6 +28,7 @@ import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/accou
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { registerHomeSessionInputPictureRoutes } from '@/app/api/routes/session/registerHomeSessionInputPictureRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
@@ -75,11 +76,14 @@ it.each([
         { accountMode: 'plain', guestMode: 'e2ee' },
         { accountMode: 'e2ee', guestMode: null },
     ] as const).map(modes => ({ ...providers[0], ...modes, retry: 'models' as const, replaceKey: false })),
-].map(provider => ({ guestMode: null, ...provider })))(
-    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode)', async provider => {
+    { ...providers[0], accountMode: 'e2ee' as const, retry: null, replaceKey: false, deferred: true },
+    { ...providers[0], accountMode: 'plain' as const, retry: null, replaceKey: false, triggered: true },
+].map(provider => ({ guestMode: null, deferred: false, triggered: false, ...provider })))(
+    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode, deferred: $deferred, Task with triggers: $triggered)', async provider => {
     const homeOrigin = 'https://cloud-home.example.test';
-    const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'home-cloud-saved-key-', env: {
+    const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, initFiles: provider.deferred, tempDirPrefix: 'home-cloud-saved-key-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        ...(provider.deferred ? { HAPPIER_FEATURE_ATTACHMENTS_UPLOADS__ENABLED: '1' } : {}),
         HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
         HAPPIER_CANONICAL_SERVER_URL: homeOrigin,
     } });
@@ -108,6 +112,8 @@ it.each([
     const nextModel = 'another-cloud-model';
     const unavailableModel = 'temporarily-unavailable-model';
     let vendorOffersUnavailableModel = false;
+    const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==';
+    const picturePrompts: unknown[] = [];
     const sentModels: (string | null)[] = [];
     const vendorPrompts: unknown[] = [];
     const vendorParameters: unknown[] = [];
@@ -139,6 +145,10 @@ it.each([
             ] });
         }
         if (method === 'POST' && url.pathname === provider.post) {
+            if (provider.deferred) {
+                const body = input instanceof Request ? await input.json() : await new Response(init?.body).json();
+                picturePrompts.push(isRecord(body) ? body.prompt : undefined);
+            }
             if (provider.agent === 'cursor') return Response.json({
                 agent: { id: vendorId }, run: { id: 'run-1', agentId: vendorId, status: 'CREATING' },
             });
@@ -195,6 +205,7 @@ it.each([
         registerAccountEncryptionRoutes(app);
         registerPrivateLabelRecipientCensusRoute(app);
         sessionPendingRoutes(app);
+        if (provider.deferred) registerHomeSessionInputPictureRoutes(app);
         registerSessionListingRoutes(app);
         registerSessionReadBatchRoute(app);
         if (modelJourney) registerSessionPatchRoute(app);
@@ -214,6 +225,7 @@ it.each([
         await homes.addHome({ name: 'Cloud Home', serverUrl: homeOrigin, serverIdentityId: homeId,
             accountId, credentials, accountEncryptionMode: provider.accountMode });
         const refusals: string[] = [];
+        let startRequests = 0;
         const restoreDevice = (actorAccountId: string, actorCredentials: typeof credentials) => restoreServerAccountForTest({
             serverUrl: homeOrigin, serverIdentityId: homeId, accountId: actorAccountId, credentials: actorCredentials,
             configureSocket: configureConnectedServerSocketBoundary,
@@ -225,6 +237,7 @@ it.each([
                     && url.pathname !== PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) {
                     return homes.request(input, init);
                 }
+                if (url.pathname === `/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`) startRequests++;
                 const response = await app.inject({
                     method: (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH',
                     url: url.pathname + url.search,
@@ -294,8 +307,11 @@ it.each([
                 } },
                 initialInput: { text: 'Start on this Home' },
             });
+            const creationKey = randomUUID();
+            const { initialInput: _firstInput, ...inputWithoutFirstTurn } = input;
             const start = () => executeAccountHomeCloudAction({
-                account, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: `new-session-attempt-${randomUUID()}`, input,
+                account, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: `new-session-attempt-${randomUUID()}`,
+                input: provider.deferred ? { ...inputWithoutFirstTurn, deferInitialInput: true, creationKey } : input,
                 context: { surface: 'ui', authority: 'present_user' },
             });
             const executeHomeAction = createHomeDomainActionExecutorForScope(scope, undefined, undefined, account);
@@ -327,12 +343,98 @@ it.each([
             });
             const allowed = await allow();
             expect(allowed.ok, JSON.stringify({ code: allowed.ok ? undefined : allowed.failure?.code, refusals })).toBe(true);
+            if (provider.triggered) {
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } });
+                const automationId = randomUUID();
+                const preparedFinalSessionId = randomUUID();
+                const launch = SessionSpawnNewHomeActionInputV2Schema.parse({ ...input, creationKey, initialTriggers: {
+                    preparedFinalSessionId,
+                    definitions: [{
+                        automationId, name: 'Prepare workspace', enabled: true,
+                        assignments: [{ machineId: machine.id, enabled: true, priority: 0 }],
+                        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                            workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                                executionTarget: { kind: 'session' }, inlineDefinition: {
+                                    version: 1, inputs: [], defaults: { agentTarget: input.agentTarget },
+                                    blocks: [{ kind: 'step', id: 'prepare', document: { text: 'Prepare', references: [], attachments: [] },
+                                        input: [], result: { kind: 'text' } }],
+                                } } } },
+                        triggers: [{ triggerId: `${automationId}-start`,
+                            trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'everyMatch' } } }],
+                    }],
+                } });
+                let heldFor: string | undefined;
+                const startForTask = (taskAvailable: boolean, launchInput = launch) => executeAccountHomeCloudAction({
+                    account, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: randomUUID(), input: launchInput,
+                    context: { surface: 'ui', authority: 'present_user' },
+                    startPrerequisite: {
+                        take: async sessionId => {
+                            if (!taskAvailable) throw createActionExecuteFailureError({
+                                ok: false, errorCode: 'currentness_conflict', error: 'Task was taken',
+                            });
+                            heldFor = sessionId;
+                        },
+                        retain: async () => {},
+                        releaseAfterRefusal: async () => { heldFor = undefined; },
+                    },
+                });
+                const refused = await startForTask(false);
+                expect(startRequests).toBe(0);
+                expect(refused).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
+                expect(await db.session.count({ where: { accountId } })).toBe(0);
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+
+                // A definite admission failure releases the address the Task was held for.
+                const badStart = await startForTask(true, { ...launch, configuration: {
+                    ...launch.configuration, permissionIntent: { value: 'read-only', updatedAtMs: 1 },
+                } });
+                expect(badStart).toMatchObject({ ok: false, effectAttempted: false });
+                expect(heldFor).toBeUndefined();
+                expect(await db.session.count({ where: { accountId } })).toBe(0);
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+
+                const accepted = await startForTask(true);
+                expect(accepted, JSON.stringify({ accepted, refusals })).toMatchObject({
+                    ok: true, result: { sessionId: preparedFinalSessionId, initialInput: { status: 'notRequested' } },
+                });
+                expect(heldFor).toBe(preparedFinalSessionId);
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
+                expect(requests).toEqual([]);
+                return;
+            }
             const started = await start();
             expect(JSON.stringify(started).includes(key)).toBe(false);
             expect(started, JSON.stringify({ code: started.ok ? undefined : started.errorCode, refusals }))
                 .toMatchObject({ ok: true, result: { sessionId: expect.any(String) } });
             if (!started.ok) throw new Error(started.errorCode);
             const { sessionId } = started.result as { sessionId: string };
+            if (provider.deferred) {
+                expect(sessionId).not.toMatch(/^cloud-start-/);
+                expect(started.result).toMatchObject({ initialInput: { status: 'notRequested' } });
+                expect(await start()).toMatchObject({ ok: true, result: { sessionId, initialInput: { status: 'notRequested' } } });
+                expect(await db.sessionMessage.count({ where: { sessionId } })).toBe(0);
+                expect(requests).toEqual([]);
+
+                const picture = await app.inject({
+                    method: 'POST', url: '/v1/session-input-pictures?' + new URLSearchParams({ sessionId }),
+                    headers: { ...headers, 'content-type': 'application/octet-stream' },
+                    payload: Buffer.from(imageData, 'base64'),
+                });
+                expect(picture.statusCode, picture.body).toBe(200);
+                const { uploadId } = picture.json<{ uploadId: string }>();
+                const firstInput = {
+                    sessionId, localId: 'deferred-first-turn', message: 'Start on this Home',
+                    requestedAction: { v: 1, kind: 'send_now' }, homePictureUploadIds: [uploadId],
+                } as const;
+                const first = await executeAccountHomeCloudAction({
+                    account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: firstInput.localId,
+                    sessionEncryptionMode: 'plain', input: firstInput,
+                    context: { surface: 'ui', authority: 'present_user' },
+                });
+                expect(first, JSON.stringify({ first, refusals })).toMatchObject({
+                    ok: true, result: { status: 'accepted', localId: firstInput.localId },
+                });
+            }
             if (provider.agent === 'cursor' && !provider.retry) {
                 await vi.waitFor(() => {
                     expect(livePublications).toHaveBeenCalledWith(expect.objectContaining({
@@ -415,6 +517,9 @@ it.each([
                 expect(transcript.includes(provider.agent === 'cursor' ? reply : 'Start on this Home'),
                     JSON.stringify({ paths: requests.map(({ path }) => path), messageCount: messages.length })).toBe(true);
             }, { timeout: 10_000 });
+            if (provider.deferred) {
+                expect(picturePrompts).toEqual([{ text: 'Start on this Home', images: [{ data: imageData, mimeType: 'image/png' }] }]);
+            }
             expect(requests.every(({ authenticated }) => authenticated)).toBe(true);
             if (provider.agent === 'cursor' && !provider.retry) {
                 const stored = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });

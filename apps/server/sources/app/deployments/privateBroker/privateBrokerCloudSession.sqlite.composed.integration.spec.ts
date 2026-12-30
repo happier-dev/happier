@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
     SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
     SHARED_SAVED_SECRET_CREATE_ACTION_ID_V1,
@@ -19,7 +19,14 @@ import {
     TeamCredentialDirectMaterialUpsertResponseV1Schema,
     teamCredentialDirectMaterialPathV1,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1, PluginUiOpenNewSessionRequestV1Schema,
+} from '@happier-dev/protocol/plugins/ui';
+import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -63,6 +70,12 @@ import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
+import { resolveActionSessionTargets } from '../../../../../../packages/protocol/src/actions/executor/sessionTargets';
+import { TRIAGE_ACCOUNT_ACTIONS } from '../../../../../../packages/plugins/triage/src/accountDefinition';
+import { createTriageLinkEntryToSessionActionHandler } from '../../../../../../packages/plugins/triage/src/actions/sessionLinks';
+import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionInputV1Schema } from '../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../../../../packages/plugins/triage/src/internalTasks/identity';
+import { requestTriageNewSessionAuthoringV1 } from '../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
@@ -101,6 +114,9 @@ it('delivers the Session selection signed by the App on Send through the Broker'
 it('holds a chosen effort when only the App model catalog is unavailable', () =>
     exerciseBrokerCloudSession('e2ee', { sessionChoice: 'catalog_unavailable' }));
 
+it.each([false, true])('addresses a Task before the signed Broker Start and retries its lost reply (picture: %s)', pictures =>
+    exerciseBrokerCloudSession('e2ee', { taskStart: true, ...(pictures ? { pictures } : {}) }));
+
 const firstDeliveryScenarios = [
     'lost_admission_press', 'lost_admission_open', 'offered_options', 'before_start',
     'withdrawn_after_admission', 'replaced_after_admission', 'changed_launch',
@@ -112,7 +128,7 @@ it.each(firstDeliveryScenarios)('settles first-message delivery after %s', first
 
 async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
     verifyAllow?: true; outageOnly?: true; pictures?: true; sessionChoice?: true | 'catalog_unavailable';
-    firstDelivery?: typeof firstDeliveryScenarios[number];
+    firstDelivery?: typeof firstDeliveryScenarios[number]; taskStart?: true;
 }, transcriptReplay?: 'full replay' | 'suffix only') {
     const outageOnly = options?.outageOnly === true;
     const uncertainChoiceText = 'Cursor received this message but its receipt was lost';
@@ -157,7 +173,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 secret: { credentialValues: { apiKey: 'cursor-private-boundary-key' }, configurationValues: {} },
             });
             if (!selected) throw new Error('Expected the App to prepare the entry');
-            if (options?.firstDelivery) {
+            if (options?.firstDelivery || options?.taskStart) {
                 // Register the already-completed credential at the custody boundary. This fixture exercises Cloud delivery.
                 const { sealedSecret } = selected.enrollment;
                 if (!sealedSecret) throw new Error('Expected a sealed test credential');
@@ -488,7 +504,12 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     if (request.url === sendPath) receivedSends.push(request.body);
                 });
                 const config = await import('../../../../../ui/sources/sync/runtime/appConfig');
-                const installedBroker = options?.firstDelivery ? vi.spyOn(config, 'loadAppConfig').mockReturnValue({
+                let dropTaskStartResponse = false;
+                let refuseTaskPictureUpload = false;
+                let startRequests = 0;
+                let uploadRequests = 0;
+                const startPath = `/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`;
+                const installedBroker = (options?.firstDelivery || options?.taskStart) ? vi.spyOn(config, 'loadAppConfig').mockReturnValue({
                     happierCloudBrokerPin: { v: 1, homeId, homeOrigin, brokerId, proofLifetimeMs,
                         callbackUrl: origin + '/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
                         wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') } },
@@ -511,10 +532,19 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                                 return Response.json({ error: 'invalid_request', code: 'target_unavailable' }, { status: 409 });
                             }
                             const sessionRoute = options?.sessionChoice && /^\/v[1-5]\/sessions(?:\/|$)/.test(url.pathname);
+                            const pictureRoute = options?.taskStart && options.pictures && url.pathname.startsWith('/v1/session-input-pictures');
+                            if (pictureRoute && init?.method === 'POST') {
+                                uploadRequests++;
+                                if (refuseTaskPictureUpload) {
+                                    refuseTaskPictureUpload = false;
+                                    return Response.json({ error: 'session_input_picture_invalid' }, { status: 400 });
+                                }
+                            }
                             if (url.pathname !== '/v4/connect/qualified/credential' && url.pathname !== sendPath && !sessionRoute && !modelListRoute
                                 && url.pathname !== HOME_BROKER_PERMISSIONS_PATH_V1
                                 && !url.pathname.startsWith('/v1/teams/')
                                 && !url.pathname.startsWith('/v1/account/saved-secrets/resources')
+                                && !(options?.taskStart && url.pathname === startPath) && !pictureRoute
                                 && !(options?.firstDelivery && (url.pathname.startsWith('/v1/actions/') || url.pathname.startsWith('/v2/sessions/')))) return homes.request(input, init);
                             if (url.pathname === sendPath && checkAppSelectionSignature) {
                                 checkAppSelectionSignature = false;
@@ -537,8 +567,15 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                                 method: (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH',
                                 url: url.pathname + url.search,
                                 headers: Object.fromEntries(new Headers(init?.headers)),
-                                ...(init?.body ? { payload: String(init.body) } : {}),
+                                ...(init?.body ? { payload: init.body instanceof ArrayBuffer ? Buffer.from(init.body) : String(init.body) } : {}),
                             });
+                            if (options?.taskStart && url.pathname === startPath) {
+                                startRequests++;
+                                if (dropTaskStartResponse) {
+                                    dropTaskStartResponse = false;
+                                    throw new TypeError('Start reply lost');
+                                }
+                            }
                             return new Response(response.statusCode === 304 ? null : response.body, {
                                 status: response.statusCode,
                                 headers: options?.firstDelivery
@@ -594,7 +631,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         await store.close();
                     }
                     selected = { signedEntry, entryDigest, enrollment: { ...signedEntry, sealedSecret } };
-                } else if (!options?.firstDelivery) {
+                } else if (!options?.firstDelivery && !options?.taskStart) {
                     const enrolled = await app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: selected.enrollment });
                     expect(enrolled.statusCode, enrolled.body).toBe(201);
                 }
@@ -604,7 +641,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 const persistence = createUiConnectedAccountCredentialPersistence(firstApp);
                 // This manually enrolled test key has no OAuth completion.
                 const credentialContent = { v: 1, signedEntry: selected.signedEntry, entryDigest: selected.entryDigest,
-                    ...(options?.sessionChoice || options?.firstDelivery ? { completion: { accountId: options?.sessionChoice ? ref.accountId : null, displayName: null } } : {}),
+                    ...(options?.sessionChoice || options?.firstDelivery || options?.taskStart ? { completion: { accountId: options?.sessionChoice ? ref.accountId : null, displayName: null } } : {}),
                 };
                 const written = await persistence.mutateCredential({
                     ref, authenticationModeId: entry.authenticationModeId, expectedCredentialRevision: null,
@@ -692,6 +729,182 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     initialInput: { text: 'Start on the Broker' },
                     creationKey: randomUUID(),
                 };
+                if (options?.taskStart) {
+                    const taskInput = SessionSpawnNewHomeActionInputV2Schema.parse(input);
+                    const requestId = randomUUID();
+                    const taskId = randomUUID();
+                    const taskKey = `todo.${taskId}`;
+                    let row = { version: 1, value: {
+                        id: taskId, title: 'Broker Task', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1,
+                    } as unknown };
+                    let writes = 0;
+                    const port: AccountJsonKvCollectionPort = {
+                        read: async key => key === taskKey ? row : { value: null, version: -1 },
+                        list: async () => [],
+                        mutate: async mutations => {
+                            const task = mutations.find(mutation => mutation.key === taskKey);
+                            if (task) {
+                                expect(task.version).toBe(row.version);
+                                row = { version: row.version + 1, value: task.value };
+                                writes++;
+                            }
+                            return { success: true, results: mutations.map(mutation => ({ key: mutation.key, version: mutation.version + 1 })) };
+                        },
+                    };
+                    const transition = (value: unknown) => executeInternalTaskAction({
+                        actionId: INTERNAL_TASK_TRANSITION_ACTION_ID_V1, input: value,
+                        scope: { serverId: homeId, accountId }, port,
+                        requireCurrent: () => firstApp.assertCurrent(), createId: randomUUID,
+                    });
+                    const linkAction = TRIAGE_ACCOUNT_ACTIONS[TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1];
+                    const sessionTarget = linkAction.sessionTarget;
+                    if (!sessionTarget) throw new Error('Expected the Triage Action to declare its live Session target');
+                    const writeLink = createTriageLinkEntryToSessionActionHandler();
+                    let boundSessionId: string | undefined;
+                    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==', 'base64');
+                    const pictureSubmission = options.pictures ? {
+                        drafts: [{ id: 'authored-picture', status: 'pending', source: {
+                            kind: 'memory', bytes: new Uint8Array(image), name: 'picture.png', mimeType: 'image/png',
+                        } } as const],
+                    } : undefined;
+                    const retained: { input?: typeof taskInput; phase?: 'preparing' | 'submitted' } = {};
+                    const launch = async (press: string, startInput: typeof taskInput, expectedVersion: number, priorStart?: typeof retained.phase,
+                        authoredInput?: 'review') => {
+                        let seed: ReturnType<typeof PluginUiOpenNewSessionRequestV1Schema.parse> | undefined;
+                        expect(await requestTriageNewSessionAuthoringV1({
+                            version: () => ({ methods: ['openNewSession'] }),
+                            openNewSession: async request => { seed = PluginUiOpenNewSessionRequestV1Schema.parse(request); },
+                            selectActionInput: async () => { throw new Error('Expected a managed Home start'); },
+                        }, {
+                            entries: [], linkEntry: {
+                                entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) },
+                                display: { locator: { v: 1 }, scopeLabel: 'Happier tasks' },
+                            },
+                            take: { expectedVersion }, checkoutIntent: 'none', placement: null, profileId: null,
+                            promptText: taskInput.initialInput?.text ?? null,
+                        })).toEqual({ status: 'seeded' });
+                        const intent = seed?.postCreateAction;
+                        if (!intent) throw new Error('Expected a Task action in the authored seed');
+                        const invokeLink = async (
+                            binding: ReturnType<typeof bindPluginUiNewSessionPostCreateActionV1>, target: string, requestId: string,
+                        ) => {
+                            // Match action.invoke's declared operand admission with SQLite as the Session authority.
+                            const admitted = await resolveActionSessionTargets({
+                                resolveSessionReference: async ({ sessionId }) => sessionId && await db.session.findUnique({
+                                    where: { id: sessionId },
+                                }) ? { kind: 'unique', address: { serverId: homeId, sessionId } } : { kind: 'none' },
+                            }, {
+                                actionId: ACTION_INVOKE_ACTION_ID_V1, input: binding,
+                                declaration: { ...sessionTarget, field: `input.${sessionTarget.field}` },
+                                context: { surface: 'ui', authority: 'present_user', serverId: homeId, defaultSessionId: target },
+                            });
+                            if (admitted && 'ok' in admitted) throw createActionExecuteFailureError(admitted);
+                            const context = {
+                                requestId, signal: new AbortController().signal,
+                                services: { actions: { execute: async (id: string, value: unknown) => {
+                                    expect(id).toBe(INTERNAL_TASK_TRANSITION_ACTION_ID_V1);
+                                    return transition(value);
+                                } } },
+                            } as unknown as Parameters<typeof writeLink>[1]; // Minimal Account Action transport at the SQLite test boundary.
+                            try { return await writeLink(TriageLinkEntryToSessionInputV1Schema.parse(binding.input), context); }
+                            catch (error) {
+                                if (isPluginError(error)) {
+                                    throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.code });
+                                }
+                                throw error;
+                            }
+                        };
+                        let taken: Awaited<ReturnType<typeof invokeLink>>;
+                        const attempt = {
+                            account: firstApp, actionId, requestId: press, input: startInput, pictureSubmission,
+                            startPrerequisite: {
+                                priorStart, authoredInput,
+                                retain: async (exactInput: typeof taskInput, phase: NonNullable<typeof retained.phase>) => {
+                                    retained.input = exactInput;
+                                    retained.phase = phase;
+                                },
+                                take: async (target: string) => {
+                                    if (priorStart !== 'submitted') expect(await db.session.findUnique({ where: { id: target } })).toBeNull();
+                                    taken = await invokeLink(bindPluginUiNewSessionPostCreateActionV1(intent, target, seed?.prompt ?? ''),
+                                        target, `${press}:postCreate`);
+                                    boundSessionId = target;
+                                },
+                                releaseAfterRefusal: async () => {
+                                    if (!boundSessionId) throw new Error('Expected a bound Task claim');
+                                    const release = bindPluginUiNewSessionStartRefusalV1(intent, taken, boundSessionId);
+                                    if (!release) throw new Error('Expected the authored release instruction');
+                                    expect(await invokeLink(release, boundSessionId, `${press}:releasePostCreate`)).toMatchObject({ status: 'linked' });
+                                },
+                            },
+                        };
+                        return executeAccountHomeCloudAction(attempt);
+                    };
+                    try {
+                        const { initialInput: _firstInput, ...empty } = taskInput;
+                        expect(await launch(randomUUID(), { ...empty, deferInitialInput: true }, 1)).toMatchObject({
+                            ok: false, errorCode: 'invalid_parameters', effectAttempted: false,
+                        });
+                        expect(await launch(randomUUID(), taskInput, 1, undefined, 'review')).toMatchObject({
+                            ok: false, errorCode: 'invalid_parameters', effectAttempted: false,
+                        });
+                        expect(startRequests).toBe(0);
+                        expect(uploadRequests).toBe(0);
+                        expect(writes).toBe(0);
+                        expect(await launch(requestId, taskInput, 0)).toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
+                        expect(startRequests).toBe(0);
+                        expect(uploadRequests).toBe(0);
+                        expect(posts).toHaveLength(0);
+                        expect(writes).toBe(0);
+                        const refused = { ...taskInput, creationKey: randomUUID(), configuration: {
+                            ...taskInput.configuration, permissionIntent: { value: 'read-only' as const, updatedAtMs: 1 },
+                        } };
+                        expect(await launch(randomUUID(), refused, 1)).toMatchObject({ ok: false, errorCode: 'cloud_permission_policy_unsupported' });
+                        expect(row.value).toMatchObject({ state: 'unstarted' });
+                        expect(row.value).not.toHaveProperty('attemptBinding');
+                        expect(await db.session.count({ where: { accountId } })).toBe(0);
+                        expect(posts).toHaveLength(0);
+                        expect(writes).toBe(2);
+
+                        const readyVersion = row.version;
+                        if (options.pictures) {
+                            refuseTaskPictureUpload = true;
+                            const startsBeforeUpload = startRequests;
+                            expect(await launch(requestId, taskInput, readyVersion)).toMatchObject({
+                                ok: false, errorCode: 'session_input_picture_invalid',
+                            });
+                            expect(startRequests).toBe(startsBeforeUpload);
+                            expect(row.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: boundSessionId } });
+                            expect(writes).toBe(3);
+                        }
+                        dropTaskStartResponse = true;
+                        expect(await launch(requestId, taskInput, readyVersion, options.pictures ? 'preparing' : undefined))
+                            .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                        const sessionId = boundSessionId;
+                        expect(sessionId).toBeTruthy();
+                        expect(retained.input).toBeDefined();
+                        const beforeReplay = { ...row };
+                        const uploadsBeforeReplay = uploadRequests;
+                        expect(retained.phase).toBe('submitted');
+                        expect(await launch(requestId, retained.input!, row.version - 1, retained.phase)).toMatchObject({
+                            ok: true, result: { sessionId, disposition: 'rejoined' },
+                        });
+                        expect(await db.session.count({ where: { accountId } })).toBe(1);
+                        expect(row).toEqual(beforeReplay);
+                        expect(row.value).toMatchObject({ attemptBinding: { sessionId } });
+                        expect(writes).toBe(3);
+                        expect(uploadRequests).toBe(uploadsBeforeReplay);
+                        await vi.waitFor(() => expect(posts).toHaveLength(1), { timeout: 5000 });
+                        expect(posts[0]).toMatchObject({ prompt: {
+                            text: taskInput.initialInput?.text,
+                            ...(options.pictures ? { images: [expect.objectContaining({ data: image.toString('base64') })] } : {}),
+                        } });
+                    } finally {
+                        firstApp.dispose();
+                        await device.dispose();
+                        device = undefined;
+                    }
+                    return;
+                }
                 const modelInput = { homeCloud: { agentTarget: input.agentTarget, connectedServices: input.connectedServices } };
                 const modelPress = await prepareInstalledBrokerPress(authority, {
                     brokerId, actionId: AGENT_MODELS_LIST_ACTION_ID_V1, entries: [selected], proofLifetimeMs, input: modelInput,

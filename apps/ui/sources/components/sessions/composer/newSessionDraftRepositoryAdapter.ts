@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { BrowserBridgeTabReferenceV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
@@ -267,6 +268,21 @@ function projectNewSessionDraftAuthoring(draft: NewSessionDraft, scopeServerId: 
 }
 
 /** Consume a draft's local intent before dispatch so later completion cannot replay it. */
+export function replaceNewSessionDraftPostCreateAction(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    previous: NonNullable<NewSessionDraft['postCreateAction']>;
+    next: NonNullable<NewSessionDraft['postCreateAction']>;
+}>): void {
+    const address = { kind: 'newSession', draftId: input.draftId } as const;
+    const localState = getSessionDraftSnapshot(input.scope, address)?.localSupplement.newSessionLocalState;
+    if (localState && sameStrictJsonValue(localState.postCreateAction, input.previous)) {
+        writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: {
+            newSessionLocalState: { ...localState, postCreateAction: strictJson(input.next) },
+        } });
+    }
+}
+
 export function takeNewSessionDraftPostCreateAction(input: Readonly<{
     scope: ServerAccountScope;
     draftId: string;

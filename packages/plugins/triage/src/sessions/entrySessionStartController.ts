@@ -146,6 +146,8 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     savedAction?: TriageActionV1;
     /** Final human-edited ORC prompt, not a configured Prompt Library or shipped fallback. */
     orchestrationPrompt?: string;
+    /** The editable request a handed-over Task opens with, in place of the action's own prompt. */
+    handoverText?: string;
     requestedTask?: TriageSessionHandoffInputV1['task'];
     investigationDefaults?: import('@happier-dev/triage-protocol/v1').TriageInvestigationDefaultsV1;
     forgeEvidence?: SessionInputForgeEvidenceV1;
@@ -1034,7 +1036,7 @@ export function createTriageEntrySessionStartController(
                 const preferences = references.profile?.preferences;
                 const permissionMode = request.requestedTask === 'investigate'
                     ? request.investigationDefaults?.permissionMode : undefined;
-                const promptText = request.orchestrationPrompt ?? resolveTriageActionInstructionV1(
+                const promptText = request.orchestrationPrompt ?? request.handoverText ?? resolveTriageActionInstructionV1(
                     action,
                     references.prompt?.text ?? null,
                     request.requestedTask === undefined ? undefined : { task: request.requestedTask, context: 'entry' },
@@ -1168,6 +1170,7 @@ export function createTriageEntrySessionStartController(
                     setPhase(CHOOSING);
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
                         entries: [request], linkEntry: request, promptText, profileId: action.profileId,
+                        ...(request.take !== undefined && 'expectedVersion' in request.take ? { take: request.take } : {}),
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
                         ...(request.comparisonDestination === undefined
                             ? { creationReview: triageSessionCreationReviewV1(action) }
@@ -1416,7 +1419,7 @@ export function createTriageEntrySessionStartController(
                         setPhase(unavailable(referenceRefusal(references), references.status === 'referenceUnavailable' ? references.failure : undefined));
                         return null;
                     }
-                    const text = resolveTriageActionInstructionV1(request.action, references.prompt?.text ?? null,
+                    const text = request.handoverText ?? resolveTriageActionInstructionV1(request.action, references.prompt?.text ?? null,
                         { task: handoff.task, context: 'entry' });
                     taskTake = { take: existingTaskTake, delivery: { kind: 'send', returnResult: true,
                         ...(text === null || text.trim() === '' ? {} : { text }),

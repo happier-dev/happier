@@ -43,7 +43,7 @@ import { TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1, TRIAGE_SET_ENTRY_PINNED_
 import { createTriageUnlinkEntryFromSessionActionHandler, createTriageVerifyExistingReviewWorkspaceActionHandler } from './actions/entrySession.js';
 import { TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1, TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1, TriageUnlinkEntryFromSessionActionInputV1Schema, TriageUnlinkEntryFromSessionActionResultV1Schema, TriageVerifyExistingReviewWorkspaceInputV1Schema, TriageVerifyExistingReviewWorkspaceResultV1Schema } from './actions/entrySessionProtocol.js';
 import { createTriageLinkEntryToSessionActionHandler, createTriageReadSourceSessionLinksActionHandler } from './actions/sessionLinks.js';
-import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema, TriageLinkEntryToSessionInputV1Schema, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksInputV1Schema, TriageReadSourceSessionLinksActionResultV1Schema } from './actions/sessionLinksProtocol.js';
+import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema, TriageLinkEntryToSessionInputV1Schema, TriageLinkExistingSessionInputV1Schema, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksInputV1Schema, TriageReadSourceSessionLinksActionResultV1Schema } from './actions/sessionLinksProtocol.js';
 import { createTriageAdministerActionActionHandler, createTriageReadActionsActionHandler } from './actions/actionsCatalog.js';
 import { TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1, TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1, TriageAdministerActionInputV1Schema, TriageAdministerActionResultV1Schema, TriageReadActionsActionInputV1Schema, TriageReadActionsActionResultV1Schema } from './actions/actionsCatalogProtocol.js';
 import { createTriageAdministerSavedViewActionHandler, createTriageReadSavedViewsActionHandler } from './actions/savedViews.js';
@@ -65,7 +65,7 @@ export type TriageAccountActionSchemas = {
   readonly [TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1]: readonly [typeof TriageEditTaskActionInputV1Schema, typeof TriageTaskWriteResultV1Schema];
   readonly [TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageTransitionTaskActionInputV1Schema, typeof TriageTaskWriteResultV1Schema];
   readonly [TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageDeleteTaskActionInputV1Schema, typeof TriageDeleteTaskActionResultV1Schema];
-  readonly [TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1]: readonly [typeof TriageLinkEntryToSessionInputV1Schema, typeof TriageLinkEntryToSessionActionResultV1Schema];
+  readonly [TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1]: readonly [typeof TriageLinkExistingSessionInputV1Schema, typeof TriageLinkEntryToSessionActionResultV1Schema];
   readonly [TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1]: readonly [typeof TriageListEntriesInputV1Schema, typeof TriageListEntriesResultV1Schema];
   readonly [TRIAGE_SEARCH_ENTRIES_ACTION_LOCAL_ID_V1]: readonly [typeof PluginSearchQueryV1Schema, typeof PluginSearchResultV1Schema];
   readonly [TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageSetEntryPinnedInputV1Schema, typeof TriageSetEntryPinnedResultV1Schema];
@@ -381,7 +381,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
             { path: 'display.locator.displayPath', title: { key: 'plugins.triage.text.location', fallback: 'Location' } },
           ],
         },
-        inputSchema: TriageLinkEntryToSessionInputV1Schema,
+        inputSchema: TriageLinkExistingSessionInputV1Schema,
         resultSchema: TriageLinkEntryToSessionActionResultV1Schema,
         hostAccess: ['account-storage'],
         execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },

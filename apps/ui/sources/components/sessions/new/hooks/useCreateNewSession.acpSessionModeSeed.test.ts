@@ -70,6 +70,7 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
 }));
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
 const withdrawals: ((path: string) => Response)[] = [];
+const taskPendingWrite = vi.hoisted(() => ({ handle: undefined as ((body: unknown) => void) | undefined }));
 const sourceReadOverrides = new Map<string, () => Response>();
 const sourceQueue: string[] = [];
 const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
@@ -120,6 +121,7 @@ type HarnessOptions = Readonly<{
   /** The Home's prompt-library rows never answer (a saturated server); everything else responds. */
   promptLibraryRowsNeverAnswer?: boolean;
   browserAutomation?: boolean;
+  taskPendingInput?: boolean;
   destinationCodexSettings?: { scopedMode: 'acp' | null };
 }>;
 let currentHarnessOptions: HarnessOptions | undefined;
@@ -175,7 +177,9 @@ async function createHarness() {
         }
         // This manually added Home has no portable identity. Its real profile
         // scope stays server-a, matching the authenticated authoring fixture.
-        return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: target.origin === 'https://server-b'
+        return Response.json({ ...features, capabilities: { ...features.capabilities,
+          ...(currentHarnessOptions?.taskPendingInput ? { session: { ...features.capabilities.session, pendingInput: { protocolVersion: 5 } } } : {}),
+          serverIdentity: { serverIdentityId: target.origin === 'https://server-b'
           && currentHarnessOptions?.destinationCodexSettings ? 'srv_codex_destination' : null } } });
       }
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -193,6 +197,19 @@ async function createHarness() {
       if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
         sessions: [...sessionRows.values()], nextCursor: null, hasNext: false,
       }));
+      if (currentHarnessOptions?.taskPendingInput && path === '/v1/sessions/sess_new/turns') {
+        return Response.json({ v: 1, sessionId: 'sess_new', updatedAt: 1, turns: [] });
+      }
+      if (currentHarnessOptions?.taskPendingInput && path === '/v1/sessions/sess_new/messages') {
+        return Response.json({ messages: [], hasMore: false, nextAfterSeq: null });
+      }
+      if (currentHarnessOptions?.taskPendingInput && path === '/v2/sessions/sess_new/pending') {
+        if (init?.method !== 'POST') return Response.json({ pendingCount: 0, pendingVersion: 1, pending: [] });
+        const body = JSON.parse(String(init.body));
+        taskPendingWrite.handle?.(body);
+        return Response.json({ didWrite: true, pending: { localId: body.localId },
+          requestedAction: body.requestedAction ?? { v: 1, kind: 'enqueue' }, pendingCount: 1, pendingVersion: 1 });
+      }
       const sourceRead = sourceReadOverrides.get(path + target.search);
       if (sourceRead) return sourceRead();
       if (path === '/v2/sessions/old/pending') return Response.json({ pendingVersion: 3, pending: sourceQueue.map((localId, position) => ({
@@ -329,8 +346,8 @@ async function createHarness() {
       sessionMetadataWrites.length = 0;
       artifactBoundary.clear();
       promptLibraryBoundary = createPromptLibraryCatalogBoundary();
-      account = await restoreAccount();
       currentHarnessOptions = options;
+      account = await restoreAccount();
       createdSessions.clear();
       reviewIssued = false;
       nativeSpawnReview.respond = false;
@@ -456,6 +473,7 @@ afterAll(async () => {
 describe('useCreateNewSession (ACP mode seeding)', () => {
   beforeEach(() => {
     sourceReadOverrides.clear();
+    taskPendingWrite.handle = undefined;
     unservedReads.reset();
     unservedReads.reportOnFailure();
     modalAlertSpy.mockReset();
@@ -917,9 +935,19 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
+    'docked-task', 'docked-task-conflict', 'docked-task-conflict-handoff', 'docked-task-hold', 'docked-task-lost-reply',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
-    const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } = await setupHarness();
     const docked = scenario.startsWith('docked-');
+    const task = scenario.startsWith('docked-task');
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } =
+      await setupHarness(task ? { taskPendingInput: true } : undefined);
+    const handoff = scenario === 'docked-task-conflict-handoff' ? {
+      reachedTake: createDeferred<void>(), finishTake: createDeferred<void>(),
+    } : undefined;
+    const competingTake = scenario === 'docked-task-conflict' || handoff !== undefined;
+    const takeRefusal = competingTake ? 'task_version_conflict'
+      : scenario === 'docked-task-hold' ? 'on_hold' : undefined;
+    const editedRequest = 'The edited Task request';
     const refused = scenario === 'refused' || scenario === 'docked-refused';
     const plain = scenario === 'docked-plain';
     const startsAnother = scenario === 'docked-add-instructions' || scenario === 'docked-add-instructions-review';
@@ -968,7 +996,38 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const draftScope = scenario === 'account-mismatch' ? await seedTemporaryDestination('unused-session') : scope;
     let draftId = '00000000-0000-4000-8000-000000000058';
     const { collections, control } = createTestkitCorpusCollections();
-    const entryRef = scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
+    const entryRef = task ? { source: { pluginId: 'happier.triage', localId: 'internal' },
+      kindId: 'task', collisionScope: 'personal', entryId: 'task-1' }
+      : scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
+    const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+    const taskRows = new Map<string, { key: string; version: number; value: unknown }>([
+      ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
+        id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
+        attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
+      } }],
+      ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
+    ]);
+    const admittedMessages: unknown[] = [];
+    if (task) taskPendingWrite.handle = body => {
+      admittedMessages.push({ body, task: taskRows.get('todo.task-1')?.value });
+    };
+    let loseTaskReply = scenario === 'docked-task-lost-reply';
+    const port = {
+      read: async (key: string) => taskRows.get(key) ?? { value: null, version: -1 },
+      list: async (prefix: string) => [...taskRows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async (rows: readonly { key: string; value: unknown; version: number }[]) => {
+        const errors = rows.filter(row => (taskRows.get(row.key)?.version ?? -1) !== row.version)
+          .map(row => taskRows.get(row.key)!);
+        if (errors.length) return { success: false as const, errors };
+        const results = rows.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) taskRows.set(row.key, row);
+        if (loseTaskReply) {
+          loseTaskReply = false;
+          throw new Error('Task write reply lost');
+        }
+        return { success: true as const, results };
+      },
+    };
     const configured = testkitConfiguredInstance();
     if (!refused) {
       control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: 'a'.repeat(43),
@@ -1050,7 +1109,20 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                 if (definition.id === CORPUS_USER_MARKS_COLLECTION_ID) return collections.userMarks;
                 throw new Error('Unexpected Collection ' + definition.id);
               }) as typeof context.services.storage.account.collection;
-              return handler(value, { ...context, services: { ...context.services, storage: {
+              const execute = (async (id: string, input: unknown, ...args: unknown[]) => {
+                if (id === 'tasks.internal.transition') {
+                  if (handoff) {
+                    handoff.reachedTake.resolve();
+                    await handoff.finishTake.promise;
+                  }
+                  // FIRST predates the Hold writer. Exercise its typed refusal at the Account Action boundary.
+                  if (scenario === 'docked-task-hold') return { status: 'refused', reason: 'on_hold' };
+                  return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' });
+                }
+                return Reflect.apply(context.services.actions.execute, context.services.actions, [id, input, ...args]);
+              }) as typeof context.services.actions.execute;
+              return handler(value, { ...context, services: { ...context.services, actions: task
+                ? { ...context.services.actions, execute } : context.services.actions, storage: {
                 account: { ...context.services.storage.account, collection },
               }, targetedContributions: { observeForSelf<TContribution>(point: import('@happier-dev/cli-common/plugins/registration/contracts').TargetedContributionPointRef<TContribution>) {
                 const expected = TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1;
@@ -1118,7 +1190,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       else {
         const authoring = {
           entries: [],
-          linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: configured.instance },
+          linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, ...(task ? {} : { sourceInstance: configured.instance }) },
+          ...(task ? { take: { expectedVersion: competingTake ? 3 : 4,
+            replaceAttempt: { sessionId: 'earlier-session' } } } : {}),
           ...(scenario === 'docked-walkthrough' ? {
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' } as const,
           } : {}),
@@ -1184,6 +1258,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         });
       }
       const params = buildCreateSessionHookParams({ draftId, draftScope, targetServerId: scope.serverId, router,
+        ...(task ? { promptStore: createNewSessionPromptStore(editedRequest) } : {}),
         onStartAnother: () => presentedWithInvocationCounts.push(invocations.length),
         ...(docked ? { launchUserAttemptId: createRequestId, selectedMachine: createMachineFixture({ id: 'm1',
           operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
@@ -1194,7 +1269,17 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       } : undefined);
       try {
         nativeSpawnReview.respond = reviewCopy !== undefined;
-        await act(async () => { await hook.getCurrent().handleCreateSession(docked && !startsAnother ? { afterSend: 'open' } : undefined); });
+        const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+        if (handoff) newSessionBackgroundLaunches.resetForTests();
+        await act(async () => {
+          const creation = hook.getCurrent().handleCreateSession(docked && !startsAnother ? { afterSend: 'open' } : undefined);
+          if (handoff) {
+            await handoff.reachedTake.promise;
+            hook.getCurrent().handOffLaunchToBackground();
+            handoff.finishTake.resolve();
+          }
+          await creation;
+        });
         if (reviewCopy) {
           expect(modalShowSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal',
@@ -1208,6 +1293,58 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           return;
         }
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+        if (task) {
+          expect(taskRows.get('todo.task-1')?.value).toMatchObject({
+            attemptBinding: { sessionId: takeRefusal ? 'earlier-session' : 'sess_new' },
+          });
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+          if (takeRefusal) {
+            expect(admittedMessages).toEqual([]);
+            expect(params.promptStore.getPrompt()).toBe(editedRequest);
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+            expect(router.push).not.toHaveBeenCalled();
+            expect(router.replace).not.toHaveBeenCalled();
+            if (handoff) {
+              const { useNewSessionBackgroundLaunchStatus } = await import('../components/useNewSessionBackgroundLaunchStatus');
+              const openDraft = vi.fn();
+              const status = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession: router.push, openDraft }));
+              try {
+                const failure = status.getCurrent();
+                expect(failure?.text).toContain(takeRefusal);
+                expect(failure?.secondaryAction?.testID).toBe('new-session-start-failure-open-session');
+                await act(async () => { failure?.secondaryAction?.onPress(); });
+                await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(
+                  `/session/sess_new?serverId=${encodeURIComponent(scope.serverId)}`,
+                ));
+                expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+                act(() => { failure?.action?.onPress(); });
+                expect(openDraft).toHaveBeenCalledWith(draftId);
+              } finally {
+                await status.unmount();
+                newSessionBackgroundLaunches.resetForTests();
+              }
+              return;
+            }
+            const failure = hook.getCurrent().startFailureLine;
+            expect(failure?.action?.testID).toBe('new-session-start-failure-open-session');
+            failure?.secondaryAction?.onPress();
+            expect(modalAlertSpy.mock.lastCall?.join(' ')).toContain(takeRefusal);
+            await act(async () => { failure?.action?.onPress(); });
+            await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(
+              `/session/sess_new?serverId=${encodeURIComponent(scope.serverId)}`,
+            ));
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+          } else {
+            expect(taskRows.get('todo.task-1')?.version).toBe(5);
+            expect(admittedMessages, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
+              body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                content: expect.objectContaining({ text: editedRequest }),
+              }) } }),
+              task: expect.objectContaining({ attemptBinding: { sessionId: 'sess_new' } }),
+            })]);
+          }
+          return;
+        }
         if (docked) expect(presentedWithInvocationCounts).toEqual([plain ? 0 : 1]);
         if (plain) expect(actionOperationGetRpcSpy).toHaveBeenCalledWith({ operationId, waitForTerminal: true });
         if (plain || scenario === 'docked-walkthrough') {

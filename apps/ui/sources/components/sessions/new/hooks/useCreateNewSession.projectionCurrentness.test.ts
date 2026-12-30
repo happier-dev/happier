@@ -26,6 +26,7 @@ import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happi
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { HandleCreateSessionOptions, useCreateNewSession } from './useCreateNewSession';
@@ -197,7 +198,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     // The Plain Home of every case; the App keeps the first answer it reads.
     features: () => createRootLayoutFeaturesResponse({ features: {
         encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
-    } }),
+    }, capabilities: { session: { pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } } } }),
     request: async (url, init) => {
         const requestUrl = new URL(String(url));
         const kvResponse = await accountKv.handleFetch(String(url), init);
@@ -622,6 +623,13 @@ describe('shared guest Send through the screen action caller', () => {
 
 describe('useCreateNewSession (projection currentness admission)', () => {
     it.each([
+        { mode: 'Task before caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'caption' },
+        { mode: 'Task with unsupported structured input and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'structured' },
+        { mode: 'Task text after reopening a lost Send reply', prompt: 'Describe the picture', retry: false, taskScenario: 'text-reopen' },
+        { mode: 'Task before picture only', prompt: '', retry: false, taskScenario: 'picture-only' },
+        { mode: 'Task refusal keeps caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'refused' },
+        { mode: 'Task stays taken after upload failure', prompt: 'Describe the picture', retry: false, taskScenario: 'upload-retry' },
+        { mode: 'Task Take reply lost before retry', prompt: 'Describe the picture', retry: false, taskScenario: 'lost-reply' },
         { mode: 'caption', prompt: 'Describe the picture', retry: false },
         { mode: 'picture only', prompt: '', retry: false },
         { mode: 'caption and Retry after refusal', prompt: 'Describe the picture', retry: true },
@@ -635,7 +643,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { mode: 'unavailable upload on Retry', prompt: '', retry: true, retryUploadRefused: true },
         { mode: 'unavailable upload on Retry after an unconfirmed Start', prompt: '', retry: true, retryUploadRefused: true, unresolvedStart: true },
     ])('starts Cursor on Home with a picked picture and $mode', async ({ prompt, retry, conflict, missingOriginal, initialConflict,
-        startRefusal, retryUploadRefused, unresolvedStart }) => {
+        startRefusal, retryUploadRefused, unresolvedStart, taskScenario }) => {
         const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
         const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
@@ -664,7 +672,16 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const readPictureNames = () => readSessionAttachmentDrafts(attachmentScope).map(draft => resolveAttachmentSourceName(draft.source));
         const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
         const received: unknown[] = [];
+        const taskEvents: string[] = [];
+        const takeRequestIds: string[] = [];
+        let takeWrites = 0;
+        let uploadRefused = taskScenario === 'upload-retry';
+        let loseTakeReply = taskScenario === 'lost-reply';
         const retries: Array<Readonly<{ localId: string; homePictureUploadIds: readonly string[] }>> = [];
+        const pendingText = new Map<string, unknown>();
+        const sendRequests: string[] = [];
+        const lostSend = createDeferred<void>();
+        const textOnly = taskScenario === 'text-reopen';
         const retryUploads: unknown[] = [];
         const retiredUploads: string[] = [];
         let created = false;
@@ -680,7 +697,18 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 })).session;
                 return Response.json({ session: { ...session, runtimePlacement: { kind: 'home' } } });
             }
-            if ((initialConflict || unresolvedStart) && url.pathname === `/v2/sessions/${sessionId}/pending`) {
+            if (textOnly && url.pathname === `/v2/sessions/${sessionId}/pending` && init?.method === 'POST') {
+                const { localId, content, requestedAction } = JSON.parse(String(init.body));
+                sendRequests.push(localId);
+                const didWrite = !pendingText.has(localId);
+                if (didWrite) pendingText.set(localId, content);
+                if (sendRequests.length === 1) {
+                    await lostSend.promise;
+                    return new Response(null, { status: 502 });
+                }
+                return Response.json({ terminal: true, didWrite, requestedAction, message: { id: localId, localId, seq: 1 } });
+            }
+            if ((initialConflict || unresolvedStart || textOnly) && url.pathname === `/v2/sessions/${sessionId}/pending`) {
                 return Response.json({ pending: [], discarded: [], pendingVersion: 0 });
             }
             const sent = retries[0];
@@ -705,7 +733,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const targetSession = url.searchParams.get('sessionId');
                 if (targetSession !== null) {
                     retryUploads.push({ sessionId: targetSession, ...upload });
-                    if (retryUploadRefused) return Response.json({ error: 'session_input_picture_target_unavailable' }, { status: 404 });
+                    taskEvents.push('upload');
+                    if (uploadRefused || retryUploadRefused) return Response.json({ error: 'session_input_picture_target_unavailable' }, { status: 404 });
                     return Response.json({ uploadId: `staged-retry-picture-${retryUploads.length}` });
                 }
                 received.push({ creationKey: url.searchParams.get('creationKey'), ...upload });
@@ -720,8 +749,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
                 const sent = request.input as (typeof retries)[number];
                 retries.push(sent);
+                taskEvents.push('send');
                 const { localId } = sent;
-                const result = conflict || initialConflict
+                const result = taskScenario ? { status: 'accepted', localId }
+                    : conflict || initialConflict
                     ? { status: 'rejected', code: 'session_input_idempotency_conflict' }
                     : retries.length > 1 ? { status: 'accepted', localId }
                         : missingOriginal ? { status: 'outcomeUnknown', localId, code: 'outcome_unknown' }
@@ -733,6 +764,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
                 const start = SessionSpawnNewHomeActionInputV2Schema.parse(request.input);
                 received.push(start);
+                taskEvents.push('create');
                 created = true;
                 if ((initialConflict || unresolvedStart) && start.creationKey) initialLocalId = buildSessionSpawnInitialInputLocalIdV1({
                     sessionCreationTag: deriveSessionCreationTagV1({
@@ -743,7 +775,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     execution: { ok: true, result: { type: 'success', disposition: 'created',
                         sessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
                         organizationPlacement: { sectionId: null, tagIds: [] },
-                        initialInput: initialConflict || unresolvedStart ? { status: 'outcomeUnknown', localId: initialLocalId, code: 'outcome_unknown' }
+                        initialInput: taskScenario ? { status: 'notRequested' } : initialConflict || unresolvedStart ? { status: 'outcomeUnknown', localId: initialLocalId, code: 'outcome_unknown' }
                             : retry ? { status: 'rejected', code: 'session_input_storage_unavailable' }
                             : { status: 'accepted', localId: 'first-home-picture' } } } });
             }
@@ -763,6 +795,105 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', agentTarget: target,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
         } });
+        if (taskScenario) {
+            const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+            const { requestTriageNewSessionAuthoringV1 } =
+                await import('../../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring');
+            const { TESTKIT_LINK_DISPLAY } =
+                await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+            expect(await requestTriageNewSessionAuthoringV1({
+                version: () => ({ methods: ['openNewSession'] }),
+                openNewSession: async seed => {
+                    expect(seedAndOpenNewSession({
+                        scope, seed, pluginId: 'happier.triage', isCurrent: () => true,
+                        createDraftId: () => draftId, navigateToNewSession: () => {},
+                    }).kind).toBe('opened');
+                },
+                selectActionInput: async () => { throw new Error('No preparation is requested'); },
+            }, {
+                entries: [],
+                linkEntry: {
+                    entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' },
+                        kindId: 'task', collisionScope: 'personal', entryId: 'task-1' },
+                    display: TESTKIT_LINK_DISPLAY,
+                },
+                take: { expectedVersion: taskScenario === 'refused' ? 3 : 4, replaceAttempt: { sessionId: 'earlier-session' } },
+                promptText: 'Original Task instructions', profileId: null, agentTarget: target,
+                checkoutIntent: 'none', placement: null, candidates: [],
+            })).toEqual({ status: 'seeded' });
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toMatchObject({
+                pluginId: 'happier.triage', intent: { beforeFirstMessage: true },
+            });
+            const seeded = readNewSessionDraftFromRepository({ scope, draftId });
+            if (!seeded) throw new Error('Task draft was not seeded');
+            writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: { ...seeded, input: prompt } });
+            const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+            const { TRIAGE_PLUGIN } = await import('../../../../../../../packages/plugins/triage/src/definition');
+            const { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } =
+                await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+            const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+            const { PluginError } = await import('@happier-dev/plugin-sdk');
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the active composer Account');
+            const rows = new Map<string, { key: string; version: number; value: unknown }>([
+                ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
+                    id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
+                    attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
+                } }],
+                ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
+            ]);
+            const port = {
+                read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+                list: async (prefix: string) => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+                mutate: async (updates: readonly { key: string; value: unknown; version: number }[]) => {
+                    const errors = updates.filter(row => (rows.get(row.key)?.version ?? -1) !== row.version)
+                        .map(row => rows.get(row.key)!);
+                    if (errors.length) return { success: false as const, errors };
+                    const results = updates.map(row => ({ ...row, version: row.version + 1 }));
+                    for (const row of results) rows.set(row.key, row);
+                    if (updates.some(row => row.key === 'todo.task-1')) {
+                        takeWrites++;
+                        taskEvents.push('take');
+                        expect(rows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId } });
+                    }
+                    return { success: true as const, results };
+                },
+            };
+            const installed = await installPortableAccountPluginReleaseForTest({
+                manifest: TRIAGE_PLUGIN.manifest, accountLifetime, publishProjection: true,
+                activate(api) {
+                    return TRIAGE_PLUGIN.activateAccount({ ...api, actions: {
+                        register(id, handler, options) {
+                            if (id !== TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1) {
+                                return api.actions.register(id, handler, options);
+                            }
+                            return api.actions.register(id, async (value, context) => {
+                                if (context.requestId) takeRequestIds.push(context.requestId);
+                                const execute = new Proxy(context.services.actions.execute, {
+                                    apply(target, receiver, args: unknown[]) {
+                                        const [actionId, input] = args;
+                                        return actionId === 'tasks.internal.transition'
+                                            ? executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' })
+                                            : Reflect.apply(target, receiver, args);
+                                    },
+                                });
+                                const result = await handler(value, { ...context, services: {
+                                    ...context.services, actions: { ...context.services.actions, execute },
+                                } });
+                                if (loseTakeReply) {
+                                    loseTakeReply = false;
+                                    throw new PluginError({ code: 'outcome_unknown' });
+                                }
+                                return result;
+                            }, options);
+                        },
+                    } });
+                },
+            });
+            onTestFinished(() => installed.dispose());
+        }
         const creation = await mount(null, { draftId, selectedMachineId: null, selectedMachine: null, selectedPath: '',
             directoryKind: 'managed', agentType: 'cursor', staticAgentId: 'cursor', runtimeCarrierAgentId: 'cursor',
             backendTarget: target, spawnBackendTarget: target,
@@ -772,6 +903,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 connectedServices: null,
             }),
         });
+        const reviewComments = { displayText: 'Review the picture', comments: [{
+            id: 'draft-1', filePath: 'src/a.ts', source: 'diff' as const,
+            anchor: { kind: 'diffLine' as const, startLine: 1, side: 'after' as const, oldLine: 1, newLine: 1 },
+            snapshot: { selectedLines: ['review this line'], beforeContext: [], afterContext: [] },
+            body: 'Please verify this change.', createdAt: 1,
+        }] };
+        const structuredInput = { v: 1 as const, mentions: [
+            { kind: 'happier.session' as const, ref: 'session:source', token: '@source' },
+        ] };
         const composer = await renderHook(() => {
             const document = useNewSessionComposerDocument({
                 draftId, draftScope: scope, promptStore, scopeKey: draftId,
@@ -782,20 +922,161 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 flowId: draftId, composerDocument: document,
                 isCreating: false, promptStore, selectedProfileId: null, selectedMachineId: null,
                 targetServerId: runtime.serverId, hostedByHome: true, homePictureLimits: resolveAgentUiBehavior('cursor')?.cloud?.inputPictures,
-                handleCreateSession: opts => creation.getCurrent().handleCreateSession(opts),
+                handleCreateSession: opts => creation.getCurrent().handleCreateSession({
+                    ...opts,
+                    ...(taskScenario === 'structured' ? { initialInputStructuredInput: structuredInput } : {}),
+                    ...(taskScenario === 'caption' ? { initialInputReviewComments: reviewComments } : {}),
+                }),
             });
             return { document, controller };
         }, { wrapper: runtime.Wrapper });
+        let originalUnmounted = false;
         try {
+            if (textOnly) {
+                const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+                const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } =
+                    await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                const sourceAddress = { kind: 'newSession' as const, draftId };
+                await act(async () => { creation.getCurrent().handleCreateSession(); });
+                await vi.waitFor(() => expect(pendingText.size).toBe(1));
+                await flushSessionDraftLocally({ scope, address: sourceAddress });
+                await composer.unmount();
+                await creation.unmount();
+                originalUnmounted = true;
+                lostSend.resolve();
+                await reloadSessionDraftFromLocalPersistence({ scope, address: sourceAddress });
+                const saved = readNewSessionDraftFromRepository({ scope, draftId });
+                expect(saved).toMatchObject({ input: prompt, launchUserAttemptId: expect.any(String) });
+                if (!saved) throw new Error('Expected the saved Task draft');
+                const reopened = await mount(null, {
+                    ...creation.params, promptStore: createNewSessionPromptStore(saved.input),
+                    launchUserAttemptId: saved.launchUserAttemptId,
+                });
+                try {
+                    await act(async () => { reopened.getCurrent().handleCreateSession(); });
+                    await vi.waitFor(() => expect(reopened.params.router.replace).toHaveBeenCalled());
+                    expect(sendRequests.length).toBeGreaterThanOrEqual(2);
+                    const [firstStart, secondStart] = received.map(value => SessionSpawnNewHomeActionInputV2Schema.parse(value));
+                    expect(secondStart?.creationKey).toBe(firstStart?.creationKey);
+                    expect(new Set(takeRequestIds).size).toBe(1);
+                    expect(takeWrites).toBe(1);
+                    const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                        callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: firstStart.creationKey!,
+                    }) });
+                    expect([...pendingText.keys()]).toEqual([localId]);
+                } finally {
+                    await reopened.unmount();
+                }
+                return;
+            }
             await act(async () => {
                 composer.getCurrent().controller.addPickedAttachments([
                     { kind: 'web', file: new File([bytes], 'first.png', { type: 'image/png' }) },
                 ]);
             });
             expect(composer.getCurrent().controller.agentInputAttachments).toEqual([expect.objectContaining({ label: 'first.png' })]);
-            expect(composer.getCurrent().document.readCurrentDocumentSnapshot()?.references).toHaveLength(1);
+            const sourceDocument = composer.getCurrent().document.readCurrentDocumentSnapshot();
+            expect(sourceDocument?.references).toHaveLength(1);
             expect(received).toEqual([]);
             await act(async () => { composer.getCurrent().controller.handleSend(); });
+            if (taskScenario) {
+                const { Modal } = await import('@/modal');
+                const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+                if (taskScenario === 'structured') {
+                    await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.lastCall?.join(' ') ?? '').toContain('unsupported_operation'));
+                    expect(received).toEqual([]);
+                    expect(taskEvents).toEqual([]);
+                    expect(takeRequestIds).toEqual([]);
+                    expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain(prompt);
+                    expect(composer.getCurrent().document.readCurrentDocumentSnapshot()).toMatchObject({
+                        text: sourceDocument?.text, references: sourceDocument?.references,
+                    });
+                    expect(composer.getCurrent().controller.agentInputAttachments).toEqual([expect.objectContaining({ label: 'first.png' })]);
+                    return;
+                }
+                await vi.waitFor(() => expect(received).toHaveLength(1));
+                expect(received[0]).toMatchObject({ creationKey: expect.any(String), sessionPlacement: { kind: 'home' } });
+                const start = SessionSpawnNewHomeActionInputV2Schema.parse(received[0]);
+                expect(start.deferInitialInput).toBe(true);
+                expect(start.initialInput).toBeUndefined();
+                expect(start.homePictureUploadIds).toBeUndefined();
+                const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                    callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: start.creationKey!,
+                }) });
+                if (taskScenario === 'lost-reply' || taskScenario === 'refused') {
+                    const code = taskScenario === 'refused' ? 'task_version_conflict' : 'outcome_unknown';
+                    await vi.waitFor(() => expect(creation.getCurrent().startFailureLine?.action).toBeDefined());
+                    const failure = creation.getCurrent().startFailureLine;
+                    (failure?.secondaryAction ?? failure?.action)?.onPress();
+                    expect(vi.mocked(Modal.alert).mock.lastCall?.join(' ')).toContain(code);
+                    expect(taskEvents).toEqual(taskScenario === 'refused' ? ['create'] : ['create', 'take']);
+                    expect(retries).toEqual([]);
+                    expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain(prompt);
+                    expect(composer.getCurrent().document.readCurrentDocumentSnapshot()).toMatchObject({
+                        text: sourceDocument?.text, references: sourceDocument?.references,
+                    });
+                    expect(composer.getCurrent().controller.agentInputAttachments).toEqual([expect.objectContaining({ label: 'first.png' })]);
+                    if (taskScenario === 'refused') {
+                        expect(takeWrites).toBe(0);
+                        expect(takeRequestIds).toHaveLength(1);
+                        expect(creation.params.router.push).not.toHaveBeenCalled();
+                        expect(creation.params.router.replace).not.toHaveBeenCalled();
+                        expect(failure?.action?.testID).toBe('new-session-start-failure-open-session');
+                        await act(async () => { failure?.action?.onPress(); });
+                        await vi.waitFor(() => expect(creation.params.router.push).toHaveBeenCalledWith(
+                            `/session/${sessionId}?serverId=${encodeURIComponent(scope.serverId)}`,
+                        ));
+                        expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain(prompt);
+                        return;
+                    }
+                    await act(async () => { composer.getCurrent().controller.handleSend(); });
+                }
+                if (taskScenario === 'upload-retry') {
+                    await vi.waitFor(() => expect(creation.params.router.replace).toHaveBeenCalled());
+                    expect(taskEvents).toEqual(['create', 'take', 'upload']);
+                    expect(retries).toEqual([]);
+                    const row = storage.getState().sessionPending[sessionId]?.messages.find(message => message.localId === localId);
+                    expect(row).toMatchObject({ localId, text: prompt, pendingLaunch: { homePictures: { draftIds: [expect.any(String)] } } });
+                    expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe(prompt);
+                    await loadAttachmentDraftsForKey(attachmentKey);
+                    expect(readPictureNames()).toEqual(['first.png']);
+                    uploadRefused = false;
+                    const notice = await renderScreen(React.createElement(Notice), {
+                        wrapper: runtime.Wrapper,
+                        createNodeMock: () => Object.assign(new EventTarget(), {
+                            getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
+                            scrollTop: 0, scrollLeft: 0,
+                        }),
+                    });
+                    try {
+                        await vi.waitFor(() => expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy());
+                        await notice.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
+                        await vi.waitFor(() => expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeNull());
+                    } finally {
+                        await notice.unmount();
+                    }
+                }
+                await vi.waitFor(() => expect(retries).toEqual([expect.objectContaining({
+                    sessionId, localId, message: prompt, homePictureUploadIds: [`staged-retry-picture-${taskScenario === 'upload-retry' ? 2 : 1}`],
+                })]));
+                if (taskScenario === 'caption') {
+                    expect(retries[0]).not.toHaveProperty('structuredInput');
+                    expect(retries[0]).toMatchObject({
+                        messageMeta: { displayText: reviewComments.displayText, happier: {
+                            kind: 'review_comments.v1', payload: { sessionId, comments: reviewComments.comments },
+                        } },
+                    });
+                }
+                expect(taskEvents).toEqual(['create', 'take', 'upload', ...(taskScenario === 'upload-retry' ? ['upload'] : []), 'send']);
+                expect(takeWrites).toBe(1);
+                expect(takeRequestIds).toHaveLength(taskScenario === 'lost-reply' ? 2 : 1);
+                expect(new Set(takeRequestIds).size).toBe(1);
+                expect(retryUploads).toEqual(Array.from({ length: taskScenario === 'upload-retry' ? 2 : 1 }, () => ({
+                    sessionId, bytes: [...bytes],
+                })));
+                await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
+                return;
+            }
             if (startRefusal) {
                 const { Modal } = await import('@/modal');
                 await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith('common.error', 'attachments.alerts.homePictureInvalid', undefined));
@@ -898,8 +1179,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
             expect(spawnRequests).toEqual([]);
         } finally {
-            await composer.unmount();
-            await creation.unmount();
+            lostSend.resolve();
+            if (!originalUnmounted) {
+                await composer.unmount();
+                await creation.unmount();
+            }
             clearSessionAttachmentDrafts(attachmentScope);
             releaseAttachments();
             await deleteSessionDraft({ scope, address });

@@ -103,6 +103,8 @@ const homePictureStartSchema = z.strictObject({
     scope: z.strictObject({ serverId: z.string(), accountId: z.string() }),
     sourceIds: z.array(z.string()),
     input: SessionSpawnNewHomeActionInputV2Schema,
+    // This retained phase also covers ordinary Home Starts with a prepared trigger address.
+    privateStart: z.optional(z.enum(['preparing', 'submitted'])),
 });
 
 const discussionDraftComposer = DiscussionDraftDocumentV2Schema.shape.composer.shape;
@@ -1138,7 +1140,10 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
             normalized.launchCurrentnessCapture = {
                 userAttemptId: capturedAttemptId,
                 currentness,
-                ...(homePictureStart.success && homePictureStart.data.input.homePictureUploadIds?.length === homePictureStart.data.sourceIds.length
+                ...(homePictureStart.success && (homePictureStart.data.privateStart === 'preparing'
+                    || (homePictureStart.data.privateStart === 'submitted' && homePictureStart.data.input.deferInitialInput
+                        && homePictureStart.data.input.initialTriggers !== undefined)
+                    || (homePictureStart.data.input.homePictureUploadIds?.length ?? 0) === homePictureStart.data.sourceIds.length)
                     ? { homePictureStart: homePictureStart.data } : {}),
                 ...(typeof configurationUpdatedAtMs === 'number' && Number.isFinite(configurationUpdatedAtMs) && configurationUpdatedAtMs >= 0
                     ? { configurationUpdatedAtMs }

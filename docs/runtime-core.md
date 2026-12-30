@@ -1428,7 +1428,15 @@ and Droid Cloud Sessions on the addressed Home. The person selects a saved
 vendor environment or workspace and a Connected Account. Home admits the
 original requester and commits the Session, its placement and its first
 Pending input. The retained placement is a Home arm of `runtimeMachineTarget`.
-The vendor services own execution in the selected workspace.
+The vendor services own execution in the selected workspace. For an ordinary
+Home Start from a Task, the App sets `deferInitialInput` so Home can allocate
+the Session without waking its publisher. The App takes the Task for that
+Session and sends the first turn, including pictures, through ordinary Send.
+The private Broker signer already binds a Session ID to Start. The App takes
+the Task for that ID before staging pictures or signing Start. If Start
+definitely refuses before birth, the App releases that exact claim. An
+uncertain Start retains the claim and replays the original creation key and
+input. Both routes keep the first turn's local ID on retry.
 
 The Home publisher and CLI host use the portable lifecycle in
 `packages/agent-session-host` with their own host and publication ports.

@@ -314,6 +314,8 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     title,
     // The App stages pictures after this authoring parse. Home admission checks the final input.
     initialInput: z.optional(z.strictObject(SessionSpawnNewInitialInputV1Schema.shape)),
+    /** A signed-in person's composer holds its first turn until a post-create prerequisite settles. */
+    deferInitialInput: z.optional(z.literal(true)),
     permissionMode,
     allowedTools,
     unlistedTools,
@@ -334,7 +336,13 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     if (!readAgentSessionCloudLaunchV1(input.configuration)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home execution requires a Cloud Agent selection', ['configuration']) });
     }
-    refineCloudSessionFirstInput(input.brokerRetryOf ? input.initialInput : applyFirstMessageTitle(input).initialInput, context, true);
+    if (input.deferInitialInput) {
+      if (!input.creationKey || input.initialInput || input.homePictureUploadIds || input.brokerRetryOf) {
+        context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A deferred first turn requires an empty Start with a creation key', ['deferInitialInput']) });
+      }
+    } else {
+      refineCloudSessionFirstInput(input.brokerRetryOf ? input.initialInput : applyFirstMessageTitle(input).initialInput, context, true);
+    }
     if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Start retry addresses an existing Session', ['brokerRetryOf']) });
     }

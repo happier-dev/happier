@@ -1,3 +1,6 @@
+import { TriageTakeTaskV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
+export { TriageTakeTaskV1Schema } from './taskTakeProtocol.js';
+export type { TriageTakeTaskV1, TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { ActionFailureCauseV1ProtocolSchema } from '@happier-dev/plugin-sdk/errors';
@@ -17,7 +20,6 @@ import {
     ProtocolActionApprovalRequestCreatedResultSchema,
     ProtocolLaunchProfileIdV2Schema,
     ProtocolWorkspaceAddressV1Schema,
-    TodoClaimAttemptBindingV1ProtocolSchema,
     type ProtocolComposableSchema,
     type ProtocolSchemaInput,
     type ProtocolSchemaOutput,
@@ -35,7 +37,6 @@ import {
     TriageEntryRefV1Schema,
     TriagePullRequestReviewTargetV1Schema,
     TriageConfiguredSourceInstanceV1Schema,
-    TriageTaskVersionV1Schema,
     TriageReviewWorkspaceCurrentnessV1Schema,
     TriageReviewWorkspaceObservedRevisionV1Schema,
     TriageSelectedWorkspaceScopeV1Schema,
@@ -436,12 +437,6 @@ const TriageStartEntrySessionPreparedReviewWorkspaceV1Schema = defineProtocolObj
  * caller's retained keys, and the canonical creator and the idempotent link
  * already make repeating a phase safe.
  */
-const taskClaimReceipt = defineProtocolObject({
-    attempt: TodoClaimAttemptBindingV1ProtocolSchema,
-    version: TriageTaskVersionV1Schema,
-}, { policy: 'closed' });
-export type TriageTaskClaimReceiptV1 = ReturnType<typeof taskClaimReceipt.parse>;
-
 export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
     defineProtocolObject({
         phase: defineProtocolLiteral('creationPending'),
@@ -457,7 +452,7 @@ export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
         disposition: TriageEntrySessionDispositionV1Schema,
         /** A genuinely unknown admission must resume through its identity owner. */
         delivery: triageSettledDeliveryOutcome.optional(),
-        taskClaim: taskClaimReceipt.optional(),
+        taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
 ]);
@@ -473,14 +468,6 @@ const TriageStartEntrySessionFinalOpenV1Schema = defineProtocolUnion([
     defineProtocolLiteral('deferred'),
     defineProtocolLiteral('suppressed'),
 ]);
-
-export const TriageTakeTaskV1Schema = defineProtocolObject({
-    /** The Task version the person saw as ready. */
-    expectedVersion: TriageTaskVersionV1Schema,
-    /** The ended attempt whose claim this one replaces. */
-    replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
-}, { policy: 'closed' });
-export type TriageTakeTaskV1 = ReturnType<typeof TriageTakeTaskV1Schema.parse>;
 
 const startEntrySessionInputMembers = {
     v: defineProtocolLiteral(1),
@@ -650,7 +637,7 @@ const startEntrySessionOpenedMembers = {
     v: defineProtocolLiteral(1),
     type: defineProtocolLiteral('opened'),
     linkTag: triageIdentifier.optional(),
-    taskClaim: taskClaimReceipt.optional(),
+    taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
     deliveryFailure: triageEntrySessionDeliveryFailure.optional(),
     deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
@@ -671,7 +658,7 @@ const startEntrySessionLinkedMembers = {
     /** Linked and delivered; the batch owner retained final navigation. */
     type: defineProtocolLiteral('linked'),
     linkTag: triageIdentifier.optional(),
-    taskClaim: taskClaimReceipt.optional(),
+    taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
     deliveryFailure: triageEntrySessionDeliveryFailure.optional(),
     deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
@@ -715,7 +702,7 @@ const startEntrySessionOpenPendingMembers = {
     linkTag: triageIdentifier.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
     retryDelivery: defineProtocolLiteral(true).optional(),
-    taskClaim: taskClaimReceipt.optional(),
+    taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
     deliveryFailure: triageEntrySessionDeliveryFailure.optional(),
     deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),

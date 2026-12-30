@@ -600,7 +600,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 if (isRetryableNewSessionFirstTurn(message)) {
                     const scope = accountActorViewerScope;
                     if (!scope || isAnotherAccountsUnsentMessage(message, scope)) return;
-                    await resendNewSessionFirstTurn({ sessionId: props.sessionId, scope, message, executor: pendingRecoveryExecutor });
+                    await resendNewSessionFirstTurn({ sessionId: props.sessionId, scope, localId: message.localId, executor: pendingRecoveryExecutor });
                     return;
                 }
                 await executePendingRecovery('session.pending.retry', message);

@@ -875,6 +875,17 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
   sessionIdPath: InputPathSchema,
   /** Action input path that receives the text the person sent, which they may have edited in the draft. */
   promptPath: z.optional(InputPathSchema),
+  /** Require this Action to succeed before delivering the first message. */
+  beforeFirstMessage: z.optional(z.literal(true)),
+  /** A private Start can refuse after the prerequisite succeeded. Feed its receipt back to the same Action. */
+  onStartRefused: z.optional(z.strictObject({
+    input: PluginUiJsonObjectV1Schema,
+    receiptPath: InputPathSchema,
+    releasePath: InputPathSchema,
+    nextInput: PluginUiJsonObjectV1Schema,
+    nextVersionPath: InputPathSchema,
+    releasedVersionPath: InputPathSchema,
+  })),
   /** Where to open the created Session after the Action runs. */
   destination: z.optional(SessionOpenDestinationSchema),
 }).check(z.refine(intent => isWritableInputPath(intent.input, intent.sessionIdPath),
@@ -882,6 +893,31 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
 ), z.refine(intent => intent.promptPath === undefined || isWritableInputPath(intent.input, intent.promptPath),
   { message: 'The Action input path must address a writable field.', path: ['promptPath'] },
 )));
+
+export function bindPluginUiNewSessionStartRefusalV1(
+  intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
+  result: unknown,
+  sessionId: string,
+) {
+  const refusal = intent.onStartRefused;
+  if (!refusal) return null;
+  const receipt = readInputPath(result, refusal.receiptPath);
+  if (receipt === undefined) return null;
+  const input = writeInputPath(refusal.input, refusal.releasePath, receipt);
+  return { action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) };
+}
+
+export function rearmPluginUiNewSessionStartPrerequisiteV1(
+  intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
+  released: unknown,
+) {
+  const refusal = intent.onStartRefused;
+  if (!refusal) return null;
+  const version = readInputPath(released, refusal.releasedVersionPath);
+  if (version === undefined) return null;
+  const input = PluginUiJsonObjectV1Schema.parse(writeInputPath(refusal.nextInput, refusal.nextVersionPath, version));
+  return { ...intent, input };
+}
 
 /** Bind the admitted intent without mutating the draft input. */
 export function bindPluginUiNewSessionPostCreateActionV1(

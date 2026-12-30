@@ -1,3 +1,4 @@
+import type { TriageTakeTaskV1 } from '../actions/taskTakeProtocol.js';
 import type { PluginUiHostApi, PluginUiSessionPlacementCandidateV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { hasTriageActionInstructionSourceV1, readTriageActionLaunchModeV1, type TriageActionV1 } from '../settings/actions.js';
@@ -64,6 +65,7 @@ export async function requestTriageNewSessionAuthoringV1(
         entries: readonly AuthoringEntry[];
         linkEntry?: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'display'>
             & Partial<Pick<TriageEntrySessionStartRequestV1, 'sourceInstance'>>;
+        take?: TriageTakeTaskV1;
         actionDefault?: TriageNewSessionSeedV1['actionDefault'];
         creationReview?: TriageNewSessionSeedV1['creationReview'];
         comparisonDestination?: TriageEntrySessionStartRequestV1['comparisonDestination'];
@@ -120,15 +122,27 @@ export async function requestTriageNewSessionAuthoringV1(
             ?? (input.checkoutIntent === 'preparedReviewWorkspace' ? undefined : placement?.directoryIntent);
         if (input.requestId !== undefined) input.onRequest?.(input.requestId);
         const entry = input.linkEntry;
+        const linkInput = entry && {
+            v: 1, entryRef: entry.entryRef, display: entry.display,
+            ...(entry.sourceInstance === undefined ? {} : { sourceInstanceId: entry.sourceInstance.sourceInstanceId }),
+        };
         const sessionName = triageEntrySessionTitle(input.entries.map(({ display }) => display));
         return await requestTriageNewSessionSeed(host, {
-            ...(entry === undefined ? {} : { postCreateAction: {
+            ...(linkInput === undefined ? {} : { postCreateAction: {
                 action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 },
                 input: {
-                    v: 1, entryRef: entry.entryRef, display: entry.display,
-                    ...(entry.sourceInstance === undefined ? {} : { sourceInstanceId: entry.sourceInstance.sourceInstanceId }),
+                    ...linkInput,
+                    ...(input.take === undefined ? {} : { take: input.take }),
                 },
-                sessionIdPath: 'sessionId',
+                sessionIdPath: input.take === undefined ? 'sessionId' : 'claimSessionId',
+                ...(input.take === undefined ? {} : {
+                    beforeFirstMessage: true as const,
+                    onStartRefused: {
+                        input: linkInput, receiptPath: 'taskClaim', releasePath: 'release',
+                        nextInput: { ...linkInput, take: { expectedVersion: input.take.expectedVersion } },
+                        nextVersionPath: 'take.expectedVersion', releasedVersionPath: 'taskClaim.version',
+                    },
+                }),
                 ...(input.comparisonDestination === undefined ? {} : { destination: input.comparisonDestination }),
             } }),
             ...(sessionName === undefined ? {} : { sessionName }),

@@ -8727,7 +8727,7 @@ export function useSessionComposerController({
                             setIsComposerSending(true);
                             try {
                                 await resendNewSessionFirstTurn({ sessionId, scope: outboundAccountLifetime.scope,
-                                    message: uneditedFirstTurn, executor: actionExecutor });
+                                    localId: uneditedFirstTurn.localId, executor: actionExecutor });
                             } finally { if (outboundAccountLifetime.isCurrent()) setIsComposerSending(false); }
                             return;
                         }

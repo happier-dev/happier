@@ -1381,8 +1381,17 @@ export async function prepareHomeCloudSendPress(params: Readonly<{
     return refusal ?? { ok: true, press: signed.press, signedInput, sessionSelection };
 }
 
-/** A person sends a Cloud Action to the addressed Home with the original Account authority. */
-export async function executeAccountHomeCloudAction(params: Readonly<{
+export type HomeCloudStartPrerequisite = Readonly<{
+    take: (sessionId: string) => Promise<void>;
+    /** The Task's first turn can require fields that Home Start or Send cannot carry. */
+    authoredInput?: 'structured' | 'review';
+    /** Hold the prepared address after Take, and the complete input before issuing Start. */
+    retain: (input: SessionSpawnNewHomeActionInputV2, phase: 'preparing' | 'submitted') => Promise<void>;
+    priorStart?: 'preparing' | 'submitted';
+    releaseAfterRefusal?: () => Promise<void>;
+}>;
+
+type AccountHomeCloudAction = Readonly<{
     account: LazyActionAccountContext;
     requestId: string;
     context?: ActionExecutorContext;
@@ -1390,11 +1399,23 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
     pictureSubmission?: HomeSessionPictureSubmission;
 }> & (
     | { actionId: typeof SESSION_SPAWN_NEW_ACTION_ID_V1;
-        input: SessionSpawnNewHomeActionInputV2 }
+        input: SessionSpawnNewHomeActionInputV2; startPrerequisite?: HomeCloudStartPrerequisite }
     | { actionId: typeof SESSION_MESSAGE_SEND_ACTION_ID_V1 | typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_STOP_ACTION_ID_V1;
         input: Readonly<{ sessionId: string }>; sessionEncryptionMode: 'plain' | 'e2ee' | undefined;
         ownerMetadata?: SessionOwnerMetadataV1; sessionMetadata?: Readonly<Record<string, unknown>> | null; personAuthoredInApp?: boolean }
-)): Promise<ActionExecuteResult> {
+);
+
+/** A person sends a Cloud Action to the addressed Home with the original Account authority. */
+export async function executeAccountHomeCloudAction(params: AccountHomeCloudAction): Promise<ActionExecuteResult> {
+    const prerequisite = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? params.startPrerequisite : undefined;
+    const replayingSubmittedStart = prerequisite?.priorStart === 'submitted';
+    let startPrerequisiteTaken = false;
+    const settleStartRefusal = async (result: ActionExecuteResult): Promise<ActionExecuteResult> => {
+        if (!result.ok && result.effectAttempted === false && startPrerequisiteTaken && !replayingSubmittedStart) {
+            await prerequisite?.releaseAfterRefusal?.();
+        }
+        return result;
+    };
     const { account, actionId, context, requestId, signal, pictureSubmission } = params;
     account.assertCurrent();
     signal?.throwIfAborted();
@@ -1421,18 +1442,49 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
                 callerCreationNamespace: JSON.stringify(['cloud-session', account.serverIdentityId, account.accountId]), creationKey,
             });
             const retry = params.input.brokerRetryOf;
-            const sessionId = retry?.sessionId ?? params.input.initialTriggers?.preparedFinalSessionId
+            const preparedSessionId = params.input.initialTriggers?.preparedFinalSessionId;
+            const sessionId = retry?.sessionId ?? preparedSessionId
                 ?? (creationTag ? HOME_CLOUD_START_SESSION_ID_PREFIX + creationTag.slice(SESSION_CREATION_TAG_V1_PREFIX.length) : undefined);
             const ref = readHomeCloudCredentialRef(params.input);
             const signer = await readHomeCloudPressSigner({ account, actionId: params.actionId, ref, sessionId, signal,
                 requiresBroker: retry !== undefined });
-            if (signer.kind === 'unavailable') return { ...failure('broker_signer_unavailable'), effectAttempted: false };
+            const replayingDeferredStart = prerequisite?.priorStart !== undefined && params.input.deferInitialInput === true;
+            const replayRouteChanged = prerequisite?.priorStart !== undefined
+                && (signer.kind === 'local') !== replayingDeferredStart;
+            if (signer.kind === 'unavailable' || replayRouteChanged) {
+                if (prerequisite?.priorStart === 'preparing' && sessionId) {
+                    await prerequisite.take(sessionId);
+                    startPrerequisiteTaken = true;
+                }
+                return await settleStartRefusal({ ...failure('broker_signer_unavailable'), effectAttempted: false });
+            }
+            let plannedStart = params.input;
+            if (prerequisite) {
+                if (signer.kind === 'broker' && (!sessionId || params.input.deferInitialInput || prerequisite.authoredInput)) {
+                    return { ...failure('invalid_parameters'), effectAttempted: false };
+                }
+                if (signer.kind === 'local') {
+                    if (prerequisite.authoredInput === 'structured') {
+                        return { ...failure('unsupported_operation'), effectAttempted: false };
+                    }
+                    const { initialInput: _initialInput, homePictureUploadIds: _pictures, ...empty } = params.input;
+                    plannedStart = { ...empty, deferInitialInput: true };
+                    input = projectNativeJsonValueForTransport(plannedStart);
+                }
+                // A broker requester or authored triggers already fix the Session address at Home.
+                const takeForSessionId = signer.kind === 'broker' ? sessionId : preparedSessionId;
+                if (takeForSessionId) {
+                    await prerequisite.take(takeForSessionId);
+                    startPrerequisiteTaken = true;
+                    if (!prerequisite.priorStart) await prerequisite.retain(plannedStart, 'preparing');
+                }
+            }
             if (await account.resolveAccountMode(signal) === 'e2ee') {
                 const refusal = await readHomeCloudDisclosureRefusal({ account, ref, context, signal,
                     brokerCredentialRevision: signer.kind === 'broker' ? signer.credentialRevision : undefined });
-                if (refusal) return refusal;
+                if (refusal) return await settleStartRefusal(refusal);
             }
-            if (pictureSubmission) {
+            if (pictureSubmission && (!prerequisite || signer.kind === 'broker')) {
                 const pictureTarget = params.input.creationKey ? { creationKey: params.input.creationKey } : undefined;
                 if (!pictureTarget) return { ...failure('invalid_parameters'), effectAttempted: false };
                 const pictures = createHomeSessionPictureUpload(account.request, pictureTarget, signal);
@@ -1443,15 +1495,19 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
                     pictureSubmission.uploadIds = undefined;
                 };
                 await pictureSubmission.onUploadIdsChanged?.(uploadIds);
-                input = projectNativeJsonValueForTransport({ ...params.input, homePictureUploadIds: uploadIds });
+                plannedStart = { ...params.input, homePictureUploadIds: uploadIds };
+                input = projectNativeJsonValueForTransport(plannedStart);
             }
             if (signer.kind === 'broker') {
                 const signed = await signer.sign(input);
                 if (signed.kind === 'unavailable') {
-                    await discardPictures?.();
-                    return { ...failure('broker_signer_unavailable'), effectAttempted: false };
+                    if (!replayingSubmittedStart) await discardPictures?.();
+                    return await settleStartRefusal({ ...failure('broker_signer_unavailable'), effectAttempted: false });
                 }
                 brokerPress = signed.press;
+            }
+            if (startPrerequisiteTaken && !replayingSubmittedStart) {
+                await prerequisite?.retain(plannedStart, 'submitted');
             }
         } else if (params.sessionEncryptionMode !== 'plain') {
             // Existing Sessions use the mode of the addressed Session record.
@@ -1483,16 +1539,21 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
         });
         if (discardPictures) {
             if (!result.ok) {
-                if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) await discardPictures();
-            } else if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+                if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                    && !replayingSubmittedStart) {
+                    await discardPictures();
+                }
+            } else if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !params.startPrerequisite) {
                 const settled = SessionSpawnNewHomeActionSuccessV1Schema.safeParse(result.result);
                 if (settled.success && settled.data.initialInput.status === 'rejected') await discardPictures();
             }
         }
-        return result;
+        return await settleStartRefusal(result);
     } catch (error) {
         if (issued) return failure('outcome_unknown');
-        await discardPictures?.();
+        if (!replayingSubmittedStart) {
+            await discardPictures?.();
+        }
         const refusal = parseActionExecuteFailure(error);
         if (refusal) return { ...refusal, effectAttempted: false };
         signal?.throwIfAborted();

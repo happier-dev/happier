@@ -1096,6 +1096,7 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Exact captured host Composer; never Action input, plugin metadata, or serialized authority. */
   sessionMessageComposerSubmission?: SessionMessageComposerSubmission;
   /** Exact picture sources for this device's Home Start. */
+  homeCloudStartPrerequisite?: import('@/sync/api/externalActionAccountTransport').HomeCloudStartPrerequisite;
   homeStartPictureSubmission?: import('@/sync/api/homeSessionInputPictures').HomeSessionPictureSubmission;
   /** Captured local file sources for this invocation; approval stores descriptors only. */
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[];
@@ -5078,6 +5079,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(accountContext ? { sessionSpawnNewHome: (input, context) => executeAccountHomeCloudAction({
       account: accountContext, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input, requestId: context.actionRequestId ?? randomUUID(),
       context, signal: context.signal, pictureSubmission: opts?.homeStartPictureSubmission,
+      startPrerequisite: opts?.homeCloudStartPrerequisite,
     }) } : {}),
     sessionSpawnNew: async (args, continuation) => {
       const {
