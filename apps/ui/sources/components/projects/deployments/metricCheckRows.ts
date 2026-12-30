@@ -7,6 +7,7 @@ import { formatTriggerSummary } from '@/components/workflows/triggers/formatTrig
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { findLast } from '@/utils/findLast';
 
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { SERVICE_CHECK_ROW_BARS, type ServiceCheckListFacts, type ServiceCheckStatus } from './serviceCheckPresentation';
@@ -39,10 +40,10 @@ const NO_READINGS: readonly MetricCheckReading[] = Object.freeze([]);
 function withLastLooks(metric: MetricCheckRow, readings: readonly MetricCheckReading[]): MetricCheckRow {
   const last = readings.at(-1);
   if (!last) return metric;
-  const reached = [...readings].findLast((reading) => reading.state !== 'source_not_reachable');
+  const reached = findLast(readings, (reading) => reading.state !== 'source_not_reachable');
   return { ...metric,
     lastValue: metric.lastValue.kind === 'available' ? metric.lastValue
-      : [...readings].findLast((reading) => reading.value.kind === 'available')?.value ?? metric.lastValue,
+      : findLast(readings, (reading) => reading.value.kind === 'available')?.value ?? metric.lastValue,
     lastReadingAt: metric.lastReadingAt ?? reached?.at ?? null,
     state: metric.state.kind === 'unavailable' ? { kind: last.state } : metric.state };
 }
