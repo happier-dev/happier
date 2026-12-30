@@ -41,7 +41,7 @@ export function useAnsweringAgentName(row: DecisionHistoryRow, leadTrigger: Lead
     const detail = useOpenedWorkflowRunDetail(runId, lifetime && areServerAccountScopesEqual(lifetime.scope, row.source.scope) ? lifetime : null,
         { attempt: 0, reportFailure: ignoreFailure });
     // Every accepted leaf carries an Agent; only an Agent step runs it.
-    const agentTarget = detail?.materializedLeaves.find(leaf => leaf.kind === 'step')?.selection.agentTarget;
+    const agentTarget = detail?.acceptedContext.materializedLeaves.find(leaf => leaf.kind === 'step')?.selection.agentTarget;
     const presentEngine = useRoleEnginePresentation(row.source.scope.serverId, { recorded: true });
     return agentTarget ? presentEngine({ agentTargetKey: buildBackendTargetKeyV2(agentTarget) }).label : null;
 }

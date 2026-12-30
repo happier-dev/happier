@@ -118,8 +118,8 @@ const refused = (errorCode: string): ActionExecuteFailure => ({ ok: false, error
 /** One Run as the Run owner's store holds it after its read. */
 function seedRun(id: string, title: string, agentTarget?: AgentExecutionTargetV1) {
     storage.getState().upsertWorkflowRuns([{ id, revision: 1, updatedAt: 1, summary: null, automation: null,
-        metadata: { kind: 'available', value: { title } }, ...(agentTarget ? { detail: { run: { runId: id, revision: 1 }, materializedLeaves: [
-            { sourceKey: '$root', blockId: 'triage', kind: 'step', selection: { agentTarget } }] } } : {}) } as never], { serverId, accountId });
+        metadata: { kind: 'available', value: { title } }, ...(agentTarget ? { detail: { run: { runId: id, revision: 1 }, acceptedContext: { materializedLeaves: [
+            { sourceKey: '$root', blockId: 'triage', kind: 'step', selection: { agentTarget } }] } } } : {}) } as never], { serverId, accountId });
 }
 
 async function openHistory() {
