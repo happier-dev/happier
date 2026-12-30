@@ -694,9 +694,15 @@ model WorkflowRunInvocation {
     id              String @id
     contentEnvelope String
 }
+
+model AutomationTriggerDisposition {
+    id                          String @id
+    missedIssueEvidenceEnvelope String?
+}
 `;
 
         const mysql = generateMySqlSchemaFromPostgres(master);
+        expect(mysql).toMatch(/^\s*missedIssueEvidenceEnvelope\s+String\?\s+@db\.LongText$/mu);
         expect(mysql).toMatch(/^\s*workflowAcceptedSnapshotEnvelope\s+String\?\s+@db\.LongText$/mu);
         expect(mysql).toMatch(/^\s*workflowCheckpointEnvelope\s+String\?\s+@db\.LongText$/mu);
         expect(mysql).toMatch(/^\s*contentEnvelope\s+String\s+@db\.LongText$/mu);
