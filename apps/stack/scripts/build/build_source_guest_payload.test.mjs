@@ -391,8 +391,8 @@ test('guest payload retains host and target holders and includes native support 
   assert.equal(cliDistBuildManifest.readCliDistBuildManifest(join(payloadDir, 'package-dist/index.mjs')).manifest.fingerprint,
     codeIdentity, 'support-only changes leave the authored CLI graph unchanged');
   assert.notEqual(changed.identity, first.identity, 'payload identity must include changed native support bytes');
-  // The host and guest compile the same captured crates. A second cold target
-  // here holds every other source-bundle waiter behind the same producer.
+  // The guest package takes the native programs that its Home build made from
+  // the same captured crates: each of them is compiled once.
   await mkdir(join(iroh, 'src'), { recursive: true });
   await writeFile(join(iroh, 'src/nodeNative.ts'), 'export const marker = import.meta.url;');
   await writeFile(join(cliDir, 'src/index.ts'), "export { marker } from '../../../packages/iroh-native/src/nodeNative';");
@@ -401,8 +401,8 @@ test('guest payload retains host and target holders and includes native support 
   const runtime = await buildSourceRuntimeBundle({ repoDir, outputDir: fixture.path('runtime'), component: 'daemon', env });
   assert.ok(runtime.guestPayload);
   const dirs = (await readFile(targets, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.ok(dirs.length >= 2 * nativeFiles.length);
-  assert.deepEqual([...new Set(dirs)], [dirs[0]], 'guest must reuse the daemon Cargo target for the same captured sources');
+  assert.equal(dirs.length, nativeFiles.length, 'the guest must not compile a program again that its Home build made');
+  assert.deepEqual([...new Set(dirs)], [dirs[0]], 'one Cargo target serves the same captured sources');
   await writeFile(join(cliDir, 'package.json'), JSON.stringify(hostManifest));
 });
 
