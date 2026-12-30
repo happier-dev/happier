@@ -29,7 +29,7 @@ import {
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
     HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobSubmissionV1Schema,
-    BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
+    BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema, isBrokerEventPermissionV1,
     BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -288,7 +288,7 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             if ('scopedPermission' in body) {
                 const failure = await admitScopedBrokerOwner(body.scopedPermission, request);
                 if (failure) return { status: 403, body: failure };
-            } else if ('endsAt' in body.permission && body.permission.privateAnalytics) {
+            } else if (!isBrokerEventPermissionV1(body.permission) && 'endsAt' in body.permission && body.permission.privateAnalytics) {
                 const { homeId, privateAnalytics: { projectId, environmentId } } = body.permission;
                 const authentication = readTeamOperationAuthenticationFromRequest(request);
                 const loaded = await inReadSnapshot(tx => admitHostedAnalyticsReadInTx(
