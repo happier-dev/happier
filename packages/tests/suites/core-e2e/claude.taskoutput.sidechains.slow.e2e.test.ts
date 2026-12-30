@@ -13,7 +13,7 @@ import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/mess
 import { waitFor } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
+import { yarnCommand } from '../../src/testkit/process/commands';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { enqueueEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
 import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
@@ -135,7 +135,7 @@ describe('core e2e: Claude TaskOutput sidechains are imported with sidechainId +
     await mkdir(workspaceDir, { recursive: true });
 
     const secret = Uint8Array.from(randomBytes(32));
-    await seedCliAuthForServer({ cliHome, serverUrl: server.baseUrl, token: auth.token, secret });
+    const { serverId } = await seedCliAuthForServer({ cliHome, serverUrl: server.baseUrl, token: auth.token, secret });
 
     const metadataCiphertextBase64 = encryptLegacyBase64(
       { path: workspaceDir, host: 'e2e', name: 'claude-taskoutput-sidechains', createdAt: Date.now() },
@@ -175,19 +175,20 @@ describe('core e2e: Claude TaskOutput sidechains are imported with sidechainId +
       HAPPIER_HOME_DIR: cliHome,
       HAPPIER_SERVER_URL: server.baseUrl,
       HAPPIER_WEBAPP_URL: server.baseUrl,
+      HAPPIER_ACTIVE_SERVER_ID: serverId,
       HAPPIER_SESSION_ATTACH_FILE: attachFile,
       HAPPIER_CLAUDE_PATH: fakeClaudePath,
       HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLog,
       HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'taskoutput-sidechain',
       HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${randomUUID()}`,
-      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
     };
 
-    const cliDistEntrypoint = await ensureCliDistBuilt({ testDir, env: cliEnv });
-
     const proc: SpawnedProcess = spawnLoggedProcess({
-      command: process.execPath,
-      args: [cliDistEntrypoint, 'claude', '--existing-session', sessionId, '--started-by', 'terminal', '--happy-starting-mode', 'remote'],
+      command: yarnCommand(),
+      args: [
+        '-s', 'workspace', '@happier-dev/cli', 'dev',
+        'claude', '--existing-session', sessionId, '--started-by', 'terminal', '--happy-starting-mode', 'remote',
+      ],
       cwd: repoRootDir(),
       env: cliEnv,
       stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
