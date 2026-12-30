@@ -3006,7 +3006,7 @@ describe('usage query captured Resource adapter', () => {
     const [a, b] = await Promise.all([firstCompletion, secondCompletion]);
     expect(a[0]).toMatchObject({ status: 'fulfilled' });
     expect(b[0]).toMatchObject({ status: 'fulfilled' });
-    if (a[0]?.status !== 'fulfilled' || b[0]?.status !== 'fulfilled') throw new Error('Expected both Usage answers');
+    if (a[0]?.status !== 'fulfilled' || !a[0].value || b[0]?.status !== 'fulfilled' || !b[0].value) throw new Error('Expected both Usage answers');
     expect([a[0].value, b[0].value].map(content =>
       decodeUsageQueryResource(content).results[0]?.accounting?.totals.tokens.total)).toEqual([15, 15]);
   });

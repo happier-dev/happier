@@ -132,7 +132,7 @@ const COMPUTERS = { 'specimen-laptop': ['Nora’s laptop', 'darwin'], 'specimen-
 const COMPUTER_IDS = Object.keys(COMPUTERS);
 const HOME = 'specimen-work-home';
 export const screens: WorkProjection = { ...screensAnywhere, sessions: screensAnywhere.sessions.map((item, index) => ({ ...item, machineId: COMPUTER_IDS[index % 5 === 0 ? 0 : index % 5 < 3 ? 1 : 2]! })) };
-export const HOME_BINDING = { scope: { serverId: HOME, accountId: 'nora' }, isCurrent: () => true };
+export const HOME_BINDING = { scope: { serverId: HOME, accountId: 'nora' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 
 /** The strip reads its computers' names from the store, as in the App. */
 export function useComputerNames(): void {

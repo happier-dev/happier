@@ -51,7 +51,7 @@ export function createUiUsageActionPorts(account: UsageQueryAccountContext & Pic
     }
   };
   const query = async (input: Parameters<UsageActionPorts['query']>[0],
-    context: Parameters<UsageActionPorts['query']>[1], freshness?: 'fresh') => {
+    context: Parameters<UsageActionPorts['query']>[1], freshness?: 'fresh'): ReturnType<UsageActionPorts['query']> => {
     throwIfAborted(context.signal);
     account.assertCurrent();
     let release: (() => void) | undefined;

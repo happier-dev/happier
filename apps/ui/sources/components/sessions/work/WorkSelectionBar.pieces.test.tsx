@@ -120,7 +120,7 @@ function Pane() {
     return <SessionWorkSourcesProvider value={{ ...sources, taskItems }}>
         <WorkSelectionProvider rowKeys={new Set(pieces.map(({ key }) => key))}>
             <WorkStopsProvider sessionId="lead" binding={sources.operationBinding} rows={rows}>
-                <Chooser /><WorkSelectionBar groups={{ needsYou: [], working: [...rows.values()], recent: [] }} pieces={pieces} />
+                <Chooser /><WorkSelectionBar groups={{ needsYou: [], working: [...rows.values()], recent: [], archived: [] }} pieces={pieces} />
             </WorkStopsProvider>
         </WorkSelectionProvider>
     </SessionWorkSourcesProvider>;

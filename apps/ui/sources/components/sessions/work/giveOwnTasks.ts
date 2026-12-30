@@ -100,7 +100,7 @@ export async function startOwnTasks(
     } catch {
         return refuseAll('invalid_action_output');
     }
-    if (admission.status !== 'ok') return refuseAll(admission.reason);
+    if (admission.status !== 'ok') return refuseAll('reason' in admission ? admission.reason : 'task_read_unavailable');
     const { todos } = admission;
     const answers = new Map<string, OwnTaskStartAnswer>();
     for (const [key, start] of starts) {

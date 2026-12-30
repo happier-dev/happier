@@ -128,7 +128,7 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
             </View>) : null}
             {shows('spend') ? [{}, { reached: true, paused: true }].map((moment, index) => <View key={index} style={styles.scene}><SpendScene {...moment} /></View>) : null}
             {shows('phone') ? <View style={styles.phone}><SessionCockpitFullscreenSurface screenTestID="stay-in-charge-phone" safeAreaPadding={false}
-                header={{ slotKey: 'work', title: t('session.rightPanel.tabs.agents') }}><UsedOnPhone /></SessionCockpitFullscreenSurface></View> : null}
+                header={{ slotKey: 'work', title: t('sessionWork.title') }}><UsedOnPhone /></SessionCockpitFullscreenSurface></View> : null}
             {shows('pause') ? <View style={styles.scene}>{pausing.map(item => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}</View> : null}
             {shows('hand') ? ['here', 'over'].map(state => <View key={state} style={styles.scene}>
                 <HandOverBoard goods={state === 'here' ? goods('here') : partly} onToggleHelper={noop}

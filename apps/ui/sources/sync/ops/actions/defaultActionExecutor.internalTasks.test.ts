@@ -303,6 +303,7 @@ it.each([
             installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
         expect(opened?.invocation).toMatchObject({ caller: { kind: 'host' }, authority: 'present_user', surface: 'ui' });
         if (!opened?.invocation || opened.invocation.caller.kind !== 'host') throw new Error('Expected an authenticated host notice');
+        if (request.envelope.v !== 1) throw new Error('Expected a plain Account notice envelope');
         const execution = await daemon.execute(actionId, request.envelope.input, {
             surface: opened.invocation.surface, authority: opened.invocation.authority,
             actionCaller: opened.invocation.caller, serverId, runtimeAccountId: accountId,
