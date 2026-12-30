@@ -290,8 +290,8 @@ it('says that the owner sees an applied Setup only for another person\'s compute
     const serverId = 'server';
     const homeId = 'home';
     const machineIds = ['shared', 'own'];
-    const access = (custodian: string) => ({ role: 'manager' as const, resourceMode: 'plain' as const,
-        custodian: { accountId: custodian, displayName: custodian, username: null } });
+    const access = (custodian: string) => ({ role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const,
+        custodian: { accountId: custodian, displayName: custodian } });
     const machines = [createMachineFixture({ id: 'shared', access: access('owner') }),
         createMachineFixture({ id: 'own', access: access('colleague') })];
     const { machineRecordsByServerId, machineListByServerId } = storage.getState();
@@ -305,7 +305,7 @@ it('says that the owner sees an applied Setup only for another person\'s compute
             ...(request.removeItemKeys === undefined ? {} : { removeItemKeys: request.removeItemKeys, removalPlans: [] }) });
         // Home Action execution is the transport boundary.
         const executeAction = async (_actionId: unknown, input: unknown) => {
-            const request = input as { targets?: Array<{ homeId: string; machineId: string }> };
+            const request = input as { targets?: Array<{ homeId: string; machineId: string; sources?: unknown; removeItemKeys?: unknown }> };
             return { ok: true as const, result: request.targets ? {
                 targets: request.targets.map(target => ({ homeId, machineId: target.machineId, plan: plan(target) })),
                 review: { machineId: request.targets[0]!.machineId, machines: request.targets.map(target => ({ machineId: target.machineId, online: true })) },

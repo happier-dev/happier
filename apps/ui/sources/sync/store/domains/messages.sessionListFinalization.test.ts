@@ -153,8 +153,8 @@ beforeEach(() => {
 
 describe('messages domain: session list finalization', () => {
     it('keeps the focused Home’s title and project when a same-id Session opens from another Home', async () => {
-        const focusedMetadata = { name: 'Focused Session', machineId: 'm1', path: '/home/u/focused' };
-        const openedMetadata = { name: 'Opened Session', machineId: 'm2', path: '/home/u/opened' };
+        const focusedMetadata = { name: 'Focused Session', machineId: 'm1', host: 'm1', path: '/home/u/focused' };
+        const openedMetadata = { name: 'Opened Session', machineId: 'm2', host: 'm2', path: '/home/u/opened' };
         const { domain, get } = await createHarness({
             session: createSession({ serverId: 'server_2', metadata: openedMetadata }),
             rows: {
