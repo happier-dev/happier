@@ -676,6 +676,7 @@ export async function executeManualSessionSpawnNewAction(
     // A known committed receipt still belongs to its original startup/input
     // operation. Inventory existence cannot replace that operation's verdict.
     const mayRecover = !observed && submitted.createdSessionId === null && acquired.reused && acquired.previousSubmissionState === 'submitted';
+    const isOfflineRetry = (code: string) => mayRecover && code === 'target_unavailable';
     const reconciled = mayRecover && !needsPublication
         ? await reconcileManualSessionCreation(input, submitted, { sourceAccountLifetime: params.sourceAccountLifetime, signal: context.signal }) : null;
     // An explicit Start can retry a refusal or rejoin an unconfirmed first
@@ -724,6 +725,7 @@ export async function executeManualSessionSpawnNewAction(
                 ?? (error && typeof error === 'object' && 'code' in error ? error.code : undefined);
             if (context.signal?.aborted || typeof code !== 'string'
                 || !(isSessionStartOutcomeUnknownV1(code)
+                    || isOfflineRetry(code)
                     || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
                     || code === RPC_ERROR_CODES.METHOD_NOT_FOUND)) throw error;
             action = { ok: false, errorCode: code, error: code,
@@ -731,9 +733,9 @@ export async function executeManualSessionSpawnNewAction(
         }
     }
     action = qualifySessionSpawnNewActionResult(action, input.executionTarget);
-    if (!action.ok && action.effectAttempted !== false
-        && isSessionStartOutcomeUnknownV1(action.errorCode)) {
-        // An absent acknowledgement does not retire this creation identity.
+    if (!action.ok && ((action.effectAttempted !== false && isSessionStartOutcomeUnknownV1(action.errorCode))
+        || isOfflineRetry(action.errorCode))) {
+        // An offline retry says nothing about the earlier submission.
         // Reuse the pending presentation if the existing lookup cannot confirm it.
         action = { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } };
     }

@@ -49,6 +49,15 @@ export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpaw
     return parsed.success && parsed.data.type === 'error' ? parsed.data : null;
 }
 
+function readChildExitLaunchError(launchError: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'error' }>['launchError']> | undefined) {
+    return launchError?.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK && launchError.childExit ? launchError : undefined;
+}
+
+export function readSessionSpawnFailureTechnicalDetails(result: unknown) {
+    const childExit = readChildExitLaunchError(readSessionSpawnNewFailure(result)?.launchError);
+    return childExit ? { nativeErrorReason: redactBugReportSensitiveText(childExit.message) } : {};
+}
+
 export function isSessionSpawnGuestReconnectFailure(result: Exclude<SessionSpawnNewResultV1, { type: 'success' }>): boolean {
     if (result.type !== 'error' || result.code !== 'spawn_failed' || !result.retryable) return false;
     const cause = projectSessionSpawnNewRefusalFailureV1(result).failureCause;
@@ -476,9 +485,10 @@ function resolveSessionSpawnNewResultFailureBody(
         return withCode({ message: t(key), code: currentness.success
             ? `${result.launchError.code}:${currentness.data.reason}` : result.launchError.code });
     }
-    if (result.type === 'error' && result.code === 'spawn_failed'
-        && result.launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && result.launchError.childExit) {
-        return `${withCode({ message: t(key), code: result.launchError.code })}\n\n${launchMessage ?? t(key)}`;
+    const childExit = readChildExitLaunchError(launchError);
+    if (childExit) {
+        const message = withCode({ message: t(key), code: childExit.code });
+        return codePlacement === 'details' ? message : `${message}\n\n${launchMessage ?? t(key)}`;
     }
     if (result.type !== 'pending' && (key === 'newSession.failedToStart'
         || key === 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required')) {
@@ -598,9 +608,10 @@ export function presentSessionSpawnNewConnectedAccountFailure(
 /** A settled start keeps its typed refusal, so reading it again says what the live refusal said. */
 export function resolveSessionSpawnNewOperationFailureMessage(
     operation: Pick<ActionOperationSnapshotV1, 'error' | 'result'>,
+    codePlacement?: SessionSpawnFailureCodePlacement,
 ): string {
     const refusal = readSessionSpawnNewFailure(operation.result);
-    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal);
+    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, undefined, codePlacement);
     const failure = operation.error;
     if (!failure) return t('newSession.failedToStart');
     return resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)

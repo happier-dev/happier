@@ -23,7 +23,7 @@ import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { acquireSpawnAttemptCustody, markSpawnAttemptCreated, readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import { createSpawnAttemptKeyForSessionSpawnNewInput } from '@/sync/domains/session/spawn/spawnAttemptKey';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 const http = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(http);
@@ -220,6 +220,24 @@ describe('manual Start acknowledgement reconciliation', () => {
             custody: { createdSessionId: null, nonce: 'original-spawn-nonce', submissionState: 'submitted' } });
         expect(execute).toHaveBeenCalledTimes(1);
         expect(http.requestsFor('/v2/sessions/lookup-by-tags')).toHaveLength(1);
+    });
+
+    it.each(['returned', 'thrown'] as const)('retains the original submission across a %s offline Retry', async kind => {
+        await installCreationCandidates([]);
+        const disconnected = { ok: false as const, errorCode: 'target_unavailable', error: 'RPC target unavailable', effectAttempted: false };
+        const offline = async () => {
+            if (kind === 'thrown') throw createRpcCallError(disconnected);
+            return disconnected;
+        };
+        // A first press that cannot reach the target has no prior submission to recover.
+        const first = await start(async () => disconnected);
+        expect(first).toMatchObject({ status: 'executed', action: disconnected });
+
+        await expect(start(async () => ({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Outcome unknown' })))
+            .resolves.toMatchObject({ action: { ok: true, result: { type: 'pending', outcome: 'unknown' } } });
+        await expect(start(offline)).resolves.toMatchObject({ status: 'executed',
+            action: { ok: true, result: { type: 'pending', outcome: 'unknown', retryWithSameCreationKey: true } },
+            custody: { nonce: 'original-spawn-nonce', submissionState: 'submitted' } });
     });
 
     it('keeps a proven pre-effect timeout definitive instead of finding an unrelated later creation', async () => {

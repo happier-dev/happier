@@ -15,7 +15,7 @@ import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccou
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
+import { readSessionSpawnFailureTechnicalDetails, readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
     resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { executeSessionSpawnNewAction, type SessionSpawnNewActionResult, type StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { t } from '@/text';
@@ -82,7 +82,9 @@ export function useStartCrewMember(sessionId: string, serverId: string | null,
             const message = resolveSessionSpawnNewActionFailureMessage(result, 'details', { crewRow: true });
             const recoveryPurpose = readSessionStartOwnAccountRecoveryV1(result.details);
             if (!recoveryPurpose) return alertActionFailure({ title: t('session.startFailure.title'), reason: message, code: result.errorCode,
-                requestId: result.requestId, failureCause: result.failureCause, context: readSafeFailureDetails(result.details) });
+                requestId: result.requestId, failureCause: result.failureCause, context: {
+                    ...readSafeFailureDetails(result.details), ...readSessionSpawnFailureTechnicalDetails(result),
+                } });
             if (!await Modal.confirm(t('session.startFailure.title'), message, { confirmText: t('newSession.startAs.useOwnAccount') })) return;
             // Refused before anything was created, so the start on another account is a new one.
             attempts.current.delete(attemptKey);
@@ -97,7 +99,8 @@ export function useStartCrewMember(sessionId: string, serverId: string | null,
             const failure = projectSessionSpawnNewRefusalFailureV1(result.result);
             return alertActionFailure({ title: t('session.startFailure.title'),
                 reason: resolveSessionSpawnNewResultFailureMessage(result.result, undefined, 'details'),
-                code: failure.errorCode, failureCause: failure.failureCause });
+                code: failure.errorCode, failureCause: failure.failureCause,
+                context: readSessionSpawnFailureTechnicalDetails(result.result) });
         }
         // It waits for its first message, so it opens, unless the person already went elsewhere.
         router.push(buildScopedSessionRouteHref({ sessionId: result.result.sessionId, serverId: scope.serverId }) as never);

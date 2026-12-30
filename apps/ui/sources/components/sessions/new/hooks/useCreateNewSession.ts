@@ -98,6 +98,7 @@ import { resolvePromptInvocationComposerSendAction } from '@/sync/domains/input/
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1, rearmPluginUiNewSessionStartPrerequisiteV1 } from '@happier-dev/protocol/plugins/ui';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { alertActionFailure, formatActionFailureDetails, readableActionFailure, readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
@@ -209,7 +210,7 @@ import {
     type SessionSpawnNewCommittedReceipt,
 } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { isSessionSpawnGuestReconnectFailure, presentSessionCredentialReconnectFailure,
-    presentSessionSpawnNewAgentIsolationFailure, readSessionSpawnMultiProviderPoolFailure, readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+    presentSessionSpawnNewAgentIsolationFailure, readSessionSpawnFailureTechnicalDetails, readSessionSpawnMultiProviderPoolFailure, readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import {
     captureNewSessionDraftLaunchCurrentness,
     captureNewSessionDraftWorkflowCurrentness,
@@ -3222,6 +3223,7 @@ export function useCreateNewSession(params: Readonly<{
                 const launchFailureCause = refusalLaunchError?.failureCause;
                 const spawnFailureContext = {
                     ...readSafeFailureDetails(actionResult.ok ? spawnFailure : actionResult.details),
+                    ...readSessionSpawnFailureTechnicalDetails(spawnFailure),
                     ...(launchFailureCause ? { causePhase: launchFailureCause.phase, reason: launchFailureCause.failureReason } : {}),
                 };
                 const poolFailure = spawnFailure && readSessionSpawnMultiProviderPoolFailure(spawnFailure);
@@ -3908,17 +3910,27 @@ export function useCreateNewSession(params: Readonly<{
                         });
                     }
                     const retryFailureClassification = classifyCurrentPostSpawnFailure(postSpawnFollowUpError);
+                    const homeUnavailable = readRpcErrorCode(postSpawnFollowUpError) === 'target_unavailable';
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: postSpawnFailurePhase,
                         error: postSpawnFollowUpError,
-                        retryable: retryFailureClassification.kind === 'retryable',
+                        retryable: homeUnavailable || retryFailureClassification.kind === 'retryable',
                     });
                     submittedLaunch.attempt(launchAttempt);
                     if (!suppressPostSpawnFollowUpAlert && !showCreatedSessionPrerequisiteRefusal(postSpawnFollowUpError)) {
-                        launchDialogs.alert(
-                            t('common.error'),
-                            postSpawnFollowUpError instanceof Error ? postSpawnFollowUpError.message : t('common.error'),
-                        );
+                        if (homeUnavailable) {
+                            const failure = normalizeActionExecutorThrownError(postSpawnFollowUpError);
+                            showStartFailure({
+                                reason: t('inbox.actionOperations.followUpNeedsAttention'),
+                                code: failure.errorCode, requestId: failure.requestId, failureCause: failure.failureCause,
+                                context: readSafeFailureDetails(failure.details),
+                            }, true);
+                        } else {
+                            launchDialogs.alert(
+                                t('common.error'),
+                                postSpawnFollowUpError instanceof Error ? postSpawnFollowUpError.message : t('common.error'),
+                            );
+                        }
                     }
                     if (mountedRef.current) {
                         current.setIsCreating(false);
@@ -4013,7 +4025,10 @@ export function useCreateNewSession(params: Readonly<{
                         resolveSessionSpawnNewActionFailureMessage({ ok: false, ...failure }, 'details'),
                         { spawnCodePlacement: 'details' }),
                 code: failure.errorCode, requestId: failure.requestId,
-                failureCause: failure.failureCause, context: readSafeFailureDetails(failure.details),
+                failureCause: failure.failureCause, context: {
+                    ...readSafeFailureDetails(failure.details),
+                    ...readSessionSpawnFailureTechnicalDetails({ ok: false, ...failure }),
+                },
             }, true);
             latestParamsRef.current.setIsCreating(false);
         } finally {

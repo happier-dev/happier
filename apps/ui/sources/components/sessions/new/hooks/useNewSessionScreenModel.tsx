@@ -330,6 +330,8 @@ import { useAtmosphereComposerText, useAtmosphereSendSignal } from '@/components
 import { useNewSessionActionOperationReconciliation } from '@/components/sessions/new/hooks/screenModel/useNewSessionActionOperationReconciliation';
 import { useNewSessionLaunchRecoveryProvided } from '@/components/sessions/new/navigation/newSessionEntry';
 import { resolveSessionSpawnNewOperationFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { readSessionSpawnFailureTechnicalDetails } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
 import { useSessionPlacementCandidateRows } from '@/components/sessions/new/useSessionPlacementCandidateRows';
@@ -4268,6 +4270,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         disableDraftPersistence,
         resetLaunchRequestId: onLaunchUserAttemptIdChange,
         onOperationFailure: (operation) => {
+            const context = readSessionSpawnFailureTechnicalDetails(operation.result ?? { ok: false, ...operation.error });
+            if (context.nativeErrorReason !== undefined) {
+                alertActionFailure({
+                    title: t('session.startFailure.title'),
+                    reason: resolveSessionSpawnNewOperationFailureMessage(operation, 'details'),
+                    code: operation.error?.errorCode ?? 'spawn_failed',
+                    requestId: operation.requestId, failureCause: operation.error?.failureCause, context,
+                });
+                return;
+            }
             Modal.alert(
                 t('common.error'),
                 resolveSessionSpawnNewOperationFailureMessage(operation),
