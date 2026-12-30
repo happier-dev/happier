@@ -310,9 +310,9 @@ to match the header your gateway sends after verifying the client certificate.
 - `rfc9440_client_cert` uses the verified leaf's DER bytes in the
   `Client-Cert` structured byte sequence.
 
-Have the gateway remove client-supplied certificate and identity headers.
-Restrict upstream access to the gateway. The gateway must verify client TLS
-before it forwards certificate evidence.
+Strip client-supplied certificate and identity headers at the gateway. Verify
+client TLS there and restrict upstream access to that peer. Set
+`HAPPIER_SERVER_TRUST_PROXY` to its dedicated address and restart the Home.
 
 On a fresh Home, the first certificate link records the active identity source
 and forwarding format, including the defaults. An upgraded Home with existing
@@ -329,8 +329,8 @@ deployment again, sign in, and record it through the review. An owner who signs
 in only by certificate needs the former source to reach the review. The review
 lists links that need attention. People whose links need repair can use another
 sign-in method and reconnect their certificate from their Account.
-If such a person has left, delete their Account from this Home; suspending it
-leaves the link in the review.
+If a link cannot be repaired, keep or restore the previous mapping and
+leave the Account and its data in place.
 
 Keep independent operator access when changing the mapping. If deployment
 variables lock the old mapping, first record the same values in Home settings
