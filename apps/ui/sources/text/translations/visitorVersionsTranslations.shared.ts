@@ -6,6 +6,8 @@ export type VisitorVersionsCopy = Readonly<{
     linkSession: string;
     linkPullRequest: string;
     linkRelease: string;
+    linkSessionNamed: string;
+    linkReleaseNamed: string;
     putOnlineHidden: string;
     nextMergeFirst: string;
     nextMerged: string;
@@ -457,6 +459,8 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             rangePeople: fillTranslation<{ low: string; high: string; people: string }>(copy.rangePeople),
             countRange: fillTranslation<{ count: string; people: string; low: string; high: string }>(copy.countRange),
             fromRange: fillTranslation<{ people: string; low: string; high: string }>(copy.fromRange),
+            linkSessionNamed: fillTranslation<{ title: string }>(copy.linkSessionNamed),
+            linkReleaseNamed: fillTranslation<{ title: string }>(copy.linkReleaseNamed),
             resWinner: fillTranslation<{ version: string }>(copy.resWinner),
             resWinners: fillTranslation<{ versions: string }>(copy.resWinners),
             resLimitOpen: fillTranslation<{ version: string }>(copy.resLimitOpen),

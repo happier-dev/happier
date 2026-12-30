@@ -47,7 +47,7 @@ const answerWhy = (visitor: { personId: string | null }) => ({ status: 'ready' a
 const LINKS: TestMakingFacts['links'] = [
     { kind: 'session', id: 'session-1', title: 'Build the first line', open: NOOP }, { kind: 'pullRequest', id: '41', title: 'Take it home', open: () => undefined },
     { kind: 'design', id: 'a', versionId: 'a', title: 'Fired this week', built: true, open: NOOP }, { kind: 'design', id: 'new', versionId: 'new', title: 'New', built: true, open: NOOP },
-    { kind: 'release', id: 'release-1', title: 'Release', open: NOOP },
+    { kind: 'release', id: 'release-1', title: '2.15.0', open: NOOP },
 ];
 const TEST_LINKS: TestMakingFacts['links'] = [...LINKS.slice(0, 2), ...['a', 'b', 'c'].map((id) => ({ kind: 'design' as const, id, versionId: id, title: id, built: true, open: NOOP }))];
 const makingOf = (state: VisitorVersionsSpecimenState): TestMakingFacts => state.endsWith('refused')

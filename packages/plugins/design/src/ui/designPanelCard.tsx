@@ -1222,7 +1222,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <footer className="dpc-foot">
             {visitorTest && !mix && !selecting && !stale && ready ? (
               <p className="dpc-goes">
-                {drawing ? <i className="dce-spin" /> : <DesignIcon name="globe" size={14} />}
+                {drawing ? <i className="dce-spin" /> : <DesignIcon name="rocket" size={16} />}
                 <span>{drawing
                   ? say('plugins.design.ui.ofReady', '{count} of {count2} ready', { count: props.variants.filter(({ status }) => status === 'ready').length, count2: props.variants.length })
                   : say('plugins.design.ui.goesOutWithYourNextRelease', 'Goes out with your next release. Visitors keep today’s page until you start the test.')}</span>
@@ -1423,8 +1423,8 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc.norun .dpc-state{position:relative;height:200px;border-radius:inherit}
 .dpc.norun .dpc-state>svg{color:var(--happier-plugin-color-attention,#C77700)}
 .dpc-foot{padding:8px 10px 8px 8px}
-.dpc-goes{display:flex;align-items:flex-start;gap:8px;margin:0 0 4px;padding:4px 6px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2);text-wrap:pretty}
-.dpc-goes svg{flex:none;margin-top:1px}.dpc-goes .dce-spin{flex:none;margin:3px 2px}
+.dpc-goes{display:flex;align-items:flex-start;gap:9px;margin:0 4px 8px;padding:8px 2px 0;font-size:13px;line-height:20px;color:var(--dce-text2);text-wrap:pretty}
+.dpc-goes svg{flex:none;margin-top:2px}.dpc-goes .dce-spin{flex:none;margin:3px 2px}
 .dpc-acts{display:flex;align-items:center;gap:4px;min-height:32px}
 .dpc-acts .dce-btn{position:relative;height:32px;padding:0 10px}
 .dpc-acts .dce-btn.ghost{color:var(--dce-text2)}

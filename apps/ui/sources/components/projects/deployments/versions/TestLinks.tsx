@@ -8,19 +8,28 @@ import { t } from '@/text';
 
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
 
-const ICONS = { session: 'chat-circle', pullRequest: 'git-pull-request', release: 'rocket-launch' } as const satisfies Record<Exclude<DeploymentTestLink['kind'], 'design'>, IconName>;
+const ICONS = { session: 'chat-circle', pullRequest: 'git-pull-request', release: 'tag' } as const satisfies Record<Exclude<DeploymentTestLink['kind'], 'design'>, IconName>;
 
-const WORDS = { session: 'visitorVersions.linkSession', pullRequest: 'visitorVersions.linkPullRequest', release: 'visitorVersions.linkRelease' } as const;
+/** From what is out there back to who made it. */
+const ORDER = ['release', 'pullRequest', 'session'] as const;
 
-/** Where a test is being made: the Session that builds it, its pull request and its release, one line under the title. */
+/** A link without a title has only its id for one, and nobody reads that. */
+function linkWords({ kind, id, title }: DeploymentTestLink): string {
+    const named = title !== id;
+    if (kind === 'pullRequest') return t('visitorVersions.linkPullRequest');
+    if (kind === 'release') return named ? t('visitorVersions.linkReleaseNamed', { title }) : t('visitorVersions.linkRelease');
+    return named ? t('visitorVersions.linkSessionNamed', { title }) : t('visitorVersions.linkSession');
+}
+
+/** Where a test is being made: the Session that builds it, its pull request and its release, the last line of its page. */
 export const TestLinks = React.memo(function TestLinks({ links }: Readonly<{ links: readonly DeploymentTestLink[] }>) {
-    const shown = links.filter((link) => link.kind !== 'design');
+    const shown = ORDER.flatMap((kind) => links.filter((link) => link.kind === kind));
     if (shown.length === 0) return null;
     return (
         <View testID="visitor-links" style={styles.links}>
-            {shown.map((link) => (
+            {shown.map((link) => link.kind === 'design' ? null : (
                 <TextLinkButton key={`${link.kind}:${link.id}`} testID={`visitor-links.${link.kind}`} size="body" icon={ICONS[link.kind]}
-                    label={t(WORDS[link.kind])} {...(link.kind === 'pullRequest' ? { trailingIcon: 'arrow-up-right' as const } : {})} onPress={link.open} />
+                    label={linkWords(link)} {...(link.kind === 'pullRequest' ? { trailingIcon: 'arrow-up-right' as const } : {})} onPress={link.open} />
             ))}
         </View>
     );
@@ -40,5 +49,5 @@ export const VersionDesignLink = React.memo(function VersionDesignLink({ links, 
 });
 
 const styles = StyleSheet.create((theme) => ({
-    links: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s20, rowGap: theme.space.s8 },
+    links: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s20, rowGap: theme.space.s8, paddingTop: theme.space.s20, borderTopWidth: 1, borderColor: theme.colors.border.divider },
 }));

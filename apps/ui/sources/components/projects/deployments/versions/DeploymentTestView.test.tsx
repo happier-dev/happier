@@ -87,6 +87,7 @@ it('lets a clean draft follow the Home, then preserves both edits when a stale s
     });
     const page = () => <DeploymentDraftView making={NOT_MADE} draft={saved} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />;
     const screen = await renderScreen(page());
+    await screen.pressByTestIdAsync('visitor-draft.edit');
     saved = { ...saved, revision: 2, title: 'Updated before typing' };
     await screen.update(page());
     expect(screen.findByTestId('visitor-draft.title')?.props.value).toBe('Updated before typing');
@@ -102,19 +103,29 @@ it('lets a clean draft follow the Home, then preserves both edits when a stale s
     // Reopening the revision supplies a fresh basis for a deliberate save.
     await screen.unmount();
     const latest = await renderScreen(page());
+    await latest.pressByTestIdAsync('visitor-draft.edit');
     expect(latest.findByTestId('visitor-draft.title')?.props.value).toBe('Another person’s title');
     await act(async () => latest.changeTextByTestId('visitor-draft.title', 'My reviewed title'));
     await latest.pressByTestIdAsync('visitor-draft.save');
     expect(saved).toMatchObject({ revision: 4, title: 'My reviewed title' });
 });
 
-it('leads to the next step until somebody types, and then to saving the words', async () => {
-    const opened = { key: 'signup-page', environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, changedAtMs: 1, title: 'First title', sentence: null, choices: [] };
+it('shows where a change that is being made stands and its versions, and keeps its words when somebody changes them', async () => {
+    const opened = { key: 'signup-page', environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, changedAtMs: 1, title: 'First title', sentence: null,
+        choices: [{ id: 'original', name: 'Made by hand', sentence: null }, { id: 'a', name: 'Fired this week', sentence: 'From the kiln on Friday.' }] };
     const open = vi.fn();
+    const links = [{ kind: 'design' as const, id: 'a', versionId: 'a', title: 'Fired this week', built: false, open: () => {} }];
     const saveDraft = vi.fn<DeploymentVersionActions['saveDraft']>(async () => ({ status: 'done' }));
-    const screen = await renderScreen(<DeploymentDraftView making={{ links: [], nextStep: { kind: 'pullRequestOpen', open } }} draft={opened} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />);
+    const screen = await renderScreen(<DeploymentDraftView making={{ links, nextStep: { kind: 'pullRequestOpen', open } }} draft={opened} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />);
+    expect(screen.findByTestId('visitor-test.steps')?.props.accessibilityValue).toMatchObject({ now: 1, max: 5 });
+    expect(screen.getTextContent(screen.findByTestId('visitor-draft.versions.a')!)).toContain('From the kiln on Friday.');
     await screen.pressByTestIdAsync('visitor-next');
     expect(open).toHaveBeenCalledTimes(1);
+    await screen.pressByTestIdAsync('visitor-draft.edit');
+    await act(async () => screen.changeTextByTestId('visitor-draft.title', 'Thrown away'));
+    await screen.pressByTestIdAsync('visitor-draft.cancel');
+    expect(screen.getTextContent()).not.toContain('Thrown away');
+    await screen.pressByTestIdAsync('visitor-draft.edit');
     await act(async () => screen.changeTextByTestId('visitor-draft.title', 'Revised title'));
     expect(screen.findByTestId('visitor-next')).toBeNull();
     await screen.pressByTestIdAsync('visitor-draft.save');
@@ -130,6 +141,7 @@ it('keeps saved links when the person saves the draft words', async () => {
     };
     const saveDraft = vi.fn<DeploymentVersionActions['saveDraft']>(async () => ({ status: 'done' }));
     const screen = await renderScreen(<DeploymentDraftView making={NOT_MADE} draft={opened} actions={{ saveDraft }} onBack={() => {}} onOpenApproval={() => {}} />);
+    await screen.pressByTestIdAsync('visitor-draft.edit');
     await act(async () => screen.changeTextByTestId('visitor-draft.title', 'Revised title'));
     await screen.pressByTestIdAsync('visitor-draft.save');
     expect(saveDraft).toHaveBeenCalledWith({
