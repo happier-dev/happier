@@ -3,6 +3,10 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
@@ -42,6 +46,47 @@ function serveAccountProfile(accountId: string): void {
 }
 
 describe('session creation target preparation transport failures', () => {
+  it.each([
+    { reason: 'machine_offline', requiredFact: 'machine_online', code: 'machine_offline' },
+    { reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability', code: 'target_unavailable' },
+  ] as const)('reports $code on a Home preparation refusal classified as $reason', async ({ reason, requiredFact, code }) => {
+    const machineId = 'reviewer-machine';
+    const serverId = 'reviewer-home';
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+      serveAccountProfile('review-requester');
+      vi.mocked(axios.get).mockImplementation(async url => {
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+        if (url.endsWith(`/v1/machines/${machineId}`)) {
+          return { status: 200, data: { machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId),
+            storageMode: 'plain', active: true, activeAt: Date.now() } } };
+        }
+        throw new Error('Unexpected Home GET');
+      });
+      const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null };
+      channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL,
+        ({ method }: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
+          expect(method).toBe(`${machineId}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`);
+          ack({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+            failureCause, machineAvailabilityDiagnostic: { reason, requiredFact, remedy: 'reconnect_machine' } });
+        }));
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'review-requester' })).toString('base64url')}.signature`;
+      const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId,
+        serverIdentityId: serverId, mode: 'plain', ctx: null, serverHttpBaseUrl: channel.serverUrl,
+        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) });
+      const result = await deps.sessionSpawnNewDirectoryApprovalPreflight!({
+        input: SessionSpawnNewInputV2Schema.parse({ executionTarget: { serverId, machineId }, creationKey: 'review-preparation',
+          directory: { kind: 'path', path: '/review/project' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          connectedServices: { v: 2, bindingsByServiceId: {} } }),
+      });
+      expect(result).toMatchObject({ type: 'error',
+        result: { type: 'error', code, retryable: true, effectAttempted: false, failureCause } });
+    } finally {
+      await channel.close();
+    }
+  });
+
   it('keeps the approved controller location in the new Session recipe', async () => {
     const serverId = 'srv_controller_target_home';
     const controller = { machineId: 'controller', installationId: 'installation' };

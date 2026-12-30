@@ -1,3 +1,4 @@
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -460,10 +461,11 @@ function isInstalledSessionLifecycleEffect(actionId: ActionId): boolean {
 
 /** Runtime-owned effects and admitted native Vitals reads retain requester custody without re-entering its transport executor. */
 export function readRequesterAccountRpcActionExecutor(
-    params: Pick<RpcActionDispatchRequest, 'actionId' | 'requesterApprovalDecision' | 'callerInputAuthorization' | 'rpcSessionAuthorization'>,
+    params: Pick<RpcActionDispatchRequest, 'actionId' | 'requesterApprovalDecision' | 'callerInputAuthorization' | 'rpcSessionAuthorization' | 'requesterSessionBootstrap'>,
 ) {
     return ACTION_ID_FAMILIES_V1.execution_run_control.some(actionId => actionId === params.actionId)
         || isInstalledSessionLifecycleEffect(params.actionId)
+        || params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && params.requesterSessionBootstrap
         || params.actionId === CREW_UPDATE_ACTION_ID_V1 && params.rpcSessionAuthorization?.authority === 'sessionOwner'
         || params.actionId === MACHINE_VITALS_GET_ACTION_ID_V1
         || params.actionId === MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1

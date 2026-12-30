@@ -467,7 +467,7 @@ export function createCliMachineActionTransport(
       && receivingAdmission.actorAccountId === managedBinding.accountId
       ? readReviewedMachineRpcChildFamilyV1({ binding: managedBinding, effectActionId: input.effectActionId,
         method: input.method, reviewedChild }) : null;
-    const receivedSessionStart = receivedFamily === 'creation' || receivedFamily === 'readiness';
+    const receivedSessionStart = receivedFamily === 'creation' || receivedFamily === 'readiness' ? receivingAdmission : null;
     // Guard Undo's way back is a host child on this same Machine: the Activity
     // owner selected it from its own receipt (or its installation-signed Ask
     // replays it). It spends the receiving Manage admission of the Undo on the
@@ -773,7 +773,8 @@ export function createCliMachineActionTransport(
           // the requester's own work by Machine policy. Keep their exact local
           // custody, but let the receiving authorizer select or refuse that
           // identity instead of treating Action admission as execution identity.
-          ...(admittedLocalAction && !input.method.startsWith('scm.')
+          ...(receivedSessionStart ? { admissionResult: { ok: true as const, machineAdmission: receivedSessionStart } }
+            : admittedLocalAction && !input.method.startsWith('scm.')
             && input.method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE
             ? { admissionResult: { ok: true as const } } : {}),
         } : undefined,

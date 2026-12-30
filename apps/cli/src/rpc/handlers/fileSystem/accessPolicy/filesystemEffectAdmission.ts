@@ -5,6 +5,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import { logger } from '@/ui/logger';
 import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { CapabilitiesDetectRequest } from '@/capabilities/types';
+import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { readWorkspaceSourcePlacement, runWithWorkspaceSourceDemand, selectWorkspaceSource,
@@ -162,24 +163,30 @@ export function createFilesystemEffectAdmission(params: Readonly<{
         .projectVerifiedExternalActionRequesterContext(input.actionContext) };
     const context = input.rpcContext ?? input.actionContext;
     context?.signal?.throwIfAborted();
-    const hostHomeServerIdentityId = params.resolveHomeServerIdentityId
-      ? await params.resolveHomeServerIdentityId() : undefined;
-    const host = await params.resolveHostIdentity?.(context?.signal);
+    const reviewedChild = input.rpcContext?.reviewedChildActionContext;
+    const receivingAdmission = readHostReviewedChildReceivingAdmissionV1(reviewedChild);
+    // Session creation and readiness on the receiver keep the original root and
+    // the receiving Machine's admission. The source Session still runs elsewhere.
+    const hostHomeServerIdentityId = receivingAdmission
+      ? reviewedChild?.externalActionExecutionAuthorization?.binding.serverIdentityId
+      : await params.resolveHomeServerIdentityId?.();
+    const host = receivingAdmission ?? await params.resolveHostIdentity?.(context?.signal);
     const origin = readSessionActionOrigin(context);
-    const retained = !context?.requesterSessionBootstrap && origin
+    const retained = !receivingAdmission && !context?.requesterSessionBootstrap && origin
       ? await params.resolveSessionRequester?.(origin.caller.sessionId, context?.signal) : undefined;
     let disposed = false;
     const dispose = async () => { if (disposed) return; disposed = true; await retained?.dispose(); };
     try {
-      const bootstrap = context?.requesterSessionBootstrap ?? retained?.bootstrap;
+      const bootstrap = receivingAdmission ? undefined : context?.requesterSessionBootstrap ?? retained?.bootstrap;
       if (origin && bootstrap && bootstrap.getBoundSessionId() !== origin.caller.sessionId)
         return { identity: { kind: 'unknown', reason: 'session_requester_unavailable' }, dispose };
       const policy = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
       const selectedIdentity = policy.selectHostRequesterExecutionIdentity({ ...input, hostHomeServerIdentityId,
+        ...(receivingAdmission ? { verifiedReceivingChild: receivingAdmission } : {}),
         ...(bootstrap ? { sessionRequester: bootstrap.attribution,
           sessionRequesterHomeServerIdentityId: bootstrap.homeServerIdentityId,
           sessionCustodianAccountId: host?.custodianAccountId } : {}),
-        ...(params.resolveHostIdentity ? { hostCustodianAccountId: host?.custodianAccountId ?? null,
+        ...(receivingAdmission || params.resolveHostIdentity ? { hostCustodianAccountId: host?.custodianAccountId ?? null,
           ...(host ? { hostExecutionTarget: { machineId: host.machineId, installationId: host.installationId } } : {}) } : {}) });
       const identity = input.requesterExecution === 'agent'
         ? policy.resolveHostRequesterAgentExecutionIdentity(selectedIdentity) : selectedIdentity;

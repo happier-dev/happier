@@ -26,7 +26,7 @@ import { basename } from 'node:path';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { openSandboxCopySource } from './prepareEnrolledSessionProjectFiles';
-import { incompatibleSessionSpawnTarget, isMachineOfflineRpcRefusal, projectMachineReachSpawnRefusal, projectRequesterSessionSpawnDispatchFailure, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
+import { incompatibleSessionSpawnTarget, projectMachineReachSpawnRefusal, projectRequesterSessionSpawnDispatchFailure, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
 import { SessionInitialAccessIneligibleSubjectsV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -301,8 +301,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const targetRefusal = error instanceof MachineRpcTargetNotCurrentError ? error : null;
       const targetRpcCause = readSessionCreationTargetRpcCause(error);
       const failureCause = projectActionFailureCauseV1(error, 'session.target_preparation');
-      if (isMachineOfflineRpcRefusal(error)) return { ok: false, result: { type: 'error', code: 'machine_offline', retryable: true,
-        failureCause: { ...failureCause, errorCode: 'machine_offline' } } };
       const failure = projectSessionSpawnFailure({
         errorCode: targetRefusal?.code ?? targetRpcCause?.code ?? failureCause.errorCode ?? 'SPAWN_FAILED',
         errorMessage: targetRefusal?.reason ?? targetRpcCause?.message ?? 'Session target preparation failed',

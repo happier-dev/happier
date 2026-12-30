@@ -257,6 +257,7 @@ async function resolveActionExecutor<TActionId extends ActionId>(
     }
     const requester = usesSessionSelection ? undefined : readRequesterAccountRpcActionExecutor({ actionId: request.actionId,
         requesterApprovalDecision: request.ingress?.requesterApprovalDecision,
+        requesterSessionBootstrap: request.ingress?.requesterSessionBootstrap,
         callerInputAuthorization: request.ingress?.callerInputAuthorization,
         rpcSessionAuthorization: request.ingress?.authorization?.kind === 'session.write' ? request.ingress.authorization : undefined });
     if (requester) return requester;

@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING } from '../../machines/machineAccessV1.js';
-import { isRpcMachineAdmissionUnavailable, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailable, readRpcMachineOfflineRefusal, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
@@ -141,6 +141,11 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
   if (code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_SHARE_SYNC_PENDING) {
     return { type: 'error', code: 'permission_denied', retryable: false, ...failureEvidence,
       failureCause: { phase: 'rpc.admission', errorClass: 'Error', httpStatus: null, ...failureEvidence.failureCause, errorCode: code } };
+  }
+  if (readRpcMachineOfflineRefusal(error, code)) {
+    return { type: 'error', code: 'machine_offline', retryable: true, ...failureEvidence,
+      failureCause: failureEvidence.failureCause
+        ?? { ...projectActionFailureCauseV1(error, 'session.target_preparation'), errorCode: 'machine_offline' } };
   }
   const { httpStatus } = projectActionFailureCauseV1(error);
   if (isRpcMachineAdmissionUnavailable(code, failureEvidence.failureCause)) {

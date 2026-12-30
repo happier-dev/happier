@@ -1,5 +1,5 @@
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
-import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
+import { MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import { readFiniteCommandFailureDetailsV1 } from '../actions/operations/finiteCommandFailureV1.js';
 import { SocketRpcAnsweringClientCandidatesV1Schema } from './answeringClient.js';
 import { MachineReachDenialDetailsV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -108,6 +108,16 @@ export function isRpcMethodNotFoundResult(value: unknown): value is { error: str
 
 export function isRpcSessionMachineControlUnavailableError(error: unknown): boolean {
   return readRpcErrorCode(error) === RPC_ERROR_CODES.SESSION_MACHINE_CONTROL_UNAVAILABLE;
+}
+
+/** Classify a refusal using the Home's decoded Machine availability diagnostic. */
+export function readRpcMachineOfflineRefusal(error: unknown, code: unknown = readRpcErrorCode(error)):
+  Readonly<{ details?: MachineAvailabilityDiagnosticV1 }> | null {
+  if (code !== 'machine_offline' && code !== 'target_unavailable') return null;
+  const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(details).data;
+  if (diagnostic?.reason === 'machine_offline') return { details: diagnostic };
+  return code === 'machine_offline' ? {} : null;
 }
 
 /** Recognize Home's Machine availability refusal through the validated RPC cause. */
