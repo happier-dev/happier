@@ -420,6 +420,7 @@ import { EMPTY_PICKER_CONNECTED_SERVICES, useProviderModelProjection } from "@/p
 import { ExistingSessionModelPicker } from "@/components/sessions/modelPicker/ExistingSessionModelPicker";
 import { SessionModelRoutingHint } from '@/components/sessions/modelPicker/SessionModelRoutingHint';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
+import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionModelNativeSourceLabelContext } from "@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff";
 import { hiddenModelVisibilityKeys, type SessionModelProjectionGroup } from "@/components/sessions/modelPicker/buildSessionModelPickerSections";
 import { isTeamCredentialProviderModelPickerValue, sessionModelPickerValueFromRef, sessionModelSelectionKey, type SessionModelPickerOptionValue } from "@/components/sessions/modelPicker/sessionModelSelectionKey";
@@ -6298,11 +6299,12 @@ export function useSessionComposerController({
         const applySessionConnectedServicesAuthBinding = React.useCallback(async (
             input: PublicActionInputById[typeof SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1],
         ): Promise<SessionConnectedServiceAuthSwitchResult> => {
+            const bindings = ConnectedServiceBindingsV2IngressSchema.parse(input.routing.bindings);
             if (isOwnSessionOnSharedMachine) {
                 if (!sessionAccountScope || !sessionAccountLifetime?.isCurrent()) return { ok: false, errorCode: 'session_not_found' };
-                const { selectedServiceId, bindings } = input.routing;
+                const { selectedServiceId } = input.routing;
                 const service = selectedServiceId && parseQualifiedPluginContributionKey(selectedServiceId);
-                const selection = selectedServiceId ? bindings.bindingsByServiceId?.[selectedServiceId] : undefined;
+                const selection = selectedServiceId ? bindings.bindingsByServiceId[selectedServiceId] : undefined;
                 if (!service || !selection) return { ok: false, errorCode: 'connected_service_required' };
                 const refusal = await preparePickedSessionConnectedAccount({
                     scope: sessionAccountScope, sessionId, encryptionMode: sessionEncryptionMode, start: sessionStart,
@@ -6329,7 +6331,7 @@ export function useSessionComposerController({
             });
             if (isOwnSessionOnSharedMachine) {
                 return await settleGuestSessionConnectedServiceAuthSwitch(settled, {
-                    bindings: input.routing.bindings,
+                    bindings,
                     writeOwnerMetadata: update => sync.patchSessionMetadataWithRetry(sessionId, update, {
                         accountLifetime: sessionAccountLifetime, serverId: sessionRouteServerId,
                     }),
