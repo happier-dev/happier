@@ -3212,6 +3212,7 @@ export const ru: TranslationStructure = {
     dismissHint: "Отменяет запрос, не подтверждая и не отклоняя его. Действие не выполняется.",
     cancelRequest: "Отменить запрос",
     deliveryAskingSessionUnavailable: "Не удалось связаться с сеансом, который это запросил. Возможно, он в архиве или удалён.",
+    deliveryAgentSignedOut: "Агент не вошёл в аккаунт на своём компьютере. Войдите там и отправьте снова.",
     approvedNotStarted: "Одобрено, но ещё не запущено.",
     executorComputerDeleted: 'Компьютер для этого запроса удалён, поэтому выполнить его нельзя.',
     answerUnsure: "Неясно, получил ли агент ответ",

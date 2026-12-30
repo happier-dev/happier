@@ -2564,6 +2564,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     dismissHint: "取消此請求，不核准也不拒絕。不會執行該操作。",
     cancelRequest: "取消請求",
     deliveryAskingSessionUnavailable: "無法連線到發出請求的工作階段。它可能已封存或刪除。",
+    deliveryAgentSignedOut: "代理程式未在其電腦上登入。請在那裡登入，然後重新傳送。",
     approvedNotStarted: "已核准，但尚未開始。",
     executorComputerDeleted: '用於此請求的電腦已刪除，因此無法執行。',
     answerUnsure: "不確定代理程式是否收到了答覆",

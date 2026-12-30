@@ -3200,6 +3200,7 @@ export const fr: TranslationStructure = {
     dismissHint: "Annule la demande sans l’approuver ni la refuser. L’action ne s’exécute pas.",
     cancelRequest: "Annuler la demande",
     deliveryAskingSessionUnavailable: "Impossible de joindre la session qui l’a demandé. Elle est peut-être archivée ou supprimée.",
+    deliveryAgentSignedOut: "L’agent n’est pas connecté sur son ordinateur. Connecte-le là-bas, puis renvoie la réponse.",
     approvedNotStarted: "Approuvée, mais pas encore démarrée.",
     executorComputerDeleted: 'L’ordinateur prévu pour cette demande a été supprimé, elle ne peut donc pas être exécutée.',
     answerUnsure: "L’agent n’a peut-être pas reçu la réponse",

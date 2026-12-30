@@ -74,6 +74,8 @@ export function presentApprovalResultDelivery(
         subtitle = t('approvals.deliveryRequesterAccountUnavailable');
       } else if (causeCode === 'machine_offline') {
         subtitle = t('session.machineOfflineNoticeTitle');
+      } else if (causeCode === 'agent_signed_out') {
+        subtitle = t('approvals.deliveryAgentSignedOut');
       } else if (
         (causeCode === 'session_input_target_unavailable'
           && (cause?.phase === 'session.message.target_lookup' || delivery.effectAttempted === false))

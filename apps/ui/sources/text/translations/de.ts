@@ -2968,6 +2968,7 @@ export const de: TranslationStructure = {
         dismissHint: "Bricht die Anfrage ab, ohne sie freizugeben oder abzulehnen. Die Aktion wird nicht ausgeführt.",
         cancelRequest: "Anfrage abbrechen",
         deliveryAskingSessionUnavailable: "Die anfragende Session war nicht erreichbar. Sie ist möglicherweise archiviert oder gelöscht.",
+        deliveryAgentSignedOut: "Der Agent ist auf seinem Computer nicht angemeldet. Melde ihn dort an und sende dann erneut.",
         approvedNotStarted: "Genehmigt, aber noch nicht gestartet.",
         executorComputerDeleted: 'Der Computer für diese Anfrage wurde gelöscht, daher kann sie nicht ausgeführt werden.',
         answerUnsure: "Unklar, ob der Agent die Antwort hat",

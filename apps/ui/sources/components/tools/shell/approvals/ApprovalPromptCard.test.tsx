@@ -900,14 +900,17 @@ describe('ApprovalPromptCard', () => {
             await screen.unmount();
         });
 
-        it('says it is still not sent and can be pressed again', async () => {
+        it.each([
+            ['machine_offline', 'session.machineOfflineNoticeTitle'],
+            ['agent_signed_out', 'approvals.deliveryAgentSignedOut'],
+        ] as const)('says it is still not sent, why (%s), and can be pressed again', async (errorCode, reason) => {
             const approval = await producerSettledApproval('rejected');
             daemonRpc.mockResolvedValue({ ok: true, result: { ok: true, status: 'executed', execution: approval.execution,
                 delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false, failureCause: {
-                    phase: 'approval.result.delivery', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null } } } });
+                    phase: 'approval.result.delivery', errorClass: 'Error', errorCode, httpStatus: null } } } });
             const screen = await renderCard(approval, { chrome: 'inline' });
             await screen.pressByTestIdAsync('approval-prompt-send-again');
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.machineOfflineNoticeTitle')));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(reason)));
             expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([expect.objectContaining({ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED })]);
             expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
             expect(screen.findByTestId('approval-prompt-send-again')?.props.disabled).not.toBe(true);

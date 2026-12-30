@@ -3357,6 +3357,7 @@ export const ja: TranslationStructure = {
     dismissHint: "承認も拒否もせずにリクエストを取り消します。アクションは実行されません。",
     cancelRequest: "リクエストを取り消す",
     deliveryAskingSessionUnavailable: "依頼したセッションに接続できませんでした。アーカイブまたは削除された可能性があります。",
+    deliveryAgentSignedOut: "エージェントは、そのコンピューターでサインインしていません。そこでサインインしてから、もう一度送信してください。",
     approvedNotStarted: "承認されましたが、まだ開始していません。",
     executorComputerDeleted: 'このリクエストを実行するコンピューターが削除されたため、実行できません。',
     answerUnsure: "エージェントに回答が届いたか不明",

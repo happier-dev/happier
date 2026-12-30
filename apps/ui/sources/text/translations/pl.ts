@@ -3211,6 +3211,7 @@ export const pl: TranslationStructure = {
     dismissHint: "Anuluje prośbę bez zatwierdzania ani odrzucania. Akcja nie zostanie wykonana.",
     cancelRequest: "Anuluj prośbę",
     deliveryAskingSessionUnavailable: "Nie udało się połączyć z sesją, która o to prosiła. Mogła zostać zarchiwizowana lub usunięta.",
+    deliveryAgentSignedOut: "Agent nie jest zalogowany na swoim komputerze. Zaloguj go tam, a potem wyślij ponownie.",
     approvedNotStarted: "Zatwierdzono, ale jeszcze nie rozpoczęto.",
     executorComputerDeleted: 'Komputer dla tej prośby został usunięty, więc nie można jej wykonać.',
     answerUnsure: "Nie wiadomo, czy agent dostał odpowiedź",

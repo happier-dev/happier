@@ -3377,6 +3377,7 @@ export const es: TranslationStructure = {
     dismissHint: "Cancela la solicitud sin aprobarla ni rechazarla. La acción no se ejecuta.",
     cancelRequest: "Cancelar solicitud",
     deliveryAskingSessionUnavailable: "No se pudo acceder a la sesión que lo pidió. Puede que esté archivada o eliminada.",
+    deliveryAgentSignedOut: "El agente no ha iniciado sesión en su ordenador. Inicia sesión allí y vuelve a enviar.",
     approvedNotStarted: "Se aprobó, pero aún no ha empezado.",
     executorComputerDeleted: 'El ordenador de esta solicitud se eliminó, así que no se puede ejecutar.',
     answerUnsure: "No se sabe si el agente recibió la respuesta",

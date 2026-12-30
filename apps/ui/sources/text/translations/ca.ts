@@ -3213,6 +3213,7 @@ export const ca: TranslationStructure = {
         dismissHint: "Cancel·la la sol·licitud sense aprovar-la ni rebutjar-la. L’acció no s’executa.",
         cancelRequest: "Cancel·la la sol·licitud",
         deliveryAskingSessionUnavailable: "No s’ha pogut accedir a la sessió que ho va demanar. Pot estar arxivada o suprimida.",
+        deliveryAgentSignedOut: "L’agent no té la sessió iniciada al seu ordinador. Inicia-la allà i torna a enviar.",
         approvedNotStarted: "S’ha aprovat, però encara no ha començat.",
         executorComputerDeleted: 'L’ordinador d’aquesta sol·licitud s’ha suprimit, així que no es pot executar.',
         answerUnsure: "No se sap si l’agent ha rebut la resposta",

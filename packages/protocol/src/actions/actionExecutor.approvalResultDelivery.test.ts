@@ -549,6 +549,21 @@ describe('approval result delivery is a receipt beside the run record', () => {
       if (!stops) expect(stored).toMatchObject({ status: 'executed', execution: { ok: true }, delivery: { status: 'accepted' } });
     });
 
+  it('records a Session start refusal after admission without losing the executed approval', async () => {
+    const flow = await askAndDecide({ deliver: async ({ localId }) => ({
+      status: 'failed',
+      localId,
+      code: 'resume_failed',
+      admissionResult: { status: 'accepted', localId },
+      errorDetail: { kind: 'launch_error', code: 'agent_signed_out', message: 'The Agent is signed out.' },
+    }) });
+    const delivery = { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { phase: 'approval.result.delivery', errorCode: 'agent_signed_out' } };
+    expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery } });
+    expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: { status: 'executed', delivery } } });
+    expect(flow.effects).toEqual(['origin-session']);
+  });
+
   it('keeps an unknown Session-sender code as a refused receipt with its cause, and a lost acknowledgement as unknown', async () => {
     const unreachable = await askAndDecide({
       deliver: async () => ({

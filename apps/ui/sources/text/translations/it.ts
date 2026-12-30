@@ -3193,6 +3193,7 @@ export const it: TranslationStructure = {
     dismissHint: "Annulla la richiesta senza approvarla né rifiutarla. L’azione non viene eseguita.",
     cancelRequest: "Annulla richiesta",
     deliveryAskingSessionUnavailable: "Impossibile raggiungere la sessione che l’ha chiesto. Potrebbe essere archiviata o eliminata.",
+    deliveryAgentSignedOut: "L’agente non ha eseguito l’accesso sul suo computer. Accedi lì, poi invia di nuovo.",
     approvedNotStarted: "È stata approvata, ma non è ancora iniziata.",
     executorComputerDeleted: 'Il computer per questa richiesta è stato eliminato, quindi non può essere eseguita.',
     answerUnsure: "Non si sa se l’agente ha ricevuto la risposta",

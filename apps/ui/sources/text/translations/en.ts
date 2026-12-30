@@ -2040,6 +2040,7 @@ const enApprovals = {
   dismissHint: "Cancels the request without approving or denying it. The Action doesn’t run.",
   cancelRequest: "Cancel request",
   deliveryAskingSessionUnavailable: "Couldn’t reach the Session that asked. It may be archived or deleted.",
+  deliveryAgentSignedOut: "The Agent isn’t signed in on its computer. Sign it in there, then send again.",
   approvedNotStarted: "It was approved but hasn’t started yet.",
   executorComputerDeleted: 'The computer for this request was deleted, so it can’t run.',
   answerUnsure: "Not sure the agent got the answer",

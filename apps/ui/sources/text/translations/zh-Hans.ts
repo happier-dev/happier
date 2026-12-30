@@ -3191,6 +3191,7 @@ export const zhHans: TranslationStructure = {
     dismissHint: "取消此请求，不批准也不拒绝。不会执行该操作。",
     cancelRequest: "取消请求",
     deliveryAskingSessionUnavailable: "无法连接到发起请求的会话。它可能已归档或删除。",
+    deliveryAgentSignedOut: "智能体未在其计算机上登录。请在那里登录，然后重新发送。",
     approvedNotStarted: "已批准，但尚未开始。",
     executorComputerDeleted: '用于此请求的电脑已删除，因此无法执行。',
     answerUnsure: "不确定代理是否收到了答复",

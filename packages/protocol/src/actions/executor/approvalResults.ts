@@ -22,11 +22,12 @@ import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdent
 import type { ApprovalStaleReason, ReportApprovalOriginStale } from '../../approvals/approvalExecutionFailure.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { isHomeAuthorizationRefusalCauseV1 } from '../externalActionAuthorizationRefusalPhase.js';
-import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
+import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
 import { RpcError } from '../../rpc/errors.js';
 import { originalPersonAwaitsLiveResult } from '../actionApprovalPolicy.js';
 import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, SessionMessageSendResultV1Schema, type SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../../sessions/messages/sessionInputAdmissionRejectionV1.js';
+import { readSpawnSessionRefusalCode } from '../../sessions/spawnSession.js';
 
 /** Deferred requests formed by a Session send their settlement back to that Session. */
 export function hasDeferredApprovalSessionResult(request: ApprovalRequest): request is ApprovalRequestV2 & {
@@ -69,9 +70,19 @@ export function buildApprovalSessionResultMessage(artifactId: string, request: A
 export function projectApprovalResultDeliveryV1(response: unknown, localId: string): SessionInputAdmissionResultV1 {
   const receipt = SessionInputAdmissionResultV1Schema.safeParse(response);
   if (receipt.success) return receipt.data;
-  // The Session holds the message although it could not start for it; its own Pending row says why.
-  const waiting = SessionMessageSendResultV1Schema.safeParse(response);
-  if (waiting.success && 'startFailure' in waiting.data) return { status: waiting.data.status, localId: waiting.data.localId };
+  const send = SessionMessageSendResultV1Schema.safeParse(response);
+  if (send.success) {
+    // The Session still holds this message in Pending, where its start failure is available.
+    if ('startFailure' in send.data) return { status: send.data.status, localId: send.data.localId };
+    if ('admissionResult' in send.data) {
+      // The sender settled the admitted input after the Session failed to start.
+      const refusal = rejectUnavailableSessionInputV1('approval.result.delivery', send.data.errorDetail);
+      const errorCode = refusal.failureCause.errorCode
+        ?? readActionErrorCodeV1({ code: readSpawnSessionRefusalCode(send.data.errorDetail) })
+        ?? send.data.code;
+      return { ...refusal, failureCause: { ...refusal.failureCause, errorCode } };
+    }
+  }
   const failure = ActionExecuteResultSchema.safeParse(response);
   if (!failure.success || failure.data.ok) return { status: 'outcomeUnknown', localId, code: 'invalid_action_output' };
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(failure.data.errorCode);
