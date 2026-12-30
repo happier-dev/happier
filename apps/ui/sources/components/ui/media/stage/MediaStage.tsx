@@ -764,6 +764,7 @@ const StageGalleryStrip = React.memo(function StageGalleryStrip(props: Readonly<
     ref={list}
     testID="media-stage-gallery"
     horizontal
+    showsHorizontalScrollIndicator={false}
     data={props.items}
     extraData={extraData}
     initialScrollIndex={props.index}
@@ -1158,7 +1159,8 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
     <EscapeLayerProvider layer={escapeScope}>
     <GlassLivePictureBackdropContext.Provider value>
     <View
-      style={StyleSheet.absoluteFill}
+      // The neighbouring pictures wait beside the window: clipped, so the stage itself never scrolls sideways.
+      style={[StyleSheet.absoluteFill, stageStyles.clip]}
       accessibilityViewIsModal
       onAccessibilityEscape={cancelOrClose}
       testID="media-stage"
