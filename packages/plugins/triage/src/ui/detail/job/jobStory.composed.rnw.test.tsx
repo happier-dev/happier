@@ -60,7 +60,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let lists = 0;
   let jobMenu: Parameters<NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']>>[0] = [];
   const onJobMenu: NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']> = items => { jobMenu = items; };
-  let refuseEdit = false;
+  let refuseEdit: 'task_dependency_cycle' | 'task_version_conflict' | 'task_blocker_added_after_start' | null = null;
   let offline = false;
   let failingLater: Promise<void> | undefined;
   const opens: unknown[] = [];
@@ -256,7 +256,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
           const edit = InternalTaskEditInputSchema.parse(input);
           if ('expectedLeadSessionId' in edit || edit.fields === undefined) throw new Error('Expected a task fields edit');
           const entry = todos.find(item => item.id === edit.taskId)!;
-          if (refuseEdit || (edit.expectedVersion !== undefined && entry.version !== edit.expectedVersion)) {
+          if (refuseEdit !== null) return { status: 'refused', reason: refuseEdit };
+          if (edit.expectedVersion !== undefined && entry.version !== edit.expectedVersion) {
             return { status: 'refused', reason: 'task_version_conflict' };
           }
           const parent = edit.fields.parentId;
@@ -276,7 +277,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     leave: () => act(async () => { await fixture.dispose(); sendOnDeparture?.(); }), getMenu: () => jobMenu,
     // The connection is back: the watch reports it without naming a change.
     reconnectHome: () => act(async () => { listener?.(); }),
-    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
+    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: (reason: NonNullable<typeof refuseEdit>) => { refuseEdit = reason; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
     failNextLater: () => { let fail!: () => void; failingLater = new Promise<void>(resolve => { fail = resolve; }); return () => act(async () => { fail(); }); }, comeBack: () => { offline = false; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
@@ -898,7 +899,7 @@ it.each(['a new name', 'a new Task'])('says that the Home is out of reach and ke
   } finally { await ui.dispose(); }
 });
 
-it('draws dependency edges, edits only the chosen blocker, and explains refused connections', async () => {
+it('draws dependency edges and presents the writer’s reason even when the picture hints at another', async () => {
   const outline = task('outline', 'Outline', { parentId: job.id });
   const other = task('other', 'Other blocker', { parentId: job.id });
   const draft = task('draft', 'Draft', { parentId: job.id, blockedBy: [outline.id, other.id], version: 7 });
@@ -926,15 +927,18 @@ it('draws dependency edges, edits only the chosen blocker, and explains refused 
     expect(ui.edits[1]).toMatchObject({ entryRef: ref(draft), expectedVersion: 8, fields: { blockedBy: [ref(other), ref(newBlocker)] } });
     expect(edge(outline)).toBeNull();
     expect(edge(other)).not.toBeNull();
+    ui.refuseEdits('task_dependency_cycle');
     await connect(draft, other);
-    expect(section('triage-job-sub-tasks').textContent).toMatch(/wait for each other/i);
+    expect(ui.edits[2]).toMatchObject({ entryRef: ref(other), fields: { blockedBy: [ref(draft)] } });
+    expect(section('triage-job-notice').textContent).toMatch(/wait for each other/i);
+    ui.refuseEdits('task_version_conflict');
     await connect(serverBlocker, started);
-    expect(section('triage-job-sub-tasks').textContent).toMatch(/work on it has begun/i);
-    expect(ui.edits).toHaveLength(2);
-    ui.refuseEdits();
-    await connect(serverBlocker, draft);
-    expect(ui.edits).toHaveLength(3);
+    expect(ui.edits[3]).toMatchObject({ entryRef: ref(started), fields: { blockedBy: [ref(serverBlocker)] } });
     expect(section('triage-job-notice').textContent).toMatch(/changed while you were editing/i);
+    ui.refuseEdits('task_blocker_added_after_start');
+    await connect(serverBlocker, draft);
+    expect(ui.edits[4]).toMatchObject({ entryRef: ref(draft), fields: { blockedBy: [ref(other), ref(newBlocker), ref(serverBlocker)] } });
+    expect(section('triage-job-notice').textContent).toMatch(/work on it has begun/i);
   } finally { await ui.dispose(); }
 });
 
