@@ -12,13 +12,6 @@ import { withExecutionRunHostRuntimeCleanup } from '@/agent/runtime/bridges/exec
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '@happier-dev/plugins-codex/agent/lifecycle/preflight/sessionControls';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 
-// Isolate only the OS-user startup lock; the client, native admission and host
-// lifecycle owners execute against the fixture's real JSON-RPC socket.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 async function openRetainedCodexRun(runId: string, cwd: string, session: AgentSessionRuntime) {
   const host = createNativeAgentSessionInteractionHostRuntime({
     lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex',

@@ -10,12 +10,6 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createNativeAgentExecutionRunContextLeaseFactory, createNativeAgentExecutionRunHostRuntime } from './nativeAgentExecutionRun';
 
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 const PIXELS = 'iVBORw0KGgo=';
 const signal = new AbortController().signal;
 

@@ -12,10 +12,6 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('native Codex request scope → host → ingest', () => {

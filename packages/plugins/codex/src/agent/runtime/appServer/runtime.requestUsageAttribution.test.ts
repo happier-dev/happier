@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
 import { buildConnectedServiceCredentialRecord, StrictJsonValueSchema } from '@happier-dev/protocol';
 import type { AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -11,11 +11,6 @@ import { buildCodexCloudAuthFile } from '../../auth/services/openai/cloud/authFi
 
 // Only the native process/socket and host auth service are substituted. The
 // native host refresh adapter, JSON-RPC client, runtime and usage codec are real.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
 const credential = (profileId: string) => StrictJsonValueSchema.parse(buildConnectedServiceCredentialRecord({

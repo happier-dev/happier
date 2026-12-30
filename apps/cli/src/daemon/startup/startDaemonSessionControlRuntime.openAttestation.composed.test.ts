@@ -62,12 +62,7 @@ import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happ
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry, updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 
-const boundary = vi.hoisted(() => ({ control: null as unknown, nativeUserHome: '' }));
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  // The actual native startup lock belongs inside the temporary Codex home.
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: boundary.nativeUserHome || actual.userInfo().homedir }) };
-});
+const boundary = vi.hoisted(() => ({ control: null as unknown }));
 // Substitute only the OS listener; retain the actual startup and private dispatcher.
 vi.mock('@/daemon/controlServer', async original => {
   const actual = await original<typeof import('@/daemon/controlServer')>();
@@ -1037,7 +1032,6 @@ it('records the real Codex rollout through a hosted owner Start and Send', async
   const owner = await createProtectedExternalReplayFixture({});
   const { sessionId } = owner.fixture;
   await withCodexNativeAttachFixture(async appServer => {
-    boundary.nativeUserHome = appServer.directory;
     const lifetime = new AbortController();
     try {
       const admitted = ingestPluginManifestV2(CODEX_MANIFEST);
@@ -1117,7 +1111,6 @@ it('records the real Codex rollout through a hosted owner Start and Send', async
       }
     } finally {
       lifetime.abort();
-      boundary.nativeUserHome = '';
     }
   });
 });

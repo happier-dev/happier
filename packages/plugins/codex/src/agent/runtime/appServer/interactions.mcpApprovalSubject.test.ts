@@ -41,12 +41,6 @@ import { createAcpToolIdentity } from '@/agent/acp/toolCalls/identity';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../providerBinding/adapter.js';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 
-// Isolate the OS-user startup lock, retaining the real client/socket/runtime.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 // Session state and authenticated RPC transport are the system boundaries; all
 // interaction normalization, grant storage, and permission decisions stay real.
 class ApprovalSession {

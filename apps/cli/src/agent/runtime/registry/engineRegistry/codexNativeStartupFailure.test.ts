@@ -6,12 +6,6 @@ import { createCodexNativeAppServerClient } from '../../../../../../../packages/
 import { connectManagedJsonRpcTestClient } from '@/testkit/process/managedJsonRpc';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
-// Isolate the native OS-user startup lock while retaining its real file-lock behavior.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 describe('Codex native startup failure publication', () => {
     it.skipIf(process.platform !== 'linux')('publishes the real Linux overlong Unix path refusal through native startup', async () => {
         const directory = await mkdtemp('/tmp/codex-path-refusal-');

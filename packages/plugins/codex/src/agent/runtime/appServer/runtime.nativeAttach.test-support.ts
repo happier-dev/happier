@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import os, { type UserInfoOptionsWithStringEncoding } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -16,6 +17,39 @@ import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPoli
 import { connectManagedJsonRpcTestClient, createManagedJsonRpcTestClient } from '../../../../../../../apps/cli/src/testkit/process/managedJsonRpc';
 import { admitTestExecSpawn, prepareTestNativeSocketDirectory, CODEX_RAW_PROXY_FIXTURE_SCRIPT } from './client.test-support';
 import { buildCodexCloudAuthFile } from '../../auth/services/openai/cloud/authFile.js';
+
+const fixtureOs = new AsyncLocalStorage<{ home: string; temporaryDirectory?: string }>();
+let activeFixtureOsScopes = 0;
+let restoreOsBoundary: (() => void) | undefined;
+
+function retainFixtureOsBoundary(): () => void {
+  if (activeFixtureOsScopes++ === 0) {
+    const { userInfo, tmpdir } = os;
+    // The test may have already imported Codex. Update live ESM bindings and
+    // route concurrent fixture work by async context, without changing TMPDIR.
+    os.userInfo = ((options?: Parameters<typeof userInfo>[0]) => {
+      const fixture = fixtureOs.getStore();
+      if (options?.encoding === 'buffer') {
+        const user = userInfo({ encoding: 'buffer' });
+        return fixture ? { ...user, homedir: Buffer.from(fixture.home) } : user;
+      }
+      const user = userInfo(options as UserInfoOptionsWithStringEncoding | undefined);
+      return fixture ? { ...user, homedir: fixture.home } : user;
+    }) as typeof userInfo;
+    os.tmpdir = () => fixtureOs.getStore()?.temporaryDirectory ?? tmpdir();
+    syncBuiltinESMExports();
+    restoreOsBoundary = () => {
+      Object.assign(os, { userInfo, tmpdir });
+      syncBuiltinESMExports();
+    };
+  }
+  return () => {
+    if (--activeFixtureOsScopes === 0) {
+      restoreOsBoundary?.();
+      restoreOsBoundary = undefined;
+    }
+  };
+}
 
 export function codexNativePreparationFailureCases() {
   return [
@@ -163,20 +197,18 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     recordLaunch(input: Readonly<{ argv: readonly string[]; env?: Readonly<Record<string, string | undefined>> }>): void;
   }>;
 } = {}) {
-  // Unix IPC fixtures need short paths; TMPDIR is a genuine OS/environment boundary.
-  const root = await mkdtemp(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'ca-'));
+  // Unix IPC fixtures need short paths.
+  const root = await mkdtemp(join(process.platform === 'win32' ? fixtureOs.exit(os.tmpdir) : '/tmp', 'ca-'));
   const configuredLaunchEnvironment = {
     values: { CODEX_HOME: root, ...Object.fromEntries(Object.entries(options.processEnv ?? {})
       .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) },
     unset: ['CODEX_SQLITE_HOME',
       ...(options.processEnv?.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON ? [] : ['HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON'])],
   } satisfies NonNullable<AgentSessionOpenRequest['launchEnvironment']>;
-  const priorTmpdir = process.env.TMPDIR;
-  const nativeTmpdir = options.longTemporaryDirectory ? join(root, 't'.repeat(100)) : root;
-  await mkdir(nativeTmpdir, { recursive: true });
-  process.env.TMPDIR = nativeTmpdir;
+  const temporaryDirectory = options.longTemporaryDirectory ? join(root, 't'.repeat(100)) : undefined;
+  if (temporaryDirectory) await mkdir(temporaryDirectory, { recursive: true });
   const socketPath = process.platform === 'win32'
-    ? `\\\\.\\pipe\\happier-codex-native-attach-${process.pid}-${Date.now()}`
+    ? `\\\\.\\pipe\\happier-codex-native-attach-${process.pid}-${basename(root)}`
     : join(root, 's');
   const server = createServer();
   const ws = new WebSocketServer({ server });
@@ -561,8 +593,9 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       };
     },
   } as unknown as ExecService;
+  const releaseFixtureOsBoundary = retainFixtureOsBoundary();
   try {
-    await run({ runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, requestNativeTool,
+    await fixtureOs.run({ home: root, temporaryDirectory }, run, { runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, requestNativeTool,
       failNextRevert: (outcome) => { revertFailure = outcome; },
       failRead: () => { rejectRead = true; }, failResume: (message, code = -32000, data) => { resumeFailure = { code, message, ...(data === undefined ? {} : { data }) }; }, async openConfiguredSession(providerSessionId, mcpServers = options.mcpServers) {
       // Exec and host SDK services are genuine external boundaries; native/runtime/client logic stays real.
@@ -644,6 +677,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       finally { await peer.dispose(); }
     } });
   } finally {
+    releaseFixtureOsBoundary();
     await opened.run?.dispose();
     await opened.session?.dispose();
     await runtime.dispose();
@@ -651,8 +685,6 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     await new Promise<void>((resolve) => ws.close(() => resolve()));
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    if (priorTmpdir === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = priorTmpdir;
   }
 }
 

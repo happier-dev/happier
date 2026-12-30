@@ -1,15 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine.js';
 import { withCodexNativeAttachFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support.js';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
-
-// Only the external OS-user lookup and native JSON-RPC peer are substituted.
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
 
 describe('fresh Voice carrier prompt cost', () => {
     it('omits project instructions and skill catalogs while retaining the fresh Voice function', async () => {

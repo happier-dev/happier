@@ -109,13 +109,6 @@ import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protect
 import { withCodexEngine } from '@/testkit/engines/codex';
 import { openSession } from '@/testkit/engines/host';
 
-// The native socket fixture owns TMPDIR. Isolate only its OS-user startup
-// lock from running native Agents, preserving the real lock and JSON-RPC path.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 const env = process.env;
 
 const getTestServerBinding = () => ({

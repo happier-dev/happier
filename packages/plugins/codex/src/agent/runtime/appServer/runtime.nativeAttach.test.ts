@@ -48,19 +48,6 @@ import { SessionRuntimeIssueV1Schema, readSessionRuntimeFailureCause } from '@ha
 import { projectAgentExternalSessionSourceToCodex } from '../../surfaces/sessions/external/models.js';
 import { CodexExternalTranscriptSourceUnavailableError, pageCodexExternalSessionTranscript } from '../../surfaces/sessions/external/transcriptSource.js';
 
-// The fixture owns TMPDIR. Isolate the OS-user startup lock from live Agents,
-// while retaining the real file-lock and native socket/client behavior.
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return {
-    ...actual,
-    userInfo: () => ({
-      ...actual.userInfo(),
-      homedir: process.env.TMPDIR || actual.userInfo().homedir,
-    }),
-  };
-});
-
 describe('native Codex attachment preparation', () => {
   it('uses the launch environment for the native fork MCP startup timeout', async () => {
     await withFixture(async ({ openConfiguredSession, requests }) => {
