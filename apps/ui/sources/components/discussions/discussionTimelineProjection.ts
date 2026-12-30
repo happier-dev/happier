@@ -1028,7 +1028,7 @@ export function buildDiscussionTimelineItems<
       for (const row of item.rows) previousMessages.set(row.message.id, row);
       previousRounds.set(roundKey(item.round.runId, item.round.index, item.rows[0]!.message.id), item);
     }
-    else previousReferences.set(item.entry.runId ?? item.subagent.id, item);
+    else if (item.kind === 'agent_activity_reference') previousReferences.set(item.entry.runId ?? item.subagent.id, item);
   }
   const messageById = new Map(
     params.messages.map((message) => [message.id, message]),
@@ -1217,17 +1217,19 @@ export function buildDiscussionTimelineItems<
 }
 
 /** Each Task stands under the last message that was there when it was made. One older than the loaded messages waits for them. */
-export function placeDiscussionMadeTasks<TMessage extends DiscussionOpenedMessageV1>(
+export function placeDiscussionMadeTasks<TMessage extends DiscussionTimelineMessage & Pick<DiscussionOpenedMessageV1, 'createdAt'>>(
   items: readonly DiscussionTimelineItem<TMessage>[],
   tasks: readonly DiscussionMadeTask[],
 ): readonly DiscussionTimelineItem<TMessage>[] {
   if (tasks.length === 0) return items;
   const after = new Map<number, DiscussionMadeTask[]>();
   for (const task of [...tasks].sort((left, right) => left.createdAt - right.createdAt)) {
-    const index = items.findLastIndex(item => {
+    let index = items.length - 1;
+    for (; index >= 0; index -= 1) {
+      const item = items[index]!;
       const message = item.kind === 'human_message' ? item.message : item.kind === 'workflow_round' ? item.rows[item.rows.length - 1]?.message : undefined;
-      return message !== undefined && message.createdAt > 0 && message.createdAt <= task.createdAt;
-    });
+      if (message !== undefined && message.createdAt > 0 && message.createdAt <= task.createdAt) break;
+    }
     if (index >= 0) after.set(index, [...after.get(index) ?? [], task]);
   }
   if (after.size === 0) return items;

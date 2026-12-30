@@ -53,14 +53,14 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     const agentOf = (index: number) => workers[index] ? agentIds[workers.slice(0, index).filter(address => address !== null).length] ?? null : null;
     const linked = work.tasks.length + work.workflowRuns.length;
     return <>
-        {results.length > 0 ? <ItemGroup title={t('session.collaboration.discussion.work.results')}>
+        {results.length > 0 ? <ItemGroup titleRole="label" title={t('session.collaboration.discussion.work.results')}>
             <View style={styles.results}>{results.map(result => <SurfaceCard key={result.id} testID={`discussion-details-result-${result.id}`}
                 style={styles.result} onPress={() => props.onOpenMessage(result.id)}>
                 <Text variant="heading" numberOfLines={4}>{result.title}</Text>
                 <Text variant="meta" numberOfLines={1} style={styles.quiet}>{result.task}</Text>
             </SurfaceCard>)}</View>
         </ItemGroup> : null}
-        {linked > 0 || work.status === 'unavailable' ? <ItemGroup title={t('session.collaboration.discussion.work.linked')}>
+        {linked > 0 || work.status === 'unavailable' ? <ItemGroup titleRole="label" title={t('session.collaboration.discussion.work.linked')}>
             {work.tasks.map((task, index) => {
                 const canOpen = Boolean(props.resolveTaskSource(task.entry)?.href);
                 const group = resolvePieceGroup(task);
@@ -74,7 +74,7 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
             })}
             {work.workflowRuns.map(run => <Item key={run.id} testID={`discussion-details-run-${run.id}`}
                 title={formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(work.managedRuns.metadataByRunId?.[run.id]))} titleLines={2}
-                subtitle={describeWorkflowRunState(run).label} icon={mark('flow-arrow')}
+                subtitle={describeWorkflowRunState(run).label} icon={mark('tree-structure')}
                 onPress={() => router.push(createWorkflowRunRoute(run.id, serverId) as Href)} />)}
             {work.status === 'unavailable' ? <Item testID="discussion-details-tasks-unavailable" title={t('session.collaboration.discussion.work.tasksUnavailable')}
                 mode="info" showChevron={false} /> : null}
@@ -83,7 +83,7 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
 });
 
 const styles = StyleSheet.create((theme) => ({
-    results: { gap: theme.space.s8 },
+    results: { gap: theme.space.s8, paddingHorizontal: theme.space.s16 },
     result: { gap: theme.space.s4 },
     quiet: { color: theme.colors.text.secondary },
 }));

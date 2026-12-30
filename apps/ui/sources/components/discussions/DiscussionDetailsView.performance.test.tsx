@@ -3989,12 +3989,21 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
     const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
     function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
     const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
+    const { PluginDetailsActionNavigationContext } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+    // The pane beside the conversation takes the first open and refuses the second.
+    const besides: unknown[] = [];
+    const beside = { targetKind: 'app' as const, openSurface: (request: unknown) => {
+        besides.push(request);
+        return besides.length === 1 ? { ok: true as const } : { ok: false as const, code: 'unavailable' as const, reason: 'no_pane' };
+    } };
     const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, accountLifetime,
         interactionEnabled: true, pluginBrowserProjection: null, phase: 'current', machineId: 'machine', serverId,
         platform: 'web', clientExecutableActivation: { status: 'ready' },
         reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
     }}><AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
-        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+        <PluginDetailsActionNavigationContext.Provider value={beside}>
+            <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+        </PluginDetailsActionNavigationContext.Provider>
     } /></AppPaneProvider></AppShellPluginUiProjectionValueProvider>);
     try {
         await vi.waitFor(() => {
@@ -4006,6 +4015,9 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
             const otherCard = 'session-discussion-task-result-other-result';
             await vi.waitFor(() => expect(screen.findHostByTestId(`${ownCard}-open`)).not.toBeNull());
             approvalRouterPush.mockClear();
+            await screen.pressByTestIdAsync(`${ownCard}-open`);
+            expect(besides).toMatchObject([{ instanceKey: expect.stringContaining('receipt') }]);
+            expect(approvalRouterPush).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync(`${ownCard}-open`);
             expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain('selected/receipt');
             expect(screen.getTextContent(screen.findByTestId(ownCard)!)).toContain(taskResultTitle);

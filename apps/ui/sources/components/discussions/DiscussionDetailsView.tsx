@@ -1,4 +1,5 @@
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { buildTriageEntryRouteSegmentV1, isInternalTaskReferenceV1, TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
+    TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { PluginDetailsActionNavigationContext, usePaneRegionPluginSurfaceOpener } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
@@ -991,10 +992,20 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const taskSources = useDiscussionTaskSources(props.scope, taskEntries, threadViewed && !accessRevoked && !sourceRefused && taskEntries.length > 0);
     const currentTaskSourceHref = React.useRef(taskSources.resolveEntryHref);
     React.useLayoutEffect(() => { currentTaskSourceHref.current = taskSources.resolveEntryHref; }, [taskSources.resolveEntryHref]);
-    const openTaskSource = React.useCallback((entry: TriageEntryRefV1) => {
+    // A Task opens beside the conversation it belongs to; without that pane it opens in Tasks.
+    const taskDetailsNavigation = React.useContext(PluginDetailsActionNavigationContext);
+    const taskOpenSurface = usePaneRegionPluginSurfaceOpener(taskDetailsNavigation?.openSurface);
+    const taskDetailsTarget = taskDetailsNavigation?.targetKind;
+    const openTaskSource = React.useCallback(async (entry: TriageEntryRefV1) => {
         const href = currentTaskSourceHref.current(entry);
-        if (href && props.accountLifetime.isCurrent()) router.push(href as Href);
-    }, [props.accountLifetime, router]);
+        if (!href || !props.accountLifetime.isCurrent()) return;
+        const beside = taskOpenSurface && isInternalTaskReferenceV1(entry) ? await taskOpenSurface({
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+                localId: taskDetailsTarget === 'session' ? TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1 : TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 },
+            instanceKey: buildTriageEntryRouteSegmentV1(entry),
+        }, props.scope) : null;
+        if (!beside?.ok && props.accountLifetime.isCurrent()) router.push(href as Href);
+    }, [props.accountLifetime, props.scope, router, taskDetailsTarget, taskOpenSurface]);
     const anchorFact = React.useMemo<DetailsTabHeaderMetaFact | null>(() => {
         const anchor = discussion?.anchor;
         const docFact = (artifactId: string, serverId: string): DetailsTabHeaderMetaFact => {
@@ -1572,13 +1583,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         && view.destinationSurfacePlacements?.some(page =>
             page.pluginId === makeDiscussionTaskAction.pluginId && page.descriptorId === 'tasks') === true,
     props.active && discussion !== null);
-    // The draft opens beside the conversation it came from; without that pane it opens in Tasks.
-    const taskDetailsNavigation = React.useContext(PluginDetailsActionNavigationContext);
-    const taskOpenSurface = usePaneRegionPluginSurfaceOpener(taskDetailsNavigation?.openSurface);
     const taskExecutionOptions = React.useMemo(() => taskOpenSurface
         ? { executorOptions: { contributedActionOpenSurface: taskOpenSurface } } : undefined, [taskOpenSurface]);
     const taskExecution = useMountedActionExecution(canMakeTask ? props.scope : null, taskExecutionOptions);
-    const taskDetailsTarget = taskDetailsNavigation?.targetKind;
     const discussionTitleForDraft = discussion?.title;
     // What the floating selection bar covers of the thread's end, kept as end room so the last message scrolls clear of it.
     const [selectionBarRoom, setSelectionBarRoom] = React.useState(0);
@@ -2445,7 +2452,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const toggleSelection = selection.toggle;
     // A phone reserves no action column (UI refinements 21:36Z): the body takes the row's width, the ⋯ ends the
     // speaker line and holds Reply, and a long press opens it. Wider layouts keep Reply + ⋯ revealed on hover.
-    const phoneActions = useDeviceType() === 'phone' && hasRowActions && !selection.isSelectionMode;
+    const phone = useDeviceType() === 'phone';
+    const phoneActions = phone && hasRowActions && !selection.isSelectionMode;
     const reactionAnchorRef = React.useRef<View>(null);
     const reactorsAnchorRef = React.useRef<View>(null);
     const [quickReactOpen, setQuickReactOpen] = React.useState(false);
@@ -2583,6 +2591,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     </View>
                     {quotedAnswer.remark ? renderContent({ id: `${message.id}-remark`, content: quotedAnswer.remark }) : null}
                 </> : returnedTask && returnedWords ? <DiscussionTaskResult messageId={message.id} title={returnedTask.title} words={returnedWords}
+                    outdent={phone ? SPEAKER_FACE_PX + theme.space.s10 : 0}
                     onOpen={props.resolveTaskSource?.(returnedTask.entry)?.href ? () => props.onOpenTaskSource(returnedTask.entry) : undefined}
                     onReply={props.onReply ? () => props.onReply!(message.id) : undefined} />
                 : renderContent(message)}

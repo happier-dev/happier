@@ -3684,7 +3684,9 @@ describe('DiscussionDetailsView selection', () => {
       />,
     );
 
-    expect(composerProps.current?.disabled).toBe(true);
+    // The next message can be written; it goes out once this one did.
+    expect(composerProps.current?.disabled).not.toBe(true);
+    expect(composerProps.current?.isSendDisabled).toBe(true);
     expect(
       screen.findByTestId('session-discussion-message-status-post-local-failed')
         ?.props.children,
