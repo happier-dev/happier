@@ -151,7 +151,11 @@ function StatusBadge(
   );
 }
 
-type OwnedListing = Readonly<{ destination: StorePublishDestination; listing: MyListing }>;
+type OwnedListing = Readonly<{
+  destination: StorePublishDestination;
+  listing: MyListing;
+  refreshFailure: CommunityIndexPublisherFailure | null;
+}>;
 const NO_DESTINATIONS: readonly StorePublishDestination[] = [];
 
 type ListingsState = Readonly<{
@@ -185,9 +189,10 @@ function useMyListings(destinations: readonly StorePublishDestination[], slug: s
     }))).then(results => {
       if (request.signal.aborted) return;
       setState(current => {
-        const listings = results.flatMap(({ destination, result }) => result.ok
-          ? result.value.listings.map(listing => ({ destination, listing }))
-          : current?.listings?.filter(row => row.destination === destination) ?? []);
+        const listings = results.flatMap(({ destination, result }): OwnedListing[] => result.ok
+          ? result.value.listings.map(listing => ({ destination, listing, refreshFailure: null }))
+          : current?.listings?.filter(row => row.destination === destination)
+            .map(row => ({ ...row, refreshFailure: result })) ?? []);
         const failure = results.find(({ result }) => !result.ok)?.result;
         return {
           destinations,
@@ -271,6 +276,8 @@ export function StoreMyListingsScreen(
           key={listingKey(entry)}
           destination={entry.destination}
           listing={entry.listing}
+          refreshFailure={entry.refreshFailure}
+          refreshing={mine.loading}
           onChange={(change) => mine.patch(entry, change)}
           reload={mine.reload}
         />
@@ -615,11 +622,20 @@ function ListingVersionSource({ destination, listing, reload }: Readonly<{
     });
     return { artifactId: source?.id ?? null, sourceKind: source?.rawHeader?.kind ?? null, loaded: isArtifactInventoryReady(state, kinds), allRead: isArtifactInventoryLoaded(state, kinds) };
   }), heldCopyScope);
-  const { failed } = useArtifactInventoryRead(artifactId === null && !loaded, kinds);
+  const { failed, retry } = useArtifactInventoryRead(artifactId === null && !loaded, kinds);
   const freeze = React.useRef<AbortController | null>(null);
   const [opening, setOpening] = React.useState(false);
   React.useEffect(() => () => freeze.current?.abort(), []);
   if (!artifactId) {
+    if (!loaded && failed) return (
+      <SurfaceStateCard
+        testID="store.mine.source.failed"
+        size="line"
+        kind="error"
+        title={t('artifacts.browser.loadFailedTitle')}
+        action={{ label: t('capabilities.store.retry'), testID: 'store.mine.source.retry', onPress: retry }}
+      />
+    );
     // A locked Work may be the source, so the hint needs every matching item to be readable.
     return allRead && !failed && listing.kind === 'designTemplate' ? (
       <Item mode="info" showChevron={false} testID="store.mine.publishFromRepository"
@@ -666,11 +682,13 @@ function ListingDetail(
   props: Readonly<{
     destination: StorePublishDestination;
     listing: MyListing;
+    refreshFailure: CommunityIndexPublisherFailure | null;
+    refreshing: boolean;
     reload: () => void;
     onChange: (change: (listing: MyListing) => MyListing) => void;
   }>,
 ) {
-  const { destination, listing, onChange } = props;
+  const { destination, listing, refreshFailure, refreshing, reload, onChange } = props;
   const { theme } = useUnistyles();
   const baseline = React.useMemo(() => draftOf(listing), [listing]);
   const [edits, setEdits] = React.useState<DetailsEdits>({});
@@ -707,7 +725,7 @@ function ListingDetail(
   const editable = (listing.status === 'live' || listing.status === 'restricted') && save.kind !== 'saving';
   const draftTags = draft.tags === baseline.tags ? listing.tags : readStoreListingTags(draft.tags, listing.tags);
   const patch = patchOf(listing, baseline, draft, draftTags);
-  const current = currentVersion(listing);
+  const current = refreshFailure || refreshing ? null : currentVersion(listing);
   const live = listing.status === 'live';
   const listingTarget = usePublishedListingTarget(live && current ? {
     destination, slug: listing.slug, version: current.version, listingKind: listing.kind,
@@ -879,6 +897,18 @@ function ListingDetail(
               <RestrictedNotice destination={destination} listing={listing} />
             </View>
           ) : null}
+          {refreshFailure ? (
+            <View style={styles.inset}>
+              <SurfaceStateCard
+                testID="store.mine.detail.refreshFailed"
+                size="line"
+                kind="warning"
+                title={t('capabilities.store.community.mine.loadFailed')}
+                reason={storePublishFailureMessage(refreshFailure)}
+                action={{ label: t('capabilities.store.retry'), testID: 'store.mine.detail.retry', onPress: reload }}
+              />
+            </View>
+          ) : null}
 
           <ItemGroup
             testID="store.mine.details"
@@ -1006,7 +1036,7 @@ function ListingDetail(
             title={t('capabilities.store.community.mine.versionsTitle')}
             description={t('capabilities.store.community.mine.versionsHint')}
           >
-            {listing.status !== 'withdrawn' ? <ListingVersionSource destination={destination} listing={listing} reload={props.reload} /> : null}
+            {listing.status !== 'withdrawn' ? <ListingVersionSource destination={destination} listing={listing} reload={reload} /> : null}
             {versions.map((version) => (
               <StoreListingVersionRow
                 key={version.version}

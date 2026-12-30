@@ -136,7 +136,8 @@ async function open(
     ],
     route: async (request) => {
       const artifactRequest = request.path.startsWith('/v1/artifacts') || request.path.startsWith('/v2/artifacts');
-      if (request.home === 'home' && accountCatalog && (request.method === 'GET' || artifactRequest)) {
+      const automationQuery = request.path === '/v3/automations/query';
+      if (request.home === 'home' && accountCatalog && (request.method === 'GET' || artifactRequest || automationQuery)) {
         const response = await accountCatalog(artifactRequest ? request.path + request.url.search : request.path, {
           method: request.method, headers: request.headers, signal: request.signal,
           body: request.body == null ? undefined : JSON.stringify(request.body),
@@ -272,6 +273,58 @@ describe('Store → My listings', () => {
       await act(async () => getStorage().setState({ artifactsLoaded: false, artifactBrowserLoaded: false, artifactInventoryKindsLoaded: [],
         artifactInventoryKindsPartial: [...storePublishArtifactKindsForRegistryKindV1(kind), DESIGN_WORK_ARTIFACT_KIND_V1] }));
       expect(screen.findByTestId('store.mine.publishFromRepository')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+  it('lets the publisher retry a failed cold Workflow source read', async () => {
+    const { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1: kind } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { isArtifactInventoryLoaded } = await import('@/sync/domains/artifacts/artifactInventory');
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const published = listing({ kind: 'workflow' });
+    let unavailable = true;
+    let refused = false;
+    const { screen } = await open('warm-paper', false, undefined, [published], undefined, (path, init) => {
+      const url = new URL(path, PUBLISHER_HOME);
+      if (unavailable && url.pathname === '/v1/artifacts' && init?.method === 'GET'
+        && url.searchParams.get('kinds') === JSON.stringify([kind])) {
+        refused = true;
+        return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+      }
+      if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
+        return Response.json({ automations: [], nextCursor: null });
+      }
+      return boundary.handle(path, init);
+    });
+    try {
+      const id = '60d8d2b5-75a7-45ea-9fd8-421ddcbeb2ca';
+      const revision = { headerVersion: 1, bodyVersion: 7 };
+      boundary.replaceStoredRow(createPlainArtifactHttpFixture({
+        id, title: published.title, access: 'owner', ownerAccountId: accountId, isDecrypted: true,
+        rawHeader: { kind, definitionId: id, revision, metadata: { title: published.title,
+          publishedAs: { listingId: published.slug, indexUrl: served!.homes.home!.id } } },
+        body: JSON.stringify({ kind, definition: { version: 1, inputs: [], defaults: {}, blocks: [
+          { kind: 'wait', id: 'check', document: { text: 'Check the release', references: [], attachments: [] } },
+        ] } }),
+        ...revision, seq: 1, createdAt: 1, updatedAt: 2,
+      }, accountId));
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('store.mine.detail.header')).not.toBeNull();
+        expect(refused).toBe(true);
+      }, { timeout: 5000 });
+      expect(screen.findByTestId('store.mine.publishVersion')).toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.source.retry')).not.toBeNull());
+
+      unavailable = false;
+      await screen.pressByTestIdAsync('store.mine.source.retry');
+      await vi.waitFor(() => {
+        expect(isArtifactInventoryLoaded(getStorage().getState(), [kind])).toBe(true);
+        expect(screen.findByTestId('store.mine.publishVersion')).not.toBeNull();
+      }, { timeout: 5000 });
+      expect(screen.findByTestId('store.mine.source.retry')).toBeNull();
+      await screen.pressByTestIdAsync('store.mine.publishVersion');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')).not.toBeNull(), { timeout: 5000 });
     } finally {
       await screen.unmount();
     }
@@ -689,8 +742,8 @@ describe('Store → My listings', () => {
   });
 
   it.each([
-    { overlap: false, edit: 'cover', refresh: true, failRead: false },
-    { overlap: false, edit: 'remove', refresh: true, failRead: false },
+    { overlap: false, edit: 'cover', refresh: 'failed', failRead: false },
+    { overlap: false, edit: 'remove', refresh: 'healthy', failRead: false },
     { overlap: false, edit: 'add', refresh: false, failRead: false },
     { overlap: false, edit: 'remove', refresh: false, failRead: false },
     { overlap: false, edit: 'reorder', refresh: false, failRead: false },
@@ -702,6 +755,10 @@ describe('Store → My listings', () => {
     const { createValidPluginBrandPngFixture } = await import('@/dev/testkit/fixtures/pluginImageFixtures');
     const { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } =
       await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+    const { communityIndexCatalogUrlV1 } = await import('@happier-dev/protocol/registries');
+    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const { readStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
     const { registerCommunityIndexRoutes } = await import('../../../../../server/sources/app/api/routes/communityIndex/registerCommunityIndexRoutes');
     const { withAuthenticatedTestApp } = await import('../../../../../server/sources/app/api/testkit/sqliteFastify');
     const { db } = await import('../../../../../server/sources/storage/db');
@@ -742,8 +799,10 @@ describe('Store → My listings', () => {
         const writeHeld = createDeferred<void>();
         const releaseWrite = createDeferred<void>();
         let unavailable = false;
+        let failedListingReads = 0;
         const index = async (request: ServedHomeRequest): Promise<Response> => {
           if (unavailable && request.method === 'GET' && request.path === '/v1/community-index/mine') {
+            failedListingReads += 1;
             return Response.json({ error: 'not_found' }, { status: 404 });
           }
           expect(request.headers.get('authorization')).toBeTruthy();
@@ -758,8 +817,20 @@ describe('Store → My listings', () => {
               headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify(request.body) });
           return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
         };
-        const { screen: tabA, reads, writes } = await open('warm-paper', false, undefined, LISTINGS, index,
-          (requestPath, init) => artifactBoundary.handle(requestPath, init));
+        const push = vi.fn();
+        const catalogUrl = communityIndexCatalogUrlV1(PUBLISHER_HOME);
+        const sourceId = deriveMarketplaceSourceId(catalogUrl);
+        const catalog = refresh === 'failed' ? createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: {
+          v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'This Home', url: catalogUrl, format: 'happier-catalog',
+            kinds: ['designSystem'], enabled: true, addedAt: 1 }],
+        } }] }) : null;
+        const { screen: tabA, reads, writes } = await open('warm-paper', false, catalog ? page => (
+          <DestinationInstanceHost tabId="my-listing" phone={false} ref={{ kind: 'store', params: {} }}
+            pathname="/plugins" focused visible navigation={{ push, replace: vi.fn(), back: vi.fn(), canGoBack: () => false }}>
+            {page}
+          </DestinationInstanceHost>
+        ) : undefined, LISTINGS, index, (requestPath, init) =>
+          artifactBoundary.handle(requestPath, init) ?? catalog?.handle(requestPath, init) ?? null);
         try {
           const source = {
             id: '60d8d2b5-75a7-45ea-9fd8-421ddcbeb2ca', title: 'Warm Paper', isDecrypted: true as const,
@@ -775,6 +846,10 @@ describe('Store → My listings', () => {
           await vi.waitFor(() => {
             expect(galleryOrder(tabA)).toEqual([first.key, second.key]);
             if (refresh) expect(tabA.findByTestId('store.mine.publishVersion')).not.toBeNull();
+            if (refresh === 'failed') {
+              expect(tabA.findByTestId('store.mine.version.6.current')).not.toBeNull();
+              expect(tabA.findByTestId('store.mine.detail.openListing')).not.toBeNull();
+            }
           }, { timeout: 5000 });
           await tabA.pressByTestIdAsync('store.mine.details.edit.gallery');
           if (edit === 'cover') {
@@ -823,10 +898,33 @@ describe('Store → My listings', () => {
             await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary') ?? alert.mock.lastCall).toBeTruthy(), { timeout: 5000 });
             expect(alert.mock.lastCall?.[1]).toBeUndefined();
             await vi.waitFor(() => expect(tabA.findByTestId('store.publish.primary')?.props.disabled).toBe(false), { timeout: 5000 });
+            unavailable = refresh === 'failed';
             await tabA.pressByTestIdAsync('store.publish.primary');
+            if (refresh === 'failed') {
+              await vi.waitFor(() => {
+                expect(tabA.findByTestId('store.publish.result')).not.toBeNull();
+                expect(failedListingReads).toBeGreaterThan(0);
+              }, { timeout: 5000 });
+              await tabA.pressByTestIdAsync('store.publish.done');
+              expect.soft(tabA.findByTestId('store.mine.version.6.current')).toBeNull();
+              expect.soft(tabA.findByTestId('store.mine.detail.openListing')).toBeNull();
+              await vi.waitFor(() => expect(tabA.findByTestId('store.mine.detail.retry')).not.toBeNull());
+              expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
+              unavailable = false;
+              await tabA.pressByTestIdAsync('store.mine.detail.retry');
+            }
             await vi.waitFor(() => expect(tabA.findByTestId('store.mine.version.7.current')).not.toBeNull(), { timeout: 5000 });
             await act(async () => Modal.hideAll());
             expect(galleryCoverState(tabA, second.key).chosen).toBe(true);
+            if (refresh === 'failed') {
+              expect(tabA.findByTestId('store.mine.detail.retry')).toBeNull();
+              await vi.waitFor(() => expect(tabA.findByTestId('store.mine.detail.openListing')).not.toBeNull());
+              await tabA.pressByTestIdAsync('store.mine.detail.openListing');
+              expect(readStoreListingRoute(push.mock.lastCall?.[0]?.params)).toEqual({ kind: 'store', reference: {
+                type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm-paper', version: '7',
+              } });
+              expect(writes.filter(request => request.method === 'POST' && request.path === `${path}/versions`)).toHaveLength(1);
+            }
           }
           const readsBeforeSave = reads();
           if (overlap) {
