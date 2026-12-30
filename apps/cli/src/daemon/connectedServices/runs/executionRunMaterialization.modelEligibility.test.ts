@@ -1078,8 +1078,9 @@ async function createScenario() {
     runtimeRegistry: runtimeLease.registry,
     prepareAgentNativeLaunch,
     recoveryScheduler,
-    reportUsageLimit: async (resetAtMs: number, materialization: Materialization) => {
-      const { profileId, groupId, groupGeneration, expectedCredentialRevision } = classification(materialization);
+    reportUsageLimit: async (resetAtMs: number, materialization: Materialization,
+      moved?: Readonly<{ profileId: string; groupGeneration: number }>) => {
+      const { profileId, groupId, groupGeneration, expectedCredentialRevision } = { ...classification(materialization), ...moved };
       const authority = requestAuth;
       if (!authority || !profileId || !groupId || groupGeneration == null || !expectedCredentialRevision) {
         throw new Error('Expected the Run’s connected account lease and pool selection');
@@ -2372,6 +2373,29 @@ describe('composed finite Run model recovery', () => {
     scenario.setRecoveryClock(resetAtMs);
     await scenario.recoveryScheduler.wake({ sessionId: key, reason: 'timer' });
     expect(await recovery).toMatchObject({ status: 'continue', rematerialize: true });
+    expect(scenario.commits).toEqual([]);
+  });
+
+  it.each([true, false])('goes on when the pool’s next account was refused inside the same request (own account named: %s)', async (named) => {
+    const materialized = await scenario.materialize();
+    scenario.advanceGroupGeneration('second');
+    await scenario.reportUsageLimit(20_000, materialized,
+      { profileId: 'second', groupGeneration: scenario.group().generation });
+
+    expect(await scenario.bridge.recoverRuntimeFailure({
+      runId, runnerPid, activationId: materialized.activationId,
+      nativeResumeId: 'provider-thread', interruptedOriginId: 'failed-turn',
+      diagnostic: {
+        code: 'pi_turn_failed', severity: 'error', message: 'The usage limit has been reached',
+        details: {
+          failureCause: { phase: 'turn', failureReason: 'usage_limit' },
+          ...(named ? { runtimeAuthClassification: {
+            ...scenario.classification(materialized),
+            kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: null,
+          } } : {}),
+        },
+      },
+    }, new AbortController().signal)).toMatchObject({ status: 'continue', rematerialize: true });
     expect(scenario.commits).toEqual([]);
   });
 

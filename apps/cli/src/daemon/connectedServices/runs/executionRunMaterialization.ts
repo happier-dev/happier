@@ -1550,10 +1550,23 @@ export function createExecutionRunConnectedServicesBridge(
             const refusal = authority && requestAuthRefusals.get(authority);
             const diagnosticFailure = input.classification ?? (deps.classifyRuntimeFailure
                 ? await deps.classifyRuntimeFailure({ target, diagnostic: input.diagnostic }) : null);
-            let failure = refusal && !input.classification
+            const belongsToRun = (candidate: ConnectedServiceRuntimeFailureClassification) => {
+                const selection = target.connectedServiceSelections.find(({ serviceId }) => serviceId === candidate.serviceId);
+                const profileId = selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId;
+                return Boolean(selection && profileId && candidate.profileId === profileId
+                    && candidate.groupId === (selection.kind === 'group' ? selection.groupId : null)
+                    && (candidate.groupGeneration == null || (selection.kind === 'group' && candidate.groupGeneration === selection.generation))
+                    && (candidate.expectedCredentialRevision == null || candidate.expectedCredentialRevision === selection.credentialRevision));
+            };
+            let failure = diagnosticFailure;
+            if (refusal && !input.classification
                 && (diagnosticFailure?.kind === 'usage_limit'
-                    || readSessionRuntimeFailureCause(input.diagnostic)?.failureReason === 'usage_limit')
-                ? refusal : diagnosticFailure;
+                    || readSessionRuntimeFailureCause(input.diagnostic)?.failureReason === 'usage_limit')) {
+                // The pool may have moved inside the request: that later refusal is the next account's, not this Run's.
+                failure = belongsToRun(refusal) || refusal.profileId === null ? refusal
+                    : diagnosticFailure ?? { ...refusal, resetsAtMs: null, profileId: null, groupId: null,
+                        groupGeneration: null, expectedCredentialRevision: null };
+            }
             const binding = failure ? readConnectedServiceRuntimeAuthFailureSourceBinding(target, failure.serviceId) : null;
             if (failure && binding && binding.credentialRevision !== null
                 && (binding.groupId === null || binding.generation !== null)
@@ -1562,12 +1575,7 @@ export function createExecutionRunConnectedServicesBridge(
                 failure = applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding);
             }
             const selection = failure ? target.connectedServiceSelections.find((candidate) => candidate.serviceId === failure.serviceId) : null;
-            const profileId = selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId;
-            if (!failure || !selection || !profileId || failure.profileId !== profileId
-                || failure.groupId !== (selection.kind === 'group' ? selection.groupId : null)
-                || (failure.groupGeneration != null && (selection.kind !== 'group' || failure.groupGeneration !== selection.generation))
-                || (failure.expectedCredentialRevision != null && failure.expectedCredentialRevision !== selection.credentialRevision)
-                || !deps.recoverRuntimeFailure) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
+            if (!failure || !selection || !belongsToRun(failure) || !deps.recoverRuntimeFailure) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
             const isCurrent = () => hasCurrentAuthority()
                 && deps.isRunRecoveryTargetCurrent?.(input.runId, target, selection.serviceId) === true;
             if (!isCurrent()) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
