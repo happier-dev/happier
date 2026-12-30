@@ -1323,7 +1323,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const snapshot = observation?.snapshot;
   const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
     inventory: props.taskInventory });
-  const taskInventory = props.taskInventory?.failed ? undefined : props.taskInventory?.list;
   const locator = observation?.locator;
   // Which tabs this entry's kind declares, joined with its linked fix PR's
   // (r0.42). The link is owned by `useTriageFixPullRequests`; an issue or error
@@ -1429,7 +1428,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {pause === undefined
         ? (pauseFormKey === rowKey && canWriteTask && !terminalTask ? <TriageTaskPauseFormWithShareHint
           ownsTask={taskReview.access === 'owner'}
-          unfinishedDescendantIds={taskInventory === undefined ? undefined : job.unfinishedDescendantIds}
+          unfinishedDescendantIds={props.taskInventory?.failed || props.taskInventory?.list === undefined ? undefined : job.unfinishedDescendantIds}
           onCancel={() => setPauseFormKey(null)}
           pause={reason => pauseControl(reason === '' ? {} : { reason })} /> : null)
         : <TriageTaskPauseBanner at={pause.at} working={workingInside}
@@ -1944,7 +1943,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
-      taskInventory={taskInventory} taskInventoryLoading={props.taskInventory?.pending} excludedParentKeys={job.descendantKeys}
+      taskInventory={props.taskInventory} excludedParentKeys={job.descendantKeys}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       if (display === null || actionPresentation === null || selected === null) return renderDetail(null, task, detailBody);

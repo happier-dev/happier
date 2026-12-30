@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -12,7 +13,7 @@ import { Button, defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
-import type { PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiDataClient, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
   TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TriageSourceDescriptorV1Schema,
@@ -31,9 +32,13 @@ import { TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1, TRIAGE_TASK_DRAFT_TITLE_TEST_
 import { TriageDetailStory } from '@happier-dev/triage-sources/ui';
 import { TriageEntryActionControls } from '../header/entryActionControls.js';
 import { TriageTaskStory } from './taskStory.js';
+import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
+import { internalTaskRef } from '../../internalTasks/source.js';
+import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { checkTriageTaskWrite } from './taskWrite.js';
+import { useTriageJob } from './job/useTriageJob.js';
 import { useTriagePostMutationRow } from './useTriagePostMutationRow.js';
 import { toTriageWireObservation } from '../../projection/listWindowWire.js';
 import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
@@ -1166,6 +1171,11 @@ type NativeTaskTest = Readonly<{
   transition: (input: unknown) => ReturnType<typeof transitionJiraIssue>;
 }>;
 
+function withTaskEditorData(dataClient: PluginUiDataClient | undefined, surface: ReturnType<typeof defineUiSurface>): typeof surface {
+  if (dataClient === undefined) return surface;
+  return context => React.cloneElement(surface(context) as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
+}
+
 async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: boolean; truncated?: boolean; readFailed?: boolean;
   fields?: readonly TriageTaskFieldV1[]; values?: TriageTaskFieldsV1; transitions?: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
   nativeLabel?: string; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
@@ -1173,6 +1183,12 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   refuse?: boolean | string; viewerAccountId?: string; assigneeLabel?: string | null;
   peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
   internal?: true;
+  entryRef?: TriageEntryRefV1;
+  dataClient?: PluginUiDataClient;
+  jobStory?: true;
+  childrenRelations?: Readonly<{ total: number; entries: readonly TriageEntryRefV1[] }>;
+  readRelations?: (input: unknown) => Promise<PluginActionResultById['tasks.internal.list']>;
+  openRelation?: (selection: TriageEntryRefV1 | null) => void;
   native?: NativeTaskTest;
   labelOutcome?: 'refused' | 'uncertain';
   setUnsavedChanges?: (isDirty: boolean) => void;
@@ -1195,7 +1211,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
     ...sourceFixture.configuredInstance,
     binding: options.accountData ? { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } : sourceFixture.configuredInstance.binding,
   });
-  const entryRef = options.native?.entryRef ?? testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
+  const entryRef = options.native?.entryRef ?? options.entryRef ?? testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
   const base = testkitObservation({ sourceInstanceId: configuredInstance.instance.sourceInstanceId });
   const opening = options.native?.opening;
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
@@ -1207,6 +1223,11 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
     ...(options.assigneeLabel === undefined ? {} : { assigneeLabel: options.assigneeLabel }),
     ...(options.snapshotCapabilities === undefined ? {} : { taskCapabilities: options.snapshotCapabilities }),
     ...(options.labelColors === undefined ? {} : { labelColors: options.labelColors }),
+    ...(options.readRelations === undefined ? {} : { relations: {
+      blockedBy: options.values?.blockedBy ?? [],
+      ...(options.values?.parent == null ? {} : { parent: options.values.parent }),
+      ...(options.childrenRelations === undefined ? {} : { children: options.childrenRelations }),
+    } }),
     ...(options.nativeLabel === undefined ? {} : { state: { presentation: 'active' as const, nativeLabel: options.nativeLabel } }) } } };
   const row = foldTriageListWindow({ observations: [{ ...observation, entryRef }], lanes: [],
     configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
@@ -1232,10 +1253,12 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   await act(async () => {
     fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-edit', mountNonce: `edit-${mounted.length}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-      surface: defineUiSurface(() => {
+      surface: withTaskEditorData(options.dataClient, defineUiSurface(() => {
         const [editorVisible, setVisible] = React.useState(true);
         setEditorVisible = setVisible;
-        const detail = useTriagePostMutationRow(row, lanes);
+        const detail = useTriagePostMutationRow(row, lanes, undefined, undefined, undefined,
+          { observeTaskInventory: options.readRelations !== undefined });
+        const jobRead = useTriageJob({ entryRef: options.jobStory ? entryRef : null, inventory: detail.taskInventory });
         refresh = detail.completePostMutation;
         const [relationWindow, setWindow] = React.useState<Readonly<{ rows: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][]; loading: boolean }>>({
           rows: [row, ...(options.relationRows ?? [])],
@@ -1253,6 +1276,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             if (options.rereadFails) throw new Error('Refresh unavailable');
             await detail.completePostMutation(refreshOptions);
           }}
+          taskInventory={options.readRelations === undefined ? undefined : detail.taskInventory}
           relationRows={relationWindow.rows}
           {...(relationWindow.loading ? { relationRowsLoading: true } : {})}>
           {(task) => options.storyPlacement ? <>
@@ -1262,24 +1286,27 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
               reviewPreparation="unsupported" leading={(verbs) => task.lead?.(verbs) ?? verbs} onAction={() => undefined} />
             {options.reading ? null : <TriageDetailStory kind="report"><Text value="The checkout stays disabled." /></TriageDetailStory>}
           </> : <>{task.lead?.()}{task.controls}<TriageTaskStory task={task}
+            {...(options.jobStory ? { entryRef, sourceInstanceId: observation.sourceInstanceId, jobRead } : {})}
             notes={typeof detail.exactRead?.taskFields?.body === 'string' ? <Text value={detail.exactRead.taskFields.body} /> : null}
             renderAgentStep={() => null} /></>}
         </TriageEditTaskScope>;
         return options.storyPlacement
           ? <TriageTaskControlsPlacementContext.Provider value="story">{scoped}</TriageTaskControlsPlacementContext.Provider>
           : scoped;
-      }),
+      })),
       surfaceContext: createSurfaceContextFixture({ targetedContributions: targeted,
         ...(options.viewerAccountId === undefined ? {} : { accountScope: { serverId: 'fixture-home', accountId: options.viewerAccountId } }) }),
       adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: scope,
         ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }) }),
       // Host Action transport is the genuine boundary; field drafts and capability decisions stay real.
       handlers: { openExternalLink: async ({ url }) => { opened.push(url); },
+        openSurface: ({ subPath }) => { options.openRelation?.(parseTriageRouteSubPathV1(subPath).selection ?? null); },
         ...(options.setUnsavedChanges === undefined ? {} : {
           setUnsavedChanges: ({ isDirty }) => options.setUnsavedChanges?.(isDirty),
         }),
         notify: async ({ message }) => { notifications.push(message); }, executeAction: async ({ action, input }) => {
         if (typeof action === 'string') {
+          if (action === 'tasks.internal.list' && options.readRelations) return options.readRelations(input);
           if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
             new AbortController().signal).then(resolved => ({ status: resolved ? 'applied' : 'unavailable' }));
           if (action === 'entries/reobserve-v1') {
@@ -1847,6 +1874,130 @@ it('says a refused blocker once, in its own words, where it was added', async ()
   expect(shown).not.toContain('Request failed.');
   expect(await fixture.queryByRole('button', { name: 'Details' })).toBeDefined();
 });
+
+it.each(['finished', 'unreadable', 'mixed', 'failed'] as const)(
+  'settles a %s off-list blocker read on the Task page',
+  async kind => {
+    const scope = { serverId: 'fixture-home', accountId: 'reader' };
+    const finished = internalTaskRef('finished', scope.accountId, scope.accountId);
+    const hidden = internalTaskRef('hidden', 'another-account', scope.accountId);
+    const blockedBy = kind === 'mixed' ? [finished, hidden] : [kind === 'unreadable' ? hidden : finished];
+    const answer = Promise.withResolvers<PluginActionResultById['tasks.internal.list']>();
+    const readRelations = vi.fn((_input: unknown) => answer.promise);
+    const child = internalTaskRef('child', scope.accountId, scope.accountId);
+    const parent = internalTaskRef('parent', scope.accountId, scope.accountId);
+    let watchTasks: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+    const dataClient: PluginUiDataClient = {
+      accountKv: createTestkitAccountKv().kv,
+      collection() { throw new Error('Unexpected collection'); },
+      async openCollectionQuery() { throw new Error('Unexpected collection query'); },
+      async watchAccountData(selection, listener) {
+        expect(selection).toEqual({ kind: 'internalTasks' });
+        watchTasks = listener;
+        return { dispose() { watchTasks = undefined; } };
+      },
+    };
+    const openRelation = vi.fn();
+    const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: scope.accountId, version: 1,
+      entryRef: internalTaskRef('dependent', scope.accountId, scope.accountId),
+      readRelations, openRelation, dataClient,
+      ...(kind === 'finished'
+        ? { fields: ['blockedBy', 'parent'], values: { blockedBy, parent }, childrenRelations: { entries: [child], total: 1 } }
+        : { fields: ['blockedBy'], values: { blockedBy } }) });
+    const story = () => document.querySelector('[data-testid="triage-task-story"]')?.textContent ?? '';
+    expect(story()).toContain('Blocked by');
+    expect(story()).not.toContain('open');
+    expect(story()).not.toContain('blocker you can’t see here');
+    const selected = {};
+    expect(readRelations.mock.calls).toEqual([[selected]]);
+    const todo = { id: finished.entryId, title: 'Shipped webhook replay', done: true, state: 'completed' as const,
+      createdAt: 1, updatedAt: 2 };
+    const childTodo = { ...todo, id: child.entryId, title: 'Follow-up email' };
+    const parentTodo = { ...todo, id: parent.entryId, title: 'Customer follow-up' };
+    const ok = { status: 'ok' as const, scope, todos: kind === 'unreadable' ? [] : kind === 'finished' ? [todo, childTodo, parentTodo] : [todo],
+      undoneOrder: [], completedOrder: [] };
+    await act(async () => { answer.resolve(kind === 'failed' ? { status: 'failed', reason: 'task_storage_unavailable' } : ok); });
+    if (kind === 'failed') {
+      expect(story()).toContain('This task could not be read');
+      expect(story()).not.toContain('blocker you can’t see here');
+      expect(story()).not.toContain('open');
+      readRelations.mockResolvedValueOnce(ok);
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Retry' })); });
+      expect(story()).toContain(todo.title);
+      expect(readRelations.mock.calls).toEqual([[selected], [selected]]);
+      return;
+    }
+    if (kind === 'finished' || kind === 'mixed') {
+      expect(story()).toContain(kind === 'mixed' ? '1 open' : '0 open');
+      const blocker = await fixture.getByRole('button', { name: todo.title });
+      await act(async () => { await fixture.press(blocker); });
+      expect(openRelation).toHaveBeenCalledWith(finished);
+    }
+    if (kind === 'unreadable' || kind === 'mixed') {
+      expect(story()).toContain('1 open');
+      expect(story()).toContain('1 blocker you can’t see here');
+      await expect(fixture.queryByRole('button', { name: '1 blocker you can’t see here' })).resolves.toBeUndefined();
+    } else {
+      expect(story()).not.toContain('blocker you can’t see here');
+    }
+    if (kind === 'finished') {
+      expect(story()).toContain(childTodo.title);
+      expect(document.body.textContent).toContain(parentTodo.title);
+      const event = (taskId: string) => watchTasks?.({ kind: 'internalTasks', accountId: scope.accountId,
+        tasks: [{ taskId, ownerAccountId: scope.accountId }] });
+      const refreshing = Promise.withResolvers<PluginActionResultById['tasks.internal.list']>();
+      readRelations.mockReturnValueOnce(refreshing.promise);
+      await act(async () => event(finished.entryId));
+      expect(readRelations.mock.calls).toEqual([[selected], [selected]]);
+      expect(story()).toContain(todo.title);
+      expect(story()).toContain('0 open');
+      await act(async () => { refreshing.resolve({ status: 'failed', reason: 'task_storage_unavailable' }); });
+      expect(story()).toContain(todo.title);
+      await vi.waitFor(() => expect(story()).toContain('This task could not be read'));
+      readRelations.mockResolvedValueOnce({ ...ok, todos: [
+        { ...todo, title: 'Reopened webhook replay', done: false, state: 'unstarted' }, childTodo, parentTodo,
+      ] });
+      await act(async () => event(finished.entryId));
+      expect(story()).toContain('1 open');
+      expect(story()).toContain('Reopened webhook replay');
+      expect(story()).not.toContain(todo.title);
+      expect(story()).not.toContain('This task could not be read');
+      expect(readRelations.mock.calls).toEqual([[selected], [selected], [selected]]);
+    }
+    if (kind === 'mixed') {
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: `Remove, ${todo.title}` })); });
+      expect(saved.map(edit => edit.fields)).toEqual([{ blockedBy: [hidden] }]);
+    }
+  },
+);
+
+it.each([{ name: 'job', size: 140 }, { name: 'phase', size: 48 }])(
+  'reads the $name inventory once without an exact read of its $size children',
+  async ({ name, size }) => {
+    const scope = { serverId: 'fixture-home', accountId: 'reader' };
+    const ref = (id: string) => internalTaskRef(id, scope.accountId, scope.accountId);
+    const entryRef = ref(name);
+    const parent = name === 'phase' ? ref('outer-job') : undefined;
+    const children = Array.from({ length: size }, (_, i) => ref(`piece-${i}`));
+    const todo = (id: string, title: string) => ({ id, title, done: false, state: 'unstarted' as const, createdAt: 1, updatedAt: 2 });
+    const answer = Promise.withResolvers<PluginActionResultById['tasks.internal.list']>();
+    const readRelations = vi.fn((_input: unknown) => answer.promise);
+    await mountEditor({ internal: true, jobStory: true, viewerAccountId: scope.accountId, entryRef, version: 1,
+      fields: ['blockedBy'], values: { blockedBy: [], ...(parent === undefined ? {} : { parent }) },
+      readRelations, childrenRelations: { entries: children, total: size } });
+    const top = { ...todo(entryRef.entryId, 'Delivery scope'), group: true };
+    await act(async () => { answer.resolve({
+      status: 'ok', scope, undoneOrder: [], completedOrder: [],
+      todos: [
+        ...(parent === undefined ? [] : [{ ...todo(parent.entryId, 'Release'), group: true }]),
+        { ...top, ...(parent === undefined ? {} : { parentId: parent.entryId }) },
+        ...children.map((child, i) => ({ ...todo(child.entryId, `Delivery piece ${i}`), parentId: entryRef.entryId })),
+      ],
+    }); });
+    expect(document.querySelector('[data-testid="triage-job-sub-tasks"]')?.textContent).toContain('Delivery piece 0');
+    expect(readRelations.mock.calls).toEqual([[{}]]);
+  },
+);
 
 // Delta check 35: when a task detail is ready before the list window finishes loading other tasks,
 // pressing "Add a blocker" immediately opens with Loading… and fills in place once rows arrive.

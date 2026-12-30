@@ -107,6 +107,16 @@ export type TriageTaskRelationCandidateV1 = Readonly<{
   updatedAtMs?: number;
 }>;
 
+export type TriageTaskRelationReadV1 =
+  | Readonly<{ kind: 'named'; candidate: TriageTaskRelationCandidateV1; refreshFailed?: boolean }>
+  | Readonly<{ kind: 'loading' | 'unavailable' | 'failed' }>;
+
+export function taskRelationReadFailed(read: TriageTaskRelationReadV1 | undefined): boolean {
+  return read?.kind === 'failed' || (read?.kind === 'named' && read.refreshFailed === true);
+}
+
+type ReadRelatedTask = (ref: TriageEntryRefV1) => TriageTaskRelationReadV1 | undefined;
+
 const closedRelation = (candidate: TriageTaskRelationCandidateV1) =>
   candidate.status === 'completed' || candidate.status === 'canceled';
 
@@ -116,7 +126,7 @@ const closedRelation = (candidate: TriageTaskRelationCandidateV1) =>
  */
 export function triageTaskRelationCandidatesV1(
   rows: readonly TriageListRowV1[],
-  inventory?: TaskList,
+  inventory?: ReadonlyMap<string, TriageTaskRelationCandidateV1>,
 ): ReadonlyMap<string, TriageTaskRelationCandidateV1> {
   const listed = new Map<string, TriageTaskRelationCandidateV1>();
   for (const row of rows) {
@@ -135,17 +145,23 @@ export function triageTaskRelationCandidatesV1(
       ...(observation.sourceUpdatedAtMs === undefined ? {} : { updatedAtMs: observation.sourceUpdatedAtMs }),
     });
   }
-  if (inventory !== undefined) {
-    const viewer = inventory.scope.accountId;
-    for (const task of inventory.todos) {
-      const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
-      const key = triageEntryRowKey(ref);
-      listed.set(key, { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id,
-        status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt });
-    }
-  }
+  for (const [key, candidate] of inventory ?? []) listed.set(key, candidate);
   return new Map([...listed].sort(([, a], [, b]) => Number(closedRelation(a)) - Number(closedRelation(b))
     || (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)));
+}
+
+export function projectTriageTaskInventoryRelationsV1(inventory: TaskList) {
+  const viewer = inventory.scope.accountId;
+  const candidates = new Map<string, TriageTaskRelationCandidateV1>();
+  for (const task of inventory.todos) {
+    const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
+    const key = triageEntryRowKey(ref);
+    candidates.set(key, { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id,
+      status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt });
+  }
+  const invalid = new Set(inventory.unavailableTasks?.filter(task => task.reason === 'task_content_invalid')
+    .map(task => triageEntryRowKey(internalTaskRef(task.taskId, task.ownerAccountId, viewer))));
+  return { candidates, invalid };
 }
 
 function describe(
@@ -219,6 +235,7 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
   parentChoicesLoading?: boolean;
   excludedParentKeys?: ReadonlySet<string>;
+  readRelated?: ReadRelatedTask;
   /** Display names already resolved by the person owner; native ids remain the editor's values. */
   assigneeLabels?: ReadonlyMap<string, string | null>;
   /** Readable assignment from the source. Null is explicitly unassigned. */
@@ -418,10 +435,9 @@ export function projectTriageTaskPropertiesV1(
         },
       });
     } else if (field === 'parent') {
-      const current =
-        values.parent == null
-          ? null
-          : describe(values.parent, input.candidates, text);
+      const parentRead = values.parent == null ? undefined : input.readRelated?.(values.parent);
+      const current = parentRead?.kind === 'named' ? parentRead.candidate
+        : values.parent == null ? null : describe(values.parent, input.candidates, text);
       const self =
         input.self === undefined ? null : triageEntryRowKey(input.self);
       // A parent lives in the same source (a Linear issue's parent is a Linear issue). Without a known source nothing is
@@ -497,16 +513,19 @@ export function projectTriageTaskPropertiesV1(
   return items;
 }
 
-/** One read-only relation row (such as a Sub-task) projected in O(1) from the window's candidate map. */
+/** One read-only relation row, using the authorized Task inventory when supplied. */
 export function projectTriageTaskRelationEntryV1(
   ref: TriageEntryRefV1,
   candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>,
   text: Text,
-): RelationListEntry {
-  const candidate = describe(ref, candidates, text);
+  read?: Extract<TriageTaskRelationReadV1, { kind: 'named' }>,
+  open?: (ref: TriageEntryRefV1) => void,
+): Omit<RelationListEntry, 'onRemove' | 'removeAction'> {
+  const candidate = read?.candidate ?? describe(ref, candidates, text);
   return {
     id: candidate.key,
     title: candidate.title,
+    ...(read !== undefined && open !== undefined ? { onOpen: () => open(ref) } : {}),
     ...(candidate.designation === undefined
       ? {}
       : { designation: candidate.designation }),
@@ -515,21 +534,23 @@ export function projectTriageTaskRelationEntryV1(
 }
 
 /**
- * What blocks the task, as relation rows: each blocker the window can name by its title, then the ones it cannot as one
- * quiet counted row ("1 blocker you can't see here"), which nothing here opens or removes (round 2, decision 14).
+ * What blocks the task, as relation rows. Inventory answers supply display facts without changing picker admission.
  */
 export function projectTriageTaskBlockersV1(
   input: Readonly<{
     blockedBy: readonly TriageEntryRefV1[];
     self?: TriageEntryRefV1;
+    readRelated?: ReadRelatedTask;
+    openRelated?: (ref: TriageEntryRefV1) => void;
     candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
     text: Text;
     pluralCount: TriagePluralCountV1;
   }> & (TaskFieldCommit | Readonly<{ commit?: never; action?: never }>),
 ): Readonly<{
   entries: RelationListEntry[];
-  /** Blockers not finished, the unseen ones counted as open (nobody read their status). */
   open: number;
+  loading: boolean;
+  failed: boolean;
   /**
    * What "Add a blocker" can offer. `count` is known without listing them (whether Add has anything to offer); `read`
    * lists them once, when the picker opens. A chapter without Add never lists them (round-5 re-hunt P2 #1).
@@ -540,9 +561,11 @@ export function projectTriageTaskBlockersV1(
   /** The same blockers as one property, where they are a value rather than a chapter (a draft before it exists). */
   property(): PropertyListItem;
 }> {
-  const current = input.blockedBy.map((ref) =>
-    describe(ref, input.candidates, input.text),
-  );
+  const reads = input.blockedBy.map(ref => input.readRelated?.(ref));
+  const current = input.blockedBy.map((ref, index) => {
+    const read = reads[index];
+    return read?.kind === 'named' ? read.candidate : describe(ref, input.candidates, input.text);
+  });
   const held = new Set(current.map((candidate) => candidate.key));
   const self = input.self === undefined ? null : triageEntryRowKey(input.self);
   const offered = (key: string) => key !== self && !held.has(key);
@@ -558,30 +581,35 @@ export function projectTriageTaskBlockersV1(
     const chosen = offered(id) ? input.candidates.get(id) : undefined;
     return chosen === undefined ? null : { blockedBy: [...input.blockedBy, chosen.ref] };
   });
-  const unseen = current.filter(candidate => !input.candidates.has(candidate.key)).length;
+  const unseen = current.filter((candidate, index) => {
+    const read = reads[index];
+    return read === undefined ? !input.candidates.has(candidate.key) : read.kind === 'unavailable';
+  }).length;
   const unseenLabel = unseen === 0 ? null : input.pluralCount('tasks.relations.unseenBlockers', unseen,
     { one: '1 blocker you can\u2019t see here', other: '{count} blockers you can\u2019t see here' });
-  const named = current.flatMap((candidate, index) => input.candidates.has(candidate.key) ? [{ candidate, index }] : []);
+  const named = current.flatMap((candidate, index) => {
+    const read = reads[index];
+    return read?.kind === 'named' || (read === undefined && input.candidates.has(candidate.key))
+      ? [{ candidate, index, read }] : [];
+  });
   return {
     entries: [
-      ...named.map(({ candidate, index }) => {
+      ...named.map(({ candidate, index, read }) => {
         const remove = fieldCommit(input, (_id: string) => ({
           blockedBy: input.blockedBy.filter((_, at) => at !== index),
         }));
         return {
-          id: candidate.key,
-          title: candidate.title,
-          ...(candidate.designation === undefined
-            ? {}
-            : { designation: candidate.designation }),
-          ...(candidate.status === null ? {} : { status: candidate.status }),
+          ...projectTriageTaskRelationEntryV1(candidate.ref, input.candidates, input.text, read, input.openRelated),
           ...(!mutable ? {} : remove.action === undefined
             ? { onRemove: () => remove.onCommit(candidate.key) } : { removeAction: remove.action }),
         };
       }),
       ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true }]),
     ],
-    open: unseen + named.filter(({ candidate }) => candidate.status !== 'completed' && candidate.status !== 'canceled').length,
+    // Nobody read an unseen blocker's status, and it still holds the Task.
+    open: unseen + named.filter(({ candidate }) => !closedRelation(candidate)).length,
+    loading: reads.some(read => read?.kind === 'loading'),
+    failed: reads.some(taskRelationReadFailed),
     choices: { count: input.candidates.size - unoffered, read: () => listedChoices ??= readOffered().map(choice) },
     add: id => add.onCommit?.(id),
     ...(add.action === undefined ? {} : { addAction: add.action }),

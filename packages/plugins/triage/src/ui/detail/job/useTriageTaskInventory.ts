@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePluginHostApi, usePluginSurfaceVisible, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 import type { TaskList } from '../../../internalTasks/source.js';
 
@@ -17,6 +17,8 @@ export function useTriageTaskInventory(key: string | null, presented = true) {
     failed: boolean;
   }>>();
   const active = key !== null && visible;
+  const refreshCurrent = useRef<() => Promise<void>>(undefined);
+  const retry = useCallback(() => { void refreshCurrent.current?.(); }, []);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -50,15 +52,16 @@ export function useTriageTaskInventory(key: string | null, presented = true) {
         if (signal.aborted) watch.dispose();
         else subscription = watch;
       }).catch(() => { /* An unavailable push adapter leaves the admitted read usable. */ });
+    refreshCurrent.current = refresh;
     void refresh();
-    return () => { controller.abort(); subscription?.dispose(); };
+    return () => { refreshCurrent.current = undefined; controller.abort(); subscription?.dispose(); };
   }, [active, authority, data, host]);
 
   const current = retained?.authority === authority ? retained : undefined;
   const list = current?.list;
   const pending = active && (current?.pending ?? true);
   const failed = current?.failed === true;
-  return useMemo(() => ({ authority, list, pending, failed }), [authority, list, pending, failed]);
+  return useMemo(() => ({ authority, list, pending, failed, retry }), [authority, list, pending, failed, retry]);
 }
 
 export type TriageTaskInventory = ReturnType<typeof useTriageTaskInventory>;

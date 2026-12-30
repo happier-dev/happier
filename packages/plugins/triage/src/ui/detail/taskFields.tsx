@@ -26,8 +26,7 @@ import { readTriageKindNameInSentenceV1, readTriageSourceDescriptorV1, resolveTr
 import { useTriageTaskCommit, useTriageTaskWriteState, type TaskEditRead } from './taskWrite.js';
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
-import type { TaskList } from '../../internalTasks/source.js';
-import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
+import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, projectTriageTaskInventoryRelationsV1, taskRelationReadFailed, type TriageTaskRelationReadV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
 import { useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
 import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
@@ -46,10 +45,12 @@ import { triageDetailKindHasTabsV1 } from './tabs.js';
 import { presentTriageStatusWordV1 } from '@happier-dev/triage-protocol/v1';
 import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
-import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/taskOriginProtocol.js';
 import type { TaskExecutableParticipant, TaskParticipantChoice, TriageCreatedTask } from './taskCreatedParticipant.js';
 import { TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actions/taskReviewProtocol.js';
+import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
+import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
 import { prepareTriageTaskMove } from './taskGraphActions.js';
 
 export const TRIAGE_TASK_PROPERTIES_TEST_ID_V1 = 'triage-task-properties';
@@ -1167,8 +1168,7 @@ export function TriageEditTaskScope(props: Readonly<{
   relationRows?: readonly TriageListRowV1[];
   /** `relationRows` is still being read: a relation picker opens and says so until its candidates arrive. */
   relationRowsLoading?: boolean;
-  taskInventory?: TaskList;
-  taskInventoryLoading?: boolean;
+  taskInventory?: TriageTaskInventory;
   excludedParentKeys?: ReadonlySet<string>;
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
@@ -1209,11 +1209,26 @@ export function TriageEditTaskScope(props: Readonly<{
     props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking || statusHeld, descriptor?.displayName);
   const relationRows = isTask ? props.relationRows : undefined;
   const taskInventory = props.taskInventory;
+  const list = taskInventory?.list;
+  const inventoryRelations = React.useMemo(() => list === undefined ? undefined : projectTriageTaskInventoryRelationsV1(list), [list]);
+  const offeredInventory = taskInventory?.failed ? undefined : inventoryRelations?.candidates;
   const candidates = React.useMemo(
-    () => relationRows === undefined && taskInventory === undefined ? NO_RELATION_CANDIDATES
-      : triageTaskRelationCandidatesV1(relationRows ?? [], taskInventory),
-    [relationRows, taskInventory],
+    () => relationRows === undefined && offeredInventory === undefined ? NO_RELATION_CANDIDATES
+      : triageTaskRelationCandidatesV1(relationRows ?? [], offeredInventory),
+    [relationRows, offeredInventory],
   );
+  function readRelated(ref: TriageEntryRefV1): TriageTaskRelationReadV1 | undefined {
+    if (taskInventory === undefined || !isInternalTaskReferenceV1(props.row.entryRef) || !isInternalTaskReferenceV1(ref)) return undefined;
+    const key = triageEntryRowKey(ref);
+    if (inventoryRelations === undefined) {
+      const candidate = candidates.get(key);
+      if (candidate !== undefined) return { kind: 'named', candidate, refreshFailed: taskInventory.failed };
+      return { kind: taskInventory.failed ? 'failed' : 'loading' };
+    }
+    const candidate = inventoryRelations.candidates.get(key);
+    if (candidate !== undefined) return { kind: 'named', candidate, refreshFailed: taskInventory.failed };
+    return { kind: taskInventory.failed || inventoryRelations.invalid.has(key) ? 'failed' : 'unavailable' };
+  }
   const labelTones = useTriageTaskLabelTones(snapshot?.labelColors, props.onApplied);
   const discussionDirectory = useTriageTaskDiscussionDirectory(isTask ? values?.discussion : undefined);
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
@@ -1335,15 +1350,19 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(props.assignedAgent === undefined ? {} : { assignedAgent: props.assignedAgent }),
     ...(labelTones === null ? {} : { labelTones }),
     ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
-    parentChoicesLoading: props.taskInventoryLoading, excludedParentKeys: props.excludedParentKeys,
+    parentChoicesLoading: taskInventory?.pending, excludedParentKeys: props.excludedParentKeys,
     finished: currentCategory === 'completed',
-    action: fieldAction, text, locale: context.locale, busy: write.busy });
-  const blockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy')
-    ? projectTriageTaskBlockersV1({ blockedBy: propertyValues.blockedBy ?? [], self: props.row.entryRef, candidates, text, pluralCount, action: blockerAction })
-    : (snapshot.relations?.blockedBy?.length ?? 0) > 0
-      ? projectTriageTaskBlockersV1({ blockedBy: snapshot.relations?.blockedBy ?? [], candidates, text, pluralCount }) : null;
+    action: fieldAction, text, locale: context.locale, busy: write.busy, readRelated });
+  const canEditBlockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy');
+  const blockedBy = (canEditBlockers ? propertyValues.blockedBy : snapshot.relations?.blockedBy) ?? [];
+  const openRelated = (ref: TriageEntryRefV1) => { void openTriageLinkedEntry(host, ref); };
+  const blockerInput = { blockedBy, candidates, text, pluralCount, readRelated, openRelated };
+  const blockers = canEditBlockers
+    ? projectTriageTaskBlockersV1({ ...blockerInput, self: props.row.entryRef, action: blockerAction })
+    : blockedBy.length > 0 ? projectTriageTaskBlockersV1(blockerInput) : null;
   const subTasks = snapshot.relations?.children;
-  const childEntries = (subTasks?.entries ?? []).map(ref => projectTriageTaskRelationEntryV1(ref, candidates, text));
+  const relationReadFailure = () => <ErrorState layout="line" kind="unavailable" onRetry={taskInventory?.retry}
+    title={text('plugins.triage.internal.unavailable', 'This task could not be read')} />;
   // One property list, as pills on the entry's action row in every placement (Tasks and PRs & Issues alike, delta
   // check 29): the same pickers and commits wherever the detail is opened from.
   // A source without a Status control still says the task's state, as the read-only pill a pull request wears: the
@@ -1393,30 +1412,38 @@ export function TriageEditTaskScope(props: Readonly<{
     {valuesNotice}
     {noticeAtBlockers ? null : notice}
   </Stack>;
-  const openBlockers = blockers?.open ?? 0;
   const relations: TriageEditTaskPlacementV1['relations'] = {
     blockedBy: blockers === null ? null : {
       title: triageTaskFieldTitleV1(text, 'blockedBy'),
       // The chapter says the relation's state beside its title ("1 open", "None yet"); its sheet holds only rows.
-      summary: blockers.entries.length === 0 ? text('plugins.triage.tasks.relations.none', 'None yet')
-        : text('plugins.triage.tasks.relations.open', '{count} open', { count: openBlockers }),
+      ...(blockers.loading || blockers.failed ? {} : {
+        summary: blockedBy.length === 0 ? text('plugins.triage.tasks.relations.none', 'None yet')
+          : text('plugins.triage.tasks.relations.open', '{count} open', { count: blockers.open }),
+      }),
       list: (placement) => <Stack gap="small"><RelationList {...(placement === 'section' ? { title: triageTaskFieldTitleV1(text, 'blockedBy') } : {})}
         accessibilityLabel={triageTaskFieldTitleV1(text, 'blockedBy')} entries={blockers.entries}
-        {...(placement === 'section' ? { emptyLabel: text('plugins.triage.tasks.relations.none', 'None yet') } : {})} disabled={disabled}
+        {...(placement === 'section' && blockedBy.length === 0 ? { emptyLabel: text('plugins.triage.tasks.relations.none', 'None yet') } : {})} disabled={disabled}
         testID={TRIAGE_TASK_BLOCKERS_TEST_ID_V1}
         {...(editable.includes('blockedBy') ? { add: { label: text('plugins.triage.tasks.relations.addBlocker', 'Add a blocker'),
-          choices: blockers.choices, loading: props.relationRowsLoading === true || props.taskInventoryLoading === true,
+          choices: blockers.choices, loading: props.relationRowsLoading === true || taskInventory?.pending === true,
           ...(blockers.addAction === undefined ? { onAdd: blockers.add } : { action: blockers.addAction }) } } : {})} />
+        {blockers.failed ? relationReadFailure() : null}
         {noticeAtBlockers ? notice : null}</Stack>,
     },
     subTasks: subTasks === undefined || subTasks.total === 0 ? null : {
       ...(subTasks.completed === undefined ? {} : { summary: text('plugins.triage.tasks.relations.done', '{completed} of {total} done',
         { completed: subTasks.completed, total: subTasks.total }) }),
       title: text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks'),
-      list: (placement) => <RelationList {...(placement === 'section' ? { title: text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks') } : {})}
-        accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')} entries={childEntries}
-        {...(childEntries.length < subTasks.total ? { more: text('plugins.triage.tasks.relations.more', '{count} more at the source',
-          { count: subTasks.total - childEntries.length }) } : {})} />,
+      list: (placement) => {
+        const childReads = (subTasks.entries ?? []).map(ref => ({ ref, read: readRelated(ref) }));
+        const childEntries = childReads.flatMap(({ ref, read }) => read === undefined || read.kind === 'named'
+          ? [projectTriageTaskRelationEntryV1(ref, candidates, text, read, openRelated)] : []);
+        return <><RelationList {...(placement === 'section' ? { title: text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks') } : {})}
+          accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')} entries={childEntries}
+          {...(childReads.length < subTasks.total ? { more: text('plugins.triage.tasks.relations.more', '{count} more at the source',
+            { count: subTasks.total - childReads.length }) } : {})} />
+          {childReads.some(({ read }) => taskRelationReadFailed(read)) ? relationReadFailure() : null}</>;
+      },
     },
   };
   const form = editingDraft === null ? null : <TriageTaskTextEditor
