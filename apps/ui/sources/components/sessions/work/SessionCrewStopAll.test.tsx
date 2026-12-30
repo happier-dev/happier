@@ -112,7 +112,11 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
         if (next === 'known') hidden = [];
         await screen.update(panel(ended));
     };
-    return { screen, end, settle, control: () => screen.findHostByTestId('session-crew-stop-all'),
+    const reopen = async () => {
+        await screen.update(<></>);
+        await screen.update(panel());
+    };
+    return { screen, end, settle, reopen, control: () => screen.findHostByTestId('session-crew-stop-all'),
         press: () => act(async () => { screen.pressByTestId('session-crew-stop-all'); }) };
 }
 it.each(['delegate', 'review'] as const)('counts one active OpenCode Run with a completed %s', async (finishedIntent) => {
@@ -272,7 +276,7 @@ it('keeps asking for the one that never answered, and goes on with the others', 
     expect(crew.screen.getTextContent()).toContain(t('stepIn.goOnOthers'));
     await crew.screen.pressByTestIdAsync('session-crew-go-on');
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead']);
-    expect(lines()).toEqual([['lead', 'stopped_all'], ['lead', 'went_on_all', 'writer']]);
+    expect(lines()).toEqual([['lead', 'stopped', 'builder'], ['lead', 'went_on_all', 'writer']]);
     boundary.stop.mockClear();
     await crew.screen.pressByTestIdAsync('session-work-stop-again:writer');
     expect(stopped().map(([, id]) => id)).toEqual(['writer']);
@@ -309,6 +313,48 @@ it('names on the message field the one that never answered, and asks only that o
 
 const heldBy = (managerSessionId?: string): Partial<Session> => ({ metadata: { ...RESUMABLE.metadata!, sessionExplicitStopV1: {
     v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 1_700_000_000_000, ...(managerSessionId ? { managerSessionId } : {}) } } });
+
+const STOP_REQUESTED = { success: false, code: 'session_stop_requested', recovery: 'wait_for_inactive' } as const;
+
+it('says stopping until the requested helpers end and names the helper left working', async () => {
+    boundary.stop.mockImplementation(async (_action: string, id: string) =>
+        id === 'builder' ? STOP_REQUESTED : { success: true, stopped: true });
+    const crew = await renderCrew([
+        { id: 'builder', bucket: 'working', session: RESUMABLE },
+        { id: 'writer', bucket: 'working', session: guest },
+    ], RESUMABLE);
+    await crew.press();
+    expect(String(boundary.confirm.mock.calls[0]![1])).toContain('Writer');
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.stopping'));
+    expect(lines()).toEqual([]);
+    await crew.end(['lead', 'builder']);
+    expect(crew.screen.getTextContent()).not.toContain(t('stepIn.standsStill'));
+    expect(lines()).toEqual([['lead', 'stopped', 'builder']]);
+});
+
+it('writes one Stop all after the requested helpers and lead are observed stopped', async () => {
+    boundary.stop.mockResolvedValue(STOP_REQUESTED);
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }], RESUMABLE);
+    await crew.press();
+    expect(lines()).toEqual([]);
+    await crew.end(['builder']);
+    expect(lines()).toEqual([]);
+    await crew.end(['lead', 'builder']);
+    expect(lines()).toEqual([['lead', 'stopped_all']]);
+});
+
+it('after a lost Stop reply and reopening, only an observed end restores Go on', async () => {
+    boundary.stop.mockRejectedValue(new Error('connection lost'));
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }], heldBy());
+    await crew.press();
+    expect(stopped().map(([, id]) => id)).toEqual(['lead', 'builder']);
+    await crew.reopen();
+    expect(lines()).toEqual([]);
+    expect(crew.screen.findHostByTestId('session-crew-go-on')).toBeNull();
+    await crew.end(['lead', 'builder']);
+    expect(crew.screen.findHostByTestId('session-crew-go-on')).not.toBeNull();
+    expect(lines()).toEqual([]);
+});
 
 it('goes on with everyone a person stopped, also after the App was opened again', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working', session: heldBy('lead') }], heldBy());

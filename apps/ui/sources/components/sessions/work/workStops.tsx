@@ -49,6 +49,8 @@ import type { SessionReportsMembership } from './useSessionArchivedReports';
 import { readWorkItemGroupInput } from './workBoardProjection';
 import { readWorkSessionKey, type WorkItem } from './workProjection';
 
+type PendingStopLine = Readonly<{ all: boolean; keys: Set<string> }>;
+
 export type WorkStopRecord = SelectedWorkStopOutcome & Readonly<{
     atMs: number;
     /** When it first gave no answer, kept while it is asked again. */
@@ -320,7 +322,25 @@ function isGoingOn(outcome: WorkGoOnOutcome | undefined): boolean {
 }
 
 function hasWorkingHelper(rows: ReadonlyMap<string, WorkItem>, except: ReadonlySet<string>): boolean {
-    return [...rows.values()].some(item => item.kind === 'session' && item.status.bucket === 'working' && !except.has(item.key));
+    return [...rows.values()].some(item => !except.has(item.key)
+        && (item.status.bucket === 'working' || item.status.bucket === 'needs_you'));
+}
+
+/** A pushed end settles a pending or lost reply only for the work originally asked to stop. */
+function observeWorkStop(lead: SelectedWorkStopLead, item: WorkItem | undefined, record: WorkStopRecord): WorkStopRecord | null {
+    if (!isBeingStopped(record) && record.status !== 'unconfirmed') return record;
+    if (!item) return record;
+    const { target } = record;
+    if (target.kind === 'session') {
+        const session = readWorkSession(lead, item);
+        if (!session || session.id !== target.sessionId) return record;
+        if (record.stopTurnId && session.latestTurnId && record.stopTurnId !== session.latestTurnId) return null;
+        if (item.status.state !== 'stopped') return record;
+    } else {
+        if ((item.open.kind !== 'agent_activity' && item.open.kind !== 'workflow_run')
+            || item.open.runId !== target.runId || item.status.bucket !== 'finished') return record;
+    }
+    return { ...record, status: 'done' };
 }
 
 /**
@@ -408,8 +428,9 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     }, []);
     const currentRows = React.useRef(rows);
     currentRows.current = rows;
+    const stopLines = React.useRef(new Set<PendingStopLine>());
     /** Who was known when a Stop all was pressed before all helpers were; null once it reached them all. */
-    const knownAtStopAll = React.useRef<Set<string> | null>(null);
+    const knownAtStopAll = React.useRef<Readonly<{ known: Set<string>; line: PendingStopLine }> | null>(null);
     const latest = React.useRef(ownRecords);
     const latestGoOn = React.useRef(goOnOutcomes);
     const latestAttempts = React.useRef(attempts);
@@ -417,7 +438,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         const row = currentRows.current.get(key);
         return binding?.isCurrent() && lead && row ? readSelectedWorkStopTarget(row, lead) : null;
     }, [binding, lead]);
-    /** One line in the lead's chat about what was accepted. The lead itself is no helper of it. */
+    /** One line in the lead's chat about what took effect. The lead itself is no helper of it. */
     const record = React.useCallback((kind: 'stopped' | 'stopped_all' | 'went_on' | 'went_on_all', keys: readonly string[]) => {
         if (!binding || !lead) return;
         const helpers = keys.flatMap(key => {
@@ -426,11 +447,13 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         });
         if (helpers.length > 0 || kind === 'stopped_all' || kind === 'went_on_all') recordSessionWorkEvent({ lifetime: binding, leadSessionId: lead.sessionId, kind, helpers });
     }, [binding, lead]);
-    const stop = React.useCallback((targets: readonly SelectedWorkStopTarget[], all?: 'press' | 'late') => {
+    const stop = React.useCallback((targets: readonly SelectedWorkStopTarget[], line: PendingStopLine = { all: false, keys: new Set() }) => {
         if (!lead) return;
         const asked = targets.flatMap(target => latest.current.get(target.key)?.status === 'pending'
             ? [] : resolveCurrentWorkStopTarget(target, readCurrent(target.key)) ?? []);
         if (asked.length === 0) return;
+        for (const { key } of asked) line.keys.add(key);
+        stopLines.current.add(line);
         const turns = new Map(asked.flatMap(target => {
             if (target.kind !== 'session') return [];
             const session = readWorkSession(lead, currentRows.current.get(target.key));
@@ -446,54 +469,74 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             latestGoOn.current = previousGoOn;
             setGoOnOutcomes(previousGoOn);
         }
-        const stopping = executeSelectedWorkStop({
+        let starting = true;
+        fireAndForget(executeSelectedWorkStop({
             targets: asked,
             onOutcome: outcome => {
                 if (!binding?.isCurrent()) return;
+                const { key } = outcome.target;
+                const previous = latest.current.get(key);
+                // A pushed end or a newer turn can settle the record before the reply arrives.
+                if (!starting && (previous?.status !== 'pending' || previous.target !== outcome.target)) return;
                 const atMs = Date.now();
-                const unansweredSinceMs = latest.current.get(outcome.target.key)?.unansweredSinceMs ?? (outcome.status === 'unconfirmed' ? atMs : undefined);
+                const unansweredSinceMs = previous?.unansweredSinceMs ?? (outcome.status === 'unconfirmed' ? atMs : undefined);
                 const next = new Map(latest.current);
-                next.set(outcome.target.key, {
+                next.set(key, {
                     ...outcome, ...turns.get(outcome.target.key), atMs, leadSessionId: lead.sessionId,
                     ...(unansweredSinceMs === undefined || outcome.status === 'done' ? {} : { unansweredSinceMs }),
                 });
                 latest.current = next;
                 setRecords(next);
             },
-        });
-        fireAndForget(stopping.then(({ outcomes }) => {
-            const stopped = outcomes.filter(outcome => outcome.status === 'done' || (outcome.status === 'pending' && outcome.code !== 'approval_request_created'))
-                .map(({ target }) => target.key);
-            if (stopped.length > 0 && all !== 'late') record(all ? 'stopped_all' : 'stopped', all ? [] : stopped);
         }), { tag: 'WorkStopsProvider.stop' });
-    }, [binding, lead, readCurrent, record]);
-    // An agent that stands still has answered a Stop whose reply was lost. Its next start is no silence.
-    React.useEffect(() => {
-        const ended = [...latest.current].filter(([key, record]) => record.status === 'unconfirmed' && rows.get(key)?.status.state === 'stopped');
-        if (ended.length === 0) return;
-        const next = new Map(latest.current);
-        for (const [key, record] of ended) next.set(key, { ...record, status: 'done' });
-        latest.current = next;
-        setRecords(next);
-    }, [ownRecords, rows]);
+        starting = false;
+    }, [binding, lead, readCurrent]);
     const stopAll = (keys: readonly string[]) => {
         if (!lead) return;
         const targets = [readWorkSessionKey(lead.sessionId), ...keys].flatMap(key => readCurrent(key) ?? []);
         setStoppedTogether(targets.map(target => target.key));
-        stop(targets, 'press');
-        knownAtStopAll.current = helpers === 'reading' ? new Set(currentRows.current.keys()) : null;
+        const line: PendingStopLine = { all: true, keys: new Set() };
+        knownAtStopAll.current = helpers === 'reading' ? { known: new Set(currentRows.current.keys()), line } : null;
+        stop(targets, line);
     };
     // The same press reaches each helper that a later page brings in.
     React.useEffect(() => {
-        const known = knownAtStopAll.current;
-        if (!known) return;
+        const reading = knownAtStopAll.current;
+        if (!reading) return;
+        const { known, line } = reading;
         const late = [...rows.keys()].flatMap(key => known.has(key) ? [] : readCurrent(key) ?? []);
         for (const { key } of late) known.add(key);
         if (helpers !== 'reading') knownAtStopAll.current = null;
         if (late.length === 0) return;
         setStoppedTogether(previous => [...previous, ...late.map(({ key }) => key)]);
-        stop(late, 'late');
+        stop(late, line);
     }, [helpers, readCurrent, rows, stop]);
+    React.useEffect(() => {
+        if (!lead || !binding?.isCurrent()) return;
+        let observed: Map<string, WorkStopRecord> | undefined;
+        for (const [key, result] of latest.current) {
+            const next = observeWorkStop(lead, rows.get(key), result);
+            if (next === result) continue;
+            observed ??= new Map(latest.current);
+            if (next) observed.set(key, next);
+            else observed.delete(key);
+        }
+        if (observed) {
+            latest.current = observed;
+            setRecords(observed);
+        }
+        for (const line of stopLines.current) {
+            if (knownAtStopAll.current?.line === line) continue;
+            const outcomes = [...line.keys].map(key => latest.current.get(key));
+            if (outcomes.some(isBeingStopped)) continue;
+            stopLines.current.delete(line);
+            const stopped = outcomes.flatMap(result => result?.status === 'done' ? [result.target.key] : []);
+            if (stopped.length === 0) continue;
+            const everything = line.all && helpers === 'known' && stopped.length === line.keys.size
+                && stopped.includes(readWorkSessionKey(lead.sessionId)) && !hasWorkingHelper(rows, line.keys);
+            record(everything ? 'stopped_all' : 'stopped', everything ? [] : stopped);
+        }
+    }, [binding, helpers, lead, ownRecords, record, rows]);
     // What was answered here comes first; a Stop from before a reload is read from the Session it stopped.
     const storedStops = lead ? [...rows.values()].flatMap(item => ownRecords.has(item.key) ? [] : readStoredStop(lead, item) ?? []) : [];
     const records = storedStops.length === 0 ? ownRecords : new Map([...storedStops.map(record => [record.target.key, record] as const), ...ownRecords]);
