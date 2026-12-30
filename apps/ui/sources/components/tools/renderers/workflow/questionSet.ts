@@ -230,6 +230,17 @@ function observeDelivery(set: OpenSet, row: Row): void {
     refreshDelivery(set, row);
 }
 
+/**
+ * A Session reads as inactive while its computer is away, which takes its questions off every open list. That does
+ * not settle them: they come back with the computer.
+ */
+function isHeldByAwaySession(set: OpenSet, member: QuestionSetMember): boolean {
+    const snapshot = readRegisteredStorageState();
+    const session = snapshot && selectHomeQualifiedSession(snapshot, member.address.sessionId, member.address.serverId,
+        snapshot.sessionLocalStateScope?.serverId);
+    return session?.active === false && !readSessionPresentationRequestCompletion(session, occurrenceFor(set, member));
+}
+
 function refreshDelivery(set: OpenSet, row: Row): void {
     const initial = readRegisteredStorageState();
     if (initial) readDelivery(set, row, initial);
@@ -335,12 +346,13 @@ export const questionSet: QuestionSet = {
             // An answer on its way, or not confirmed yet, may be the very reason that its question is gone.
             if (sending) continue;
             const candidate = open.get(row.entry.key);
+            if (!candidate && isHeldByAwaySession(set, member)) continue;
             if ((!candidate || !matchesPendingRequestOccurrence(occurrenceFor(set, member), occurrenceFor(set, candidate)))
                 && (outcome === null || typeof outcome === 'object')) {
                 recordOutcome(set, row, 'replaced');
             }
         }
-        const arrivals = set.arrivals.filter(member => open.has(member.key));
+        const arrivals = set.arrivals.filter(member => open.has(member.key) || isHeldByAwaySession(set, member));
         for (const member of open.values()) {
             if (set.seen.has(member.key)) continue;
             set.seen.add(member.key);

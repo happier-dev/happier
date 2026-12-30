@@ -156,3 +156,28 @@ it('says that an unconfirmed answer arrived once its question is settled with it
     expect(outcome(item.key)).toBe('sent');
     expect(outcome(other.key)).toBe('unconfirmed');
 });
+
+it('keeps a prepared answer and a waiting arrival while their computer is away, and closes the question once it is settled', () => {
+    captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    const [prepared, arrival] = [member(21), member(22)];
+    const publishAway = (item: QuestionSetMember) => {
+        const { request } = item;
+        const session = createSessionFixture({ id: item.address.sessionId, serverId: scope.serverId, active: false, agentState: {
+            requests: { [request.id]: { tool: request.tool, arguments: request.arguments, createdAt: request.createdAt ?? undefined, turnId: request.turnId } },
+            completedRequests: {},
+        } });
+        storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session } }));
+    };
+    questionSet.start([prepared]);
+    questionSet.syncOpen([prepared]);
+    questionSet.syncOpen([prepared, arrival]);
+
+    publishAway(prepared);
+    publishAway(arrival);
+    questionSet.syncOpen([]);
+    expect(questionSet.readState()).toMatchObject({ entries: [{ key: prepared.key, outcome: null }], arrivals: [arrival] });
+
+    publishReceipt(prepared);
+    questionSet.syncOpen([arrival]);
+    expect(questionSet.readState().entries).toMatchObject([{ outcome: 'replaced' }]);
+});
