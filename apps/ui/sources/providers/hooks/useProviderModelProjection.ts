@@ -197,10 +197,9 @@ export function useProviderModelProjection(query: Readonly<{
     const snapshot = React.useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
     const display = snapshot?.value ?? null;
     const data = snapshot?.kind === 'projection' ? snapshot.value : null;
-    const observeSavedSources = (input.mode === 'picker' || input.open !== undefined || query.includeSavedConnections === true)
-        && pickerAccess === null && Boolean(input.machineId) && !sourceConnectionId
-        && input.mode !== 'management' && !input.teamCredentialResources && !input.connectedAccountSourcePurpose
-        && (input.connectedServices === undefined || combinedProjectionRequested);
+    const observePickerSources = (input.mode === 'picker' || input.open !== undefined || query.includeSavedConnections === true)
+        && (pickerAccess === null || fullGuestPicker) && Boolean(input.machineId) && !sourceConnectionId
+        && input.mode !== 'management' && !input.teamCredentialResources && !input.connectedAccountSourcePurpose;
 
 
     useProviderModelQueryRetention(scopeEnabled ? binding?.scope ?? null : null, binding?.credentialKey ?? null, scopeKey);
@@ -259,9 +258,9 @@ export function useProviderModelProjection(query: Readonly<{
             ? { ...current, loading: true }
             : { scopeKey, accountLifetime, error: null, loading: true });
         const publish = beginProviderModelProjectionRead(binding.scope, binding.credentialKey, scopeKey);
-        const onModelProjectionObserved = ({ connectionId, projection }: ProviderModelProjectionObservation) => {
+        const onModelProjectionObserved = ({ source, projection }: ProviderModelProjectionObservation) => {
             // The Machine read can outlive its first borrower. The snapshot owns credential retirement.
-            if (accountLifetime?.isCurrent() ?? true) publish(projection, connectionId);
+            if (accountLifetime?.isCurrent() ?? true) publish(projection, source);
         };
         try {
             const fullEncryptedGuestPicker = fullGuestPicker
@@ -283,7 +282,7 @@ export function useProviderModelProjection(query: Readonly<{
                     connectedServices: query.connectedServices ?? EMPTY_PICKER_CONNECTED_SERVICES,
                     ...(input.mode ? { mode: input.mode } : {}),
                     ...(connectedFavorites ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
-                }, { signal: controller.signal }).catch((caught: unknown) => {
+                }, { signal: controller.signal, ...(observePickerSources ? { onModelProjectionObserved } : {}) }).catch((caught: unknown) => {
                     if (isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) return null;
                     return { status: 'error' as const, error: providerErrorFromRpcFailure(caught, { machineId: accountModelsMachineId }) };
                 })
@@ -306,7 +305,7 @@ export function useProviderModelProjection(query: Readonly<{
                 ...(requestedFavorites ? { favoriteSelections: [...requestedFavorites] } : {}),
                 ...(connectedFavorites && !fullEncryptedGuestPicker ? { favoriteConnectedAccountModels: [...connectedFavorites] } : {}),
                 ...(input.teamCredentialResources ? { teamCredentialResources: [...input.teamCredentialResources] } : {}),
-            }, { signal: controller.signal, ...(observeSavedSources ? { onModelProjectionObserved } : {}) }).catch((caught: unknown) => {
+            }, { signal: controller.signal, ...(observePickerSources && !fullEncryptedGuestPicker ? { onModelProjectionObserved } : {}) }).catch((caught: unknown) => {
                 if (!managedSourcesRead || isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) throw caught;
                 return { status: 'error' as const, error: providerErrorFromRpcFailure(caught, {
                     ...(input.machineId ? { machineId: input.machineId } : {}),
@@ -318,6 +317,8 @@ export function useProviderModelProjection(query: Readonly<{
                 ? {
                     ...(saved.status === 'success' ? saved : { status: 'success' as const, agentTargetKey: input.agentTargetKey }),
                     groups: [...savedGroups, ...(managed?.status === 'success' ? managed.groups : [])],
+                    refreshFailures: [...(saved.status === 'success' ? saved.refreshFailures ?? [] : []),
+                        ...(managed?.status === 'success' ? managed.refreshFailures ?? [] : [])],
                     combinedProjection: {
                         savedConnections: saved.status === 'error' ? saved : { status: 'success', groupCount: savedGroups.length },
                         managedSources: managed?.status === 'error' ? managed : { status: 'success' },
@@ -387,7 +388,7 @@ export function useProviderModelProjection(query: Readonly<{
         input.mode,
         input.serverId,
         observeSavedCatalogs,
-        observeSavedSources,
+        observePickerSources,
         scopeKey,
         effectiveSelectionKey,
     ]);

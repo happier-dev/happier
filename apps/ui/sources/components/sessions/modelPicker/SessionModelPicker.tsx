@@ -165,8 +165,10 @@ function splitCombinedProjectionGroups(
     groups: readonly SessionModelProjectionGroup[],
     combinedProjection: DaemonProviderCombinedModelProjectionV1 | undefined,
 ) {
-    // While the combined read is pending, only completed saved sources supply rows.
-    if (!combinedProjection) return { savedGroups: groups, managedGroups: EMPTY_PROJECTION_GROUPS };
+    if (!combinedProjection) return {
+        savedGroups: groups.filter(group => !group.connectedAccountTarget),
+        managedGroups: groups.filter(group => group.connectedAccountTarget),
+    };
     const savedGroupCount = combinedProjection.savedConnections.status === 'success'
         ? combinedProjection.savedConnections.groupCount
         : 0;
@@ -339,7 +341,7 @@ function SessionAccountModelPicker({ picker, connectedServices, sourceBrowse }: 
     if (picker.combinedProjectionRequested) {
         const managedSources = picker.combinedProjection?.managedSources;
         return <SessionAccountModelPickerContent picker={picker}
-            accountGroups={managedSources?.status === 'success' ? combinedGroups.managedGroups : EMPTY_PROJECTION_GROUPS}
+            accountGroups={combinedGroups.managedGroups}
             accountStatus={managedSources?.status ?? (picker.projectionError ? 'error' : 'pending')}
             accountError={managedSources?.status === 'error' ? managedSources.error : null} />;
     }
@@ -354,7 +356,7 @@ function SessionAccountModelPickerSourceRead({ picker, accountSources, sourceBro
 }>) {
     const projection = useProviderModelProjection({ enabled: accountSources !== null,
         machineId: sourceBrowse.machineId, serverId: sourceBrowse.serverId,
-        agentTargetKey: picker.agentTargetKey, ...(accountSources ? { connectedServices: accountSources } : {}),
+        agentTargetKey: picker.agentTargetKey, mode: 'picker', connectedServices: accountSources,
         ...(picker.selected && !('source' in picker.selected) ? { currentSelection: picker.selected } : {}) });
     if (projection.status === 'disabled') return <SessionModelPickerContent {...picker} />;
     return <SessionAccountModelPickerContent picker={picker}

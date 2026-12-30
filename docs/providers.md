@@ -4890,8 +4890,10 @@ Structured Run admission can use those observed models. An unlisted model return
 
 In 0.3 development, the open app model picker can ask the Machine for saved
 Provider connections and the selected Agent's managed sources in one
-projection. Each section retains its typed result. Rows from an available
-section stay selectable if the other section fails. A saved catalog revision
+projection. Each section retains its typed result. Saved connections, Connected
+Accounts, and pools can publish their selectable rows while other sources
+are still loading. A source failure keeps its typed reason and leaves rows
+from healthy sources selectable. A saved catalog revision
 from the Machine satisfies the initial Home arrival only when the revisions
 match. The closed launcher reads the exact saved source required by its
 selected model. Use matching 0.3 App and daemon builds for the combined

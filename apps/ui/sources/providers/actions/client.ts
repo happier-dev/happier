@@ -17,6 +17,7 @@ import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActio
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ProviderActionPendingApprovalError } from './ProviderActionPendingApprovalError';
@@ -26,9 +27,12 @@ export { providerErrorFromRpcFailure } from '@/providers/rpc/client';
 
 type IncumbentClient = typeof import('@/providers/rpc/client');
 type InvocationScope = Readonly<{ serverId: string | null; accountId?: string; signal?: AbortSignal; onDispatched?: () => void }>;
+type ModelProjection = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
+type ModelProjectionSource = Readonly<{ connectionId: string }>
+    | Readonly<{ connectedAccountTarget: NonNullable<ModelProjection['groups'][number]['connectedAccountTarget']> }>;
 export type ProviderModelProjectionObservation = Readonly<{
-    connectionId: string;
-    projection: Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
+    source: ModelProjectionSource;
+    projection: ModelProjection;
 }>;
 export type ProviderReadObservationOptions = Readonly<{
     onConnectionObserved?: (view: DaemonProviderConnectionViewV1) => void;
@@ -354,13 +358,22 @@ export const describeProviderModels = async (input: ProviderActionInput<'provide
             const parsed = DaemonProviderModelProjectionResponseV1Schema.safeParse(raw);
             if (!parsed.success || parsed.data.status !== 'success') return;
             const projection = parsed.data;
+            if (!('agentTargetKey' in request) || projection.agentTargetKey !== request.agentTargetKey) return;
+            const connectedAccountTarget = projection.groups[0]?.connectedAccountTarget
+                ?? projection.refreshFailures?.[0]?.error.connectedAccountTarget;
+            if (connectedAccountTarget) {
+                if (projection.hiddenSources?.length
+                    || projection.groups.some(group => !sameStrictJsonValue(group.connectedAccountTarget, connectedAccountTarget))
+                    || projection.refreshFailures?.some(failure => !sameStrictJsonValue(failure.error.connectedAccountTarget, connectedAccountTarget))) return;
+                onModelProjectionObserved({ source: { connectedAccountTarget }, projection });
+                return;
+            }
             const connectionId = projection.groups[0]?.connectionId ?? projection.hiddenSources?.[0]?.connectionId
                 ?? projection.refreshFailures?.[0]?.connectionId;
-            if (!connectionId || !('agentTargetKey' in request) || projection.agentTargetKey !== request.agentTargetKey
-                || projection.groups.some(group => group.connectionId !== connectionId)
+            if (!connectionId || projection.groups.some(group => group.connectedAccountTarget || group.connectionId !== connectionId)
                 || projection.hiddenSources?.some(source => source.connectionId !== connectionId)
-                || projection.refreshFailures?.some(failure => failure.connectionId !== connectionId)) return;
-            onModelProjectionObserved({ connectionId, projection });
+                || projection.refreshFailures?.some(failure => failure.error.connectedAccountTarget || failure.connectionId !== connectionId)) return;
+            onModelProjectionObserved({ source: { connectionId }, projection });
         } } : {}),
     }, approval);
     if (result.status === 'success') {

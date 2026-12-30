@@ -9,6 +9,7 @@ import { subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from 
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseToken } from '@/utils/auth/parseToken';
+import type { ProviderModelProjectionObservation } from '@/providers/actions/client';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
 import { ProviderCatalogReferences } from './providerCatalogReferences';
 import { reconcileProviderCatalog } from './providerCatalogReconciliation';
@@ -180,35 +181,37 @@ export function releaseProviderModelProjectionSnapshot(scope: ServerAccountScope
 /** Each caller revalidates through its own Action; only admitted successes enter the shared display snapshot. */
 export function beginProviderModelProjectionRead(scope: ServerAccountScope, credentialKey: string, queryKey: string) {
     const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
-    return (value: ModelProjection, observedConnectionId?: string) => {
-        if (!observedConnectionId) {
+    return (value: ModelProjection, source?: ProviderModelProjectionObservation['source']) => {
+        if (!source) {
             publish({ kind: 'projection', value });
             return;
         }
         const previous = getProviderModelProjectionSnapshot(scope, credentialKey, queryKey)?.value;
         const combined = previous?.combinedProjection;
-        const savedCount = combined
-            ? combined.savedConnections.status === 'success' ? combined.savedConnections.groupCount : 0
-            : previous?.groups.length ?? 0;
-        let groups = previous?.groups.slice(0, savedCount) ?? [];
+        const connectionId = 'connectionId' in source ? source.connectionId : undefined;
+        const matchesSource = (id: string | null | undefined, target: ModelProjection['groups'][number]['connectedAccountTarget']) =>
+            'connectedAccountTarget' in source ? sameStrictJsonValue(target, source.connectedAccountTarget) : !target && id === connectionId;
+        let groups: ModelProjection['groups'] = [...(previous?.groups ?? [])];
         // A failure can report its reason while cached rows stay visible until the inventory settles.
         if (value.groups.length > 0 || value.hiddenSources?.length) {
-            const index = groups.findIndex(group => group.connectionId === observedConnectionId);
-            const existing = groups.filter(group => group.connectionId === observedConnectionId);
+            const matchesGroup = (group: ModelProjection['groups'][number]) => matchesSource(group.connectionId, group.connectedAccountTarget);
+            const index = groups.findIndex(matchesGroup);
+            const existing = groups.filter(matchesGroup);
             const replacements = value.groups.map(group => existing.find(prior => sameStrictJsonValue(prior, group)) ?? group);
-            groups = groups.filter(group => group.connectionId !== observedConnectionId);
-            groups.splice(index < 0 ? groups.length : index, 0, ...replacements);
+            groups = groups.filter(group => !matchesGroup(group));
+            const firstManaged = connectionId ? groups.findIndex(group => group.connectedAccountTarget) : -1;
+            groups.splice(index >= 0 ? index : firstManaged >= 0 ? firstManaged : groups.length, 0, ...replacements);
         }
         publish({ kind: 'projection-observation', value: {
             ...value,
-            groups: [...groups, ...(previous?.groups.slice(savedCount) ?? [])],
-            ...(combined ? { combinedProjection: {
-                ...combined, savedConnections: { status: 'success', groupCount: groups.length },
-            } } : {}),
-            hiddenSources: [...(previous?.hiddenSources ?? []).filter(source => source.connectionId !== observedConnectionId),
+            groups,
+            ...(combined ? { combinedProjection: connectionId ? {
+                ...combined, savedConnections: { status: 'success', groupCount: groups.filter(group => !group.connectedAccountTarget).length },
+            } : combined } : {}),
+            hiddenSources: [...(previous?.hiddenSources ?? []).filter(hidden => hidden.connectionId !== connectionId),
                 ...(value.hiddenSources ?? [])],
-            refreshFailures: [...(previous?.refreshFailures ?? []).filter(failure => failure.connectionId !== observedConnectionId),
-                ...(value.refreshFailures ?? [])],
+            refreshFailures: [...(previous?.refreshFailures ?? []).filter(failure =>
+                !matchesSource(failure.connectionId, failure.error.connectedAccountTarget)), ...(value.refreshFailures ?? [])],
         } });
     };
 }
