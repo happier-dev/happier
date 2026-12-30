@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_INPUT_ACTION_ID, REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { readWorkflowActionOutputRefusalV1 } from './workflowActionOutputRefusalV1.js';
@@ -24,6 +24,27 @@ function publish(outcomes: readonly unknown[], verdict?: unknown, extra: object 
     ...extra,
   });
 }
+
+describe('a person interrupts shared input', () => {
+  it.each(['human_interrupted', 'user_canceled'] as const)('settles a Browser stop with its cause %s', errorCode => {
+    const result = {
+      v: 1, automationRequestId: 'click', status: 'canceled', errorCode, durationMs: 1,
+      adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: true,
+      navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 1,
+      resultSummary: { completion: 'uncertain' },
+    };
+    expect(readWorkflowActionOutputRefusalV1('browser.automation.click', result))
+      .toEqual({ code: errorCode, lifecycle: 'cancelled' });
+  });
+
+  it('settles partial Computer input with the cause beside the native receipt', () => {
+    expect(readWorkflowActionOutputRefusalV1(COMPUTER_INPUT_ACTION_ID, {
+      status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', code: 'text_partially_typed',
+      target: { kind: 'window', displayId: ':21', pid: 12, windowId: 31 }, sourceId: 'source',
+      inputResult: { status: 'verified', property: 'value_readback' },
+    })).toEqual({ code: 'human_interrupted', lifecycle: 'cancelled' });
+  });
+});
 
 describe('a SQL statement the database refused', () => {
   it('fails Explain with the engine diagnostic and lets a valid plan complete', () => {

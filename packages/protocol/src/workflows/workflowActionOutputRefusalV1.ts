@@ -1,6 +1,7 @@
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
+import { ComputerActionResultV1Schema } from '../computer/v1.js';
 import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetadata.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
@@ -97,6 +98,7 @@ export function readWorkflowActionOutputRefusalV1(
     const result = BrowserAutomationActionResultV1Schema.safeParse(output);
     if (result.success) {
       const { status, errorCode, check } = result.data;
+      if (status === 'canceled') return { code: errorCode ?? status, lifecycle: 'cancelled' };
       if (status === 'failed' || status === 'timed_out' || status === 'stale'
         || status === 'policy_denied' || status === 'unsupported') {
         return { code: errorCode ?? status };
@@ -105,6 +107,12 @@ export function readWorkflowActionOutputRefusalV1(
         && actionId === BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 && check?.met === false) {
         return { code: WORKFLOW_BROWSER_CHECK_NOT_MET };
       }
+    }
+  }
+  if (actionId === COMPUTER_INPUT_ACTION_ID) {
+    const result = ComputerActionResultV1Schema.safeParse(output);
+    if (result.success && result.data.status === 'interrupted' && result.data.interruptionCause) {
+      return { code: result.data.interruptionCause, lifecycle: 'cancelled' };
     }
   }
   if (isWorkflowExecutionRunStartAndWaitV1(actionId, input)) {

@@ -209,7 +209,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
         options.onStatusChange?.();
       }
     },
-    async takeOver(reason = 'user_canceled') {
+    async takeOver(reason = 'human_interrupted') {
       const statusChanged = !humanHeld || Boolean(active && !active.abort.signal.aborted);
       if (!humanHeld) controlEpoch += 1;
       humanHeld = true;

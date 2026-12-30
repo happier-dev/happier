@@ -138,7 +138,11 @@ describe('native primary-display and macOS contract', () => {
           expect(pieces).toHaveLength(1);
           expect(pieces[0]).toBe(expected.slice(0, offset));
           expect(offset).toBeLessThan(expected.length);
-          expect(outcome).toMatchObject({ status: 'interrupted', completion: 'known', code: 'text_partially_typed' });
+          expect(outcome).toMatchObject({ status: 'interrupted', completion: 'known', code: 'text_partially_typed',
+            inputResult: { status: 'dispatched' },
+          });
+          if (mode === 'stop') expect(outcome).toMatchObject({ interruptionCause: 'user_canceled' });
+          if (mode === 'take control') expect(outcome).toMatchObject({ interruptionCause: 'human_interrupted' });
         }
       } finally { release.resolve(); await source.close(); await driver.close(); }
     },

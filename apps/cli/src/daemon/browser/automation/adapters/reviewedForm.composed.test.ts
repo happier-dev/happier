@@ -977,6 +977,43 @@ describe('reviewed submit on a managed page', () => {
     expect(JSON.stringify(page.timeline)).not.toContain('nora');
   });
 
+  it('reports takeover beside a reviewed send already accepted by the page', async () => {
+    const sent: string[] = [];
+    let takeControl = () => {};
+    const { page } = await draftPage(() => {
+      sent.push(document.querySelector<HTMLInputElement>('#to')!.value);
+      document.body.innerHTML = '<p role="status">Message sent</p>';
+      takeControl();
+    });
+    document.querySelector<HTMLInputElement>('#to')!.value = 'nora@example.test';
+    const view = { browserSessionId: page.browserSessionId, viewId: page.viewId };
+    const service = createBrowserAutomationDaemonService({ adapter: page.adapter });
+    let takeover: ReturnType<typeof service.recordHumanInput> | undefined;
+    takeControl = () => { takeover = service.recordHumanInput({ ...view, authority: 'present_user' }); };
+    const request = { v: 1, ...view, requestedBy: 'agent', requesterRef: { kind: 'account', id: 'requester' },
+      navigationGeneration: page.readGeneration(), timeoutMs: 2000 } as const;
+    try {
+      const review = await service.execute({
+        ...request, automationRequestId: 'review', actionKind: 'queryElements', payload: { locator: '#send', form: true },
+      });
+      if (review.interactionResult?.kind !== 'form') throw new Error('Expected the page to read its form');
+      const result = await service.execute({
+        ...request, automationRequestId: 'send', actionKind: 'click',
+        payload: { reviewedClick: { locator: '#send', form: review.interactionResult.form, formReviewId: review.resultSummary.formReviewId } },
+      });
+      expect(result).toMatchObject({
+        status: 'succeeded',
+        interactionResult: { kind: 'submission', outcome: 'accepted', messages: ['Message sent'] },
+      });
+      expect(result.resultSummary).toMatchObject({ interruptionCause: 'human_interrupted' });
+      expect(service.getTimeline(view).entries.at(-1)).toMatchObject({
+        status: 'succeeded', resultSummary: { interruptionCause: 'human_interrupted' },
+      });
+      expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
+      expect(sent).toEqual(['nora@example.test']);
+    } finally { service.dispose(); }
+  });
+
   it('never calls a send accepted while the page still holds the draft or asks to sign in', async () => {
     let respond: () => void = () => {};
     const { execute, read, send } = await draftPage(() => respond());

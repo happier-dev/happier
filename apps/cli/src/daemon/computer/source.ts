@@ -200,11 +200,13 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     if (!outcome.ok) return { ...identity, status: 'failed', code: outcome.errorCode };
     const presentation = targetLabel ? { targetLabel } : {};
     const settlement = outcome.value;
+    const interruption = outcome.reason === 'human_interrupted' || outcome.reason === 'user_canceled'
+      ? { interruptionCause: outcome.reason } : {};
     if (outcome.interrupted && settlement.status !== 'interrupted') return {
-      ...identity, ...presentation, status: 'interrupted', completion: outcome.completion, inputResult: settlement,
+      ...identity, ...presentation, ...interruption, status: 'interrupted', completion: outcome.completion, inputResult: settlement,
       ...(settlement.status === 'failed' ? { code: settlement.code } : {}),
     };
-    return { ...identity, ...presentation, ...settlement };
+    return { ...identity, ...presentation, ...settlement, ...interruption };
   }
 
   const adapter: MachineLiveStreamCaptureAdapter = {

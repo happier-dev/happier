@@ -17278,10 +17278,18 @@ Unreleased 0.3 Computer interrupted input results may carry optional `code`
 and `inputResult`. The latter is `null` if no native step started, or a
 `dispatched`, `verified`, or `failed` receipt for the settled native step.
 In a stopped group, the receipt describes the last settled step. Unknown
-delivery omits the receipt. Older results that omit it remain readable.
-The result, its target identity and the nested receipt remain closed. Matching
-Protocol, daemon, and UI source reload together because earlier strict
-development readers reject the added field. Takeover still stops the group.
+delivery omits the receipt. The Computer Action result also carries the optional
+`interruptionCause` when its control owner observed a takeover (`human_interrupted`)
+or caller cancellation (`user_canceled`). It travels beside `completion`, `code`
+and `inputResult`. Browser automation continues to report cancellation through
+`errorCode` and the timeline's `reasonCode`, with completion in `resultSummary`.
+A Browser submission that has already settled keeps its result and carries the
+cause in `resultSummary.interruptionCause`.
+
+The Computer result, its target identity and the nested receipt remain closed.
+Current readers accept older results with the optional fields absent. Reload
+matching Protocol, daemon and App or CLI code together because earlier strict
+development readers reject the enriched result.
 The inspected `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no Computer protocol or daemon
 counterpart at these paths.

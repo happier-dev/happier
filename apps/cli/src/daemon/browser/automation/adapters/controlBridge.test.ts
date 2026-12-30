@@ -1659,7 +1659,8 @@ describe('control adapter automation transport bridge', () => {
     expect(service.getStatus(view).activeAutomationRequestId).toBe('cancel_input');
     release();
     expect(await cancel).toMatchObject({ outcome: 'canceled', completion: 'stopped' });
-    expect(await pending).toMatchObject({ status: 'canceled', resultSummary: { completion: 'stopped' } });
+    expect(await pending).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', resultSummary: { completion: 'stopped' } });
+    expect(service.getTimeline(view).entries.at(-1)).toMatchObject({ status: 'canceled', reasonCode: 'user_canceled' });
     const effectsAtAck = calls.length;
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(calls).toHaveLength(effectsAtAck);
@@ -1689,18 +1690,31 @@ describe('control adapter automation transport bridge', () => {
     expect(result).toMatchObject({ status: 'canceled', interruptionCompletion: 'stopped' });
     expect(calls.some((call) => call.method === 'Input.insertText')).toBe(false);
   });
-  it('reports uncertain interruption when Chromium cannot confirm held-input release', async () => {
-    const controller = new AbortController();
-    const { surface } = fakeContextCapture((method, params) => {
+  it('reports takeover with uncertain completion when Chromium cannot confirm held-input release', async () => {
+    const pressed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { surface, calls } = fakeContextCapture((method, params) => {
       if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 10, y: 10 });
-      if (params?.type === 'mousePressed') controller.abort('user_canceled');
+      if (params?.type === 'mousePressed') {
+        pressed.resolve();
+        return release.promise;
+      }
       if (params?.type === 'mouseReleased') throw new Error('CDP disconnected');
       return {};
     });
-    const adapter = createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }) });
-    expect(await adapter.execute({ v: 1, ...view, automationRequestId: 'uncertain', actionKind: 'click', navigationGeneration: 0, timeoutMs: 5000,
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    const pending = service.execute({ v: 1, ...view, automationRequestId: 'uncertain', actionKind: 'click', navigationGeneration: 0, timeoutMs: 5000,
       requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent_1' }, payload: { selector: '#go' },
-    }, { signal: controller.signal })).toMatchObject({ status: 'canceled', interruptionCompletion: 'uncertain' });
+    });
+    await pressed.promise;
+    const takeover = service.recordHumanInput({ ...view, authority: 'present_user' });
+    release.resolve();
+    expect(await pending).toMatchObject({ status: 'canceled', errorCode: 'human_interrupted', resultSummary: { completion: 'uncertain' } });
+    expect(await takeover).toEqual({ ok: true, completion: 'uncertain' });
+    expect(calls.at(-1)?.params?.type).toBe('mouseReleased');
+    expect(service.getTimeline(view).entries.at(-1)).toMatchObject({ status: 'canceled', reasonCode: 'human_interrupted' });
   });
   it('requires explicit hand back and a fresh observation before agent input resumes', async () => {
     const { surface } = fakeContextCapture((method, params) => method === 'Runtime.evaluate'

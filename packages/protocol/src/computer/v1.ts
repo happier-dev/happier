@@ -234,7 +234,10 @@ export const ComputerActionResultV1Schema = lazyZodSchema(() => z.discriminatedU
   z.extend(DispatchedInputResultSchema, InputPresentationShape),
   z.extend(VerifiedInputResultSchema, InputPresentationShape),
   z.extend(FailedInputResultSchema, InputPresentationShape),
-  z.extend(InterruptedInputResultSchema, InputPresentationShape),
+  z.extend(InterruptedInputResultSchema, {
+    ...InputPresentationShape,
+    interruptionCause: z.optional(z.enum(['human_interrupted', 'user_canceled'])),
+  }),
 ]));
 export type ComputerActionResultV1 = z.infer<typeof ComputerActionResultV1Schema>;
 

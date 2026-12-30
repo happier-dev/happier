@@ -456,11 +456,18 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       if (execution.interrupted) {
         const controlEpochAfter = owners.getControlEpoch(request);
         if (outcome.result.interactionResult?.kind === 'submission') {
-          record({ ...outcome.timelineEntry, controlEpochAfter }, outcome.result, outcome.protectedOperand);
-          return { ...outcome.result, controlEpochAfter };
+          const interruptionCause = execution.reason === 'human_interrupted' || execution.reason === 'user_canceled'
+            ? execution.reason : undefined;
+          const result = { ...outcome.result, controlEpochAfter,
+            ...(interruptionCause ? { resultSummary: { ...outcome.result.resultSummary, interruptionCause } } : {}),
+          };
+          record({ ...outcome.timelineEntry, controlEpochAfter,
+            ...(interruptionCause ? { resultSummary: { ...outcome.timelineEntry.resultSummary, interruptionCause } } : {}),
+          }, result, outcome.protectedOperand);
+          return result;
         }
         const cancelReason = execution.reason === 'view_closed' || execution.reason === 'owner_disconnected'
-          || (execution.reason === 'human_interrupted' && completion === 'stopped')
+          || execution.reason === 'human_interrupted'
           ? execution.reason : 'user_canceled';
         const result = BrowserAutomationActionResultV1Schema.parse({ ...outcome.result,
           status: 'canceled', errorCode: cancelReason, controlEpochAfter,
@@ -489,10 +496,13 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     }
   }
 
-  async function recordHumanInput(cancelInput: BrowserAutomationViewRef & BrowserControllerAuthority & Readonly<{ viewerId?: string }>): Promise<BrowserAutomationCancelResult> {
+  async function interruptForControl(
+    cancelInput: BrowserAutomationViewRef & BrowserControllerAuthority & Readonly<{ viewerId?: string }>,
+    reason: 'human_interrupted' | 'user_canceled',
+  ): Promise<BrowserAutomationCancelResult> {
     const runtime = runtimeFor(cancelInput);
     const activeRequesterRef = runtime.activeRequesterRef;
-    const interruption = runtime.inputControl.takeOver(cancelInput.authority === 'present_user' ? 'human_interrupted' : 'user_canceled');
+    const interruption = runtime.inputControl.takeOver(reason);
     // The screen that asks gets control, also from another person's screen. That screen's held
     // pointer is let go, and its later input is refused until it asks in turn.
     const replacesViewer = cancelInput.viewerId !== undefined && runtime.humanViewers.has(cancelInput.viewerId)
@@ -605,7 +615,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         const value = await runtime.inputControl.drainWhile(dispatch);
         return { ok: true, value, interrupted: false, completion: classifyBrowserCommandCompletion(value) };
       }
-      if (authority === 'present_user') await recordHumanInput({ ...view, authority });
+      if (authority === 'present_user') await interruptForControl({ ...view, authority },
+        view.kind === 'stop' ? 'user_canceled' : 'human_interrupted');
       const navigationGeneration = input.adapter.getNavigationGeneration?.(view) ?? 0;
       runtime.navigationGeneration = navigationGeneration;
       try {
@@ -624,8 +635,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         });
       } finally { emitController(view); }
     },
-    cancelActive: recordHumanInput,
-    recordHumanInput,
+    cancelActive: view => interruptForControl(view, 'user_canceled'),
+    recordHumanInput: view => interruptForControl(view, view.authority === 'present_user' ? 'human_interrupted' : 'user_canceled'),
     claimViewerInput(view) {
       const runtime = runtimeFor(view);
       if (view.controlEpoch !== undefined && view.controlEpoch !== runtime.inputControl.getStatus().controlEpoch) {
@@ -673,7 +684,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       // Retire the viewer before draining, so no new held input can overtake its release.
       const viewerId = runtime.humanViewerId;
       runtime.humanViewerId = null;
-      if (!await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver()) || !runtime.inputControl.handBack()) {
+      if (!await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver('user_canceled')) || !runtime.inputControl.handBack()) {
         // Still the same person's, unless another viewer took over meanwhile or this one left.
         if (viewerId !== null && runtime.humanViewers.has(viewerId)) runtime.humanViewerId ??= viewerId;
         return { ok: false };

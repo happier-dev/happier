@@ -533,7 +533,7 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       const clicking = source.input(capture.captureId, { kind: 'click', x: 30, y: 15 }, 'agent');
       const takeover = source.interrupt();
       expect(ComputerActionResultV1Schema.parse(await clicking)).toMatchObject({
-        status: 'interrupted', completion: 'known', inputResult: null,
+        status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', inputResult: null,
       });
       await takeover;
       expect(native.tools.filter(tool => tool.name === 'click')).toHaveLength(0);
@@ -569,7 +569,7 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       takeover = source.interrupt();
       release.resolve(undefined);
       const result = ComputerActionResultV1Schema.parse(await clicking);
-      expect(result).toMatchObject({ status: 'interrupted', completion: 'known', inputResult: expected });
+      expect(result).toMatchObject({ status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', inputResult: expected });
       if (expected.status === 'failed') expect(result).toMatchObject({ code: expected.code });
       await takeover;
       expect(await source.input(capture.captureId, operation, 'agent')).toMatchObject({ status: 'failed', code: 'human_interrupted' });
@@ -602,7 +602,7 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       const takeover = source.interrupt();
       release.resolve(undefined);
       expect(ComputerActionResultV1Schema.parse(await typing)).toMatchObject({
-        status: 'interrupted', completion: 'known', code: 'text_partially_typed',
+        status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', code: 'text_partially_typed',
         inputResult: { status: 'verified', property: 'value_readback' },
       });
       await takeover;
