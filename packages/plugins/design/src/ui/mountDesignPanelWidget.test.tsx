@@ -35,7 +35,7 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automatio
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { designPanelRegenerationInput, designPanelStartAction } from '../actions/designPanelActions.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
@@ -5152,9 +5152,9 @@ describe('Design Panel journeys from the mounted card', () => {
         await runSessionInputHandoffV1(sent, { async send({ input }) {
             const resolved = (await native.resolveAttachment(input.attachments![0]!)).attachments[0];
             if (!resolved || resolved.status !== 'ready' || !resolved.context) throw new Error('The receiving Agent did not get the Explore badge');
-            const { keep, request, ...badge } = JSON.parse(resolved.context);
-            // Without it an Agent took the badge for a note and edited the project's files.
-            expect(request).toContain('happier.design/actions/panel/start');
+            const { keep, ...badge } = JSON.parse(resolved.context);
+            // Without explicit guidance an Agent took the badge for a note and edited the project's files.
+            expect(resolved.instruction).toContain(designActionName(DESIGN_ACTION_IDS.panelStart));
             const exploration = DesignExploreAttachmentValueSchema.parse(badge);
             expect(exploration.parts).toMatchObject(takeParts ? [{ ...destination, nodeId: 'card' }, { ...other, nodeId: 'copy' }] : []);
             // The dispatch receipt provides the Action input so the Agent doesn't have to reconstruct its pins.

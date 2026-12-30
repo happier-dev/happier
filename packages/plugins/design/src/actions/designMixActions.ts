@@ -26,7 +26,7 @@ import { conflict, defineDesignAccountAction, designActionJsonSchema, designArti
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save, saveDesignPackageContent } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { designLivePageRoundAttachment, designLivePageRoundInstruction, designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
-import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
+import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_EXPLORE_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 import { DESIGN_BUILD_FOLLOWUP_INSTRUCTION, DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
 import { MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
 import { sendSavedDesignBuildHandoff } from './sendSavedDesignBuildHandoff.js';
@@ -151,7 +151,12 @@ export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
 });
 
 function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>) {
-    if ('intent' in value && value.intent === 'explore') return { context: designExploreDispatchContext(value) };
+    if ('intent' in value && value.intent === DESIGN_EXPLORE_INTENT) return {
+        context: designExploreDispatchContext(value),
+        instruction: `Draw new designs side by side with ${designActionName(ids.panelStart)} in this Session. `
+            + 'Pass sessionId, mode, previous and any keep from the reference, and the exact message as note, even if it is empty. '
+            + 'Leave project files as they are.',
+    };
     if ('intent' in value && value.intent === 'draw_another_page_round') return { context: value, instruction: designLivePageRoundInstruction };
     if ('savedBuild' in value) return {
         context: value,

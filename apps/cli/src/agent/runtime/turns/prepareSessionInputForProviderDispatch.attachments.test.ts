@@ -3,9 +3,10 @@ import { HappierStructuredInputV1Schema } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
-import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DESIGN_ACTION_IDS, DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID, designActionName } from '@happier-dev/plugins-design/action-ids';
 
-import { createDesignMixFixture } from '../../../../../../packages/plugins/design/testkit/designMixFixture';
+import { DesignExploreAttachmentValueSchema } from '../../../../../../packages/plugins/design/src/artifacts/designExplore';
+import { createDesignMixFixture, pinned } from '../../../../../../packages/plugins/design/testkit/designMixFixture';
 import {
   prepareSessionInputForProviderDispatch,
   readStructuredInputPreparationFailure,
@@ -300,6 +301,55 @@ describe('Build instructions at provider dispatch', () => {
       expect(outsideData.match(/How to do this work, from Happier:/g)).toHaveLength(1);
       expect(outsideData).toContain(`automaticFixRounds: ${limit}`);
       expect(outsideData.match(new RegExp(`automaticFixRounds: ${limit}`, 'g'))).toHaveLength(1);
+    } finally { await design.dispose(); }
+  });
+});
+
+describe('Explore instructions at provider dispatch', () => {
+  it.each(['', 'Put dates on the left.\nKeep the rest.'])('starts a new panel from Explore with message %j', async text => {
+    const design = await createDesignMixFixture();
+    try {
+      const previous = { runId: '5d9ec1f4-6a57-4a6e-9a43-2f3b2f6d1d10', round: 1 };
+      const part = { ...pinned('destination'), nodeId: 'headline', name: 'Header', designName: 'Earlier design' };
+      const value = DesignExploreAttachmentValueSchema.parse({ intent: 'explore', mode: 'approaches', previous, parts: text ? [part] : [] });
+      const presentation = { label: 'Explore', typeLabel: 'Design' };
+      const key = 'explore-selection';
+      const prepared = await prepareSessionInputForProviderDispatch({
+        prompt: { text, localId: 'input-1', structuredInput: HappierStructuredInputV1Schema.parse({
+          v: 1, composerAttachments: [{
+            v: 1, instanceId: 'selection', key,
+            attachment: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_MIX_ATTACHMENT_ID },
+            presentation, value,
+          }],
+        }) },
+        transformedUserText: text,
+        signal: new AbortController().signal,
+        localId: 'input-1',
+        providerNativeCommand: false,
+        services: {
+          sessionId: 'session-1',
+          resolveComposerAttachmentForDispatch: ({ request }) => design.resolveAttachment({
+            attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID,
+            value: { key, presentation, value: request.attachments[0]!.value },
+          }),
+          readAutomaticFixRounds: async () => { throw new Error('Explore requested the Build repair setting'); },
+        },
+      });
+      const [beforeData, rest] = prepared.requiredPrompt.split('<happier_references v="1">');
+      const [data, afterData] = rest!.split('</happier_references>');
+      const outsideData = beforeData! + afterData;
+      const start = designActionName(DESIGN_ACTION_IDS.panelStart);
+      expect(outsideData).toContain(start);
+      expect(data).not.toContain(start);
+      expect(data).toContain(previous.runId);
+      expect(data).toContain('approaches');
+      expect(outsideData).toContain('note');
+      expect(outsideData).not.toContain('automaticFixRounds:');
+      if (text) {
+        expect(outsideData).toContain(text);
+        expect(data).toContain(part.nodeId);
+        expect(data).toContain('keep');
+      }
     } finally { await design.dispose(); }
   });
 });

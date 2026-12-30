@@ -1,4 +1,4 @@
-import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DESIGN_EXPLORE_INTENT, DESIGN_MIX_ATTACHMENT_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { AutomaticFixRoundsDecision } from '@/api/session/sessionClient';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -102,13 +102,19 @@ async function attachAutomaticFixRounds(
   readDecision: SessionInputDispatchServices['readAutomaticFixRounds'],
 ): Promise<ComposerAttachmentResolveResultV1> {
   if (buildQualifiedPluginContributionKey(input.attachment) !== designMixAttachmentKey) return result;
-  if (!result.attachments.some(attachment => attachment.status === 'ready' && attachment.instruction)) return result;
+  const exploreInstanceIds = new Set(input.request.attachments
+    .filter(({ value }) => value !== null && typeof value === 'object' && 'intent' in value && value.intent === DESIGN_EXPLORE_INTENT)
+    .map(({ instanceId }) => instanceId));
+  type ResolvedAttachment = ComposerAttachmentResolveResultV1['attachments'][number];
+  const needsRepairSetting = (attachment: ResolvedAttachment): attachment is Extract<ResolvedAttachment, { status: 'ready' }> =>
+    attachment.status === 'ready' && !!attachment.instruction && !exploreInstanceIds.has(attachment.instanceId);
+  if (!result.attachments.some(needsRepairSetting)) return result;
 
   const decision = await readDecision?.();
   const limit = decision?.status === 'available' ? decision.value.maxRounds ?? 'no limit' : "couldn't be read";
   return {
     attachments: result.attachments.map(attachment =>
-      attachment.status === 'ready' && attachment.instruction
+      needsRepairSetting(attachment)
         ? { ...attachment, instruction: `${attachment.instruction}\n\nautomaticFixRounds: ${limit}` }
         : attachment),
   };
