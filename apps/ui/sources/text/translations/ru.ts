@@ -13020,6 +13020,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             viewer: fileViewerTranslations.ru.viewer,
             kind: fileViewerTranslations.ru.kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} записывает этот файл`,
+            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} изменяет «${place}»`,
             revealInFiles: "Показать в файлах",
             openChanges: "Открыть изменения",
     searchPlaceholder: "Поиск файлов...",

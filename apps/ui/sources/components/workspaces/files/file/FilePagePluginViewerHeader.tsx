@@ -33,6 +33,7 @@ export function FilePagePluginViewerHeader(
     sessionId?: string | null;
     workspaceRefId?: string | null;
     targetKind?: 'session' | 'project';
+    activityFact?: React.ReactNode;
     /** Text files: leave the viewer for the built-in editor. */
     onEdit?: () => void;
     onRevealInFilesTree?: (path: string) => void;
@@ -116,6 +117,7 @@ export function FilePagePluginViewerHeader(
       fileName={fileName}
       filePath={props.filePath}
       onOpenFolder={props.onRevealInFilesTree}
+      activityFact={props.activityFact}
       summaryFacts={
         typeof props.sizeBytes === 'number'
           ? [formatFilePageBytes(props.sizeBytes)]

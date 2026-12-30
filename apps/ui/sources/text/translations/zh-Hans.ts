@@ -12822,6 +12822,7 @@ export const zhHans: TranslationStructure = {
             viewer: fileViewerTranslations['zh-Hans'].viewer,
             kind: fileViewerTranslations['zh-Hans'].kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} 正在写入此文件`,
+            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} 正在更改「${place}」`,
             revealInFiles: "在文件中显示",
             openChanges: "打开更改",
     searchPlaceholder: "搜索文件...",

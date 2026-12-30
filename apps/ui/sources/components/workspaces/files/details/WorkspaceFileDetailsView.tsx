@@ -1,3 +1,4 @@
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/action-ids';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '@/components/ui/code/editor/codeEditorTypes';
 import { FILE_PREVIEW_MAX_BYTES } from '@/components/ui/media/imagePreviewCache';
@@ -10,6 +11,7 @@ import { Platform, ScrollView, View } from 'react-native';
 
 import { buildFilePageMenuActions, FilePageHeader, FilePageToolbar, useRetainedMenuActions } from '@/components/workspaces/files/file/FilePageHeader';
 import { FilePagePluginViewerHeader } from '@/components/workspaces/files/file/FilePagePluginViewerHeader';
+import { OfficeFileActivity } from '@/components/workspaces/files/file/OfficeFileActivity';
 import { resolveFilePageEditControl } from '@/components/workspaces/files/file/filePageModel';
 import { FileCodeSkeleton, FilePartialFooter, FileReadingLine, FileTooLargeState, formatFilePageBytes } from '@/components/workspaces/files/file/FilePageStates';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
@@ -363,7 +365,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
     canSelect: boolean;
     selectCandidate: (candidateId: string, details: DetailsSurfaceRenderInputV1) => Promise<void>;
     localizePluginText: PluginLocalizedTextResolver;
-    header?: (context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>) => React.ReactNode;
+    renderFrame: (context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>, selected: WorkspaceFileViewerMatch, body: React.ReactNode) => React.ReactNode;
 }>): boolean {
     const replaceTab = input.currentDetails.callbacks.replaceTab;
     if (!replaceTab) return false;
@@ -395,7 +397,7 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
             details: context.details,
             localizePluginText: input.localizePluginText,
         }),
-        ...(input.header ? { header: input.header } : {}),
+        renderFrame: (context, body) => input.renderFrame(context, input.selected, body),
         unavailableFallback: (fallback) => {
             fallback.details.callbacks.replaceTab?.(
                 fallback.details.tab.key,
@@ -525,8 +527,13 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     const textContent = stat?.status === 'ready' && stat.contentClass === 'text';
     const sizeBytes = stat?.status === 'ready' ? stat.sizeBytes : null;
     const { requestEdit, onRevealInFilesTree, filePath, fileRootPath } = props;
-    const header = React.useCallback((context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>) => (scope ? (
-        <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
+    const renderFrame = React.useCallback((context: Readonly<{ details: DetailsSurfaceRenderInputV1 }>,
+        selected: WorkspaceFileViewerMatch, body: React.ReactNode) => {
+        if (!scope) return body;
+        const office = selected.identity.pluginId === OFFICE_ACTION_REFS.inspect.pluginId;
+        const renderHeader = (activityFact?: React.ReactNode) => (
+            <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath} sizeBytes={sizeBytes}
+            activityFact={activityFact}
             sessionId={props.sessionId} workspaceRefId={props.workspaceRefId} targetKind={host?.targetKind}
             onRevealInFilesTree={onRevealInFilesTree}
             readOpenedEdition={binding?.readOpenedEdition}
@@ -539,7 +546,11 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                 context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });
             } : undefined} />
-    ) : null), [binding, scope, filePath, fileRootPath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
+        );
+        return office && host?.targetKind === 'session' && props.sessionId
+            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath} renderHeader={renderHeader}>{body}</OfficeFileActivity>
+            : <>{renderHeader()}{body}</>;
+    }, [binding, scope, filePath, fileRootPath, sizeBytes, textContent, requestEdit, onRevealInFilesTree, originalBuiltinTab, originalBuiltinTabState,
         props.sessionId, props.workspaceRefId, host?.targetKind]);
 
     const selectCandidate = React.useCallback(async (
@@ -562,7 +573,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             } else if (choice.kind === 'plugin') {
                 if (!stageWorkspaceFilePluginViewer({ stage, host, binding: null, scope, filePath, selected: choice.candidate,
                     model: choiceModel, currentDetails, originalBuiltinTab, originalBuiltinTabState, canSelect: true,
-                    selectCandidate, localizePluginText, header })) onPathViewerUnavailable();
+                    selectCandidate, localizePluginText, renderFrame })) onPathViewerUnavailable();
             }
             return;
         }
@@ -628,7 +639,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             canSelect: true,
             selectCandidate,
             localizePluginText,
-            header,
+            renderFrame,
         });
     }, [
         accountScope,
@@ -636,7 +647,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         choiceModel,
         filePath,
         host,
-        header,
+        renderFrame,
         localizePluginText,
         originalBuiltinTab,
         originalBuiltinTabState,
@@ -676,11 +687,11 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             canSelect: pathSelected || settingsReady,
             selectCandidate,
             localizePluginText,
-            header,
+            renderFrame,
         });
         if (pathSelected && !staged) onPathViewerUnavailable();
     }, [
-        header,
+        renderFrame,
         binding,
         choiceModel,
         filePath,

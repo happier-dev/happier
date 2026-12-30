@@ -133,6 +133,7 @@ export type FilePageHeaderProps = Readonly<{
     providerFacts?: readonly DetailsTabHeaderMetaFact[] | null;
     /** Who last changed the file and when (the facts line's last fact). */
     attribution?: Readonly<{ agentName: string | null; requesterName: string | null; updatedAt: number | null }> | null;
+    activityFact?: React.ReactNode;
     /** The lifecycle-admitted current write replaces settled attribution, independently of Track. */
     writing?: Readonly<{ agentName: string; line: number | null }> | null;
     /** A file deleted on disk: who and when, then Restore, in the attribution's place (lab FV2d). */
@@ -433,7 +434,7 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
                 testID="file-details-header"
                 title={props.fileName ?? ''}
                 leading={props.fileName ? <FileIcon fileName={props.fileName} size={18} appearance="line" /> : undefined}
-                metaLeading={breadcrumb ?? undefined}
+                metaLeading={props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
                 meta={meta}
                 metaTrailing={attribution}
                 actions={bandControls}

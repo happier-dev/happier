@@ -10963,6 +10963,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             viewer: fileViewerTranslations['zh-Hant'].viewer,
             kind: fileViewerTranslations['zh-Hant'].kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} 正在寫入此檔案`,
+            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} 正在變更「${place}」`,
             revealInFiles: "在檔案中顯示",
             openChanges: "開啟變更",
         searchPlaceholder: '搜尋檔案...',

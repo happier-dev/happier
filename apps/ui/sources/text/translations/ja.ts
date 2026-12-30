@@ -13470,6 +13470,7 @@ localTailscale: {
             viewer: fileViewerTranslations.ja.viewer,
             kind: fileViewerTranslations.ja.kind,
             agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} がこのファイルに書き込んでいます`,
+            agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} が「${place}」を変更しています`,
             revealInFiles: "ファイルで表示",
             openChanges: "変更を開く",
     searchPlaceholder: "ファイルを検索...",

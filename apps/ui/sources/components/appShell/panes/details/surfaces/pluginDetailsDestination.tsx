@@ -162,10 +162,9 @@ export type PluginDetailsDestinationLaunch = Readonly<{
     /** Host-owned chooser model/factory; never a plugin-rendered chrome node. */
     viewerChoice?: (context: PluginDetailsDestinationRenderContext) => PluginDetailsViewerChoiceModel | null;
     /**
-     * Host-owned page header for the content the viewer shows (the File page's mode-less header: name,
-     * breadcrumb, facts, Edit, `⋯`); drawn above the chooser. Never a plugin-rendered node.
+     * Host-owned page chrome around the viewer and its chooser.
      */
-    header?: (context: PluginDetailsDestinationRenderContext) => React.ReactNode;
+    renderFrame?: (context: PluginDetailsDestinationRenderContext, body: React.ReactNode) => React.ReactNode;
     /**
      * Host-private recovery for a previously delivered opaque launch. It may
      * replace this tab with an incumbent built-in tab, but never receives a
@@ -279,7 +278,7 @@ export type PluginDetailsDestinationLaunchStageInput = Readonly<{
     input: PluginUiLaunchInputV1 | undefined;
     binding?: BoundPluginSurfaceBinding;
     viewerChoice?: (context: PluginDetailsDestinationRenderContext) => PluginDetailsViewerChoiceModel | null;
-    header?: (context: PluginDetailsDestinationRenderContext) => React.ReactNode;
+    renderFrame?: PluginDetailsDestinationLaunch['renderFrame'];
     unavailableFallback?: (fallback: PluginDetailsDestinationFallback) => void;
 }>;
 
@@ -363,7 +362,7 @@ export function stagePluginDetailsDestinationLaunch(input: Readonly<{
         input: parsedInput.data,
         ...(input.binding === undefined ? {} : { binding: input.binding }),
         ...(input.viewerChoice === undefined ? {} : { viewerChoice: input.viewerChoice }),
-        ...(input.header === undefined ? {} : { header: input.header }),
+        ...(input.renderFrame === undefined ? {} : { renderFrame: input.renderFrame }),
         ...(input.unavailableFallback === undefined ? {} : { unavailableFallback: input.unavailableFallback }),
     }));
     return staged ? Object.freeze({ resource, tabKey }) : null;
@@ -1254,19 +1253,25 @@ export function PluginDetailsViewerChoiceChrome(props: Readonly<{
 }
 
 function PluginDetailsDestinationSurfaceFrame(props: Readonly<{
-    header?: React.ReactNode;
+    renderFrame?: (body: React.ReactNode) => React.ReactNode;
     viewerChoice: PluginDetailsViewerChoiceModel | null;
     children: React.ReactNode;
 }>): React.ReactElement {
-    return (
-        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-            {props.header ?? null}
+    const body = (
+        <>
             {props.viewerChoice ? <PluginDetailsViewerChoiceChrome model={props.viewerChoice} /> : null}
             <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
                 {props.children}
             </View>
-        </View>
+        </>
     );
+    let frame: React.ReactNode = body;
+    try {
+        frame = props.renderFrame?.(body) ?? body;
+    } catch {
+        // The viewer body remains available if its optional host chrome fails.
+    }
+    return <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{frame}</View>;
 }
 
 function isCurrentDetailsDestinationLaunch(input: Readonly<{
@@ -1481,12 +1486,6 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     } catch {
         viewerChoice = null;
     }
-    let header: React.ReactNode = null;
-    try {
-        header = launch?.header?.(context) ?? null;
-    } catch {
-        header = null;
-    }
     // A Details tab is a plugin page beside the Session: its body takes the App page's column, so the plugin's
     // toolbars, sheets and editors stand on the page edge its header already keeps. As there, the plugin owns its
     // scrolling, so the body stops above a phone's floating tab bar.
@@ -1509,8 +1508,10 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
             </FloatingChromeClearedFrame>
         </PluginSurfaceFocusEligibilityProvider>
     );
-    return viewerChoice || header
-        ? <PluginDetailsDestinationSurfaceFrame header={header} viewerChoice={viewerChoice}>{placementHost}</PluginDetailsDestinationSurfaceFrame>
+    return viewerChoice || launch?.renderFrame
+        ? <PluginDetailsDestinationSurfaceFrame
+            renderFrame={launch?.renderFrame ? (body) => launch.renderFrame?.(context, body) : undefined}
+            viewerChoice={viewerChoice}>{placementHost}</PluginDetailsDestinationSurfaceFrame>
         : placementHost;
 }
 

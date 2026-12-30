@@ -14100,6 +14100,7 @@ const enFiles = {
   viewer: fileViewerTranslations.en.viewer,
   kind: fileViewerTranslations.en.kind,
   agentWritingThisFile: ({ agent }: { agent: string }) => `${agent} is writing this file`,
+  agentChangingOfficePlace: ({ agent, place }: { agent: string; place: string }) => `${agent} is changing ${place}`,
   revealInFiles: 'Reveal in Files',
   openChanges: 'Open Changes',
   searchPlaceholder: 'Search files...',
