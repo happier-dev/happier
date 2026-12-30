@@ -1,3 +1,5 @@
+import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
+import type { WorkflowGoalConditionV1 } from '../../workflows/workflowGoalConditionsV1.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
 import { SessionInitialAccessDraftV1Schema, hasSessionInitialAccessAudienceV1 } from '../../sessions/access/sessionInitialAccessDraftV1.js';
 import { SHARED_SAVED_SECRET_REF_V1_PREFIX } from '../../account/settings/savedSecretReferenceV1.js';
@@ -34,6 +36,21 @@ export function workflowChangesAccount(definition: unknown): boolean {
 /** A Goal whose conditions a later check measures with the Account's saved values, such as a Project script that gets one of its Saved Secrets. */
 export function goalChangesAccount(goal: unknown): boolean {
   return containsSavedSecret(readRecord(goal).conditions);
+}
+
+/** Compare saved-value sources at their existing condition IDs before accepting an edit. */
+export function readGoalConditionSavedValuesChangeV1(
+  previous: readonly WorkflowGoalConditionV1[] | undefined,
+  next: readonly WorkflowGoalConditionV1[] | undefined,
+): 'none' | 'retained' | 'introduced' {
+  let retained = false;
+  for (const condition of next ?? []) {
+    if (condition.kind !== 'measure' || !containsSavedSecret(condition.source)) continue;
+    if (!previous?.some(current => current.id === condition.id && current.kind === 'measure'
+      && sameStrictJsonValue(current.source, condition.source))) return 'introduced';
+    retained = true;
+  }
+  return retained ? 'retained' : 'none';
 }
 
 function containsSavedSecret(value: unknown): boolean {

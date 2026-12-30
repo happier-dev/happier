@@ -118,7 +118,7 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_GOAL_GET]: 'readTranscript',
   [SESSION_RPC_METHODS.SESSION_GOAL_SET]: { authority: 'submitAgentInput', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT]: { authority: 'submitAgentInput', startsAgentWork: true },
-  [SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]: { authority: 'submitAgentInput', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]: { authority: 'submitAgentInput', startsAgentWork: true, forwardSessionOwner: true },
   [SESSION_RPC_METHODS.SESSION_GOAL_CLEAR]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_INVALIDATE_TRANSPORTS]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION]: 'sessionOwner',

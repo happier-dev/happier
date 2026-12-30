@@ -451,6 +451,33 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         ] });
         expect(await sendAnswer('present_user', 'answering-account', 'f')).toMatchObject({ errorCode: 'goal_revision_conflict' });
         if (mode === 'e2ee') expect(JSON.stringify(row)).not.toContain('answering-account');
+
+        const plainSource = {
+            kind: 'command', input: { command: 'report fixture' }, report: { kind: 'reading' },
+        } as const;
+        const measure = { id: 'report', name: 'Report', kind: 'measure', unit: 's',
+            comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self', source: plainSource } as const;
+        const savedSource = { ...plainSource,
+            input: { ...plainSource.input, env: { FIXTURE_VALUE: 'happier:shared-secret:v1:fixture' } } };
+        async function sendSourceEdit(condition: Omit<typeof measure, 'target'> & { target: string }, index: string, owner = false) {
+            const callId = index.repeat(32);
+            const params = await socketRpcCodec.encodeParams(content, { conditions: [condition], expectedRevision: reopen()?.revision },
+                { method, callId });
+            const receipt = await client.rpcHandlerManager.handleRequest({
+                method, params, callerAuthority: 'present_user', actingAccountId: owner ? 'fixture-owner' : 'fixture-editor',
+                authorization: owner ? { ...authorization, authority: 'sessionOwner' } : authorization,
+            }, undefined, 'authenticated_home_socket');
+            return socketRpcCodec.decodeResult(content, { ok: true, result: receipt }, callId);
+        }
+
+        expect(await sendSourceEdit(measure, '1')).toMatchObject({ workState: { items: expect.any(Array) } });
+        const beforeSavedSource = reopen();
+        const protectedMeasure = { ...measure, source: savedSource };
+        expect(await sendSourceEdit(protectedMeasure, '2')).toMatchObject({ errorCode: 'permission_denied' });
+        expect(reopen()).toEqual(beforeSavedSource);
+        expect(await sendSourceEdit(protectedMeasure, '3', true)).toMatchObject({ workState: { items: expect.any(Array) } });
+        expect(await sendSourceEdit({ ...protectedMeasure, target: '3' }, '4')).toMatchObject({ workState: { items: expect.any(Array) } });
+        expect(reopen()?.conditions).toEqual([{ ...protectedMeasure, target: '3' }]);
     });
 
     it('publishes cold layout-1 pending requests and their settlement through the owner tuple', async () => {

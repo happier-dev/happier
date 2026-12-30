@@ -4606,7 +4606,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         }
         expect(callback).toHaveBeenCalledWith({ ok: true, result: { applied: true } });
         const delivered = emitWithAck.mock.calls[0]?.[1];
-        expect(delivered?.authorization).toEqual({ kind: 'session.write', sessionId: 'sess_1' });
+        expect(delivered?.authorization).toEqual({ kind: 'session.write', sessionId: 'sess_1',
+            ...(accountId === 'session-owner' ? { authority: 'sessionOwner' } : {}) });
         if (authority === 'present_user' && clientType === 'user-scoped') {
             expect(delivered).toMatchObject({ actingAccountId: accountId, callerAuthority: authority });
         } else {

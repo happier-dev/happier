@@ -1,3 +1,4 @@
+import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionSavedValuesChangeV1 } from '@happier-dev/protocol/actions';
 import type { SessionGoalConditionFieldsWriteV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
@@ -539,12 +540,20 @@ export function registerSessionControlHandlers(
           && readSessionWorkStatePrimaryGoalV1(answer.workState)?.status === 'complete'
           ? await tellAgentGoalFinished(goal, answer, context.signal) : answer;
       }
+      const workState = conditions === undefined ? null : readWorkState(opts.getSessionMetadata);
+      const goalEdit = admitSessionGoalEditV1(workState, parsed.data);
+      const owner = !context || context.verifiedLocalPeer === true
+        || context.authorization?.kind === 'session.write' && context.authorization.authority === 'sessionOwner';
+      const savedValues = owner ? 'none' : readGoalConditionSavedValuesChangeV1(
+        readSessionWorkStatePrimaryGoalV1(workState)?.conditions, conditions,
+      );
+      if (savedValues === 'introduced') return ACCOUNT_CHANGE_REFUSAL_V1;
       if (writesConditions && !sessionGoalMutationHasNativeField(parsed.data)) {
-        return await writeGoalConditions({ conditions, conditionChangeReason, expectedRevision }, context?.signal);
+        return await writeGoalConditions({ conditions, conditionChangeReason,
+          expectedRevision: savedValues === 'retained' ? goalEdit?.expectedRevision : expectedRevision }, context?.signal);
       }
       // A compound native edit settles in the owner metadata write for its provider acknowledgement.
       if (writesConditions && !opts.goalConditionWriter?.canWriteOwnerMetadata()) return unsupported(method);
-      const goalEdit = writesConditions ? admitSessionGoalEditV1(readWorkState(opts.getSessionMetadata), parsed.data) : undefined;
       if (method === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT && expectedRevision === undefined) return invalidInput();
       const presentPerson = context?.callerAuthority === 'present_user' && !context.sessionActionOrigin;
       const checkCurrentGoal = () => readSessionGoalMutationRefusalV1(

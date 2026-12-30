@@ -133,12 +133,13 @@ export function readOwnerAppRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? OWNER_APP_REFUSAL_V1 : null;
 }
 
+export const ACCOUNT_CHANGE_REFUSAL_V1 = {
+  ok: false, errorCode: 'permission_denied', error: OTHER_PERSON_ACCOUNT_ERROR_V1,
+} as const;
+
 /** Another person's work never reaches what belongs to the executing Account outside this Session. Nobody is asked: only its owner can send this. */
-export function readAccountChangeRefusalV1(context: RequesterContext | undefined) {
-  return isUnapprovedWorkForAnotherPersonV1(context) ? {
-    ok: false as const, errorCode: 'permission_denied',
-    error: OTHER_PERSON_ACCOUNT_ERROR_V1,
-  } : null;
+export function readAccountChangeRefusalV1(context: RequesterContext | undefined): { ok: false; errorCode: string; error: string } | null {
+  return isUnapprovedWorkForAnotherPersonV1(context) ? ACCOUNT_CHANGE_REFUSAL_V1 : null;
 }
 
 /** The same person's own hosting account isn't here yet, and the executing Account's never signs in for them. */

@@ -9,6 +9,10 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 import { DaemonSessionGoalSetConditionsRequestV1Schema, DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionSavedValuesChangeV1 } from '@happier-dev/protocol/actions';
+import { admitSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 
@@ -295,17 +299,23 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
 type MachineActionDeps = ReturnType<NonNullable<RegisterMachineSessionGoalRpcHandlersDeps['createCliActionDeps']>>;
 
 async function withActionDeps(params: Parameters<typeof withOpenedSession>[0],
-  run: (resolved: Readonly<{ sessionId: string; actionDeps: MachineActionDeps }>) => Promise<unknown>): Promise<unknown> {
+  run: (resolved: Readonly<{ sessionId: string; actionDeps: MachineActionDeps; isOwner: boolean;
+    getCurrentSessionMetadata: () => Record<string, unknown> | null }>) => Promise<unknown>): Promise<unknown> {
   return await withOpenedSession(params, async ({ credentials, transport }, custody) => {
     const stageDaemonWorkStateMutation = custody.stageWorkStateMutation;
+    const admission = params.context?.machineAdmission;
+    const isOwner = readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'
+      && (!params.context || params.context.verifiedLocalPeer === true
+        || !!admission && admission.actorAccountId === admission.custodianAccountId);
+    const getCurrentSessionMetadata = () => tryDecryptSessionOwnerMetadataView({ credentials,
+      accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession });
     const common = {
       token: credentials.token,
       credentials,
       sessionId: transport.sessionId,
       rawSession: transport.rawSession,
       initialSessionGoalTransport: transport,
-      getCurrentSessionMetadata: () => tryDecryptSessionOwnerMetadataView({ credentials,
-        accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession }),
+      getCurrentSessionMetadata,
       ...(params.deps?.machineActionDirectTargetTransport ? { machineActionDirectTargetTransport: params.deps.machineActionDirectTargetTransport } : {}),
       ...(stageDaemonWorkStateMutation
         ? { stageWorkStateMutation: (mutation: DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) =>
@@ -325,7 +335,7 @@ async function withActionDeps(params: Parameters<typeof withOpenedSession>[0],
           mode: transport.mode,
           ctx: transport.ctx,
         });
-    return await run({ sessionId: transport.sessionId, actionDeps });
+    return await run({ sessionId: transport.sessionId, actionDeps, isOwner, getCurrentSessionMetadata });
   }, result => result);
 }
 
@@ -437,11 +447,19 @@ async function executeGoalControl(params: Readonly<{
     if (!resolved.actionDeps.sessionGoalSet) {
       return { ok: false, errorCode: 'action_not_supported', error: 'action_not_supported' };
     }
+    const workState = !resolved.isOwner && conditionRequest?.conditions !== undefined
+      ? readSessionWorkStateV1FromMetadata(resolved.getCurrentSessionMetadata()) : null;
+    const savedValues = resolved.isOwner ? 'none' : readGoalConditionSavedValuesChangeV1(
+      readSessionWorkStatePrimaryGoalV1(workState)?.conditions, conditionRequest?.conditions,
+    );
+    if (savedValues === 'introduced') return ACCOUNT_CHANGE_REFUSAL_V1;
+    const revision = savedValues === 'retained' && conditionRequest
+      ? admitSessionGoalEditV1(workState, conditionRequest)?.expectedRevision : expectedRevision;
     const request = {
       sessionId: resolved.sessionId,
       ...(typeof parsed.data.objective === 'string' ? { objective: parsed.data.objective } : {}),
       ...(typeof parsed.data.status === 'string' ? { status: parsed.data.status } : {}),
-      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      ...(revision === undefined ? {} : { expectedRevision: revision }),
       ...(Object.prototype.hasOwnProperty.call(parsed.data, 'tokenBudget') ? { tokenBudget: parsed.data.tokenBudget } : {}),
       ...(conditionRequest?.conditions === undefined ? {} : { conditions: conditionRequest.conditions }),
       ...(conditionRequest?.conditionAnswer === undefined ? {} : { conditionAnswer: conditionRequest.conditionAnswer }),
@@ -452,6 +470,10 @@ async function executeGoalControl(params: Readonly<{
       const context = buildActionExecutorContextForRpc({ ...params.context, actionId: 'session.goal.set',
         defaultSessionId: resolved.sessionId,
         ...(params.context.authorization?.kind === 'session.write' ? { rpcSessionAuthorization: params.context.authorization } : {}) });
+      // This condition edit has already been compared with the admitted Goal revision.
+      if (savedValues === 'retained' && params.context.callerAuthority === 'present_user') {
+        return await resolved.actionDeps.sessionGoalSet({ ...request, context, signal: params.context.signal });
+      }
       const result = await createActionExecutor(resolved.actionDeps).execute('session.goal.set', request, context);
       return result.ok ? result.result : result;
     }

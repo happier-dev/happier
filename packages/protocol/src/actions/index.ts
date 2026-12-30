@@ -11,6 +11,7 @@ export { BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS, is
 export * from '../automations/occurrenceActions.js';
 export { FILESYSTEM_WRITE_GUARD_ERROR_CODES, isFilesystemWriteGuardErrorCode, type FilesystemWriteGuardErrorCode } from './filesystemActionFamily.js';
 export * from './actionRequestAttributionV1.js';
+export { readGoalConditionSavedValuesChangeV1 } from './specs/accountChangingInput.js';
 export * from './specs/machineResources.js';
 export * from './specs/machineReachability.js';
 export * from './specs/storage.js';

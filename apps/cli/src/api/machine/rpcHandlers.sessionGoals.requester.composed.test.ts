@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionGoalSetRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { configuration } from '@/configuration';
@@ -11,6 +14,7 @@ import * as controlHttp from '@/daemon/controlHttp';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { createRequesterSessionRuntimeContextResolver } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -71,6 +75,7 @@ describe('Machine Session controls requested by someone other than the installed
   const cancel = vi.fn(async () => undefined);
   const checkRuntimeAuthUsageLimitRecovery = vi.fn(async (_input: { sessionId: string; attemptId: string }): Promise<unknown> => ({ ok: true, status: 'waiting' }));
   let hasOwnerRecovery: boolean;
+  let editedSessionMetadata: Record<string, unknown> | null;
   const stageAsRequester = vi.fn(async () => undefined);
   let machine: RpcHandlerManager;
   let mode: 'plain' | 'e2ee';
@@ -89,6 +94,7 @@ describe('Machine Session controls requested by someone other than the installed
   beforeEach(() => {
     vi.clearAllMocks();
     hasOwnerRecovery = false;
+    editedSessionMetadata = null;
     homeReads = [];
     mode = 'plain';
     trackedSessions.clear();
@@ -128,6 +134,8 @@ describe('Machine Session controls requested by someone other than the installed
         return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
       }
       const session = visible[token]?.[path.split('/').at(-1)!];
+      const goalMetadata = session?.id === editedSessionId && editedSessionMetadata
+        ? { metadata: JSON.stringify(editedSessionMetadata) } : {};
       const content = session && encryptionMode === 'e2ee'
         ? { encryptionMode, metadata: encodeBase64(encrypt(requesterEncryption.secret, 'legacy', JSON.parse(session.metadata))) } : {};
       const isRecoveryFixture = hasOwnerRecovery && session?.id === editedSessionId;
@@ -141,7 +149,7 @@ describe('Machine Session controls requested by someone other than the installed
       const lastRuntimeIssue = isRecoveryFixture
         ? projectSessionRuntimeIssueForRecipientV1(sessions.lastRuntimeIssue, token === owner.token)
         : sessions.lastRuntimeIssue;
-      return session ? { status: 200, data: { session: { ...session, ...sessions, lastRuntimeIssue, ...content, ...ownerRecovery } } }
+      return session ? { status: 200, data: { session: { ...session, ...sessions, lastRuntimeIssue, ...goalMetadata, ...content, ...ownerRecovery } } }
         : { status: 404, data: { error: 'session_not_found' } };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url) => {
@@ -390,6 +398,83 @@ describe('Machine Session controls requested by someone other than the installed
       op: { kind: 'set', value: expect.objectContaining({ status: 'cancelled', nextCheckAtMs: null }) } }) }));
     expect(stage).not.toHaveBeenCalled();
     expect(homeReads.filter(read => read.startsWith(owner.token))).toEqual([]);
+  });
+
+  it('refuses a new Goal source with saved values from the Session editor on the Machine route', async () => {
+    const condition = {
+      id: 'report', name: 'Report', kind: 'measure', unit: 's', target: '2', comparator: 'lt',
+      precision: 1, mustStay: false, proof: 'self',
+      source: { kind: 'command', input: { command: 'report fixture',
+        env: { FIXTURE_VALUE: 'happier:shared-secret:v1:fixture' } }, report: { kind: 'reading' } },
+    };
+    const handler = handlers.get(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS)!;
+    await expect(handler({ sessionId: editedSessionId, conditions: [condition] }, granteeContext(true)))
+      .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expectNoEffect();
+  });
+
+  it('saves a target change at the read Goal revision when the editor keeps the source', async () => {
+    const condition = {
+      id: 'report', name: 'Report', kind: 'measure', unit: 's', target: '2', comparator: 'lt',
+      precision: 1, mustStay: false, proof: 'self',
+      source: { kind: 'command', input: { command: 'report fixture',
+        env: { FIXTURE_VALUE: 'happier:shared-secret:v1:fixture' } }, report: { kind: 'reading' } },
+    } as const;
+    const goal = {
+      id: 'goal', kind: 'goal', origin: 'happier', title: 'Review the report', status: 'active',
+      updatedAt: 1, revision: 'goal-revision', conditions: [{ ...condition }],
+    } as const;
+    editedSessionMetadata = {
+      ...createTestMetadata({ machineId, flavor: 'codex' }),
+      sessionWorkStateV1: { v: 1, backendId: 'happier', updatedAt: 1, primaryItemId: goal.id, items: [goal] },
+    };
+    expect(readSessionWorkStateV1FromMetadata(editedSessionMetadata)?.items[0]).toMatchObject({
+      revision: goal.revision, conditions: [condition],
+    });
+    sessions = { ...sessions, active: true };
+    const handler = handlers.get(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS)!;
+    const grantee = granteeContext(true);
+    const person: RpcHandlerContext = {
+      ...grantee, callerAuthority: 'present_user', actingAccountId: 'requester',
+      callerInputAuthorization: {
+        ...grantee.callerInputAuthorization!,
+        v: 1, token: 'fixture-admission',
+        binding: {
+          accountId: 'requester', custodianAccountId: 'owner', serverIdentityId: 'home',
+          authentication: { kind: 'account', tokenEpoch: 0 },
+          machineId, installationId: 'installation', target: { kind: 'machine', machineId },
+          actionId: 'session.goal.set', requestId: 'fixture-goal-edit', requestEnvelopeDigest: 'A'.repeat(43),
+        },
+      },
+    };
+    const changedTarget = { ...condition, target: '3' };
+    // The running Session receives the Machine's RPC through Home and applies its Goal writer.
+    const relay = vi.spyOn(sessionRpc, 'callSessionRpc').mockImplementation(async ({ method, request, token }) => {
+      expect(method).toBe(`${editedSessionId}:${SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS}`);
+      expect(token).toBe(requester.token);
+      const edit = SessionGoalSetRequestV1Schema.parse(request);
+      expect(edit.expectedRevision).toBe(goal.revision);
+      if (!editedSessionMetadata) throw new Error('Missing Goal metadata');
+      const result = writeSessionGoalConditionFieldsV1(editedSessionMetadata, {
+        ...(edit.conditions === undefined ? {} : { conditions: edit.conditions }),
+        ...(edit.expectedRevision === undefined ? {} : { expectedRevision: edit.expectedRevision }),
+      }, 2);
+      if (result.ok) editedSessionMetadata = result.metadata;
+      return result.ok ? { workState: result.workState } : result;
+    });
+
+    await expect(handler({ sessionId: editedSessionId, conditions: [changedTarget] }, person))
+      .resolves.toMatchObject({ workState: { items: [{ conditions: [changedTarget] }] } });
+    const saved = readSessionWorkStateV1FromMetadata(editedSessionMetadata);
+    expect(saved).toMatchObject({ items: [{ conditions: [changedTarget], revision: expect.any(String) }] });
+    expect(saved?.items[0]?.revision).not.toBe(goal.revision);
+
+    const changedSource = { ...changedTarget, source: { ...condition.source,
+      input: { ...condition.source.input, command: 'other report fixture' } } };
+    await expect(handler({ sessionId: editedSessionId, conditions: [changedSource] }, person))
+      .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(relay).toHaveBeenCalledTimes(1);
+    expect(readSessionWorkStateV1FromMetadata(editedSessionMetadata)).toEqual(saved);
   });
 
   it('refuses a viewer\'s Goal change on the same admission', async () => {
