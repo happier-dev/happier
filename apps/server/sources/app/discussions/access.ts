@@ -758,8 +758,23 @@ function projectDiscussionAudienceFromFacts(row: DiscussionAccessFacts, itemRead
         || isActiveHomeAccountStatus(row.ownerAccount.status) && (!itemReaders || itemReaders.includes(accountId)));
 }
 
-/** Startup candidate for a direct grant whose recipient has yet to receive a copy. */
+/** Startup hint for a recipient still missing a copy. Exact admission happens before delivery. */
 export async function hasDiscussionEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
+    const effectiveMembership = (principal: 'team' | 'member') => resourceGrantMembershipSqlPredicate({
+        actorAccountId: sql.sql`recipient.${name('id')}`, membershipAlias: 'm',
+        accountAlias: 'recipient', teamAlias: 't', principal,
+    });
+    const membershipAccounts = sql.sql`
+        JOIN ${name('Account')} recipient ON recipient.${name('id')} = m.${name('accountId')}
+        JOIN ${name('Team')} t ON t.${name('id')} = m.${name('teamId')}`;
+    const missingCopy = sql.sql`
+        recipient.${name('id')} <> d.${name('ownerAccountId')}
+        AND (recipient.${name('contentPublicKey')} IS NOT NULL OR recipient.${name('xWingContentPublicKey')} IS NOT NULL)
+        AND NOT EXISTS (
+            SELECT 1 FROM ${name('DiscussionKeyEnvelope')} envelope
+            WHERE envelope.${name('discussionId')} = d.${name('id')}
+                AND envelope.${name('recipientAccountId')} = recipient.${name('id')}
+        )`;
     const rows = await tx.$queryRaw<{ candidate: number }[]>(sql.sql`
         SELECT 1 AS candidate
         FROM (
@@ -774,15 +789,25 @@ export async function hasDiscussionEnvelopeRepairCandidatesInTx(tx: Tx, accountI
         ) candidate_grants
         JOIN ${name('DiscussionGrant')} g ON g.${name('id')} = candidate_grants.${name('id')}
         JOIN ${name('Discussion')} d ON d.${name('id')} = g.${name('discussionId')}
-        JOIN ${name('Account')} recipient ON recipient.${name('id')} = g.${name('accountId')}
-        WHERE g.${name('principalKind')} = 'account'
-            AND d.${name('encryptionMode')} = 'e2ee'
-            AND g.${name('accountId')} <> d.${name('ownerAccountId')}
-            AND (recipient.${name('contentPublicKey')} IS NOT NULL OR recipient.${name('xWingContentPublicKey')} IS NOT NULL)
-            AND NOT EXISTS (
-                SELECT 1 FROM ${name('DiscussionKeyEnvelope')} envelope
-                WHERE envelope.${name('discussionId')} = d.${name('id')}
-                    AND envelope.${name('recipientAccountId')} = recipient.${name('id')}
+        WHERE d.${name('encryptionMode')} = 'e2ee'
+            AND (
+                (g.${name('principalKind')} = 'account' AND EXISTS (
+                    SELECT 1 FROM ${name('Account')} recipient
+                    WHERE recipient.${name('id')} = g.${name('accountId')} AND ${missingCopy}
+                )) OR (g.${name('principalKind')} = 'team' AND EXISTS (
+                    SELECT 1 FROM ${name('TeamMembership')} m ${membershipAccounts}
+                    WHERE m.${name('teamId')} = g.${name('teamId')}
+                        AND ${effectiveMembership('team')} AND ${missingCopy}
+                )) OR (g.${name('principalKind')} = 'group' AND EXISTS (
+                    SELECT 1 FROM ${name('TeamGroup')} r
+                    JOIN ${name('TeamGroupMembership')} gm ON gm.${name('teamGroupId')} = r.${name('id')}
+                        AND gm.${name('teamId')} = r.${name('teamId')}
+                    JOIN ${name('TeamMembership')} m ON m.${name('id')} = gm.${name('teamMembershipId')}
+                        AND m.${name('teamId')} = gm.${name('teamId')}
+                    ${membershipAccounts}
+                    WHERE r.${name('id')} = g.${name('teamGroupId')} AND r.${name('archivedAt')} IS NULL
+                        AND ${effectiveMembership('member')} AND ${missingCopy}
+                ))
             )
         LIMIT 1
     `);
