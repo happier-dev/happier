@@ -12502,6 +12502,10 @@ describe('runHostSessionRuntime', () => {
         const { projectSessionAgentStartSelection } = await import('@/session/actions/agentStartSelectionRpc');
         const unavailable = await controls?.readAppliedChildSelection?.();
         expect(projectSessionAgentStartSelection(unavailable)).toEqual({ status: 'unavailable', reason: 'direct_custody' });
+        expect(await controls?.readAppliedChildSelection?.({ includeDirectTeamModel: true, accountOnly: true }))
+          .toEqual({ status: 'unavailable', reason: 'direct_custody' });
+        // Only a Run in this Session asks for it. This harness has no daemon that names the applied accounts.
+        expect(await controls?.readAppliedChildSelection?.({ includeDirectTeamModel: true })).not.toMatchObject({ reason: 'direct_custody' });
       }
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);

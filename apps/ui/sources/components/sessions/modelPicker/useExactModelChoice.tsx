@@ -80,6 +80,7 @@ function ExactModelChoiceModal(
   }> & TeamModelChoiceProps,
 ) {
   React.useEffect(props.onPresented, [props.onPresented]);
+  const { onSelectTeamCredentialModel } = props;
   return (
     <SessionModelPicker
       // The card's own header already says "Model".
@@ -115,7 +116,11 @@ function ExactModelChoiceModal(
       homeNameByTeamId={props.homeNameByTeamId}
       teamCredentialResourceStatusByKey={props.teamCredentialResourceStatusByKey}
       selectedTeamCredentialModel={props.selectedTeamCredentialModel}
-      onSelectTeamCredentialModel={props.onSelectTeamCredentialModel}
+      onSelectTeamCredentialModel={onSelectTeamCredentialModel ? (selection) => {
+        const taken = onSelectTeamCredentialModel(selection);
+        props.onClose();
+        return taken;
+      } : undefined}
       selectedOptionControls={props.selectedOptionControls}
       modelOptionOverrides={props.modelOptionOverrides}
       onSelectOptionControlValue={props.onSelectOptionControlValue}

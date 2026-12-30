@@ -15,7 +15,7 @@ import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/
 import { resolveInvocationContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
 import type { ExecutionRunRpcHandlerContext } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
 import { createRunnerAgentSessionRuntimeSource } from './runnerAgentSessionRuntimeSource';
-import { dispatchResolvedAuthority, runnerDaemonDispatchAuthorityChanged } from './agentRuntimeDaemonServiceAuthorityClient';
+import { dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner, dispatchResolvedAuthority, runnerDaemonDispatchAuthorityChanged } from './agentRuntimeDaemonServiceAuthorityClient';
 import { NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { cleanupProviderLaunchAfterRefusal } from '@/providers/lifecycle/prepareDirectLaunch';
 import type { AgentRuntimeDaemonServiceRequestV1, AgentRuntimeDaemonServiceResponseV1 } from './agentRuntimeDaemonServiceProtocol';
@@ -75,6 +75,21 @@ export function createRunnerExecutionRunProfileCatalog(input: Readonly<{
       return result.contributions.promptAssetBlocks;
     },
   });
+}
+
+/** The daemon's answer to whether the sharing of a Run's own model was withdrawn. Null when it stands or nobody could be asked. */
+export async function readRunnerExecutionRunModelWithdrawal(input: Readonly<{
+  sessionId: string; model: Readonly<{ resourceId: string; teamId: string | null }>; signal: AbortSignal;
+}>): Promise<'team' | 'personal' | null> {
+  const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return null;
+  const { sessionId, model, signal } = input;
+  const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
+    signal, createRequest: token => ({ v: 1, context: { token, sessionId },
+      operation: { kind: 'execution_run.model_withdrawal.read_v1', model } }),
+  });
+  return response?.ok && response.result.kind === 'execution_run.model_withdrawal' ? response.result.credentialScope : null;
 }
 
 export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessionId: string; machineId?: string }>):

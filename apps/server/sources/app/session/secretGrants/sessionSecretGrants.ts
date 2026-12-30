@@ -39,7 +39,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { moveWaitingInputsToMachineInTx } from '@/app/session/pending/retainedPendingContext';
 import { wakePendingActivationAfterSignInRenewal } from '@/app/session/pending/publishPendingMutation';
-import { validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
+import { validateExistingSessionTeamCredentialResourceInTx, validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -464,7 +464,15 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const withheld: SessionSecretGrantWithheldV1[] = [];
     for (const row of rows) {
         const grant = storedSessionGrant(row);
-        if (!grant) continue;
+        if (!grant) {
+            // The Session uses another model since. Only a withdrawn sharing is still named; its key is gone from here.
+            const left = row.teamCredentialResourceId !== null && !row.contentEnvelope ? storedSessionSubject(row) : null;
+            if (left?.credential.kind !== 'teamCredential') continue;
+            const current = await validateExistingSessionTeamCredentialResourceInTx(tx, { sessionId: target.sessionId,
+                accountId: actorAccountId, resourceId: left.credential.resourceId, deliveryMode: 'direct', qualifiedAtAdmission: true });
+            if (!current.ok && current.reason === 'access_removed') withheld.push({ subject: left, reason: current.reason });
+            continue;
+        }
         const project = grant.credential.kind === 'startProject' ? grant.credential.workspaceRef : undefined;
         if (project) {
             const placement = readStoredSessionMachineBinding(session);

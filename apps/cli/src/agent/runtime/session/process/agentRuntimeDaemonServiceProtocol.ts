@@ -396,6 +396,12 @@ const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   fromPendingInput: z.optional(z.literal(true)),
 });
 
+/** Whether access to a Run's own directly shared model was withdrawn, asked before its next message. */
+const ExecutionRunModelWithdrawalReadOperationSchema = z.strictObject({
+  kind: z.literal('execution_run.model_withdrawal.read_v1'),
+  model: z.strictObject({ resourceId: OpaqueIdSchema, teamId: z.nullable(OpaqueIdSchema) }),
+});
+
 const TurnContributionsResolveOperationSchema = z.strictObject({
   kind: z.literal('turn_contributions.resolve'),
   requestId: OpaqueIdSchema,
@@ -430,6 +436,7 @@ type SessionTurnOperationSchemas = readonly [
   typeof ActionExecuteOperationSchema,
   typeof SessionOpenAttestOperationSchema,
   typeof TurnAdmissionAuthorizeOperationSchema,
+  typeof ExecutionRunModelWithdrawalReadOperationSchema,
   typeof TurnContributionsResolveOperationSchema,
   typeof SessionInputAdmitOperationSchema,
   typeof ModelTransitionAuthorizeOperationSchema,
@@ -440,6 +447,7 @@ const SESSION_TURN_OPERATIONS: SessionTurnOperationSchemas = [
   ActionExecuteOperationSchema,
   SessionOpenAttestOperationSchema,
   TurnAdmissionAuthorizeOperationSchema,
+  ExecutionRunModelWithdrawalReadOperationSchema,
   TurnContributionsResolveOperationSchema,
   SessionInputAdmitOperationSchema,
   ModelTransitionAuthorizeOperationSchema,
@@ -581,6 +589,7 @@ export type AgentRuntimeDaemonServiceRequestV1 = {
 /** What a Session asks before its input reaches the Agent: it waits while the daemon is being replaced. */
 export function isTurnPreparationOperation(operation: AgentRuntimeDaemonServiceOperationV1): boolean {
   return operation.kind === 'turn.admission.authorize'
+    || operation.kind === 'execution_run.model_withdrawal.read_v1'
     || (operation.kind === 'turn_contributions.resolve'
       && operation.request.kind !== 'lifecycleHook'
       && operation.request.kind !== 'composerAttachmentAccepted'
@@ -729,6 +738,10 @@ function createProviderBindingResultSchemas() {
       status: z.literal('denied'),
       reason: OpaqueIdSchema,
       credentialScope: z.optional(z.enum(['team', 'personal'])),
+    }),
+    z.strictObject({
+      kind: z.literal('execution_run.model_withdrawal'),
+      credentialScope: z.nullable(z.enum(['team', 'personal'])),
     }),
   ] as const;
 }

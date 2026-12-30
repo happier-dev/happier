@@ -2175,9 +2175,11 @@ runtime reports no model. The runner's daemon client keeps the Provider code of
 a daemon refusal that arrives without a cause. A Side Conversation start,
 a delegate start and an Agent's start refusal pass the cause through unchanged.
 The cause is diagnostic only: it never fences prompts.
-In 0.3 development source, an attached, Role-free Run that would inherit a
-known direct Team credential returns `execution_run_child_choice_required`
-with `noRunCreated`. Missing registrations and failed validation still return
+In 0.3 development source, a Run in a Session on a direct Team model inherits
+that model on the same Agent. With another Agent or model id it returns
+`execution_run_child_choice_required` with `noRunCreated`. A reader asks for a
+direct model with `includeDirectTeamModel`; without it the Session's owner answers
+`direct_custody`, as it does for every other kind of start. Missing registrations and failed validation still return
 the generic start-context refusal through Actions.
 
 A Run another person starts in the owner's Session without naming an account

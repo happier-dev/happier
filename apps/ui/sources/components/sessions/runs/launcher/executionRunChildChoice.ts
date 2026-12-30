@@ -8,7 +8,7 @@ import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/b
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '@happier-dev/protocol/account/settings/connected-services';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
-import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import type { ExecutionRunTeamCredentialModelChoice } from './useExecutionRunTeamCredentialModel';
 
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
@@ -46,7 +46,7 @@ export function readExecutionRunFanoutMembers(result: ActionExecuteResult): read
 }
 
 export type ExecutionRunChildSelection = 'agentDefault' | PersonalSessionModelRef
-    | Readonly<{ teamCredentialModel: TeamCredentialProviderModelSelectionV1 }>;
+    | ExecutionRunTeamCredentialModelChoice;
 
 /** A start input with no model, model options or route of its own: the session's (attached omission inherits at admission). */
 function clearChildConfiguration(input: Record<string, unknown>): Record<string, unknown> {
@@ -120,7 +120,7 @@ export function applyExecutionRunChildSelection<T extends Record<string, unknown
     const apply = (configuration: Record<string, unknown>) => {
         const rest = clearChildConfiguration(configuration);
         if (selection === 'agentDefault') return { ...rest, childSelection: 'agentDefault' };
-        if ('teamCredentialModel' in selection) return { ...rest, teamCredentialModel: selection.teamCredentialModel };
+        if ('teamCredentialModel' in selection) return { ...rest, ...selection };
         return { ...rest, modelSelection: selection, ...(connectedAccountBinding ? {
             connectedServices: projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{
                 ...connectedAccountBinding,

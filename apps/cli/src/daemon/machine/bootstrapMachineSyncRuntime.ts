@@ -201,6 +201,7 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
+import type { ExecutionRunHostBridgeOptions } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { createWorkflowRecoveryTriggers } from '@/daemon/workflows/recoveryTriggers';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -743,6 +744,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
     switchScopedSessionConnectedAccount?: MachineRpcHandlerDeps['switchScopedSessionConnectedAccount'];
   externalActionIngressOwner?: ExternalActionIngressOwner;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
+  readRunModelWithdrawal?: ExecutionRunHostBridgeOptions['readModelWithdrawal'];
   openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
   recoverWorkflowRuns?: (trigger: WorkflowRecoveryTrigger) => Promise<void>;
 }>;
@@ -1495,6 +1497,7 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.prepareRunTeamCredentialProviderBinding
           ? { prepareRunTeamCredentialProviderBinding: params.prepareRunTeamCredentialProviderBinding }
           : {}),
+        ...(params.readRunModelWithdrawal ? { readRunModelWithdrawal: params.readRunModelWithdrawal } : {}),
         ...(params.openAccountConnectionManagedConsumerSource
           ? { openAccountConnectionManagedConsumerSource: params.openAccountConnectionManagedConsumerSource }
           : {}),

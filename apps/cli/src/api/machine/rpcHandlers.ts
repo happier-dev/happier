@@ -144,7 +144,7 @@ import { registerMachineAgentInstallJobRpcHandlers } from './rpcHandlers.agentIn
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
-import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import type { ExecutionRunHostBridge, ExecutionRunHostBridgeOptions } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunRequestBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
@@ -446,6 +446,8 @@ export type MachineRpcHandlerDeps = Readonly<{
   executionRunApprovalDeps?: Parameters<typeof registerExecutionRunHandlers>[1]['actionApprovalDeps'];
   /** Daemon-owned exact Team binding opener for detached explicit Runs. */
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
+  /** Asked before the next message of an open detached Run on a directly shared model. */
+  readRunModelWithdrawal?: ExecutionRunHostBridgeOptions['readModelWithdrawal'];
   /** Routes marker-located requests into the exact live Session runtime owner. */
   resolveExecutionRunLiveBrokerAuthority?: (
     input: Readonly<{
@@ -744,6 +746,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     ...(params.deps?.prepareRunTeamCredentialProviderBinding
       ? { prepareRunTeamCredentialProviderBinding: params.deps.prepareRunTeamCredentialProviderBinding }
       : {}),
+    ...(params.deps?.readRunModelWithdrawal ? { readModelWithdrawal: params.deps.readRunModelWithdrawal } : {}),
     parentProvider: 'daemon.executionRuns',
     ...(params.deps?.executionRunApprovalDeps ? { actionApprovalDeps: params.deps.executionRunApprovalDeps } : {}),
     sendAcp: async () => {},

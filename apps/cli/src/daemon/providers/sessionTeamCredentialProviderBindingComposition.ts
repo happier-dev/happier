@@ -153,6 +153,8 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
     if (input.lentDirectMaterial === null) {
       throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
     }
+    // The Home admitted the lent key together with the Session's model. A Run on another model of it needs the current list.
+    const anotherModel = consumer?.kind === 'execution_run' && !input.acceptedDirectSelection;
     const lease = await observePhase('runtime_registry', () => acquireAuthoritativePluginRuntimeRegistryLease({
       happyHomeDir: dependencies.happyHomeDir, controller: dependencies.controller,
     }));
@@ -186,8 +188,9 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
         ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () =>
           input.brokerAuthority ? input.brokerAuthority.open(request, signal) : openTeamCredentialProviderBroker({
             token: credentials.token, serverBaseUrl: serverHttpBaseUrl, request, signal })), openTunnel } : {}),
-        ...(input.lentDirectMaterial ? { lentDirectMaterial: input.lentDirectMaterial } : {}),
+        ...(input.lentDirectMaterial && !anotherModel ? { lentDirectMaterial: input.lentDirectMaterial } : {}),
         openTeamDirect: async request => {
+          if (input.lentDirectMaterial) return { ok: true, payload: input.lentDirectMaterial };
           const accountClient = new ConnectedServiceCredentialHttpClient(credentials);
           const directClient = createRequesterTeamCredentialDirectMaterialClient({
             credentials,

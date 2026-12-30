@@ -49,7 +49,9 @@ export type ExecutionRunAppliedParentSelection = Readonly<
 >;
 
 export type ExecutionRunAppliedParentSelectionReader = (
-    options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal; accountOnly?: true }>,
+    options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal; accountOnly?: true;
+        /** Only for a Run in this Session, which may use the directly shared model the Session runs on. Every other start is refused `direct_custody`. */
+        includeDirectTeamModel?: true }>,
 ) => ExecutionRunAppliedParentSelection | Promise<ExecutionRunAppliedParentSelection>;
 
 export type ResolvedExecutionRunChildSelection = Readonly<{
@@ -286,12 +288,13 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
     const inheritedTeam = parent.teamCredentialModel
         ? TeamCredentialProviderModelSelectionV1Schema.parse(parent.teamCredentialModel)
         : undefined;
-    if (inheritedTeam?.deliveryMode === 'direct') {
+    // The key of a directly shared model was given for the Session's own Agent; no other Agent takes it over.
+    if (inheritedTeam?.deliveryMode === 'direct' && !sameAgent) {
         throw childSelectionRefusal('execution_run_child_choice_required',
             "Choose an account for this Run. Its starter runs on a Team credential that can't be passed on.");
     }
-    const sameAgentBrokeredTeam = sameAgent && inheritedTeam?.deliveryMode === 'brokered' ? inheritedTeam : undefined;
-    if (sameAgentBrokeredTeam && modelId !== undefined && modelId !== sameAgentBrokeredTeam.modelId) {
+    const sameAgentTeam = sameAgent && inheritedTeam && inheritedTeam.deliveryMode !== 'vendor-native' ? inheritedTeam : undefined;
+    if (sameAgentTeam && modelId !== undefined && modelId !== sameAgentTeam.modelId) {
         throw childSelectionRefusal('execution_run_child_choice_required',
             'Choose an explicit child credential route for a different model.');
     }
@@ -314,11 +317,11 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
     ) : undefined;
     const connectedServices = projectInheritedConnectedServices(
         parent.connectedServices, input.backendTarget, sameAgent, input.agentCatalogEntry, providerServiceIds,
-        sameAgentBrokeredTeam?.resourceId,
+        sameAgentTeam?.resourceId,
     );
     return {
         ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
-        ...(inheritedTeam ? { teamCredentialModel: sameAgentBrokeredTeam
+        ...(inheritedTeam ? { teamCredentialModel: sameAgentTeam
             ?? { ...inheritedTeam, agentTargetKey, modelId: resolvedModelId ?? inheritedTeam.modelId } } : {}),
         ...(!inheritedTeam && resolvedModelId ? {
             modelSelection: { ...(inheritedModel ?? { providerConnectionId: null }), agentTargetKey, modelId: resolvedModelId },

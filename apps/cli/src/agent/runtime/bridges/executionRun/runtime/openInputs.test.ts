@@ -337,12 +337,14 @@ describe('resolveExecutionRunChildSelection', () => {
             teamCredentialModel: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
                 expectedResourceRevision: 2, agentTargetKey: providerSelection.agentTargetKey, modelId: 'team-model', deliveryMode },
         };
+        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent }))
+            .toMatchObject({ selectionSource: 'inherited', teamCredentialModel: parent.status === 'applied' ? parent.teamCredentialModel : undefined });
+        expect(() => resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent, modelId: 'another-model' }))
+            .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
         if (deliveryMode === 'direct') {
-            expect(() => resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent }))
+            expect(() => resolveExecutionRunChildSelection({ backendTarget: claudeTarget, lifecycle: 'attached', parent }))
                 .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
         } else {
-            expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', parent }))
-                .toMatchObject({ teamCredentialModel: parent.status === 'applied' ? parent.teamCredentialModel : undefined });
         }
     });
 

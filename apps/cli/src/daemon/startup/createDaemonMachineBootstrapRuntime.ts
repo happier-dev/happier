@@ -53,6 +53,7 @@ import { createRunnerBrokerReadinessApplicationLifecycle } from '../peer/mediati
 import type { StartPeerMediationLoopbackInput } from '../peer/mediation/rpc/startLoopback';
 import type { DaemonProviderBrokerRuntime } from '@/providers/broker/daemonProviderBrokerRuntime';
 import { createMachineRoleActivationRuntime, type MachineRoleActivationRuntime } from '../roles/machineRoleActivation';
+import type { ExecutionRunHostBridgeOptions } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { ExecutionRunManagedProviderSourceOpener } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
 import type { DirectRouteGrantTrustRoot } from '../peer/mediation/verifyDirectRouteGrant';
@@ -352,6 +353,7 @@ export function createDaemonMachineBootstrapRuntime(
     mcpServers?: BootstrapRuntime['mcpServers'];
     openTeamDirect?: BootstrapRuntime['openTeamDirect'];
     prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
+    readRunModelWithdrawal?: ExecutionRunHostBridgeOptions['readModelWithdrawal'];
     openAccountConnectionManagedConsumerSource?: ExecutionRunManagedProviderSourceOpener;
     createAgentCatalogObservation?: BootstrapRuntime['createAgentCatalogObservation'];
     connectedAccountUsage?: BootstrapRuntime['connectedAccountUsage'];
@@ -588,6 +590,7 @@ export function createDaemonMachineBootstrapRuntime(
     ...(params.prepareRunTeamCredentialProviderBinding
       ? { prepareRunTeamCredentialProviderBinding: params.prepareRunTeamCredentialProviderBinding }
       : {}),
+    ...(params.readRunModelWithdrawal ? { readRunModelWithdrawal: params.readRunModelWithdrawal } : {}),
     ...(params.openAccountConnectionManagedConsumerSource
       ? { openAccountConnectionManagedConsumerSource: params.openAccountConnectionManagedConsumerSource }
       : {}),

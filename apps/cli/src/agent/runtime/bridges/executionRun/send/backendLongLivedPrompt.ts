@@ -43,6 +43,7 @@ import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult } from '../turnResult';
 import { logger } from '@/ui/logger';
+import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 
 type ExecutionRunSendAdmission = { ok: true } | { ok: false; errorCode: string; error: string };
 type ExecutionRunSendResult = ExecutionRunSendAdmission
@@ -85,6 +86,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   authorizeProviderEffect?: () => Promise<ExecutionRunSendAdmission>;
+  /** Only for a Run on a directly shared model: the refusal of its next turn once that sharing was withdrawn. */
+  readAccessWithdrawal?: () => Promise<ReturnType<typeof createDirectCredentialWithdrawalError> | null>;
 }>): Promise<ExecutionRunSendResult> {
   const failureContext = { runId: args.runId,
     requestId: args.params.actionRequestId ?? args.params.actionRequestAttributionV1?.requestRef };
@@ -197,7 +200,18 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     raceWithAbort(Promise.race([settled, ctrl2.terminalPromise]), transportSignal);
   const busy = { ok: false as const, errorCode: 'execution_run_busy', error: 'Run is busy' };
   const cancelled = { ok: false as const, errorCode: 'cancelled', error: 'Execution run send cancelled' };
-  while (ctrl2.turnInFlight || ctrl2.detachedReport || ctrl2.directTurnAdmission) {
+  let readAccessWithdrawal = args.readAccessWithdrawal;
+  while (ctrl2.turnInFlight || ctrl2.detachedReport || ctrl2.directTurnAdmission || readAccessWithdrawal) {
+    // Right before this message gets its own turn, and before it stops the one that runs. A steer joins that one.
+    if (readAccessWithdrawal && !ctrl2.directTurnAdmission && ((!ctrl2.turnInFlight && !ctrl2.detachedReport)
+      || resolveInFlightDeliveryAction({ delivery, hasSteer: typeof ctrl2.backend.steerInput === 'function' }) === 'cancel_and_send')) {
+      const withdrawn = await readAccessWithdrawal();
+      readAccessWithdrawal = undefined;
+      if (withdrawn) return { ok: false, errorCode: withdrawn.code, error: withdrawn.message, failureCause: withdrawn.failureCause.actionCause };
+      const retired = readRetiredRefusal();
+      if (retired) return retired;
+      continue;
+    }
     const exactRefusal = readExactInFlightRunInputRefusal(args.params);
     if (exactRefusal) return exactRefusal;
     if (ctrl2.turnCancelReason === 'outcome_unknown') return busy;

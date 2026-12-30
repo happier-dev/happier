@@ -6090,10 +6090,11 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
                 where: { sessionId: params.sessionId, ...oldResource, slotKind: { endsWith: ':direct' } },
                 select: { sessionId: true },
             });
-            if (!retained) await tx.machineSecretGrant.deleteMany({ where: {
+            // Its sealed key goes. The row stays, so an open Run that began on this model still hears of a withdrawal.
+            if (!retained) await tx.machineSecretGrant.updateMany({ where: {
                 kind: 'session', sessionId: params.sessionId, machineId: modelPlacement.machineId, installationId: modelPlacement.installationId,
                 teamCredentialResourceId: oldResource.resourceId, resourceRevision: oldResource.resourceRevision,
-            } });
+            }, data: { contentEnvelope: '' } });
         }
     }
 

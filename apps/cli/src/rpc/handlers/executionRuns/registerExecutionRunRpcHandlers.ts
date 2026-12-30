@@ -175,6 +175,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   /** Same invocation holder initialized by the Session owner's Settings admission. */
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   executionRunProfileCatalog?: ExecutionRunProfileContributionCatalog;
+  readModelWithdrawal?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['readModelWithdrawal'];
   resolveExecutionRunProfileCatalog?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveExecutionRunProfileCatalog'];
   /** Captures actual admitted ingress for this start; never selects ambient daemon credentials. */
   resolveProjectLaunchContext?: (context: RpcActionExecutorContext) => Promise<ExecutionRunProjectLaunchContext | null>;
@@ -287,6 +288,7 @@ export function registerExecutionRunRpcHandlers(
       // Only a change that was read stops a message; without an answer the Agent decides itself.
       return { current: result.ok !== true || result.current !== false };
     },
+    ...(ctx.readModelWithdrawal ? { readModelWithdrawal: ctx.readModelWithdrawal } : {}),
     ...profileCatalogOptions,
   });
   ctx.onManagerCreated?.(host);

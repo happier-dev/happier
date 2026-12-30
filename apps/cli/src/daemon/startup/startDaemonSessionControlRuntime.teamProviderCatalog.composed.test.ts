@@ -706,6 +706,11 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
       ok: true, result: { status: 'denied', reason: 'access_removed', credentialScope: 'team' },
     });
     expect(signedTurnReads).toEqual(['granted', 'withdrawn']);
+    // A Run's next message is answered for its own model with the same signed read.
+    const askForRun = () => h.dispatch({ kind: 'execution_run.model_withdrawal.read_v1', model: { resourceId: 'resource', teamId: 'team' } });
+    await expect(askForRun()).resolves.toMatchObject({ ok: true, result: { credentialScope: 'team' } });
+    directTurnRead = 'granted';
+    await expect(askForRun()).resolves.toMatchObject({ ok: true, result: { credentialScope: null } });
     expect(catalogReadsDuringSend).toEqual([]);
     directTurnRead = undefined;
   }
@@ -746,6 +751,14 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     storedGrants = [replacementGrant];
     await expect(open(replacement.resourceId, 'replacement-model')).resolves.toMatchObject({ ok: true });
     expect(opened.at(-1)?.lent).toEqual(replacement);
+    // A Run stays open on the model the Session left. The Home holds only the new key, and names the old sharing once it's withdrawn.
+    const askForRun = (resourceId: string) => h.dispatch({ kind: 'execution_run.model_withdrawal.read_v1', model: { resourceId, teamId: 'team' } });
+    await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: null } });
+    const { sealedContent: _leftSecret, ...left } = grant;
+    withheld = [{ subject: left, reason: 'access_removed' }];
+    await expect(askForRun('resource')).resolves.toMatchObject({ ok: true, result: { credentialScope: 'team' } });
+    await expect(askForRun(replacement.resourceId)).resolves.toMatchObject({ ok: true, result: { credentialScope: null } });
+    withheld = [];
 
     recorded = binding;
     storedGrants = [grant];

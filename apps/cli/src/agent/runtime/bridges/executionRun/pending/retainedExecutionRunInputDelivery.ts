@@ -1,7 +1,7 @@
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { isConditionalPendingSteerClaim, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -27,6 +27,7 @@ import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../exec
 import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
 import { bindToTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { logger } from '@/ui/logger';
+import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createAssistantTurnOutput } from '../messages/assistantTurnOutput';
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
@@ -101,6 +102,8 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
      * use of stale credentials.
      */
     authorizeProviderEffect: () => Promise<Readonly<{ ok: boolean; errorCode?: string; error?: string }>>;
+    /** The refusal of a message's own turn once the sharing of the Run's model was withdrawn. */
+    readAccessWithdrawal?: () => Promise<ReturnType<typeof createDirectCredentialWithdrawalError> | null>;
     /** Capture the profile's publication basis before this exact input can have a provider effect. */
     beforeProviderInput?: (localId: string) => Promise<void>;
     /** Let a bounded profile settle the incumbent answer and preserve the shape of the next answer. */
@@ -539,6 +542,10 @@ export function createRetainedExecutionRunInputDelivery(
             }
             return refusal;
         }
+        const withdrawn = wantsSteer ? null : await options.readAccessWithdrawal?.();
+        if (withdrawn) return { status: 'rejected_before_effect', reason: TEAM_ACCESS_REMOVED, retryable: false,
+            diagnostic: { code: withdrawn.code, severity: 'error',
+                details: { source: 'team_credential', failureCause: withdrawn.failureCause } } };
 
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');

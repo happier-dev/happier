@@ -4858,7 +4858,8 @@ async function runHostedSessionRuntime(
         connectedServices: connected.connectedServices,
       };
     };
-    if (hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+    const includesDirect = options?.includeDirectTeamModel === true && !options.accountOnly;
+    if (!includesDirect && hookRuntime.readAppliedTeamCredentialModel?.()?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
     if (!modelTransitionCoordinator) return options?.accountOnly ? await readAccountOnly() : unavailable('model_coordinator_unavailable');
     // Automatic can use the confirmed model's account projection without waiting for a model to become ready.
     const modelReadOptions = options?.accountOnly ? { signal: options.signal } : options;
@@ -4868,7 +4869,7 @@ async function runHostedSessionRuntime(
     }, { status: 'unavailable', ...(before.failureCause ? { failureCause: before.failureCause } : {}) });
     const appliedTarget = before.target;
     const teamCredentialModel = hookRuntime.readAppliedTeamCredentialModel?.();
-    if (teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
+    if (!includesDirect && teamCredentialModel?.deliveryMode === 'direct') return { status: 'unavailable', reason: 'direct_custody' };
     if (teamCredentialModel === undefined) return options?.accountOnly ? await readAccountOnly() : unavailable('native_applied_selection_unavailable');
     if (teamCredentialModel && teamCredentialModel.modelId !== appliedTarget.selection.modelId) return unavailable('team_model_mismatch');
     const modelSelection = appliedTarget.connectedAccountSelection ?? appliedTarget.selection;

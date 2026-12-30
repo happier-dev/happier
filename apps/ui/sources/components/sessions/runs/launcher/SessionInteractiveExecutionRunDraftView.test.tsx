@@ -283,13 +283,14 @@ let secretAvailable = false;
 let publishedProfiles: Array<ReturnType<typeof AIBackendProfileSchema.parse>> = [];
 let roleOverrides: RoleOverrideRecordV1['overrides'] = {};
 let teamModelsEnabled = false;
+let teamSessionUsePolicy: 'personal_allowed' | 'team_visibility_required' = 'personal_allowed';
 const teamModel = { kind: 'team_credential_provider_model', teamId: 'team_run', resourceId: 'resource_run',
     expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.5' } as const;
 function teamResource(query?: import('@happier-dev/protocol/teams/credentials/providerModelCatalogV1').TeamCredentialProviderApplicationQueryV1) {
     const application = query && 'implementationIdentity' in query ? query : undefined;
     return TeamCredentialResourceCatalogEntryV1Schema.parse({ id: teamModel.resourceId, teamId: teamModel.teamId,
         displayName: teamCredentialDisplayNameFixture('Shared coding pool'), resourceRevision: 3, readiness: { kind: 'available' }, recoveryAction: null,
-        mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+        mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: teamSessionUsePolicy,
         connectedServiceSelections: [{ source: 'team_resource', resourceId: teamModel.resourceId, deliveryMode: 'brokered' }],
         providerModels: application ? [{ selection: teamModel, descriptor: { id: teamModel.modelId, name: 'GPT-5.5' },
             application, sourceRevision: 'source-1', availability: 'available' }] : [],
@@ -3591,6 +3592,34 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(screen.getTextContent()).toContain('Broker source GPT-5.5');
             expect(screen.getTextContent()).toContain('Shared coding pool');
             expect(screen.getTextContent()).toContain('Engineering');
+        });
+        it.each([
+            { policy: 'personal_allowed' as const, consent: undefined },
+            { policy: 'team_visibility_required' as const, consent: { v: 1, sessionId: 'session_1', teamId: teamModel.teamId,
+                resourceId: teamModel.resourceId, expectedResourceRevision: teamModel.expectedResourceRevision } },
+        ])('starts a refused Run on the Team model picked in the chooser ($policy)', async ({ policy, consent }) => {
+            teamSessionUsePolicy = policy;
+            try {
+                teamModelsEnabled = true;
+                await mountWithModelDialog();
+                await showAgentChoices();
+                await selectEngine(agentRows().find((option) => option.id.includes('codex'))!.id);
+                startResults.push(childChoiceRefusal(teamModel.agentTargetKey), started());
+                await send();
+                await screen.pressByTestIdAsync('execution-run-child-choice.model');
+                const id = `model-picker-overlay-option:${sessionModelSelectionKey(teamModel)}`;
+                await waitFor(() => expect(screen.findByTestId(id)).not.toBeNull());
+                await waitFor(() => expect(screen.findByTestId(id)?.props.disabled).not.toBe(true));
+                await screen.pressByTestIdAsync(id);
+                await waitFor(() => expect(emittedStarts).toHaveLength(2));
+                expect(emittedStarts[1]).toMatchObject({ teamCredentialModel: teamModel });
+                expect(emittedStarts[1]?.teamCredentialSessionBindingConsent).toEqual(consent);
+                expect(emittedStarts[1]).not.toHaveProperty('modelSelection');
+                expect(screen.findByTestId(id)).toBeNull();
+                expect(outboundText()).toContain('Inspect this');
+            } finally {
+                teamSessionUsePolicy = 'personal_allowed';
+            }
         });
         it('renders the selected Agent model detail in the shared Who and submits its exact choice', async () => {
             await mount();

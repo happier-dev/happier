@@ -2012,6 +2012,26 @@ describe('daemon Account Action Session caller context', () => {
     } finally { cleanup(); }
   });
 
+  it("lets the Agent start a Run on its Session's directly shared model, and nothing else", async () => {
+    const { params, sessionId, metadata, cleanup } = callerSessionFixture();
+    const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'shared-model', teamId: 'team', expectedResourceRevision: 3,
+      agentTargetKey: buildBackendTargetKeyV2(metadata.backendTarget), modelId: 'team-model', deliveryMode: 'direct' as const };
+    try {
+      const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
+        rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
+        getCurrentSessionBackendTarget: () => metadata.backendTarget,
+        getCurrentAppliedChildSelection: options => options?.includeDirectTeamModel ? { status: 'applied', backendTarget: metadata.backendTarget,
+          modelId: 'team-model', teamCredentialModel, connectedServices: null } : { status: 'unavailable', reason: 'direct_custody' },
+      }, () => ({ agentsBackendsList: async () => ({ items: [] }) }));
+      const context: ActionExecutorContext = { surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 },
+        defaultSessionId: sessionId, callerPermissionMode: 'default' };
+      const run = await deps.resolveAgentStartContext?.(context, { purpose: 'attached_execution_run' });
+      expect(run).toMatchObject({ baseline: { configuration: expect.anything() } });
+      expect(run && 'baseline' in run ? run.baseline : {}).not.toHaveProperty('directParentCustody');
+      await expect(deps.resolveAgentStartContext?.(context)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_child_choice_required' });
+    } finally { cleanup(); }
+  });
+
   it('carries the parent model refusal unchanged on the delegate-start refusal', async () => {
     const { params, sessionId, metadata, cleanup } = callerSessionFixture();
     const failureCause = { phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null } as const;

@@ -95,7 +95,7 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
-import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
+import { createRunnerExecutionRunSnapshotResolver, readRunnerExecutionRunModelWithdrawal } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
 import { createCommittedExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { randomUUID } from 'node:crypto';
 import { recordTrackedRunnerAgentSessionOpenAttestation } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
@@ -146,6 +146,8 @@ type AdmittedSessionRunOptions = Readonly<{
   directOwner?: boolean;
   /** The daemon's answer to a `directOwner` Run that names a Provider connection. */
   providerLaunch?: import('../runtime/providerLaunch').ExecutionRunProviderLaunchServices;
+  /** The daemon opens a Run on a directly shared model, and says whose sharing of that model was withdrawn. */
+  readDirectModelWithdrawal?(model: Readonly<{ resourceId: string; teamId: string | null }>): 'team' | 'personal' | null;
   /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
   computerOwnerAccountId?: string;
   installedAccountId?: string;
@@ -898,6 +900,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           if (!retained) await lease.release();
         }
       }
+      if (options?.readDirectModelWithdrawal) {
+        const { operation } = request;
+        if (operation.kind === 'execution_run.model_withdrawal.read_v1') return { ok: true as const, result: {
+          kind: 'execution_run.model_withdrawal' as const, credentialScope: options.readDirectModelWithdrawal(operation.model) } };
+        if (operation.kind === 'execution_run.provider.prepare_v1') return { ok: true as const, result: {
+          kind: 'execution_run.provider.prepared' as const, ok: true as const, environmentOverlay: [], additionalRedactionValues: [] } };
+        if (operation.kind === 'execution_run.provider.revalidate_v1') return { ok: true as const, result: {
+          kind: 'execution_run.provider.revalidated' as const, result: { ok: true as const } } };
+      }
       if (request.operation.kind.startsWith('execution_run.')) {
         try { return await snapshots.dispatch(request, context); }
         catch (error) {
@@ -1282,6 +1293,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     resolveExecutionRunProfileCatalog: options.machineRunOwner
       ? () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: attribution.machineId })
       : withProviderLaunch(createRunnerExecutionRunSnapshotResolver({ sessionId: session.sessionId, machineId: attribution.machineId })),
+    readModelWithdrawal: input => readRunnerExecutionRunModelWithdrawal({ ...input, sessionId: session!.sessionId }),
     resolveAccountSettings: options.openAccountSettings ?? (() => accountSettings.rawSettings ?? null),
     resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: attribution.serverId, serverHttpBaseUrl: origin,
       accountId, readCredentials: async () => credentials, isCurrent: () => true }),
@@ -1297,7 +1309,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     sessionInteractionHost: { session, machineId: attribution.machineId, permissionHandler: parentPermissionHandler,
       readOwnerAccountCredentials: async () => credentials,
       ...(options.readAppliedChildSelection ? { readAppliedChildSelection: options.readAppliedChildSelection }
-        : options.parentModel ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
+        : options.parentModel ? { readAppliedChildSelection: request => options.parentModel?.teamCredentialModel?.deliveryMode === 'direct'
+        && !request?.includeDirectTeamModel ? { status: 'unavailable' as const, reason: 'direct_custody' as const } : ({ status: 'applied' as const,
         backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel,
         connectedServices: options.parentConnectedServices ?? null, permissionMode: options.parentPermissionMode ?? 'default' }) } : options.fork ? { readAppliedChildSelection: () => {
         const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(

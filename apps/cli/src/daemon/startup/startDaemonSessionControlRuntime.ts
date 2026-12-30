@@ -1,6 +1,5 @@
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
-import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMachineAccountKeys';
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { readPersonalConnectedAccountMachineRefusal } from '../connectedServices/connectedAccountMachinePlacement';
@@ -8,11 +7,12 @@ import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/pro
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
 import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessionGrants/continueSessionGrantUsageLimitReset';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
-import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
+import { readLentTeamModel, readLentTeamModelForRun, readRestrictedTeamModelAccess, readWithdrawnDirectResources } from '../providers/lentTeamModel';
 import { createScopedSessionFollowTransport } from '../agentRuntime/createScopedSessionFollowTransport';
-import { createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
+import { type createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
@@ -350,7 +350,6 @@ import { createProjectServiceRelocationRoute } from '@/daemon/local/services/act
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
 import type { createManagedServicesOwner, ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { readDirectCredentialWithdrawal } from '@/session/services/sessionTeamCredentialCatalog';
 import { dispatchOriginalAccountAction, mintExternalActionExecutionAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { ExternalSessionPluginAdmissionOwner } from '@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner';
@@ -14980,13 +14979,17 @@ export async function startDaemonSessionControlRuntime(
               throw new SessionTeamCredentialLaunchUnavailableError();
             }
           }
+          const signal = context.signal ?? shutdownCancellationDomains.daemonWorkSignal;
+          const lent = await readLentTeamModelForRun({ token: params.credentials.token, serverId: params.serverId,
+            serverHttpBaseUrl: params.serverBaseUrl }, { sessionId: context.sessionId, tracked, selection: team,
+            requesterToken: account.savedSecretOperationContext?.credentials.token, signal });
           return await params.openTeamCredentialProviderBinding({ sessionId: context.sessionId,
             consumer: { kind: 'execution_run', executionRunId: request.runId },
             teamId: team.teamId, resourceId: team.resourceId, expectedResourceRevision: team.expectedResourceRevision,
             deliveryMode: team.deliveryMode, ...(team.nativeDelivery ? { nativeDelivery: team.nativeDelivery } : {}),
-            agentId: request.agentId, agentTargetKey: team.agentTargetKey, modelId: team.modelId,
+            agentId: request.agentId, agentTargetKey: team.agentTargetKey, modelId: team.modelId, ...lent,
             ...(account.savedSecretOperationContext ? { providerSettingsOperationContext: account.savedSecretOperationContext } : {}),
-            signal: context.signal ?? shutdownCancellationDomains.daemonWorkSignal,
+            signal,
           });
         } } : {}),
         prepareManagedEndpoint: async ({ scope, authorization, registerCleanup, signal, backgroundTaskDirect }) => {
@@ -16355,6 +16358,47 @@ export async function startDaemonSessionControlRuntime(
               },
             };
           }
+          /** Whose sign-in answers for what this Session uses directly; none when it's another Account's that isn't here. */
+          const readDirectAccessHome = (trackedSession: TrackedSession) => {
+            const requester = trackedSession.requesterSessionRuntimeContext;
+            const scoped = trackedSession.scopedSessionRequester;
+            const restricted = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true ? scoped : undefined;
+            const bootstrap = requester?.bootstrap;
+            const belongsToAnotherAccount = isAnotherAccountsSession(trackedSession, params.externalActionAccountId ?? null);
+            if (!restricted && !bootstrap && belongsToAnotherAccount) return null;
+            const home = bootstrap ? { token: bootstrap.credentials.token,
+              serverId: bootstrap.attribution.serverId, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl }
+              : { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
+            return { home, restricted, accountRuntime: requester
+              ?? (!belongsToAnotherAccount ? params.sessionConnectedAccountProcessRuntime : undefined) };
+          };
+          /** For the Session's next message with everything it uses directly; for a Run's next message with that Run's own model. */
+          const readWithdrawnDirectAccess = async (trackedSession: TrackedSession, runModel?: Readonly<{ resourceId: string; teamId: string | null }>) => {
+            const access = readDirectAccessHome(trackedSession);
+            if (!access) return null;
+            const model = runModel ?? readTrackedDirectModel(trackedSession);
+            const owners = runModel ? [] : [trackedSession.lentConnectedAccountsOwner, access.accountRuntime];
+            const resources = new Map<string, { resourceId: string; teamId?: string | null }>();
+            if (model) resources.set(model.resourceId, model);
+            for (const owner of owners) {
+              for (const resource of owner?.readSessionPurposeBindingSnapshot(sessionId)?.directMaterialResources ?? []) {
+                resources.set(resource.resourceId, resource);
+              }
+            }
+            if (!resources.size) return null;
+            if (access.restricted) {
+              const signed = await readScopedSessionHomeAuthority({ token: params.credentials.token, serverId: params.serverId,
+                serverHttpBaseUrl: params.serverBaseUrl }, access.restricted);
+              return signed ? await signed.readWithdrawnDirectGrants(
+                sessionId, new Set(resources.keys()), resolveConnectedServicesServerApiTimeoutMs(), context.signal,
+              ) : null;
+            }
+            return await readWithdrawnDirectResources(access.home, { resources: resources.values(), machineId: params.machineId, signal: context.signal });
+          };
+          if (request.operation.kind === 'execution_run.model_withdrawal.read_v1') {
+            return { ok: true as const, result: { kind: 'execution_run.model_withdrawal' as const,
+              credentialScope: trackedSession ? await readWithdrawnDirectAccess(trackedSession, request.operation.model) : null } };
+          }
           if (request.operation.kind === 'turn.admission.authorize') {
             if (!executionRunSnapshotId && trackedSession?.reattachedFromDiskMarker
               && !keepsAccountContentClosed(trackedSession, params.externalActionAccountId)
@@ -16366,47 +16410,11 @@ export async function startDaemonSessionControlRuntime(
             return await authorizeRunnerAgentTurnAdmission({ retainedAgent, witness: operation.witness,
               ...(!executionRunSnapshotId && trackedSession && !isActivatedExecutionRunFactoryBinding(retainedAgent) ? {
                 resolveDirectCredentialAdmission: async (): Promise<AgentRuntimeDaemonServiceResponseV1 | null> => {
-                  const withdraw = (credentialScope: 'team' | 'personal') => ({ ok: true as const,
-                    result: { kind: 'turn.admission' as const, status: 'denied' as const, reason: 'access_removed', credentialScope } });
-                  const requester = trackedSession.requesterSessionRuntimeContext;
-                  const scoped = trackedSession.scopedSessionRequester;
-                  const restricted = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true ? scoped : undefined;
-                  const bootstrap = requester?.bootstrap;
-                  const belongsToAnotherAccount = isAnotherAccountsSession(trackedSession, params.externalActionAccountId ?? null);
-                  if (!restricted && !bootstrap && belongsToAnotherAccount) return null;
-
-                  const model = readTrackedDirectModel(trackedSession);
-                  const owners = [trackedSession.lentConnectedAccountsOwner, requester
-                    ?? (!belongsToAnotherAccount ? params.sessionConnectedAccountProcessRuntime : undefined)];
-                  const resources = new Map<string, { resourceId: string; teamId?: string | null }>();
-                  if (model) resources.set(model.resourceId, model);
-                  for (const owner of owners) {
-                    for (const resource of owner?.readSessionPurposeBindingSnapshot(sessionId)?.directMaterialResources ?? []) {
-                      resources.set(resource.resourceId, resource);
-                    }
-                  }
-
-                  const installedHome = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
-                  const credentialEntitlementReadTimeoutMs = resolveConnectedServicesServerApiTimeoutMs();
-                  if (restricted) {
-                    if (!resources.size) return null;
-                    const signed = await readScopedSessionHomeAuthority(installedHome, restricted);
-                    const scope = await signed?.readWithdrawnDirectGrants(
-                      sessionId, new Set(resources.keys()), credentialEntitlementReadTimeoutMs, context.signal,
-                    );
-                    return scope ? withdraw(scope) : null;
-                  }
-                  const home = bootstrap ? { token: bootstrap.credentials.token,
-                    serverId: bootstrap.attribution.serverId, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl } : installedHome;
-                  if (resources.size) {
-                    const { homeDomainAction } = createAccountServerActionDeps({ ...home, credentialEntitlementReadTimeoutMs });
-                    if (!homeDomainAction) return null;
-                    for (const resource of resources.values()) {
-                      if (await readDirectCredentialWithdrawal({ ...resource, homeDomainAction, executionMachineId: params.machineId, signal: context.signal })) {
-                        return withdraw(resource.teamId ? 'team' : 'personal');
-                      }
-                    }
-                  }
+                  const access = readDirectAccessHome(trackedSession);
+                  if (!access) return null;
+                  const { home } = access;
+                  const credentialScope = await readWithdrawnDirectAccess(trackedSession);
+                  if (credentialScope) return { ok: true, result: { kind: 'turn.admission', status: 'denied', reason: 'access_removed', credentialScope } };
 
                   const sender = operation.witness.actionRequestAttributionV1;
                   const accountId = readSessionAccountId(trackedSession) ?? params.externalActionAccountId;
@@ -16727,12 +16735,10 @@ export async function startDaemonSessionControlRuntime(
               startSessionLaunchPhase('team_binding_requester_custody', timing);
             try {
               const signal = context.signal ?? new AbortController().signal;
-              // With Restricted access the person's sign-in isn't here; the start their Home signed reads this Session's own Team model.
               const scoped = carriesRunSelection ? undefined : tracked.scopedSessionRequester;
-              const signedStart = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true ? await readScopedSessionHomeAuthority({
-                token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, scoped) : null;
-              const signedReads = signedStart ? createScopedSessionTeamModelReads({ authority: signedStart.authority,
-                token: params.credentials.token, sessionId }) : undefined;
+              const lentHome = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
+              const restrictedAccess = await readRestrictedTeamModelAccess(lentHome, sessionId, scoped);
+              const signedReads = restrictedAccess?.reads;
               const openBinding = async (requester: RequesterSessionRuntimeContext | null) => {
                 finishRequesterCustody?.('completed');
                 finishRequesterCustody = undefined;
@@ -16790,30 +16796,9 @@ export async function startDaemonSessionControlRuntime(
                       ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}) };
                   })();
                   if (!binding) throw new SessionTeamCredentialLaunchUnavailableError();
-                  let lentDirectMaterial: NonNullable<typeof tracked.lentTeamModelMaterial>['payload'] | null | undefined;
-                  if (scoped && binding.acceptedDirect) {
-                    const accepted = binding.acceptedDirect;
-                    const teamSelection = readRestrictedSpawnTeamSelectionV1({
-                      connectedServices: undefined, modelSelection: undefined, teamCredentialBindings: [accepted],
-                    });
-                    const read = teamSelection && await readScopedSessionGrants({
-                      token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
-                    }, sessionId, scoped, { teamSelection, readRecordedTeamModel: async () => accepted }, signal, signedStart ?? undefined);
-                    if (read && ('refusal' in read || 'withheld' in read)) {
-                      const reason = 'withheld' in read ? read.withheld
-                        : 'reason' in read.refusal ? read.refusal.reason : undefined;
-                      if (reason === 'access_removed') {
-                        throw createDirectCredentialWithdrawalError(accepted.teamId ? 'team' : 'personal');
-                      }
-                      const error = createScopedConnectedAccountGrantRefusal(read);
-                      if (error) throw error;
-                    }
-                    const material = read && 'grants' in read ? read.grants.teamModel?.material : undefined;
-                    if (material) tracked.lentTeamModelMaterial = material;
-                    const retained = tracked.lentTeamModelMaterial;
-                    lentDirectMaterial = retained && retained.payload.teamId === accepted.teamId && retained.payload.resourceId === accepted.resourceId
-                      && retained.grantRevision === accepted.expectedResourceRevision ? retained.payload : null;
-                  }
+                  const lentDirectMaterial = scoped && binding.acceptedDirect
+                    ? await readLentTeamModel(lentHome, { sessionId, tracked, scoped, accepted: binding.acceptedDirect,
+                        signedStart: restrictedAccess?.signedStart, signal }) : undefined;
                   if (binding.deliveryMode === 'direct') directModel = { resourceId: operation.resourceId, teamId: binding.teamId };
                   const acceptedDirectSelection = binding.acceptedDirect?.providerModelSelection;
                   const placedBroker = binding.deliveryMode === 'brokered'

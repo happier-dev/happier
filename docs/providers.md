@@ -1853,7 +1853,8 @@ into that same admission. When that model runs on a different Agent, the child
 also inherits bindings for services declared by the child Agent. For Vercel AI
 Gateway, the broker uses the configured
 team from the account it opens for the child. A directly shared Team key
-requires a child credential choice. An explicit Account-default Run starts
+stays with a child on the Session's own Agent and model; any other child
+requires a credential choice. An explicit Account-default Run starts
 without reading the parent's selection.
 
 A different Agent must admit the inherited source and model through its
@@ -1963,8 +1964,19 @@ id, a Provider-bound reference, or a Team credential selection. Chat sources are
 remain accepted for existing callers. Agent changes replay the canonical Agent
 selection against current settings, clearing the previous Agent’s model routing
 while preserving unrelated concurrent edits.
-Automatic child inheritance retains its existing refusal of direct Team custody;
-the caller must make an explicit supported credential choice.
+A Run in a Session that runs on a directly shared Team model inherits that exact
+model when it uses the same Agent. In a guest's Session on another person's
+computer it opens with the key the guest's device lent to the Session, and only
+while the sharing stands. Every other child still needs an explicit credential
+choice, such as another Agent, a Workflow or a new Session.
+An open Run asks again before each message that gets its own turn, about the
+model that Run uses. After a withdrawal it refuses that message as the Session
+does (`access_removed`); the running turn and a steer into it go on. This also
+holds after the Session changed to another model, and for a Run without a Session,
+where the Run's own requester asks. When a Session with Restricted access leaves a
+directly shared model, the Home drops the sealed key and keeps the grant's row, so
+its installed read still names that sharing once it's withdrawn. A key that was
+already opened works at the vendor until its owner replaces it there.
 Agent-native child definitions retain their Agent's own model rules.
 
 In 0.3 development, a Voice Start refusal retains the typed Provider error through

@@ -6253,7 +6253,8 @@ describe("external Action execution authorization", () => {
                     metadata: await db.session.findUniqueOrThrow({ where: { id: sessionId },
                         select: { metadataVersion: true, ownerMetadata: true, agentStateVersion: true, agentState: true } }),
                     bindings: await db.sessionTeamCredentialBinding.findMany({ where: { sessionId }, select: { resourceId: true } }),
-                    grants: await db.machineSecretGrant.findMany({ where: { sessionId, teamCredentialResourceId: { not: null } },
+                    // The sealed keys the Home still holds.
+                    grants: await db.machineSecretGrant.findMany({ where: { sessionId, teamCredentialResourceId: { not: null }, contentEnvelope: { not: '' } },
                         select: { teamCredentialResourceId: true } }),
                 });
                 const before = await readHome();
@@ -6341,6 +6342,13 @@ describe("external Action execution authorization", () => {
                 expect(withdrawn.withheld).toEqual([expect.objectContaining({ reason: 'access_removed', subject: expect.objectContaining({
                     credential: { kind: 'teamCredential', teamId: next.teamId, resourceId: next.id, resourceRevision: next.revision },
                 }) })]);
+                // The Session left the first model, still shared until now. A Run that began on it hears of its withdrawal too.
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id, teamMembershipId: team.memberships[0]!.id } });
+                const both = SessionSecretGrantResultV1Schema.parse((await move.readGrants(sessionId, authorization)).json());
+                if (!both.ok) throw new Error(both.error);
+                expect(both.withheld).toHaveLength(2);
+                expect(both.withheld).toContainEqual({ reason: 'access_removed', subject: expect.objectContaining({ credential }) });
+                expect(both.grants.map(({ credential: { kind } }) => kind)).not.toContain('teamCredential');
             } finally { await app.close(); }
         });
 

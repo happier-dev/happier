@@ -427,6 +427,7 @@ import { createManagedProviderOperationAuthority } from './connectedServices/pur
 import { createConnectedAccountRequestAuthSubjectRegistry } from './connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { createDetachedRunModelWithdrawalReader } from './providers/lentTeamModel';
 import { createDaemonSessionTeamCredentialNativeOpen, createDetachedRunTeamCredentialProviderBindingPreparer, openDaemonSessionTeamCredentialProviderBinding, readDaemonSessionTeamCredentialNativeBinding } from './providers/sessionTeamCredentialProviderBindingComposition';
 import { createDaemonSessionTeamCredentialNativeRelease, releaseDaemonSessionTeamCredentialNativeBindings } from './providers/sessionTeamCredentialNativeLifetime';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -4674,7 +4675,8 @@ export async function startDaemon(
         ...(openTeamCredentialProviderBinding
           ? { prepareRunTeamCredentialProviderBinding: createDetachedRunTeamCredentialProviderBindingPreparer(
               openTeamCredentialProviderBinding, () => machineId,
-            ) }
+            ), readRunModelWithdrawal: createDetachedRunModelWithdrawalReader(() => ({ token: credentials.token,
+              serverId: requesterRuntimeServerId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl() }), () => machineId) }
           : {}),
         ...(homeDomainAction
           ? {

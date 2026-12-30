@@ -7,6 +7,7 @@ import { mapSessionUpdatePostRpcRequest } from '@/session/services/cliMetadataAc
 import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
 import { registerSessionMessageReplyObservation } from '@/rpc/handlers/sessionMessageReply';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import type { ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
 import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
@@ -585,7 +586,7 @@ export function registerSessionClientRuntimeHandlers(
         })(input);
     };
     const readCodingPromptBehavior = () => disposed ? null : params.sessionRuntimeControls?.readCodingPromptBehavior?.() ?? null;
-    const readAppliedChildSelection = async (options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal }>) => {
+    const readAppliedChildSelection = async (options?: Parameters<ExecutionRunAppliedParentSelectionReader>[0]) => {
         if (options?.waitForReady && !params.sessionRuntimeControls?.readAppliedChildSelection && !disposed) {
             await params.waitForAppliedChildSelectionReader?.(runtimeControlsLifetime.signal);
         }
@@ -1478,6 +1479,10 @@ export function registerSessionClientRuntimeHandlers(
                 ...(sessionMachineId ? { machineId: sessionMachineId } : {}),
             });
             return await resolveExecutionRunProfileCatalog(...input);
+        },
+        readModelWithdrawal: async input => {
+            const { readRunnerExecutionRunModelWithdrawal } = await import('@/agent/runtime/session/process/runnerExecutionRunSnapshot');
+            return await readRunnerExecutionRunModelWithdrawal({ ...input, sessionId: params.sessionId });
         },
         readPromptCredentials: readOwnerAccountCredentials,
         resolveOwnAccountActionExecutor: async signal => {

@@ -106,7 +106,8 @@ export function createCliAgentStartContext(
         ? params.getCurrentAppliedChildSelection ?? sessionRoleContext?.readAppliedChildSelection : session.readAppliedChildSelection;
       if (!scopeOnly && needsAppliedParent && readAppliedSelection) {
         // A Session that was only just opened still has to confirm its model; its owner decides when that is settled.
-        try { appliedChildSelection = await readAppliedSelection({ waitForReady: true, ...(context.signal ? { signal: context.signal } : {}) }); }
+        try { appliedChildSelection = await readAppliedSelection({ waitForReady: true, ...(context.signal ? { signal: context.signal } : {}),
+          ...(options?.purpose === 'attached_execution_run' ? { includeDirectTeamModel: true as const } : {}) }); }
         catch { context.signal?.throwIfAborted(); appliedChildSelection = { status: 'unavailable' }; }
       }
       if (!scopeOnly && !session.backendTarget) return { refusalReason: 'caller_agent_unavailable' } as const;

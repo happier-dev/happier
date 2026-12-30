@@ -212,6 +212,7 @@ const RUN_DETACHED_ADMISSIBLE: ContextualStartAdmissibleSet = { ...RUN_SESSION_A
 const RUN_DETACHED_MACHINE_ADMISSIBLE: ContextualStartAdmissibleSet = { ...RUN_DETACHED_ADMISSIBLE, machine: 'select' };
 /** The Agent field's own choice for a crew row: whatever the row is set up with. */
 const CREW_ROW_SETUP_OPTION_ID = 'crew-row-setup';
+const NO_CHILD_INPUT: Record<string, unknown> = {};
 const EMPTY_REVIEW_ENGINE_OPTIONS = Object.freeze({});
 const NO_TRY_IT_SERVICES: readonly ReviewTryItService[] = [];
 
@@ -1206,6 +1207,15 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewDirectory = workspace?.cwd ?? sessionMetadata?.path ?? null;
     const exactModelTargetKey = pendingChildChoice?.agentTargetKey
         ?? (modelChoiceAgent ? buildBackendTargetKeyV2(modelChoiceAgent.backendTarget) : null);
+    const chooseChild = childChoice.choose;
+    const startWithChild = React.useCallback((selection: ExecutionRunChildSelection) => {
+        // A failure is already said under the composer by the start itself.
+        chooseChild(selection).catch(() => undefined);
+    }, [chooseChild]);
+    // The models Teams share for the refused Agent; choosing one is that fresh start.
+    const childTeamCredential = useExecutionRunTeamCredentialModel({ sessionId: props.sessionId, serverId, machineId,
+        modelAgentTargetKey: pendingChildChoice?.agentTargetKey, hasBackendChoices: options.backendChoices.length > 0,
+        actionInput: NO_CHILD_INPUT, setActionInput, onChoose: startWithChild });
     const exactModelChoice = useExactModelChoice({
         agentTargetKey: exactModelTargetKey,
         agentId: modelChoiceAgent?.agentId ?? null,
@@ -1213,18 +1223,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         cwd: reviewDirectory,
         serverId,
         selected: pendingChildChoice ? null : draftModelSelection ?? options.inheritedDraftSelection,
-        ...(!pendingChildChoice ? { teamModelChoice: teamCredential.pickerProps,
+        teamModelChoice: (pendingChildChoice ? childTeamCredential : teamCredential).pickerProps,
+        ...(!pendingChildChoice ? {
             modelOptionOverrides: draftOptionValues, onSelectOptionControlValue: chooseDraftOptionValue } : {}),
         title: pendingChildChoice ? t('session.agentContinuation.childChoice.chooseModel') : t('agentInput.model.title'),
         fallbackLabel: t('runPage.menu.selectionChoose'),
         enabled: pendingChildChoice !== null || routeModelDemanded,
     });
     const openExactModel = exactModelChoice.open;
-    const chooseChild = childChoice.choose;
-    const startWithChild = React.useCallback((selection: ExecutionRunChildSelection) => {
-        // A failure is already said under the composer by the start itself.
-        chooseChild(selection).catch(() => undefined);
-    }, [chooseChild]);
     const chooseChildModel = React.useCallback(() => openExactModel((ref) => {
         if (ref) startWithChild(ref);
     }), [openExactModel, startWithChild]);

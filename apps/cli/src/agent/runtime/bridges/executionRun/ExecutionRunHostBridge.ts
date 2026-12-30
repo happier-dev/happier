@@ -130,7 +130,7 @@ import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/run
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
 import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 import { readStoredCredentials } from '@/persistence';
-import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { createDirectCredentialWithdrawalError, SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -545,6 +545,13 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     registration: ExecutionRunConnectedServicesLaunchV1;
     signal?: AbortSignal;
   }>) => Promise<Readonly<{ current: boolean }>>;
+  /** Whose sharing of this directly lent model was withdrawn; null while it stands or when nobody could be asked. */
+  readModelWithdrawal?: (input: Readonly<{
+    model: Readonly<{ resourceId: string; teamId: string | null }>;
+    /** Whose sign-in asks for a Run without a Session. Absent for this computer's own Account. */
+    requester?: Readonly<{ credentials: Readonly<{ token: string }>; serverHttpBaseUrl: string }>;
+    signal: AbortSignal;
+  }>) => Promise<'team' | 'personal' | null>;
   machineId?: string;
   resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
   resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
@@ -662,6 +669,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly prepareRunTeamCredentialProviderBinding: ExecutionRunTeamCredentialProviderBindingPreparer | null;
   private readonly reviewComments: ReviewRunCommentService | undefined;
   private readonly checkConnectedServicesGenerationCurrent: ExecutionRunHostBridgeOptions['checkConnectedServicesGenerationCurrent'];
+  private readonly readModelWithdrawal: ExecutionRunHostBridgeOptions['readModelWithdrawal'];
   private readonly machineId: string | null;
   private readonly runtimeAccountId: string | undefined;
   private readonly resolveProvidersFeatureEnabled: ExecutionRunHostBridgeOptions['resolveProvidersFeatureEnabled'];
@@ -1623,6 +1631,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } } } : {}),
       sessionRunContext: this.readRetainedRunSessionPromptContext(runId),
       authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId, { retainedSessionInput: !bounded }),
+      readAccessWithdrawal: () => this.readRunAccessWithdrawal(runId),
       structuredInputContext: this.bindRunStructuredInputContext(
         host, controller.backend.getRuntimeLifetimeSignal(),
         referencingRun && resolveExecutionRunRequesterAccountId(referencingRun),
@@ -2089,6 +2098,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.prepareRunTeamCredentialProviderBinding = opts.prepareRunTeamCredentialProviderBinding ?? null;
     this.reviewComments = opts.reviewComments;
     this.checkConnectedServicesGenerationCurrent = opts.checkConnectedServicesGenerationCurrent;
+    this.readModelWithdrawal = opts.readModelWithdrawal;
     this.machineId = typeof opts.machineId === 'string' && opts.machineId.trim().length > 0
       ? opts.machineId.trim()
       : null;
@@ -4234,7 +4244,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const callingRunId = params.intent === 'side_question' ? undefined : params.workerUpdateParentRunId;
     if (callingRunId) return () => readExecutionRunAppliedChildSelection(this.runs.get(callingRunId));
     const host = this.sessionInteractionHost;
-    const read = host?.readAppliedChildSelection;
+    const readApplied = host?.readAppliedChildSelection;
+    const read: ExecutionRunAppliedParentSelectionReader | undefined = readApplied
+      && (options => readApplied({ ...options, includeDirectTeamModel: true }));
     const { nativeRequester } = params;
     if (nativeRequester === undefined || nativeRequester?.requester.accountId === this.runtimeAccountId) {
       if (!useSessionIdentityIfUnavailable || !host || host.session.sessionId !== params.sessionId) return read;
@@ -4270,7 +4282,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async readAppliedRunSelection(sessionId: string, signal?: AbortSignal): Promise<ExecutionRunAppliedParentSelection> {
     const host = this.sessionInteractionHost;
     const applied = host?.session.sessionId === sessionId
-      ? await host.readAppliedChildSelection?.({ waitForReady: true, signal }) : undefined;
+      ? await host.readAppliedChildSelection?.({ waitForReady: true, signal, includeDirectTeamModel: true }) : undefined;
     return applied ?? { status: 'unavailable' };
   }
 
@@ -4414,9 +4426,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (!custody || !controller.runtimeId) throw createExecutionRunCodedError('execution_run_not_allowed', 'The retained reviewer is unavailable');
         return borrowExecutionRunRuntimeTurn(controller.backend, controller.runtimeId, () => (
           this.controllers.get(retained.runId) === controller && controller.delegatedTurn === custody && !controller.cancelled
-        ), async () => {
+        ), async delivery => {
           const authorized = await this.authorizeRunProviderEffect(retained.runId);
           if (!authorized.ok) throw createExecutionRunCodedError(authorized.errorCode, authorized.error);
+          const withdrawn = delivery === 'newTurn' ? await this.readRunAccessWithdrawal(retained.runId) : null;
+          if (withdrawn) throw withdrawn;
         });
       },
       releaseOwner: async () => { await resolution.release?.(); },
@@ -4906,6 +4920,26 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
+  /**
+   * Asked once for each message that gets its own turn, with the Run's own model: the Session can run on another one.
+   * The turn before it isn't touched.
+   */
+  private async readRunAccessWithdrawal(runId: string): Promise<ReturnType<typeof createDirectCredentialWithdrawalError> | null> {
+    const run = this.runs.get(runId);
+    const model = run?.launch?.teamCredentialModel;
+    const controller = this.controllers.get(runId);
+    if (model?.deliveryMode !== 'direct' || controller?.kind !== 'backend') return null;
+    const requester = run?.sessionId === null
+      ? readRequesterAccountActionTransportContext(run.executionAuthorization) ?? controller.requesterSessionBootstrap : undefined;
+    // This computer's Account never answers for somebody else's Run.
+    if (run?.sessionId === null && !requester
+      && resolveExecutionRunRequesterAccountId(run, this.runtimeAccountId) !== this.runtimeAccountId) return null;
+    // Only a known withdrawal refuses, as for the Run's accounts.
+    const scope = await this.readModelWithdrawal?.({ model: { resourceId: model.resourceId, teamId: model.teamId },
+      ...(requester ? { requester } : {}), signal: controller.backend.getRuntimeLifetimeSignal() }).catch(() => null);
+    return scope ? createDirectCredentialWithdrawalError(scope) : null;
+  }
+
   private async executeBoundedRun(args: {
     runId: string;
     callId: string;
@@ -5364,6 +5398,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
       profileCatalog: this.executionRunProfileCatalog,
       authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
+      ...(run.launch?.teamCredentialModel?.deliveryMode === 'direct'
+        ? { readAccessWithdrawal: () => this.readRunAccessWithdrawal(runId) } : {}),
       ...turnInteraction,
     });
     if (result.ok) {

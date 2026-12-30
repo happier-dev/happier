@@ -1,4 +1,5 @@
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { ExecutionRunTeamCredentialSessionBindingConsentV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import * as React from 'react';
 
 import { SessionModelPicker, type SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
@@ -7,6 +8,12 @@ import { admitTeamCredentialSelection } from '@/components/sessions/teamCredenti
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { t } from '@/text';
+
+/** A chosen Team model with the consent its use in this Session needs. */
+export type ExecutionRunTeamCredentialModelChoice = Readonly<{
+    teamCredentialModel: TeamCredentialProviderModelSelectionV1;
+    teamCredentialSessionBindingConsent?: ExecutionRunTeamCredentialSessionBindingConsentV1;
+}>;
 
 export type ExecutionRunTeamCredentialModel = Readonly<{
     /** The Team credential model this start will run on, when one is chosen. */
@@ -36,8 +43,10 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
     inheritedSelection?: TeamCredentialProviderModelSelectionV1 | null;
     setActionInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
     onSelectionChange?: () => void;
+    /** Takes the choice itself (a start that asked for one) instead of writing it into the Action input. */
+    onChoose?: (choice: ExecutionRunTeamCredentialModelChoice) => void;
 }>): ExecutionRunTeamCredentialModel {
-    const { sessionId, serverId, setActionInput, onSelectionChange } = params;
+    const { sessionId, serverId, setActionInput, onSelectionChange, onChoose } = params;
     const credentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
         scopeKind: 'spawn',
         serverId,
@@ -101,30 +110,32 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
         });
         if (!admitted) return;
         const teamId = admitted.consequence.visibilityRequirement === 'team_visibility_required' ? selection.teamId : null;
+        const choice: ExecutionRunTeamCredentialModelChoice = {
+            teamCredentialModel: selection,
+            ...(teamId !== null && sessionId
+                ? {
+                    teamCredentialSessionBindingConsent: {
+                        v: 1,
+                        sessionId,
+                        teamId,
+                        resourceId: selection.resourceId,
+                        expectedResourceRevision: selection.expectedResourceRevision,
+                    },
+                }
+                : {}),
+        };
         onSelectionChange?.();
+        if (onChoose) {
+            onChoose(choice);
+            return;
+        }
         setActionInput((previous) => {
-            const { sessionConfigOptionOverrides: _previousModelOptions, ...kept } = previous;
-            const next: Record<string, unknown> = {
-                ...kept,
-                teamCredentialModel: selection,
-                modelId: selection.modelId,
-                ...(teamId !== null && sessionId
-                    ? {
-                        teamCredentialSessionBindingConsent: {
-                            v: 1,
-                            sessionId,
-                            teamId,
-                            resourceId: selection.resourceId,
-                            expectedResourceRevision: selection.expectedResourceRevision,
-                        },
-                    }
-                    : {}),
-            };
-            if (teamId === null || !sessionId) delete next.teamCredentialSessionBindingConsent;
+            const { sessionConfigOptionOverrides: _previousModelOptions, teamCredentialSessionBindingConsent: _previousConsent, ...kept } = previous;
+            const next: Record<string, unknown> = { ...kept, ...choice, modelId: selection.modelId };
             delete next.modelSelection;
             return next;
         });
-    }, [catalog.resources, onSelectionChange, sessionId, setActionInput]);
+    }, [catalog.resources, onChoose, onSelectionChange, sessionId, setActionInput]);
 
     const onSelectNonTeamModel = React.useCallback((selection: unknown) => {
         if (selection !== null) return;

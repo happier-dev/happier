@@ -124,18 +124,25 @@ it("keeps an unattributed owner Agent's resumed turn separate from the last gues
     } });
 });
 
-it.each(['owner', 'colleague'] as const)('opens a Full access guest Session Run started by the %s on its inherited model', { timeout: 75_000 }, async starter => {
+it.each([
+    { starter: 'owner', source: 'personal' }, { starter: 'colleague', source: 'personal' },
+    { starter: 'owner', source: 'directly shared' }, { starter: 'colleague', source: 'directly shared' },
+] as const)('opens a Full access guest Session Run started by the $starter on its inherited $source model', { timeout: 75_000 }, async ({ starter, source }) => {
     const prepareHome = vi.spyOn(daemonControl, 'requestExecutionRunConnectedServicesMaterialization')
         .mockImplementation(async request => ({ ok: true, result: { activationId: 'guest-run-activation', env: {},
             connectedServicesBindings: request.connectedServices } }));
     const releaseHome = vi.spyOn(daemonControl, 'releaseExecutionRunConnectedServices').mockResolvedValue({ ok: true, released: true });
     onTestFinished(() => { releaseHome.mockRestore(); prepareHome.mockRestore(); });
     const modelSelection = { providerConnectionId: 'pc_zai', agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'glm-4.7' };
-    const prepareLaunch = vi.fn<ExecutionRunProviderLaunchServices['prepareLaunch']>(async () => ({ environment: {}, unsetEnvKeys: [], additionalRedactionValues: [],
+    const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'shared-model', teamId: 'team', expectedResourceRevision: 3,
+        agentTargetKey: modelSelection.agentTargetKey, modelId: modelSelection.modelId, deliveryMode: 'direct' as const };
+    const direct = source === 'directly shared';
+    const prepareLaunch = vi.fn<ExecutionRunProviderLaunchServices['prepareLaunch']>(async () => ({ environment: direct ? { SHARED_KEY: 'fixture-lent-key' } : {},
+        unsetEnvKeys: [], additionalRedactionValues: direct ? ['fixture-lent-key'] : [],
         sanitizeDiagnosticText: (value: string) => value, revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: null }));
     await runRequesterAttributionCase('protected child', false, { directOwner: true, resume: true, computerOwnerAccountId: 'computer-owner',
         ...(starter === 'colleague' ? { parentPermissionMode: 'yolo' as const } : {}),
-        parentModel: { modelId: modelSelection.modelId, modelSelection }, providerLaunch: { prepareLaunch }, run: async fixture => {
+        parentModel: { modelId: modelSelection.modelId, ...(direct ? { teamCredentialModel } : { modelSelection }) }, providerLaunch: { prepareLaunch }, run: async fixture => {
             const native = createNativeSessionBoundary();
             fixture.nativeOpen.mockImplementation(native.open);
             const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
@@ -169,7 +176,18 @@ it.each(['owner', 'colleague'] as const)('opens a Full access guest Session Run 
             try {
                 await vi.waitFor(() => expect(native.opens, JSON.stringify(bridge.getPublic(runId)?.error))
                     .toMatchObject([{ configuration: { model: { value: 'glm-4.7' } } }]), { timeout: 15_000 });
-                expect(prepareLaunch.mock.calls[0]?.[0]).toMatchObject({ selection: modelSelection });
+                expect(prepareLaunch.mock.calls[0]?.[0]).toMatchObject(direct ? { teamCredentialModel } : { selection: modelSelection });
+                if (direct) {
+                    // Nobody reads the key from the Run: not from its record, not from what its page shows.
+                    expect(JSON.stringify([bridge.getPublic(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain('fixture-lent-key');
+                    if (starter === 'colleague') {
+                        const another = { teamCredentialModel: { ...teamCredentialModel, modelId: 'another-model' } };
+                        await expect(actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, { ...input, ...another }, buildActionExecutorContextForRpc({
+                            actionId: EXECUTION_RUN_START_ACTION_ID_V1, defaultSessionId: sessionId, callerAuthority: 'present_user',
+                            localActionContext: { admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true } },
+                        }))).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_selection_mismatch' });
+                    }
+                }
                 expect(bridge.get(runId)?.launch?.launchOrigin).toEqual(launchOrigin);
                 if (starter === 'colleague') {
                     expect(runtimeAccountId).not.toBe('computer-owner');
@@ -182,6 +200,71 @@ it.each(['owner', 'colleague'] as const)('opens a Full access guest Session Run 
             }
         },
     });
+});
+
+it.each(['inherited', 'chosen'] as const)('refuses the next message of an open Run once the sharing of its own %s model is withdrawn', { timeout: 75_000 }, async source => {
+    const shared = (resourceId: string) => ({ kind: 'team_credential_provider_model' as const, resourceId, teamId: 'team', expectedResourceRevision: 3,
+        agentTargetKey: 'agent:test.c42.attribution/agent', modelId: 'glm-4.7', deliveryMode: 'direct' as const });
+    const own = source === 'inherited' ? 'session-model' : 'run-model';
+    const withdrawn = new Set<string>();
+    const asked: string[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, steer: true, verifiedRunPendingSender: 'authenticatedAccount',
+        parentModel: { modelId: 'glm-4.7', teamCredentialModel: shared('session-model') },
+        readDirectModelWithdrawal: model => { asked.push(model.resourceId); return withdrawn.has(model.resourceId) ? 'team' : null; },
+        run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const { sessionId } = fixture.session;
+            const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
+            const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, { sessionId, intent: 'delegate',
+                backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, permissionMode: 'read_only', instructions: 'first',
+                retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+                ...(source === 'chosen' ? { modelId: 'glm-4.7', teamCredentialModel: shared(own), connectedServices: null } : {}),
+            }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+            if (!started.ok) throw new Error(JSON.stringify(started));
+            const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+            const send = (message: string, delivery?: string) => bridge.send(runId, { message, ...(delivery ? { delivery } : {}) });
+            const finish = async () => {
+                native.complete('Done.');
+                await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 15_000 });
+            };
+            const refused = { ok: false, errorCode: 'session_team_credential_binding_rejected', failureCause: { errorCode: 'access_removed', nativeErrorReason: 'team' } };
+            try {
+                await vi.waitFor(() => expect(native.inputs, JSON.stringify(bridge.getPublic(runId))).toHaveLength(1), { timeout: 30_000 });
+                await finish();
+                asked.length = 0;
+                // Another sharing isn't this Run's, also when it is the one the Session runs on.
+                withdrawn.add(source === 'inherited' ? 'run-model' : 'session-model');
+                await fixture.restartDaemon();
+                expect(await send('still shared')).toMatchObject({ ok: true });
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(2));
+
+                // The turn that runs goes on and takes what joins it; the next message is refused.
+                withdrawn.add(own);
+                expect(await send('joins the running turn', 'steer_if_supported')).toMatchObject({ ok: true });
+                expect(native.inputs).toHaveLength(3);
+                await finish();
+                expect(await send('next')).toMatchObject(refused);
+                await enqueuePersonMessage(fixture, runId, 'waiting');
+                await vi.waitFor(async () => expect(await fixture.session.listExecutionRunPendingDeliveryStatuses(runId)).toMatchObject([{ localId: 'waiting',
+                    deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }]), { timeout: 15_000 });
+                expect(native.inputs).toHaveLength(3);
+                expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false });
+
+                withdrawn.clear();
+                expect(await send('shared again')).toMatchObject({ ok: true });
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(4));
+                // A refused "Stop and send" leaves the running turn alone.
+                withdrawn.add(own);
+                expect(await send('stop and send', 'interrupt')).toMatchObject(refused);
+                expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: true });
+                await finish();
+                // Once for each message with its own turn, and never for the one that joined.
+                expect(asked).toEqual([own, own, own, own, own]);
+            } finally {
+                await bridge.stop(runId);
+            }
+        } });
 });
 
 it('records the owner who starts the Session Run in the CLI', { timeout: 75_000 }, async () => {
