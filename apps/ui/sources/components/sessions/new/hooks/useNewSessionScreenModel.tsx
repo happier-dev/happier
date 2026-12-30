@@ -6022,6 +6022,45 @@ export function useNewSessionScreenModel(input?: Readonly<{
             machinePresetCollectionHref({ serverId: targetServerId, presetId: managedPresetId }) as never)) } : {}),
     };
     const savedProviderProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
+    // Only the open Start as picker calls this. The start's own owner names each source; only what was chosen here is the composer's.
+    const readStartSetup = React.useCallback(() => {
+        const target = toStartRouting(backendTarget);
+        const managed = creationDefaultsContext;
+        const chosenPlace = placementForPersistence.placementExplicit === true;
+        const localSessionPlacement = projectFilesPlacement.localSessionPlacement;
+        const start = target ? resolveSessionStartV1({
+            composer: {
+                target: authoredBackendTarget ? target : undefined,
+                modelSelection: modelSelectionForPersistence,
+                permissionMode: permissionModeExplicit ? permissionMode : undefined,
+                directory: authoredDirectoryIntent ?? undefined,
+                placement: chosenPlace && localSessionPlacement && localSessionPlacement.kind !== 'managed' ? localSessionPlacement : undefined,
+                executionTarget: chosenPlace && targetServerId && selectedMachineId ? { serverId: targetServerId, machineId: selectedMachineId } : undefined,
+            },
+            preset,
+            presetSource: preset && authoredSelectedProfileId === null
+                ? resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId.source === 'personal-project' ? 'personal-project' : 'project'
+                : undefined,
+            row: crewLeadSetup,
+            role: startRole ? { ok: true, selection: startRole } : undefined,
+            managed,
+            account: { target },
+            routingFor: key => {
+                const targetKey = readBackendTargetKeyV2(key) ?? key;
+                return routingByKey?.get(targetKey) ?? (targetKey === target.key || targetKey === selectedBackendTargetKey ? target : undefined);
+            },
+        }) : null;
+        return {
+            // A pool chooses the Agent and its model when it starts.
+            agent: poolMaySupplyLaunchRoute ? null : agentLabel,
+            model: poolMaySupplyLaunchRoute ? null : findModelOptionForEffectiveModelId(modelOptions, modelMode)?.label ?? modelMode,
+            permission: getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
+            // Plain Code: the sources it submits, so the Session says the same afterwards.
+            provenance: start?.ok ? { ...start.provenance, ...sessionStartComposerSources } : null,
+        };
+    }, [agentLabel, authoredBackendTarget, authoredDirectoryIntent, authoredSelectedProfileId, backendTarget, creationDefaultsContext, crewLeadSetup,
+        modelMode, modelOptions, modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, poolMaySupplyLaunchRoute,
+        preset, projectFilesPlacement.localSessionPlacement, routingByKey, selectedBackendTargetKey, selectedMachineId, selectedUiAgentType, sessionStartComposerSources, startRole, targetServerId, toStartRouting]);
 
     const {
         layout: wizardLayoutProps,
@@ -6057,6 +6096,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             // A permission the chosen setup brings is not the composer's; another choice wouldn't start with it.
             startAsPermissionLabel: inheritedPermissionMode !== undefined && !permissionModeExplicit ? undefined
                 : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
+            readStartSetup,
             roleSelection,
             crewSelection,
             useOwnAccountForThisStart,

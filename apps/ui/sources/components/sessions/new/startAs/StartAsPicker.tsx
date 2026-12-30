@@ -38,11 +38,14 @@ const START_AS_DETAIL_PANE = Object.freeze({
 });
 const HIDDEN_UNDER_STEP = Object.freeze({ display: 'none' as const });
 const RECENT_SECTION_ID = 'recent';
-const ComposerFactsContext = React.createContext<ReadonlyArray<StartAsFact>>([]);
+type StartFacts = Pick<StartAsPickerProps, 'selected' | 'composerFacts' | 'startFacts'>;
+const StartFactsContext = React.createContext<StartFacts>({ selected: null, composerFacts: [] });
 
-function StartAsPaneDetails({ row }: Readonly<{ row: StartAsRow }>) {
-  const composerFacts = React.useContext(ComposerFactsContext);
-  return <StartAsDetailsBody row={row} composerFacts={composerFacts} />;
+/** The details of a row, with the sources of its values once it is the one this start uses. */
+function StartAsRowDetails({ row }: Readonly<{ row: StartAsRow }>) {
+  const { selected, composerFacts, startFacts } = React.useContext(StartFactsContext);
+  const chosen = selected !== null && startAsChoiceKey(selected) === startAsChoiceKey(row);
+  return <StartAsDetailsBody row={row} composerFacts={composerFacts} startFacts={chosen ? startFacts : undefined} />;
 }
 
 export type StartAsPickerProps = Readonly<{
@@ -53,6 +56,8 @@ export type StartAsPickerProps = Readonly<{
   selected: StartAsChoice | null;
   /** What the composer sets today (Machine, Folder, Permission); a row that sets one of them hides it. */
   composerFacts: ReadonlyArray<StartAsFact>;
+  /** Everything the selected choice starts with, each value with its source; shown in that row's details. */
+  startFacts?: ReadonlyArray<StartAsFact>;
   onChoose: (row: StartAsRow) => void;
   onEditAll: () => void;
   /** Names the footer's edit link when it opens one kind ("Edit crews"). */
@@ -152,7 +157,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
   const toOption = React.useCallback(
     (row: StartAsRow): SelectionListOption => ({
       ...presentOption(row),
-      detailContent: () => <StartAsPaneDetails row={row} />,
+      detailContent: () => <StartAsRowDetails row={row} />,
       ...(sheet
         ? {
             rightAccessory: (
@@ -295,9 +300,16 @@ export function StartAsPicker(props: StartAsPickerProps) {
     </HappierPressable>
   );
 
+  const { selected, composerFacts, startFacts } = props;
+  const startFactsValue = React.useMemo(
+    () => ({ selected, composerFacts, startFacts }),
+    [selected, composerFacts, startFacts],
+  );
   const details = detailRow ? (
     <View testID="start-as-details-step" style={styles.step}>
-      <StartAsDetailsBody row={detailRow} composerFacts={props.composerFacts} />
+      <StartFactsContext.Provider value={startFactsValue}>
+        <StartAsRowDetails row={detailRow} />
+      </StartFactsContext.Provider>
     </View>
   ) : null;
   const applyDetails = useEventCallback(() => {
@@ -350,7 +362,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
       <View
         style={detailRow && pushStack === null ? HIDDEN_UNDER_STEP : undefined}
       >
-        <ComposerFactsContext.Provider value={props.composerFacts}>
+        <StartFactsContext.Provider value={startFactsValue}>
           <SelectionList
             rootStep={rootStep}
             testID="start-as-list"
@@ -380,7 +392,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
             onSelect={() => {}}
             onRequestClose={onRequestClose}
           />
-        </ComposerFactsContext.Provider>
+        </StartFactsContext.Provider>
       </View>
       {detailRow && pushStack === null ? (
         <View style={[styles.localStep, { height: props.maxHeight }]}>

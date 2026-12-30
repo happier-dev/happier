@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 
+import { buildSessionStartFacts } from './sessionStartFacts';
+import { StartAsFacts } from './StartAsDetails';
 import { StartAsPicker, type StartAsPickerProps } from './StartAsPicker';
 import type { StartAsRow, StartAsSection } from './startAsPickerTypes';
 
@@ -107,6 +109,40 @@ function sectionRowIds(
 
 // One list of what a new session starts as: Recent first, then each owner's rows, with the chosen row's details.
 describe('StartAsPicker', () => {
+  it('says where each value of the chosen Preset comes from, a hand choice included, and leaves other rows as they are', async () => {
+    const setsFact = (value: string) => ({ sections: [{ id: 'sets', title: 'Sets', content: <StartAsFacts facts={[{ id: 'permission', label: 'Permission', value }]} /> }],
+      setsFactIds: ['permission'] });
+    const review = row('preset', 'review', 'Review', { details: setsFact('Read only') });
+    const release = row('preset', 'release', 'Release preset', { details: setsFact('Plan') });
+    const screen = await renderScreen(<StartAsPicker {...props({
+      presentation: 'sheet',
+      sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [review, release] } }],
+      recent: [],
+      selected: { kind: 'preset', id: 'review' },
+      startFacts: buildSessionStartFacts({ agent: 'Codex', permission: 'Full access', machine: 'leeroy-mbp' },
+        { profileId: 'review', target: 'preset', permission: 'composer', placement: 'project' }, 'Review'),
+    })} />);
+    await pressRow(screen, 'start-as-row:preset:review:details');
+    const start = screen.findByTestId('start-as-details.start');
+    expect(start ? screen.getTextContent(start) : '').toMatch(
+      /Codex[\s\S]*From Review[\s\S]*Full access[\s\S]*Your choice[\s\S]*leeroy-mbp[\s\S]*From the project/);
+    // The Preset's own "Read only" doesn't apply here any more.
+    expect(screen.getTextContent()).not.toContain('Read only');
+    await screen.unmount();
+
+    const other = await renderScreen(<StartAsPicker {...props({
+      presentation: 'sheet',
+      sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [review, release] } }],
+      recent: [],
+      selected: { kind: 'preset', id: 'review' },
+      startFacts: [{ id: 'permission', label: 'Permission', value: 'Full access', source: 'Your choice' }],
+    })} />);
+    await pressRow(other, 'start-as-row:preset:release:details');
+    expect(other.getTextContent()).toContain('Plan');
+    expect(other.getTextContent()).not.toContain('Your choice');
+    await other.unmount();
+  });
+
   it('runs the personal-account recovery without replacing the selected Preset', async () => {
     const useOwnAccount = vi.fn();
     const p = props({ useOwnAccount });

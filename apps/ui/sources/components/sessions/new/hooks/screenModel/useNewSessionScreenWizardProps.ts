@@ -45,6 +45,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'startAsLabel'
         | 'startAsFolderLabel'
         | 'startAsPermissionLabel'
+        | 'readStartSetup'
         | 'roleSelection'
         | 'crewSelection'
         | 'useOwnAccountForThisStart'

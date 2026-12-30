@@ -1,5 +1,6 @@
 import type * as React from 'react';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 
 import type { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
@@ -23,7 +24,17 @@ export type StartAsFact = Readonly<{
     id: string;
     label: string;
     value: string;
+    /** Where the value comes from, in words; absent when nothing recorded it. */
+    source?: string;
     glyph?: React.ReactNode;
+}>;
+
+/** What the composer starts with now and where each value comes from, as the start's own owner decides it. */
+export type NewSessionStartSetup = Readonly<{
+    agent: string | null;
+    model: string | null;
+    permission: string;
+    provenance: SessionStartProvenanceV1 | null;
 }>;
 
 /** What the details pane (phone: the details step) shows for one row, under the shared header. */

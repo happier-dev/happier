@@ -6,6 +6,9 @@ import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testk
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createProfileCatalogHttpResponse, installNewSessionScreenModelCommonModuleMocks } from '@/components/sessions/new/hooks/newSessionScreenModelTestHelpers';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 
 installNewSessionScreenModelCommonModuleMocks();
@@ -15,6 +18,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { getProfileCatalogSnapshot } = await import('@/sync/store/settings/profileCatalogSnapshot');
+const { t } = await import('@/text');
 const { SessionInfoAboutSection } = await import('./SessionInfoAboutSection');
 
 afterEach(async () => { standardCleanup(); await disconnectActiveServerConnection(); });
@@ -59,5 +63,32 @@ it('reads Profiles only when About displays an addressed profile, and resumes on
     // Active transfer fixtures also run the catalog owner's source-cleanup readback.
     // The displayed name proves real acquisition; the zero counts above enforce demand.
     expect(screen.getTextContent()).toContain('My profile');
+    await screen.unmount();
+});
+
+it('shows what the Session started with in the lines from before Send, and only the values when no source was recorded', async () => {
+    storage.setState(storage.getInitialState(), true);
+    const session = createSessionFixture({ id: 'started-with', serverId: 'started-with-home' });
+    const tree = (work?: Readonly<{ sessionStartProvenanceV1: SessionStartProvenanceV1 }>) => <SessionInfoAboutSection
+        session={session} metadata={{ ...session.metadata!, ...(work ? { work } : {}), sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'account', creationKey: 'started-with' },
+            recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                requestedPermissionMode: 'read-only' },
+        }) } as ReturnType<typeof readSessionOwnerMetadataView>} serverId="started-with-home"
+        agentId="codex" agentTitle="Codex" providerDisplayName="Codex" isConnected={false} isCliOutdated={false}
+        vendorResumeId={null} vendorResumeLabel={null} executionMachineId={null} executionMachineLabel={null} showUsage={false} />;
+    const screen = await renderScreen(tree({ sessionStartProvenanceV1: { target: 'project', permission: 'composer', directory: 'none' } }));
+    expect(screen.getTextContent()).not.toContain(t('newSession.startAs.source.project'));
+    await screen.pressByTestIdAsync('session-info-started-with.header');
+    const line = (id: string) => screen.getTextContent(screen.findByTestId(`session-info-started-with:${id}`)!);
+    expect(line('agent')).toContain(t('newSession.startAs.source.project'));
+    expect(line('permission')).toContain(t('newSession.startAs.source.yours'));
+    expect(line('folder')).toContain('/repo');
+    const permission = line('permission').replace(`${t('newSession.startAs.source.yours')} `, '');
+
+    await screen.update(tree());
+    expect(line('permission')).toBe(permission);
+    expect(screen.getTextContent()).not.toContain(t('newSession.startAs.source.yours'));
     await screen.unmount();
 });

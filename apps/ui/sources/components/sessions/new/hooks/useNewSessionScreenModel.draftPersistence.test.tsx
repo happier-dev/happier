@@ -4067,6 +4067,15 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             // The composer's own permission and folder, for the details of a choice that sets neither.
             expect(readProfiles().startAsPermissionLabel).toEqual(expect.any(String));
             expect(readProfiles().startAsFolderLabel).toEqual(expect.any(String));
+            // Nobody chose this permission, so nothing claims it.
+            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: readProfiles().startAsPermissionLabel, provenance: { permission: 'none' } });
+            // What the details say before Send is what the start submits.
+            expect(readProfiles().readStartSetup?.()?.provenance).toMatchObject(hook.getCurrent().sessionStartComposerSources ?? { missing: true });
+            await act(async () => {
+                const model = hook.getCurrent();
+                if (model.variant === 'wizard') model.wizardProps.agent.handlePermissionModeChange('read-only');
+            });
+            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: readProfiles().startAsPermissionLabel, provenance: { permission: 'composer' } });
 
             authoringMemoryState.lastUsedProfile = 'profile_new';
             await hook.rerender();

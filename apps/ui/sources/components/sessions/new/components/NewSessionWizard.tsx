@@ -133,6 +133,8 @@ export interface NewSessionWizardProfilesProps {
     /** The folder and permission this composer starts with, for the details of a choice that leaves them to it. */
     startAsFolderLabel?: string;
     startAsPermissionLabel?: string;
+    /** What this start applies and where each value comes from; called only while the Start as picker is open. */
+    readStartSetup?: () => import('../startAs/startAsPickerTypes').NewSessionStartSetup;
     roleSelection?: import('../startAs/startAsPickerTypes').NewSessionRoleSelection;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
     useOwnAccountForThisStart?: () => void;

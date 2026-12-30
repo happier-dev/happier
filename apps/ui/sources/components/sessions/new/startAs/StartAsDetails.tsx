@@ -20,6 +20,7 @@ export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>
     const entries = React.useMemo(() => props.facts.map((fact) => ({
         label: fact.label,
         value: fact.value,
+        description: fact.source,
         labelContent: fact.glyph ? (
             <View style={styles.factLabel}>
                 <View style={styles.factGlyph}>{fact.glyph}</View>
@@ -38,11 +39,16 @@ export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>
 export function StartAsDetailsBody(props: Readonly<{
     row: StartAsRow;
     composerFacts: ReadonlyArray<StartAsFact>;
+    /** The chosen row only: everything this start applies, each value with its source. */
+    startFacts?: ReadonlyArray<StartAsFact>;
 }>) {
     const styles = stylesheet;
-    const { row } = props;
-    const sets = new Set(row.details.setsFactIds ?? []);
-    const composerFacts = props.composerFacts.filter((fact) => !sets.has(fact.id));
+    const { row, startFacts } = props;
+    // The whole start already says what a chosen Preset sets, and what a hand choice replaced in it.
+    const wholeStart = startFacts !== undefined && row.kind === 'preset';
+    const sets = new Set(wholeStart ? [] : row.details.setsFactIds ?? []);
+    const facts = (startFacts ?? props.composerFacts).filter((fact) => !sets.has(fact.id));
+    const sections = wholeStart ? row.details.sections.filter((section) => section.id !== 'sets') : row.details.sections;
     return (
         <ScrollView testID={`start-as-details:${row.kind}:${row.id}`} contentContainerStyle={styles.body}>
             <View style={styles.head}>
@@ -56,16 +62,16 @@ export function StartAsDetailsBody(props: Readonly<{
                 </Link> : null}
                 {row.details.description ? <Text style={styles.description}>{row.details.description}</Text> : null}
             </View>
-            {row.details.sections.map((section) => (
+            {sections.map((section) => (
                 <View key={section.id} style={styles.section}>
                     <Text style={styles.sectionTitle}>{section.title}</Text>
                     {section.content}
                 </View>
             ))}
-            {composerFacts.length > 0 ? (
+            {facts.length > 0 ? (
                 <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>{t('newSession.startAs.fromComposer')}</Text>
-                    <StartAsFacts facts={composerFacts} testID="start-as-details.composer" />
+                    <Text style={styles.sectionTitle}>{t(startFacts ? 'newSession.startAs.startsWith' : 'newSession.startAs.fromComposer')}</Text>
+                    <StartAsFacts facts={facts} testID={startFacts ? 'start-as-details.start' : 'start-as-details.composer'} />
                 </View>
             ) : null}
         </ScrollView>

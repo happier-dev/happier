@@ -52,7 +52,7 @@ export type HappierMetadataEntry = Readonly<{
   nextValue?: string;
   /** `prices`: the price's quiet unit ("/mo"). */
   unit?: string;
-  /** `prices`: one quiet line under the label. */
+  /** `prices`: one quiet line under the label. `plain`: one quiet line under the value ("From the project"). */
   description?: string;
 }>;
 
@@ -315,6 +315,10 @@ function HappierPlainMetadata(
     ...resolveHappierPageTextStyle('rowDescription', typography),
     color: props.theme.colors.secondaryText,
   };
+  const descriptionStyle = {
+    ...resolveHappierPageTextStyle('meta', typography),
+    color: props.theme.colors.mutedText,
+  };
   const valueStyle = {
     ...resolveHappierTextStepStyle({ ...HAPPIER_PAGE_TEXT.rowDescription, weight: 'medium' }, typography),
     flexShrink: 1,
@@ -367,6 +371,9 @@ function HappierPlainMetadata(
               </HappierText>
             )}
           </View>
+          {entry.description ? (
+            <HappierText style={descriptionStyle}>{entry.description}</HappierText>
+          ) : null}
         </View>
       ))}
     </View>

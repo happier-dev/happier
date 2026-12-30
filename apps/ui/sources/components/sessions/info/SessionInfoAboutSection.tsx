@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -37,6 +38,7 @@ import {
 } from '@/utils/sessions/terminalSessionDetails';
 import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useSessionStartedWithFacts } from './useSessionStartedWithFacts';
 import { useSessionInfoDisclosureCommands } from './useSessionInfoDisclosureCommands';
 import { useSessionUsageValue } from '@/components/sessions/usage/useSessionUsageValue';
 import { SessionAboutResources } from './SessionAboutResources';
@@ -82,7 +84,8 @@ export const SessionInfoAboutSection = React.memo(
     const router = useRouter();
     const { session, metadata } = props;
     const [moreExpanded, setMoreExpanded] = React.useState(false);
-    const profiles = useAiLaunchProfilesForLegacyUi(moreExpanded && typeof metadata?.profileId === 'string' && metadata.profileId.length > 0);
+    const [startedWithExpanded, setStartedWithExpanded] = React.useState(false);
+    const profiles = useAiLaunchProfilesForLegacyUi((moreExpanded || startedWithExpanded) && typeof metadata?.profileId === 'string' && metadata.profileId.length > 0);
     const toggleMore = React.useCallback(() => setMoreExpanded(current => !current), []);
     const openUsage = React.useCallback(() => router.push(buildScopedSessionRouteHref({
       sessionId: props.session.id, serverId: props.serverId, suffix: '/usage',
@@ -101,6 +104,10 @@ export const SessionInfoAboutSection = React.memo(
       const resolved = resolveProfileById(profileId, profiles);
       return resolved ? getProfileDisplayName(resolved) : t('status.unknown');
     }, [metadata?.profileId, profiles]);
+    const birth = React.useMemo(() => readSessionCreationCorrespondence(metadata)?.recipe ?? null, [metadata]);
+    const startedWith = useSessionStartedWithFacts({ expanded: startedWithExpanded, birth, metadata, serverId: props.serverId,
+      agentId: props.agentId, agentTitle: props.agentTitle,
+      presetName: metadata?.profileId && resolveProfileById(metadata.profileId, profiles) ? profileLabel : null });
     const attachCommand = getAttachCommandForSession({
       sessionId: session.id,
       terminal: metadata?.terminal,
@@ -233,6 +240,30 @@ export const SessionInfoAboutSection = React.memo(
         />
       ),
     });
+    if (birth) {
+      lead.push({
+        key: 'started-with',
+        node: (
+          <ExpandableItem
+            testID="session-info-started-with"
+            expanded={startedWithExpanded}
+            onExpandedChange={setStartedWithExpanded}
+            header={({ headerProps }) => <Item {...headerProps} testID="session-info-started-with.header" title={t('newSession.startAs.startedWith')} />}
+          >
+            {startedWith.map((fact) => (
+              <Item
+                key={fact.id}
+                testID={`session-info-started-with:${fact.id}`}
+                title={fact.label}
+                detail={fact.value}
+                subtitle={fact.source}
+                showChevron={false}
+              />
+            ))}
+          </ExpandableItem>
+        ),
+      });
+    }
     if (!session.active && props.vendorResumeId) {
       lead.push({
         key: 'resume-command',
@@ -525,6 +556,8 @@ export const SessionInfoAboutSection = React.memo(
     useSessionInfoDisclosureCommands([
       { key: 'about', title: t('sessionPages.info.aboutTitle'), expanded: moreExpanded,
         onExpandedChange: setMoreExpanded, available: more.length > 0 },
+      { key: 'started-with', title: t('newSession.startAs.startedWith'), expanded: startedWithExpanded,
+        onExpandedChange: setStartedWithExpanded, available: birth !== null },
       { key: 'private-folder', title: t('session.folderless.folder'), expanded: privateFolderExpanded,
         onExpandedChange: setPrivateFolderExpanded, available: managedFolder && Boolean(metadata?.path) },
     ]);

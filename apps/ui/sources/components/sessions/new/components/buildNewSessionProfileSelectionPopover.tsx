@@ -85,6 +85,7 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                 machineName={params.machineName}
                 folderLabel={params.profilesProps.startAsFolderLabel}
                 permissionLabel={params.profilesProps.startAsPermissionLabel}
+                readStartSetup={params.profilesProps.readStartSetup}
             />
         ),
     };

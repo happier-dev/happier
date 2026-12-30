@@ -12,12 +12,14 @@ import { Item } from '@/components/ui/lists/Item';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { storage, useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 import { StartAsPicker } from './StartAsPicker';
 import { readLastUsedCrewId } from './readLastUsedCrewId';
-import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type StartAsChoice, type StartAsFact, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
+import { buildSessionStartFacts } from './sessionStartFacts';
+import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type NewSessionStartSetup, type StartAsChoice, type StartAsFact, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
 import { useStartAsCrewSource } from './useStartAsCrewSource';
 import { useStartAsPresetSource } from './useStartAsPresetSource';
 import { useStartAsRoleSource } from './useStartAsRoleSource';
@@ -35,6 +37,8 @@ type Props = Readonly<{
   folderLabel?: string | null;
   /** What this start may do without asking, as the composer says it; absent while the chosen setup decides it. */
   permissionLabel?: string | null;
+  /** Read only here, while the picker is open: what this start applies and where each value comes from. */
+  readStartSetup?: () => NewSessionStartSetup;
   /** Absent where this composer can't start as a Role or a Crew; its section is then not listed. */
   roleSelection?: NewSessionRoleSelection;
   crewSelection?: NewSessionCrewSelection;
@@ -118,6 +122,15 @@ export function NewSessionStartAsContent(props: Props) {
     ...(props.permissionLabel ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: props.permissionLabel }] : []),
   ], [props.folderLabel, props.machineName, props.permissionLabel]);
 
+  const { readStartSetup, machineName, folderLabel } = props;
+  const startFacts = React.useMemo(() => {
+    const start = readStartSetup?.();
+    if (!start) return undefined;
+    const preset = start.provenance?.profileId ? presets.profileById.get(start.provenance.profileId) : undefined;
+    return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder: folderLabel },
+      start.provenance, preset ? getProfileDisplayName(preset) : null);
+  }, [folderLabel, machineName, presets.profileById, readStartSetup]);
+
   const onChoose = useEventCallback((row: StartAsRow) => {
     if (row.kind === 'role') roleSelection?.onChange(row.id);
     else if (row.kind === 'crew') crewSelection?.onChange(row.id);
@@ -138,6 +151,7 @@ export function NewSessionStartAsContent(props: Props) {
       recent={recent}
       selected={selected}
       composerFacts={composerFacts}
+      startFacts={startFacts}
       onChoose={onChoose}
       onEditAll={onEditAll}
       editAllLabel={crewSelection?.value ? t('newSession.crewStart.editCrews') : undefined}

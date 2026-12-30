@@ -50,6 +50,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     startAsLabel?: NewSessionWizardProfilesProps['startAsLabel'];
     startAsFolderLabel?: NewSessionWizardProfilesProps['startAsFolderLabel'];
     startAsPermissionLabel?: NewSessionWizardProfilesProps['startAsPermissionLabel'];
+    readStartSetup?: NewSessionWizardProfilesProps['readStartSetup'];
     roleSelection?: NewSessionWizardProfilesProps['roleSelection'];
     crewSelection?: NewSessionWizardProfilesProps['crewSelection'];
     useOwnAccountForThisStart?: NewSessionWizardProfilesProps['useOwnAccountForThisStart'];
@@ -312,6 +313,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             startAsLabel: params.startAsLabel,
             startAsFolderLabel: params.startAsFolderLabel,
             startAsPermissionLabel: params.startAsPermissionLabel,
+            readStartSetup: params.readStartSetup,
             roleSelection: params.roleSelection,
             crewSelection: params.crewSelection,
             useOwnAccountForThisStart: params.useOwnAccountForThisStart,
@@ -357,6 +359,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.startAsLabel,
         params.startAsFolderLabel,
         params.startAsPermissionLabel,
+        params.readStartSetup,
         params.roleSelection,
         params.crewSelection,
         params.useOwnAccountForThisStart,
