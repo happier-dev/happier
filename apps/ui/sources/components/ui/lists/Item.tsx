@@ -2513,9 +2513,11 @@ function ItemRow(props: ItemProps & Readonly<{
     // A menu row's title edge is its own padding plus the menu glyph box, not the page row's.
     const rowEdgePx = pageRowInsetPx ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx;
     const menuBottomText = bottomElementInset === 'text' && isMenuRow && (icon != null || leftElement != null);
-    // A list row (a collection rail) with a glyph: the title's edge is the row's own padding, the glyph box and its gap.
-    const listBottomTextStart = bottomElementInset === 'text' && !isPageRow && !isMenuRow && icon != null && leftElement == null
-        ? (bodyEdgeRow ? 0 : paneRow ? PANE_TEXT_INSET_PX : ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + treeStartPx + (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight
+    // A list row (a collection rail) with a glyph: the title's edge is the row's own padding, the glyph box (a catalogue
+    // row's own mark box) and its gap.
+    const listBottomTextStart = bottomElementInset === 'text' && !isPageRow && !isMenuRow && (catalogGeometry ? icon != null || leftElement != null : icon != null && leftElement == null)
+        ? (bodyEdgeRow ? 0 : paneRow ? PANE_TEXT_INSET_PX : ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + treeStartPx
+            + (iconBoxSize ?? (catalogGeometry ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox : resolvedIconBoxSize)) + resolvedIconMarginRight
         : null;
     const bottomTextInset = bottomElementInset === 'text' && isPageRow && (icon != null || leftElement != null || reservesLeadingColumn)
         // The page row's leading column and its gap (`pageLeadingColumnStyle`), the edge its title starts on.
