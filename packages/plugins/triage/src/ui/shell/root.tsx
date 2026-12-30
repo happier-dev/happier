@@ -817,6 +817,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           locale: surfaceContext.locale,
           workflowSubjectOf,
           agentStatesOf: (key) => sessionActivity.agentStates.get(key) ?? [],
+          readStartedTaskGroup: sessionActivity.readStartedTaskGroup,
           // One freshness owner, stated per row. `text` is the reader's own catalog for the words this plugin
           // authors; the window's `stale` claim is the same one the page's freshness line reads.
           display: { text, stale: listedStale, ...(staleCompletedAtMs === undefined ? {} : { completedAtMs: staleCompletedAtMs }) },
@@ -831,7 +832,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
     }, previous),
-    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;

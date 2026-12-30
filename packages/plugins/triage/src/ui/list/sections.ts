@@ -1,4 +1,5 @@
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import type { PieceGroup, PieceGroupInput } from '@happier-dev/plugin-ui/components';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { readTriageTaskDueV1 } from './taskDue.js';
 import type { TriageEntryLocatorV1, TriageEntryRelationsV1, TriageEntryStateV1, TriageSourceWorkflowSubjectV1, TriageTaskCapabilitiesV1,
@@ -21,6 +22,7 @@ import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
@@ -87,8 +89,10 @@ export type TriageListItemV1 = Readonly<{
 /** A task row's status and relation facts, read from the source's live snapshot (never stored by Happier). */
 export type TriageListTaskFactsV1 = Readonly<{
   category: ReturnType<typeof triageTaskStatusCategoryV1>;
-  /** The source's own word ("In Review", "Open"); `null` when the source names none. */
+  /** The word shown on the row; null when the source names none. */
   statusLabel: string | null;
+  /** When live activity supplies a different word, the workflow menu still selects the stored state. */
+  storedStatusLabel?: string;
   /** Null is source-confirmed unassigned; omission is unknown. */
   assigneeLabel?: string | null;
   /** The source says the reader is an assignee, so the owner reads as You rather than the reader's own handle. */
@@ -213,6 +217,7 @@ export function planTriageListItemsV1(input: Readonly<{
    * column are read from it, so they cannot disagree about one entry.
    */
   agentStatesOf?: (key: string) => readonly TriageAgentStateV1[];
+  readStartedTaskGroup?: (key: string, readiness: PieceGroupInput['readiness']) => PieceGroup | null;
   /** How the rows say the words this plugin authors, and whether the window they came from is current. */
   display?: TriageListRowProjectionOptionsV1;
   tasks?: Readonly<{
@@ -264,6 +269,18 @@ export function planTriageListItemsV1(input: Readonly<{
       workflowSubject: input.workflowSubjectOf(row.entryRef),
       agentActive: agentStatesOf(key).some((state) => state.workStatus.bucket === 'working'),
     }));
+  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null) => {
+    const internal = isInternalTaskReferenceV1(row.entryRef);
+    if (input.tasks === undefined && !internal) return { row };
+    const task = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
+    if (!internal || task === null || task.statusLabel !== internalTaskStateV1('started').nativeLabel
+      || input.readStartedTaskGroup?.(row.key, task.readiness) !== 'ready_for_review') return { row, task };
+    const statusLabel = internalTaskStateV1('ready_for_review').nativeLabel;
+    return {
+      row: Object.freeze({ ...row, lifecycleLabel: presentTriageStatusWordV1(statusLabel, input.display?.text ?? englishText) }),
+      task: Object.freeze({ ...task, statusLabel, storedStatusLabel: task.statusLabel }),
+    };
+  };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
     return included(pin.entryRef, projected) && (matchesLens?.(projected ?? pin) ?? true);
@@ -272,7 +289,7 @@ export function planTriageListItemsV1(input: Readonly<{
     const row = projectTriagePinnedRow(pin, projected, input.display);
     return Object.freeze({
       key: row.key,
-      row,
+      ...projectTaskRow(row, projected),
       group: 'pinned' as const,
       // A pin the window never walked has no facts to file it by.
       statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
@@ -280,8 +297,6 @@ export function planTriageListItemsV1(input: Readonly<{
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
-      ...(input.tasks === undefined && !isInternalTaskReferenceV1(pin.entryRef) ? {}
-        : { task: readTaskFacts(projected, input.tasks?.capabilitiesOf?.(pin.entryRef)) }),
     });
   });
   for (const windowRow of input.rows) {
@@ -291,15 +306,13 @@ export function planTriageListItemsV1(input: Readonly<{
     const statusGroup = statusGroupOf(windowRow, row.key);
     items.push(Object.freeze({
       key: row.key,
-      row,
+      ...projectTaskRow(row, windowRow),
       group: statusGroup,
       statusGroup,
       summary: windowRow.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
-      ...(input.tasks === undefined && !isInternalTaskReferenceV1(windowRow.entryRef) ? {}
-        : { task: readTaskFacts(windowRow, input.tasks?.capabilitiesOf?.(windowRow.entryRef)) }),
     }));
   }
   if (input.lens?.sort === undefined && input.tasks?.personalOrder !== undefined) {
@@ -397,6 +410,7 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
   if (left == null || right == null) return false;
   return left.category === right.category
     && left.statusLabel === right.statusLabel
+    && left.storedStatusLabel === right.storedStatusLabel
     && left.assigneeLabel === right.assigneeLabel
     && left.assignedToViewer === right.assignedToViewer
     && samePlainValue(left.readiness, right.readiness)

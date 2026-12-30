@@ -227,7 +227,8 @@ export function TriageTaskRowStatusControl(props: Readonly<{
         ? { onPress: () => workflow.select(transition) } : { action: workflow.action<void>(transition) })} />;
   }
   const transitionLabel = text('plugins.triage.tasks.transition', 'Change status');
-  const menu = taskStatusMenu(transitions, { label: statusLabel, state: transitionRead?.state }, transitionLabel, workflow.action<string>, text);
+  const storedStatusLabel = transitionRead === null ? task.storedStatusLabel ?? statusLabel : statusLabel;
+  const menu = taskStatusMenu(transitions, { label: storedStatusLabel, state: transitionRead?.state }, transitionLabel, workflow.action<string>, text);
   const statusControlLabel = `${transitionLabel}, ${statusWord}`;
   const statusAccessibilityLabel = transitionRead === null ? statusControlLabel
     : `${statusControlLabel}. ${taskTransitionFieldsUnconfirmed(text)}`;
