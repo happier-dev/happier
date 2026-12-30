@@ -7614,6 +7614,7 @@ const filesPaneTranslations = { 'zh-Hant': {
             connectedEditorMacro: "此檔案包含巨集，因此你的文件編輯器無法開啟它。",
             connectedEditorAway: "上次儲存之後輸入的內容只在你的編輯器中。請不要關閉此頁面，或從編輯器中複製出來。",
             connectedEditorAwayDownload: "上次儲存之後輸入的內容只在你的編輯器中。請不要關閉此頁面，或在編輯器中下載檔案。",
+            connectedEditorAwayClosing: "上次儲存之後輸入的內容只在你的編輯器中。請不要關閉此頁面。",
             connectedEditorStopped: "你的文件編輯器已停止。",
             connectedEditorStoppedSaved: "你最後儲存的內容在這裡。之後輸入的內容可能遺失。",
             connectedEditorUnconfirmed: "不清楚你最後的變更是否已儲存。",

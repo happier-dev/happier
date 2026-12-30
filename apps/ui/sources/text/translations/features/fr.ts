@@ -7729,6 +7729,7 @@ const filesPaneTranslations = { fr: {
             connectedEditorMacro: "Ce fichier contient des macros, votre éditeur de documents ne peut donc pas l’ouvrir.",
             connectedEditorAway: "Ce que vous avez tapé depuis le dernier enregistrement est seulement dans votre éditeur. Gardez cette page ouverte ou copiez-le depuis là-bas.",
             connectedEditorAwayDownload: "Ce que vous avez tapé depuis le dernier enregistrement est seulement dans votre éditeur. Gardez cette page ouverte ou téléchargez-le là-bas.",
+            connectedEditorAwayClosing: "Ce que vous avez tapé depuis le dernier enregistrement est seulement dans votre éditeur. Gardez cette page ouverte.",
             connectedEditorStopped: "Votre éditeur de documents s’est arrêté.",
             connectedEditorStoppedSaved: "Votre dernier enregistrement est ici. Ce que vous avez tapé ensuite manque peut-être.",
             connectedEditorUnconfirmed: "On ne sait pas si vos dernières modifications ont été enregistrées.",

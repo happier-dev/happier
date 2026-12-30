@@ -7720,6 +7720,7 @@ const filesPaneTranslations = { pl: {
             connectedEditorMacro: "Ten plik zawiera makra, więc Twój edytor dokumentów nie może go otworzyć.",
             connectedEditorAway: "To, co zostało wpisane od ostatniego zapisu, jest tylko w Twoim edytorze. Zostaw tę stronę otwartą albo skopiuj to stamtąd.",
             connectedEditorAwayDownload: "To, co zostało wpisane od ostatniego zapisu, jest tylko w Twoim edytorze. Zostaw tę stronę otwartą albo pobierz plik stamtąd.",
+            connectedEditorAwayClosing: "To, co zostało wpisane od ostatniego zapisu, jest tylko w Twoim edytorze. Zostaw tę stronę otwartą.",
             connectedEditorStopped: "Twój edytor dokumentów już nie działa.",
             connectedEditorStoppedSaved: "Ostatni zapis jest tutaj. Może brakować tego, co zostało wpisane później.",
             connectedEditorUnconfirmed: "Nie wiadomo, czy ostatnie zmiany zostały zapisane.",

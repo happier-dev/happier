@@ -7705,6 +7705,7 @@ const filesPaneTranslations = { de: {
             connectedEditorMacro: "Diese Datei enthält Makros, deshalb kann dein Dokumenteneditor sie nicht öffnen.",
             connectedEditorAway: "Was du seit dem letzten Speichern getippt hast, steht nur in deinem Editor. Lass diese Seite offen oder kopiere es dort heraus.",
             connectedEditorAwayDownload: "Was du seit dem letzten Speichern getippt hast, steht nur in deinem Editor. Lass diese Seite offen oder lade es dort herunter.",
+            connectedEditorAwayClosing: "Was du seit dem letzten Speichern getippt hast, steht nur in deinem Editor. Lass diese Seite offen.",
             connectedEditorStopped: "Dein Dokumenteneditor wurde beendet.",
             connectedEditorStoppedSaved: "Was du zuletzt gespeichert hast, ist hier. Was du danach getippt hast, fehlt vielleicht.",
             connectedEditorUnconfirmed: "Es ist nicht klar, ob deine letzten Änderungen gespeichert wurden.",

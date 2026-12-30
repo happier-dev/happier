@@ -7593,6 +7593,7 @@ const filesPaneTranslations = { 'zh-Hans': {
             connectedEditorMacro: "此文件包含宏，因此你的文档编辑器无法打开它。",
             connectedEditorAway: "上次保存之后输入的内容只在你的编辑器中。请不要关闭此页面，或从编辑器中复制出来。",
             connectedEditorAwayDownload: "上次保存之后输入的内容只在你的编辑器中。请不要关闭此页面，或在编辑器中下载文件。",
+            connectedEditorAwayClosing: "上次保存之后输入的内容只在你的编辑器中。请不要关闭此页面。",
             connectedEditorStopped: "你的文档编辑器已停止。",
             connectedEditorStoppedSaved: "你最后保存的内容在这里。之后输入的内容可能缺失。",
             connectedEditorUnconfirmed: "不清楚你最后的更改是否已保存。",

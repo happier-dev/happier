@@ -209,6 +209,11 @@ describe('a document in the person’s own editor', () => {
         expect(frame()).toBeDefined();
         expect(mountedFrame).toHaveBeenCalledOnce();
         expect(view.postMessage).toHaveBeenCalledOnce();
+        // Closing waits for that computer too: nobody is told to leave, and there is no editor left to take it from.
+        await show({ kind: 'closing', review }, { awayComputer: 'Shop computer', canDownload: true });
+        expect(line()).toContain(away);
+        expect(line()).toContain(t('files.pane.page.connectedEditorAwayClosing'));
+        expect(text()).not.toContain(t('files.pane.page.connectedEditorSavingLeave'));
     });
 
     it('keeps the mounted editor and one launch across the phone viewport breakpoint', async () => {

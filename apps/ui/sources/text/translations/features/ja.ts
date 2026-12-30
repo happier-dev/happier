@@ -7653,6 +7653,7 @@ const filesPaneTranslations = { ja: {
             connectedEditorMacro: "このファイルにはマクロが含まれているため、文書エディターでは開けません。",
             connectedEditorAway: "前回の保存より後の入力は、エディターにしかありません。このページを開いたままにするか、エディターからコピーしてください。",
             connectedEditorAwayDownload: "前回の保存より後の入力は、エディターにしかありません。このページを開いたままにするか、エディターでダウンロードしてください。",
+            connectedEditorAwayClosing: "前回の保存より後の入力は、エディターにしかありません。このページを開いたままにしてください。",
             connectedEditorStopped: "文書エディターが停止しました。",
             connectedEditorStoppedSaved: "最後に保存した内容はここにあります。その後の入力は失われている可能性があります。",
             connectedEditorUnconfirmed: "最後の変更が保存されたかどうかわかりません。",

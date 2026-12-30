@@ -7696,6 +7696,7 @@ const filesPaneTranslations = { ca: {
             connectedEditorMacro: "Aquest fitxer té macros i el teu editor de documents no el pot obrir.",
             connectedEditorAway: "El que has escrit des de l’últim desament només és al teu editor. Deixa aquesta pàgina oberta o copia-ho d’allà.",
             connectedEditorAwayDownload: "El que has escrit des de l’últim desament només és al teu editor. Deixa aquesta pàgina oberta o baixa-ho des d’allà.",
+            connectedEditorAwayClosing: "El que has escrit des de l’últim desament només és al teu editor. Deixa aquesta pàgina oberta.",
             connectedEditorStopped: "El teu editor de documents s’ha aturat.",
             connectedEditorStoppedSaved: "L’últim que vas desar és aquí. Pot faltar el que vas escriure després.",
             connectedEditorUnconfirmed: "No se sap si els teus últims canvis s’han desat.",

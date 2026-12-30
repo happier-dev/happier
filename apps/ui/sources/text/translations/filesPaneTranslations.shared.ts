@@ -208,6 +208,7 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorMacro: string;
         connectedEditorAway: string;
         connectedEditorAwayDownload: string;
+        connectedEditorAwayClosing: string;
         connectedEditorStopped: string;
         connectedEditorStoppedSaved: string;
         connectedEditorUnconfirmed: string;
@@ -506,6 +507,7 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorMacro: "This file has macros, so your document editor can’t open it.",
             connectedEditorAway: "What you typed since the last save is only in your editor. Keep this page open, or copy it from there.",
             connectedEditorAwayDownload: "What you typed since the last save is only in your editor. Keep this page open, or download it there.",
+            connectedEditorAwayClosing: "What you typed since the last save is only in your editor. Keep this page open.",
             connectedEditorStopped: "Your document editor stopped.",
             connectedEditorStoppedSaved: "Your last save is here. Anything you typed after it may be missing.",
             connectedEditorUnconfirmed: "It isn’t clear whether your last changes were saved.",

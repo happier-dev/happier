@@ -7704,6 +7704,7 @@ const filesPaneTranslations = { it: {
             connectedEditorMacro: "Questo file contiene macro, quindi il tuo editor di documenti non può aprirlo.",
             connectedEditorAway: "Quello che hai scritto dopo l’ultimo salvataggio è solo nel tuo editor. Tieni aperta questa pagina o copialo da lì.",
             connectedEditorAwayDownload: "Quello che hai scritto dopo l’ultimo salvataggio è solo nel tuo editor. Tieni aperta questa pagina o scaricalo da lì.",
+            connectedEditorAwayClosing: "Quello che hai scritto dopo l’ultimo salvataggio è solo nel tuo editor. Tieni aperta questa pagina.",
             connectedEditorStopped: "Il tuo editor di documenti si è fermato.",
             connectedEditorStoppedSaved: "Il tuo ultimo salvataggio è qui. Quello che hai scritto dopo potrebbe mancare.",
             connectedEditorUnconfirmed: "Non è chiaro se le tue ultime modifiche sono state salvate.",

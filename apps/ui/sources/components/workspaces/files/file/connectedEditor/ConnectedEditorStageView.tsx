@@ -35,7 +35,7 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
     const [phone] = React.useState(deviceType === 'phone');
     const { stage, editor } = props;
     const host = connectedEditorHost(editor.destination);
-    const away = stage.kind === 'open' && props.awayComputer ? t('files.pane.page.computerOff', { machine: props.awayComputer }) : null;
+    const away = stage.kind !== 'opening' && props.awayComputer ? t('files.pane.page.computerOff', { machine: props.awayComputer }) : null;
     const view = (
         <View testID="connected-editor" style={styles.root}>
             <PaneHeader
@@ -49,7 +49,8 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
                     : <ToolbarButton testID="connected-editor-close" label={t('common.close')} onPress={props.onClose} />}
             />
             {away && <SurfaceFreshnessLine testID="connected-editor-away" glyph="cloud-slash" emphasis={away}
-                reason={`${away} ${t(props.canDownload ? 'files.pane.page.connectedEditorAwayDownload' : 'files.pane.page.connectedEditorAway')}`} />}
+                reason={`${away} ${t(stage.kind === 'closing' ? 'files.pane.page.connectedEditorAwayClosing'
+                    : props.canDownload ? 'files.pane.page.connectedEditorAwayDownload' : 'files.pane.page.connectedEditorAway')}`} />}
             <View style={styles.seat}>
                 {stage.kind === 'open' ? (
                     <ConnectedEditorFrame testID="connected-editor-frame" launch={stage.launch}
@@ -62,7 +63,7 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
                         title={stage.kind === 'opening'
                             ? t('files.pane.page.connectedEditorOpening', { editor: editor.title })
                             : t('files.pane.page.connectedEditorSaving')}
-                        reason={stage.kind === 'closing' ? t('files.pane.page.connectedEditorSavingLeave') : undefined}
+                        reason={stage.kind === 'closing' && !away ? t('files.pane.page.connectedEditorSavingLeave') : undefined}
                         accessibilitySemantics="status"
                     />
                 )}
