@@ -708,12 +708,13 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     const humanPost = !input.producer && !input.informationalReturn;
     const askEveryMessage = humanPost && !input.workflowQuestion;
     const post = input.post;
-    const defaultResponderSessionId = post && humanPost && input.authentication.authority === 'present_user'
+    const defaultResponder = post && humanPost && input.authentication.authority === 'present_user'
         && !input.workflowQuestion && !input.canvasComment && !post.intent.docEditProposal
         && discussionAllowsDefaultResponderV1(post.discussion)
         && mentions.size === 0 && post.intent.mentionedAccountIds.length === 0 && !post.intent.replyTarget
         && !isDiscussionNobodyLocalId(post.intent.localId)
-        ? readDiscussionDefaultResponder(post.discussion.settingsV1)?.sessionId : undefined;
+        ? readDiscussionDefaultResponder(post.discussion.settingsV1) : undefined;
+    const defaultResponderSessionId = defaultResponder?.kind === 'session' ? defaultResponder.sessionId : undefined;
     if (defaultResponderSessionId !== undefined) ids.add(defaultResponderSessionId);
     const repliedProducer = input.parentProducerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(input.parentProducerV1);
     if (repliedProducer && !repliedProducer.success) return discussionFailure('discussion_invalid_content');

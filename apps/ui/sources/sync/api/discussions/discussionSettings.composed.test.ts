@@ -4,7 +4,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionSettingsSetRequestV1Schema, type DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
+import { DiscussionSettingsSetRequestV1Schema, type DiscussionSettingsReadV1 } from '@happier-dev/protocol/discussions/settings';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const homes = createHomeGovernanceHarness();
@@ -56,7 +56,7 @@ it('provides the demanded menu override and withdraws it on Account retirement, 
     const discussionId = 'committed-thread';
     const path = `/v1/discussions/${discussionId}/settings`;
     const responder = { kind: 'session' as const, sessionId: 'reviewer' };
-    let settings: DiscussionSettingsV1 = { defaultResponder: null };
+    let settings: DiscussionSettingsReadV1 = { defaultResponder: null };
     let holdRead: Promise<void> | undefined;
     homes.answer(serverId, `GET ${path}`, { select: (_input, { init }) => {
         expect(new Headers(init?.headers).get('accept')).toBe(DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1);

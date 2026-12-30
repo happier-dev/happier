@@ -446,6 +446,31 @@ describe('signed Account Discussion HTTP admission', () => {
         }
     });
 
+    it('reads and saves Discussion settings through the signed CLI transport', async () => {
+        const f = await fixture(undefined, [], false);
+        try {
+            const created = await createDiscussion({ actorAccountId: f.account.id,
+                authentication: createPresentUserSessionAccessAuthentication(), request: buildDiscussionMutationRequestBodyV1({
+                    kind: 'create', creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Settings' } },
+                    firstMessage: { localId: randomUUID(), content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [] },
+                }) });
+            if (!created.ok) throw new Error(created.error);
+            const discussionId = created.value.discussion.id;
+            const serverId = await getOrCreateServerIdentityId();
+            const deps = createDiscussionActionDeps({ credentials: { token: f.presentUserToken, encryption: null }, serverId,
+                serverHttpBaseUrl: await f.app.listen({ port: 0, host: '127.0.0.1' }), serverIdentityId: serverId,
+                externalActionMachineInstallationId: f.machine.installationId!, externalActionMachineRequestPrivateKey: f.keyPair.secretKey });
+            const settings = { coordination: { autonomousCheckIn: { afterTurns: 9 } } };
+            for (const [actionId, input] of [['discussion.settings.set', { discussionId, settings }],
+                ['discussion.settings.get', { discussionId }]] as const) {
+                const authorization = await f.mint(actionId, input, true);
+                expect(await deps.discussionAction!({ actionId, input, context: { serverId, surface: 'cli', authority: 'present_user',
+                    externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target } }))
+                    .toMatchObject({ discussionId, settings });
+            }
+        } finally { await f.app.close(); }
+    });
+
     it('executes candidate reads through the signed CLI transport and existing directory owners', async () => {
         const f = await fixture(undefined, [], true);
         const person = await db.account.create({ data: { encryptionMode: 'plain', name: 'Candidate Bob', username: randomUUID() } });

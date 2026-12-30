@@ -8,7 +8,7 @@ import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
 import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { buildDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { DiscussionSettingsResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
+import { DiscussionSettingsResponseV1Schema, DiscussionSettingsV1Schema, DiscussionSettingsV1StoredSchema } from '@happier-dev/protocol/discussions/settings';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
@@ -597,6 +597,37 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             await assertDelivery(await post({ replyTarget: { kind: 'message', messageId: agent.value.message.id } }), [watcher.id, everyMessage.id], []);
             expect((await save({ defaultResponder: null }, settingsAccept)).json())
                 .toEqual({ discussionId, settings: { ...checkIn, defaultResponder: null } });
+        } finally { await app.close(); }
+    });
+
+    it('reads a stored slot only for a slot-aware client and still accepts legacy coordination edits', async () => {
+        const { owner } = await fixture();
+        const { app } = createApp(owner.id);
+        try {
+            const { discussionId, settingsUrl } = await defaultResponderFixture(app, owner.id, 'plain');
+            const slot = { kind: 'model', participantSlotId: 'invited-model-slot' } as const;
+            const stored = { defaultResponderSlot: slot };
+            await db.discussion.update({ where: { id: discussionId }, data: { settingsV1: stored } });
+            expect(DiscussionSettingsV1StoredSchema.parse(stored)).toEqual({});
+            const modernUrl = settingsUrl + '?responderSlots=1';
+            const modern = await app.inject({ method: 'GET', url: modernUrl, headers: settingsAccept });
+            expect(modern.statusCode, modern.body).toBe(200);
+            expect(modern.json()).toEqual({ discussionId, settings: { defaultResponder: slot } });
+            const legacy = await app.inject({ method: 'GET', url: settingsUrl, headers: settingsAccept });
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(DiscussionSettingsV1Schema.parse(legacy.json().settings)).toEqual({ defaultResponder: null });
+            expect(modern.headers.etag).not.toBe(legacy.headers.etag);
+            const coordination = { autonomousCheckIn: { afterTurns: 9 } };
+            const oldEdit = await app.inject({
+                method: 'PUT', url: settingsUrl, headers: settingsAccept, payload: { settings: { coordination } },
+            });
+            expect(oldEdit.statusCode, oldEdit.body).toBe(200);
+            const reread = await app.inject({ method: 'GET', url: modernUrl, headers: settingsAccept });
+            expect(reread.json()).toEqual({ discussionId, settings: { coordination, defaultResponder: slot } });
+            const prematureEdit = await app.inject({
+                method: 'PUT', url: modernUrl, headers: settingsAccept, payload: { settings: { defaultResponder: slot } },
+            });
+            expect(prematureEdit.statusCode).toBe(400);
         } finally { await app.close(); }
     });
 

@@ -1208,7 +1208,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         : settingsStatus === 'unavailable' ? 'unavailable'
         : defaultResponder && (!roster || rosterStatus === 'error') ? rosterStatus === 'error' ? 'unavailable' : 'loading'
         : undefined;
-    const selectableDefault = canDefaultAnswer || defaultResponder === undefined ? defaultResponder : null;
+    const selectableDefault = defaultResponder?.kind === 'model' ? null
+        : canDefaultAnswer || defaultResponder === undefined ? defaultResponder : null;
     const answerChoice = React.useMemo<DiscussionAnswerChoice | undefined>(() => !hasAgentParticipants
         || (selectableDefault === undefined && !unresolved && !askNobody) ? undefined : {
         defaultResponder: selectableDefault, unresolved, askNobody, setAskNobody: (value) => setNobodyFor(value ? discussionId : null),
@@ -1337,7 +1338,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         presentSettingsOutcome(await setOverride(afterTurns)), [presentSettingsOutcome, setOverride]);
     const responderSetting = React.useMemo<DiscussionDefaultResponderSetting | undefined>(() => !defaultResponderAllowed || defaultResponder === undefined || !checkInCanManage
         || discussion?.archivedAt !== null ? undefined : {
-            selectedId: defaultResponder?.sessionId ?? null, disabled: checkInSaving,
+            selectedId: defaultResponder?.kind === 'session' ? defaultResponder.sessionId : null, disabled: checkInSaving,
             choices: answeringSessionIds(roster, archivedSessionIds).map((sessionId) => ({ id: sessionId, title: recipientLabel({ kind: 'session', sessionId }),
                 icon: recipientIcon({ kind: 'session', sessionId }) })),
             onOpen: () => void refreshRoster(),

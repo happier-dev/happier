@@ -19,7 +19,7 @@ import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/arti
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionActionHttpRequestV1, prepareDiscussionOwnerTransferRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
-import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { bindDiscussionSettingsResponderSlotsPathV1, buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
@@ -145,7 +145,9 @@ async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1,
     accept?: string, reviewedAudience?: string): Promise<unknown> {
     const bound = bindDiscussionActionHttpRequestV1(actionId, input);
     const body = bodyOverride ?? bound.body;
-    return readTransportJson(options, bound.path, bound.method, body, signal, false, accept, undefined, reviewedAudience);
+    const path = actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set'
+        ? bindDiscussionSettingsResponderSlotsPathV1(bound.path) : bound.path;
+    return readTransportJson(options, path, bound.method, body, signal, false, accept, undefined, reviewedAudience);
 }
 
 function isReadOnlyDiscussionPostPath(path: string): boolean {

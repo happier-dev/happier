@@ -749,7 +749,8 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             // which every Home already answers statefully (`artifacts`).
         },
         requestsFor(path: string): RecordedHomeRequest[] {
-            return requests.filter((request) => request.path === path);
+            // Optional facts a Discussion reader asks for never make it another route.
+            return requests.filter((request) => request.path.replace(/\?(?:inviters|responderSlots|slotNotice)=1$/, '') === path || request.path === path);
         },
         artifacts(serverId: string): ArtifactStoreBoundary {
             const record = findHomeRecord(serverId);

@@ -70,7 +70,8 @@ import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinion
 import { DiscussionCandidatesListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isSessionTargetPreparationAction, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { DiscussionSettingsResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
+import { bindDiscussionSettingsResponderSlotsPathV1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionSettingsNegotiatedResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResponseV1Schema, DiscussionAttachmentReadResultV1Schema } from '@happier-dev/protocol/discussions/attachments';
@@ -154,7 +155,7 @@ export function createDiscussionAutonomousCheckInReader(options: Parameters<type
       const homeId = await homeIdentity;
       if (!areServerProfileIdentifiersEquivalent(origin.serverId, serverId,
         id => id === serverId || id === homeId ? homeId : null)) return null;
-      const value = DiscussionSettingsResponseV1Schema.safeParse(await deps.discussionAction!({
+      const value = DiscussionSettingsNegotiatedResponseV1Schema.safeParse(await deps.discussionAction!({
         actionId: 'discussion.settings.get', input: { discussionId: origin.discussionId },
         context: { serverId, surface: 'cli', authority: 'account_automation' },
       }));
@@ -576,6 +577,14 @@ export function createDiscussionActionDeps(options: Readonly<{
         actionInput = { ...operands, discussionId: taskThread.id, ...(retryLocalId ? { localId: retryLocalId } : {}) };
       }
       const bound = bindDiscussionActionHttpRequestV1(actionId, actionInput);
+      if (actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set') {
+        const value = DiscussionSettingsNegotiatedResponseV1Schema.parse(await request(
+          // A signed call is admitted for the Action's own path only; it sees no waiting member, like an older client.
+          signedBinding ? bound : { ...bound, path: bindDiscussionSettingsResponderSlotsPathV1(bound.path) }, bound.body, undefined,
+          { accept: DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 }));
+        const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);
+        return value.discussionId === args.discussionId ? value : failure('discussion_not_found');
+      }
 
       if (actionId === 'discussion.participants.list') {
         const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { DiscussionSessionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
-import type { DiscussionSettingsNegotiatedResponseV1, DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
+import type { DiscussionSettingsNegotiatedResponseV1, DiscussionSettingsReadV1, DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
@@ -9,7 +9,7 @@ import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepo
 type Outcome = DiscussionClientOutcome<DiscussionSettingsNegotiatedResponseV1>;
 type Status = 'idle' | 'loading' | 'ready' | 'unavailable';
 type Key = Readonly<{ repository: DiscussionRepository; discussionId: string | null; accountLifetime: ServerAccountScopeLifetime | null }>;
-type Projection = Readonly<{ key: Key; status: Status; settings: DiscussionSettingsV1 | null; saving: boolean }>;
+type Projection = Readonly<{ key: Key; status: Status; settings: DiscussionSettingsReadV1 | null; saving: boolean }>;
 type Pending = Readonly<{ key: Key; abort: AbortController; promise: Promise<Outcome | undefined> }>;
 
 /** Demanded settings data for the existing Discussion menu; no check-in decision or rendering lives here. */

@@ -162,6 +162,14 @@ export type DiscussionAttentionResponseV1 = z.infer<typeof DiscussionAttentionRe
 
 export const DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 = 'application/json;happier-discussion-projection=exact-message-key-context';
 export const DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 = 'application/json;happier-discussion-projection=message-reactions';
+// The old Home honors the existing Accept and ignores the new query parameter.
+export const DiscussionSettingsResponderProjectionQueryV1Schema = lazyZodSchema(() => z.object({
+  responderSlots: z.optional(z.string()),
+}));
+export function bindDiscussionSettingsResponderSlotsPathV1(path: string): string {
+  return `${path}?responderSlots=1`;
+}
+
 export const DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1 = 'application/json;happier-discussion-projection=settings-default-responder';
 export const DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 = 'application/json;happier-discussion-projection=post-default-responder-notice';
 

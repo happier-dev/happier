@@ -1,4 +1,4 @@
-import { DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, projectDiscussionPostResponseV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionSettingsResponderProjectionQueryV1Schema, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, projectDiscussionPostResponseV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_MESSAGE_REACTIONS_PATH, DiscussionMessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 
@@ -114,10 +114,10 @@ const DiscussionErrorResponses = {
     409: DiscussionErrorResponseV1Schema,
 } as const;
 
-function projectDiscussionSettingsResponse(value: DiscussionSettingsNegotiatedResponseV1, accept: string | undefined) {
+function projectDiscussionSettingsResponse(value: DiscussionSettingsNegotiatedResponseV1, accept: string | undefined, slots: boolean) {
     const { defaultResponder, ...legacySettings } = value.settings;
     return { discussionId: value.discussionId, settings: accept === DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1
-        ? { ...legacySettings, defaultResponder: defaultResponder ?? null } : legacySettings };
+        ? { ...legacySettings, defaultResponder: defaultResponder?.kind === 'model' && !slots ? null : defaultResponder ?? null } : legacySettings };
 }
 
 const PresentUserDiscussionErrorResponses = {
@@ -148,25 +148,26 @@ export function registerDiscussionRoutes(app: Fastify) {
 
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.settings, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
-        schema: { params: DiscussionRouteDiscussionParamsV1Schema,
+        schema: { params: DiscussionRouteDiscussionParamsV1Schema, querystring: DiscussionSettingsResponderProjectionQueryV1Schema,
             response: { 200: DiscussionSettingsNegotiatedResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await getDiscussionSettings({ actorAccountId: request.userId, discussionId: request.params.discussionId,
             authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
         reply.header('Vary', 'Accept');
-        return sendJsonWithHttpEntityTag(request, reply, projectDiscussionSettingsResponse(result.value, request.headers.accept));
+        return sendJsonWithHttpEntityTag(request, reply, projectDiscussionSettingsResponse(result.value, request.headers.accept, request.query.responderSlots === '1'));
     });
     discussionsApp.put(DISCUSSION_HTTP_PATHS_V1.settings, {
         preHandler: [app.authenticate, requireRouteActionAuthority('discussion.settings.set', 'account')], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
         schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionSettingsSetRequestV1Schema,
+            querystring: DiscussionSettingsResponderProjectionQueryV1Schema,
             response: { 200: DiscussionSettingsNegotiatedResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await setDiscussionSettings({ actorAccountId: request.userId, discussionId: request.params.discussionId,
             settings: request.body.settings, authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
         reply.header('Vary', 'Accept');
-        return reply.send(projectDiscussionSettingsResponse(result.value, request.headers.accept));
+        return reply.send(projectDiscussionSettingsResponse(result.value, request.headers.accept, request.query.responderSlots === '1'));
     });
 
     let emptyAttentionComplete: z.infer<typeof DiscussionAttentionResponseV1Schema> | undefined;
