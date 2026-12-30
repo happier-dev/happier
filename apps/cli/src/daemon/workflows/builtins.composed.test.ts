@@ -1,4 +1,5 @@
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
 import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { createReviewCommentListPredicate } from '@happier-dev/protocol/reviews/comments/queries';
@@ -973,13 +974,17 @@ function harness(fixtures: Fixtures = {}) {
       ...fixtures.workspaceScm,
     } }),
     sessionContext: fixtures.sessionContext ?? {
-      resolveSessionContext: async (recentTurns) => ({
-        goal: readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal'),
-        usage: { kind: 'unavailable' },
-        turns: recentTurns > 0 && fixtures.recentSessionTurn
-          ? [{ initiator: 'user', text: fixtures.recentSessionTurn }] : [],
-        truncated: false,
-      }),
+      resolveSessionContext: async (recentTurns) => {
+        const goal = readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal');
+        return {
+          // As the Session context reader hands it over: a check never sees where a value comes from.
+          goal: goal?.conditions ? { ...goal, conditions: goal.conditions.map(projectWorkflowGoalCriterionV1) } : goal,
+          usage: { kind: 'unavailable' },
+          turns: recentTurns > 0 && fixtures.recentSessionTurn
+            ? [{ initiator: 'user', text: fixtures.recentSessionTurn }] : [],
+          truncated: false,
+        };
+      },
       resolveSessionContextField: async (field) => {
         if (field === 'goal.currentRevision') {
           return readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal')?.revision ?? null;
